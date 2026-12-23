@@ -1,0 +1,377 @@
+"""Commands that seed, save, confirm, check and start saved Test Plans."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import secrets
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import closing, nullcontext
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from dokimos.core import SettingsError
+from dokimos.store import db
+
+if TYPE_CHECKING:
+    from dokimos.core.config import WorkspaceConfig
+    from dokimos.core.obligations import ObligationInventory
+    from dokimos.core.plan import BatchSelection, CoverageLedger, StaleReport
+    from dokimos.jira.client import Ticket
+
+ACTIONS = ("seed", "save", "confirm", "check", "start")
+_LINES = 400
+_ROWS = 100
+
+
+def words(argv: Sequence[str]) -> list[str]:
+    """Join `plans <action>` into the one command name the parser knows."""
+    if argv[:1] == ["plans"] and argv[1:2] and argv[1] in ACTIONS:
+        return [f"plans {argv[1]}", *argv[2:]]
+    return list(argv)
+
+
+def configure(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser], diff_base: Callable[[str], str]
+) -> None:
+    plans = commands.add_parser("plans", help="List or verify saved Test Plans under .dokimos/plans")
+    plans.add_argument("path", nargs="?", help="Direct .dokimos/plans/<file> path to verify")
+    plans.add_argument("--init", action="store_true", help="Create missing .dokimos/plans directory (0700)")
+    seed = commands.add_parser("plans seed", help="Start a plan that lists every mapped obligation")
+    given = seed.add_mutually_exclusive_group(required=True)
+    given.add_argument("target", nargs="?", help="Ticket, route or symbol")
+    given.add_argument("--diff", metavar="BASE", type=diff_base, help="Use files changed since this branch")
+    seed.add_argument("--name", help="Plan name. Default is the target and a random suffix")
+    save = commands.add_parser("plans save", help="Merge obligations, cases and Dispositions as JSON")
+    confirm = commands.add_parser("plans confirm", help="Record the user's answers for UNCONFIRMED cases")
+    check = commands.add_parser("plans check", help="Find Stale Cases since the plan was seeded")
+    start = commands.add_parser("plans start", help="Choose the next cases and record the start of a run")
+    for command in (save, confirm, check, start):
+        command.add_argument("plan", help="Plan name or .dokimos/plans/<file> path")
+    for command in (save, confirm):
+        command.add_argument("--record", required=True, metavar="JSON", help="Redacted JSON to merge")
+    for command in (seed, check):
+        command.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
+        command.add_argument(
+            "--no-sync", action="store_true", help="Read the saved map read-only without syncing sources"
+        )
+    _start_options(start)
+
+
+def _start_options(start: argparse.ArgumentParser) -> None:
+    target = start.add_mutually_exclusive_group(required=True)
+    target.add_argument("--run", help="Record the start under this fresh run ID and link it to the plan")
+    target.add_argument("--emit-only", action="store_true", help="Print the start JSON and change nothing")
+    start.add_argument("--mode", choices=("smoke", "regression", "comprehensive"), default="regression")
+    start.add_argument("--batch-size", type=int, default=0, help="Default 7 for smoke, otherwise 20")
+    start.add_argument("--command", dest="report", choices=("run", "test"), default="run")
+    chosen = start.add_mutually_exclusive_group()
+    chosen.add_argument("--next-batch", action="store_true", help="Skip cases with a live PASS or FAIL")
+    chosen.add_argument("--cases", nargs="+", default=[], metavar="ID", help="Run exactly these cases")
+    start.add_argument(
+        "--prior-runs",
+        nargs="+",
+        default=[],
+        metavar="RUN",
+        help="Count these runs, not the linked ones",
+    )
+
+
+def _legacy(args: argparse.Namespace) -> None:
+    from dokimos.core.sanitize import mask
+    from dokimos.surface._plan_files import plan_folder
+
+    if args.init and args.path:
+        raise SettingsError("Use --init without a plan path.")
+    with plan_folder(create=args.init) as folder:
+        if args.path:
+            parts = Path(args.path).parts
+            if len(parts) != 3 or parts[:2] != (".dokimos", "plans") or parts[2] in ("", ".", ".."):
+                raise SettingsError("Use a direct regular file path under .dokimos/plans/.")
+            if folder.read(parts[2]) is None:
+                raise SettingsError("Plan path is missing, linked or unreadable.")
+            print(f"OK .dokimos/plans/{mask(parts[2]).replace(chr(10), ' ')}")
+            return
+        names = folder.recent()
+    if not names:
+        print("No saved plans in .dokimos/plans")
+    for name in names[:5]:
+        print(f".dokimos/plans/{mask(name).replace(chr(10), ' ')}")
+
+
+def _show(lines: Iterable[str]) -> None:
+    from dokimos.core.sanitize import fence
+
+    print(fence("\n".join(lines), _LINES, 200 * _LINES, whole_lines=True))
+
+
+def _decode[T](raw: str, kind: type[T]) -> T:
+    """Read the agent's JSON. An error names the position and our own fields, never the input."""
+    import msgspec
+
+    try:
+        return msgspec.json.decode(raw, type=kind)
+    except msgspec.ValidationError as exc:
+        message, _, path = str(exc).partition(" - at `$")
+        place = path.rstrip("`").lstrip(".") or "the JSON"
+        missing = re.fullmatch(r"Object missing required field `(\w+)`", message)
+        hint = f"Supply {missing[1]}" if missing else "Use only the documented fields and values"
+        raise SettingsError(f"Invalid --record at {place}. {hint}. See skills/run/ledger.md.") from None
+    except msgspec.MsgspecError:
+        raise SettingsError("Invalid --record. Supply one valid JSON value.") from None
+
+
+def _inventory(
+    args: argparse.Namespace, cfg: WorkspaceConfig, database: Path, target: str, base: str
+) -> tuple[ObligationInventory, bool]:
+    """Everything behind the target, and whether its ticket could be read."""
+    from dokimos.jira.client import read_ticket
+    from dokimos.surface.context_packet import PacketRequest, obligations
+
+    failed = False
+
+    def fetch(key: str, jira: object, paste: str | None) -> Ticket:
+        nonlocal failed
+        ticket = read_ticket(key, cfg.jira, paste)
+        failed = ticket.failed
+        return ticket
+
+    request = PacketRequest(None if base else target, args.paste, base or None)
+    with nullcontext(database) if args.no_sync else closing(db.connect(database)) as source:
+        found = obligations(source, cfg, request, fetch_ticket=fetch)
+    return found, not failed
+
+
+def _fresh_name(target: str) -> str:
+    from dokimos.core.sanitize import shown
+
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", target).strip("-")[:40].strip("-")
+    return f"{slug if slug and shown(slug) == slug else 'plan'}-{secrets.token_hex(4)}"
+
+
+def _counts(ledger: CoverageLedger) -> str:
+    counts = " · ".join(f"{name} {count}" for name, count in ledger.counts().items())
+    return f"{len(ledger.obligations)} Obligations: {counts}"
+
+
+def _seed(args: argparse.Namespace, database: Path) -> None:
+    import msgspec
+
+    from dokimos import __version__
+    from dokimos.core.config import load_config
+    from dokimos.core.plan import render_markdown, seed_ledger
+    from dokimos.core.report import DEFAULT_ENV
+    from dokimos.core.sanitize import evidence_text
+    from dokimos.jira.client import ticket_key
+    from dokimos.surface._plan_files import plan_folder, plan_name
+
+    target, base = (args.target or "").strip(), (args.diff or "").strip()
+    given = target or base
+    if not given or evidence_text(given) != given or not given.isprintable():
+        raise SettingsError("Supply one short target without private values.")
+    name = plan_name(args.name) if args.name is not None else _fresh_name(given)
+    with plan_folder(create=True) as folder:
+        folder.check_free(name)
+    cfg = load_config()
+    found, _ = _inventory(args, cfg, database, target, base)
+    ledger = seed_ledger(
+        found,
+        plan_id=name,
+        ticket="" if base else ticket_key(target, cfg.jira),
+        target=target or f"changes since {base}",
+        dokimos_build=f"{__version__} build={DEFAULT_ENV.build()}",
+    )
+    ledger = msgspec.structs.replace(
+        ledger, base=base, pasted=args.paste is not None, created_ms=DEFAULT_ENV.now_ms()
+    )
+    with plan_folder(write=True) as folder:
+        folder.create(ledger, render_markdown(ledger))
+    print(f"Seeded .dokimos/plans/{name}.plan.json with {name}.md beside it.")
+    _show([_counts(ledger), *(f"Gap: {gap.text}" for gap in ledger.gaps), *ledger.notes])
+
+
+def _saved(name: str, ledger: CoverageLedger, kept: str) -> None:
+    print(f"Saved .dokimos/plans/{name}.plan.json ({'final' if ledger.final else 'draft'}) with {name}.md.")
+    if kept:
+        print(f"{name}.md had other edits. They are kept in .dokimos/plans/{kept} and are not in the ledger.")
+
+
+def _save(args: argparse.Namespace, database: Path) -> None:
+    from dokimos.codemap.pwtest import verify_citations
+    from dokimos.core.plan import PlanUpdate, apply_save, render_markdown
+    from dokimos.core.report import CITED_FILE_CAP
+    from dokimos.surface._plan_files import plan_folder, plan_name
+
+    name, update = plan_name(args.plan), _decode(args.record, PlanUpdate)
+    with plan_folder(write=True) as folder:
+        verified = verify_citations(database, update.citations())
+        ledger, summary = apply_save(folder.load(name), update, verified=verified)
+        kept = folder.save(ledger, render_markdown(ledger))
+    _saved(name, ledger, kept)
+    lines = [_counts(ledger)]
+    lines.append("Cases: " + (" · ".join(f"{k} {n}" for k, n in sorted(summary.cases.items())) or "none"))
+    lines += [f"Merged {repeat} into {first}" for repeat, first in summary.merged.items()]
+    if summary.unopened:
+        lines.append(
+            f"Not checked: {len(summary.unopened)} citations. One save opens at most {CITED_FILE_CAP} "
+            f"test files. Save them again: {', '.join(summary.unopened)}"
+        )
+    _show(lines)
+
+
+def _confirm(args: argparse.Namespace) -> None:
+    from dokimos.core.plan import Confirmation, apply_confirm, render_markdown
+    from dokimos.surface._plan_files import plan_folder, plan_name
+
+    name, answers = plan_name(args.plan), _decode(args.record, tuple[Confirmation, ...])
+    with plan_folder(write=True) as folder:
+        ledger = apply_confirm(folder.load(name), answers)
+        kept = folder.save(ledger, render_markdown(ledger))
+    _saved(name, ledger, kept)
+    _show([_counts(ledger)])
+
+
+def _some(title: str, lines: Sequence[str]) -> Iterator[str]:
+    if lines:
+        yield f"{title} ({len(lines)})"
+        yield from (f"  {line}" for line in lines[:_ROWS])
+        if len(lines) > _ROWS:
+            yield f"  {len(lines) - _ROWS} more are not shown"
+
+
+def _findings(report: StaleReport) -> Iterator[str]:
+    now = {change.row.id: (change.row.text, change.now or "removed") for change in report.changed}
+    for case, rows in report.stale.items():
+        yield f"Stale Case {case}: " + "; ".join(f"{now[key][0]} → {now[key][1]}" for key in rows)
+    if not report.stale:
+        yield "No case has a changed rule."
+    if report.review:
+        yield f"Not checked, behind a lookup limit or a missing map: {', '.join(report.review)}"
+    linked = {key for rows in report.stale.values() for key in rows}
+    changed = [f"{old} → {new}" for key, (old, new) in now.items() if key not in linked]
+    yield from _some("Changed rules without a case", changed)
+    yield from _some("New since the plan", [f"{row.id} {row.text}" for row in report.added])
+    yield from _some("Not checked", [f"{row.id} {row.text}" for row in report.unchecked])
+    if report.claims:
+        yield f"{report.claims} ticket and agent claims are not in the map. Review them against the ticket."
+
+
+def _check(args: argparse.Namespace, database: Path) -> None:
+    from dokimos.codemap.pwtest import verify_citations
+    from dokimos.core.config import load_config
+    from dokimos.core.plan import check_stale
+    from dokimos.surface._plan_files import plan_folder, plan_name
+
+    with plan_folder() as folder:
+        ledger = folder.load(plan_name(args.plan))
+    if ledger.pasted and args.paste is None:
+        raise SettingsError("This plan came from a pasted ticket. Supply that ticket again with --paste.")
+    found, read = _inventory(args, load_config(), database, ledger.target, ledger.base)
+    if not read:
+        raise SettingsError("Cannot read the ticket, so its Pages are unknown. Retry or use --paste.")
+    report = check_stale(ledger, found)
+    cited = {row.id: row.citation for row in ledger.obligations if row.citation}
+    result = verify_citations(database, cited)
+    lost = [key for key in cited if key in result and result[key] is None]
+    stale = [key for key in cited if key not in lost and not result.get(key)]
+    same = "unchanged" if report.same_generation else "changed"
+    lines = [f"Source Map {report.generation or 'missing'} ({same} since the plan)", *_findings(report)]
+    if stale:
+        lines.append(f"{len(stale)} automated or cited rows no longer match their test: {', '.join(stale)}")
+    if lost:
+        lines.append(f"{len(lost)} citations were not checked, over the file limit: {', '.join(lost)}")
+    _show([*lines, *(f"Gap: {gap}" for gap in found.gaps)])
+
+
+def _completed(ledger: CoverageLedger, prior: list[str]) -> tuple[frozenset[str], list[str]]:
+    """Cases with a live PASS or FAIL in the linked runs, and the runs that could not be read."""
+    from dokimos.core.report import load_run
+
+    planned, done, unreadable = {case.id: case for case in ledger.cases}, set(), []
+    order = {run: position for position, run in enumerate(ledger.run_ids)}
+    for run in prior or ledger.run_ids:
+        position = order.get(run)
+        try:
+            evidence = load_run(run)
+            verdicts = {key: evidence.verdict(key) for key in evidence.start.selected}
+        except (OSError, ValueError) as exc:
+            if prior:
+                raise SettingsError("Cannot read a run named in --prior-runs. Check its ID.") from exc
+            unreadable.append(run)
+            continue
+        if evidence.start.ticket != ledger.ticket:
+            if prior:
+                raise SettingsError("A run named in --prior-runs tested another ticket.")
+            continue
+        pages = {case.id: tuple(case.pages) for case in evidence.start.cases}
+        for key, verdict in verdicts.items():
+            case = planned.get(key)
+            tested = case and pages[key] == case.pages and (position is None or position >= case.after_runs)
+            if tested and verdict in ("PASS", "FAIL"):
+                done.add(key)
+    return frozenset(done), unreadable
+
+
+def _handoff(run: str, picked: BatchSelection) -> object:
+    """What the runner needs from the plan, so it never has to read the saved file."""
+    ledger, start = picked.ledger, picked.start
+    cases = {case.id: case for case in ledger.cases}
+    return {
+        "run": run,
+        "plan": f".dokimos/plans/{ledger.plan_id}.md",
+        "plan_build": ledger.dokimos_build,
+        "cases": [cases[key] for key in picked.selected],
+        "deferred": picked.deferred,
+        "gaps": start.gaps,
+        "questions": start.questions,
+        "notes": ledger.notes,
+        "outside_browser": [
+            {"check": row.text, "with": row.outside, "reason": row.reason}
+            for row in ledger.obligations
+            if row.disposition == "outside_browser"
+        ],
+    }
+
+
+def _start(args: argparse.Namespace) -> None:
+    """Link the run to its plan before the journal exists, so a crash cannot hide a run that began."""
+    import msgspec
+
+    from dokimos.core.plan import BatchRequest, render_markdown, select_batch
+    from dokimos.core.report import record_event
+    from dokimos.core.sanitize import fence_json
+    from dokimos.surface._plan_files import plan_folder, plan_name
+
+    name, resume = plan_name(args.plan), args.next_batch or bool(args.prior_runs) and not args.cases
+    request = BatchRequest(args.mode, args.batch_size, resume, tuple(args.cases), args.report)
+    with plan_folder(write=not args.emit_only) as folder:
+        ledger = folder.load(name)
+        completed, unreadable = _completed(ledger, args.prior_runs)
+        picked = select_batch(ledger, request, completed=completed)
+        if not args.emit_only:
+            before = folder.snapshot(name)
+            runs = tuple(dict.fromkeys((*ledger.run_ids, args.run)))
+            linked = msgspec.structs.replace(picked.ledger, run_ids=runs)
+            kept = folder.save(linked, render_markdown(linked, picked))
+            try:
+                record_event(args.run, picked.start)
+            except SettingsError:
+                folder.restore(before)
+                raise
+            _saved(name, linked, kept)
+    for run in unreadable:
+        print(f"Run {run} has no complete journal, so none of its cases counts as done. Check it first.")
+    print(fence_json(picked.start if args.emit_only else _handoff(args.run, picked)))
+
+
+def run(args: argparse.Namespace, database: Path) -> int:
+    action = args.command.partition(" ")[2]
+    if not action:
+        _legacy(args)
+    elif action == "confirm":
+        _confirm(args)
+    elif action == "start":
+        _start(args)
+    else:
+        {"seed": _seed, "save": _save, "check": _check}[action](args, database)
+    return 0

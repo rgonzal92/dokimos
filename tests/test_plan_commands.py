@@ -1,0 +1,411 @@
+"""`dokimos plans` from a real saved map to a recorded run, through the command line and its private files."""
+
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import msgspec
+import pytest
+
+from dokimos.codemap import pwtest
+from dokimos.codemap.sync import sync_repos
+from dokimos.core.config import load_config
+from dokimos.core.plan import Citation
+from dokimos.core.report import DEFAULT_ENV
+from dokimos.store import db
+from dokimos.store.codemap_store import read_inventory
+from dokimos.surface.cli import main
+from recorded_checks import clock, run_check
+from test_inventory import CHECKOUT, shop
+
+PLANS = Path(".dokimos/plans")
+PLAN = PLANS / "pay.plan.json"
+NOTE = PLANS / "pay.md"
+REST = [{"disposition": "uncovered", "reason": "Outside this ticket"}]
+TICKET = "PROJ-7\nPay for a basket\n\nAcceptance Criteria:\n1. A clerk can pay on /checkout\n"
+# Ends the process without cleanup at the first file event whose arguments name `target`.
+CRASH = """import os, sys
+event, target = sys.argv[1:3]
+def stop(name, args):
+    if name == event and target in " ".join(map(str, args)):
+        os._exit(9)
+sys.addaudithook(stop)
+from dokimos.surface.cli import main
+sys.exit(main(argv=sys.argv[3:]))
+"""
+
+
+@pytest.fixture(autouse=True)
+def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shop(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    Path("ticket.md").write_text(TICKET)
+
+
+def plans(capsys: pytest.CaptureFixture[str], *args: str, code: int = 0) -> str:
+    capsys.readouterr()
+    status = main(argv=["plans", *args])
+    out, err = capsys.readouterr()
+    assert status == code, out + err
+    assert "Traceback" not in err
+    return out + err
+
+
+def ledger() -> dict[str, Any]:
+    found: dict[str, Any] = json.loads(PLAN.read_text())
+    return found
+
+
+def ids(text: str) -> list[str]:
+    found = [row["id"] for row in ledger()["obligations"] if text in row["text"] and "parent" not in row]
+    assert found, text
+    return found
+
+
+def case(name: str, *links: str, **changes: Any) -> dict[str, Any]:
+    return {
+        "id": name,
+        "obligation_ids": links,
+        "status": "PLANNED",
+        "intent": "CHECK BEHAVIOR",
+        "priority": "P1",
+        "source": "User this run",
+        "pages": ["/checkout"],
+        "steps": f"Open /checkout for {name}",
+        "expected": f"{name} is shown",
+    } | changes
+
+
+def save(capsys: pytest.CaptureFixture[str], code: int = 0, **update: Any) -> str:
+    return plans(capsys, "save", "pay", "--record", json.dumps(update), code=code)
+
+
+def drafted(capsys: pytest.CaptureFixture[str], count: int = 2) -> None:
+    """A final plan with `count` cases for `count` claims."""
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    claims = [{"id": f"R{i}", "text": f"Claim {i}", "origin": "jira"} for i in range(1, count + 1)]
+    save(capsys, obligations=claims, cases=[case(f"C{i}", f"R{i}") for i in range(1, count + 1)])
+    save(capsys, rest=REST, final=True)
+
+
+def finish(run: str, name: str, verdict: str = "match", *, first: int = 1) -> None:
+    """Record one real browser result for this case in the run."""
+
+    def record(**event: Any) -> None:
+        assert main(argv=["report", run, "--record", json.dumps(event)]) == 0
+
+    record(
+        kind="decision",
+        case=name,
+        attempt=1,
+        note="Read the total",
+        rule="Current",
+        expected="total",
+        source="user",
+        authorized=True,
+        verified=True,
+    )
+    record(kind="batch", case=name, attempt=1, revision="r1", record=name)
+    line = Path(f".dokimos/runs/{run}/report.jsonl").read_text().splitlines()[-1]
+    batch = json.loads(line)[1]["batch"]
+    env = msgspec.structs.replace(clock(db.now_ms(), first), build=DEFAULT_ENV.build)
+    run_check(batch, name, "/checkout", env, error=None if verdict == "match" else "check_failed")
+    record(
+        kind="assessment",
+        case=name,
+        attempt=1,
+        batch=batch,
+        actual="seen",
+        conclusion=verdict,
+        decisive=True,
+    )
+
+
+def crash(event: str, target: str, *args: str) -> None:
+    command = [sys.executable, "-c", CRASH, event, target, "plans", *args]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30)  # noqa: S603 - this interpreter
+    assert result.returncode == 9, result.stdout + result.stderr
+
+
+def test_a_plan_goes_from_the_map_to_a_recorded_run(capsys: pytest.CaptureFixture[str]) -> None:
+    shown = plans(capsys, "seed", "PROJ-7", "--paste", "@ticket.md", "--name", "pay")
+    assert ".dokimos/plans/pay.plan.json" in shown and "unknown" in shown
+    saved = ledger()
+    assert (saved["ticket"], saved["schema_version"]) == ("PROJ-7", 1)
+    seats, limit = ids("seats max 8")[0], ids("total > 5000")[0]
+    assert "2 Obligations have no decision" not in save(capsys, cases=[case("C1", seats)])
+    assert "have no decision" in save(capsys, final=True, code=1)
+    waiting = case("C2", limit, status="UNCONFIRMED", source="web:Checkout.tsx:9")
+    assert "final" in save(capsys, cases=[waiting], rest=REST, final=True)
+    answer = [{"id": "C2", "source": "yes, refuse it", "expected": "An error is shown"}]
+    plans(capsys, "confirm", "pay", "--record", json.dumps(answer))
+    assert "UNCONFIRMED" in plans(capsys, "confirm", "pay", "--record", json.dumps(answer), code=1)
+
+    before = PLAN.read_bytes()
+    start = plans(capsys, "start", "pay", "--emit-only", "--batch-size", "1")
+    body = json.loads(re.sub(r"</?untrusted_evidence>", "", start))
+    assert (body["kind"], body["selected"]) == ("start", ["C1"]) and PLAN.read_bytes() == before
+    assert not Path(".dokimos/runs").exists()
+    assert main(argv=["report", "by-hand", "--record", json.dumps(body)]) == 0
+    assert main(argv=["report", "by-hand", "--finish"]) == 0
+
+    started = plans(capsys, "start", "pay", "--run", "first", "--batch-size", "1")
+    assert "Open /checkout for C1" in started and ledger()["run_ids"] == ["first"]
+    finish("first", "C1")
+    second = plans(capsys, "start", "pay", "--run", "second", "--next-batch")
+    assert "Open /checkout for C1" not in second and ledger()["run_ids"] == ["first", "second"]
+    for path in (PLAN, NOTE):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(PLANS.stat().st_mode) == 0o700
+    assert sorted(p.name for p in PLANS.iterdir()) == ["pay.md", "pay.plan.json"]
+    assert plans(capsys).strip() == ".dokimos/plans/pay.md"
+
+
+def test_next_batch_skips_only_a_live_pass_or_fail_of_the_present_case(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    drafted(capsys, 4)
+    plans(capsys, "start", "pay", "--run", "one")
+    finish("one", "C1")
+    finish("one", "C2", "contradiction", first=2)
+    finish("one", "C3", "uncertain", first=3)
+    assert main(argv=["report", "one", "--finish"]) == 0
+
+    def upcoming(*args: str) -> list[str]:
+        text = plans(capsys, "start", "pay", "--emit-only", *args)
+        found: list[str] = json.loads(text.split("\n")[1])["selected"]
+        return found
+
+    assert upcoming("--next-batch") == ["C3", "C4"]
+    assert upcoming() == ["C1", "C2", "C3", "C4"]
+    save(capsys, cases=[case("C1", "R1", expected="A new total")])
+    assert upcoming("--next-batch") == ["C1", "C3", "C4"]
+    assert upcoming("--next-batch", "--prior-runs", "one") == ["C1", "C3", "C4"]
+    data = ledger()
+    data["run_ids"] = []
+    PLAN.write_text(json.dumps(data))
+    assert upcoming("--next-batch") == ["C1", "C2", "C3", "C4"]
+    assert upcoming("--prior-runs", "one") == ["C3", "C4"]
+    save(capsys, cases=[case("C2", "R2", pages=["/basket"])])
+    assert upcoming("--prior-runs", "one") == ["C2", "C3", "C4"]
+    assert "prior-runs" in plans(capsys, "start", "pay", "--emit-only", "--prior-runs", "absent", code=1)
+
+
+def test_a_run_that_cannot_be_read_counts_nothing_and_is_named(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    plans(capsys, "start", "pay", "--run", "one")
+    finish("one", "C1")
+    with Path(".dokimos/runs/one/report.jsonl").open("a") as stream:
+        stream.write('["one",{"kind"')
+    shown = plans(capsys, "start", "pay", "--emit-only", "--next-batch")
+    assert "Run one" in shown and '"selected":["C1","C2"]' in shown
+
+
+def test_check_flags_only_cases_whose_rule_changed(capsys: pytest.CaptureFixture[str]) -> None:
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    seats, limit = ids("seats max 8")[0], ids("total > 5000")[0]
+    save(capsys, cases=[case("C1", seats), case("C2", limit)], rest=REST, final=True)
+    before = PLAN.read_bytes()
+    Path("web/Checkout.tsx").write_text("// moved\n\n" + CHECKOUT)
+    assert "Stale Case" not in plans(capsys, "check", "pay")
+    Path("web/Checkout.tsx").write_text(CHECKOUT.replace("max(8)", "max(12)"))
+    assert "Stale Case" not in plans(capsys, "check", "pay", "--no-sync")
+    shown = plans(capsys, "check", "pay")
+    assert "Stale Case C1" in shown and "seats max 12" in shown and "Stale Case C2" not in shown
+    assert PLAN.read_bytes() == before
+
+
+def test_check_needs_the_same_ticket_text(capsys: pytest.CaptureFixture[str]) -> None:
+    plans(capsys, "seed", "PROJ-7", "--paste", "@ticket.md", "--name", "pay")
+    save(capsys, cases=[case("C1", ids("seats max 8")[0])], rest=REST, final=True)
+    assert "pasted ticket" in plans(capsys, "check", "pay", code=1)
+    assert "Stale Case" not in plans(capsys, "check", "pay", "--paste", "@ticket.md")
+    data = ledger()
+    del data["pasted"]
+    PLAN.write_text(json.dumps(data))
+    shown = plans(capsys, "check", "pay", code=1)
+    assert "ticket" in shown and "Stale Case" not in shown
+
+
+def test_saved_plans_and_notes_are_never_overwritten(capsys: pytest.CaptureFixture[str]) -> None:
+    plans(capsys, "--init")
+    NOTE.write_text("# My own plan\n")
+    assert "name" in plans(capsys, "seed", "/checkout", "--name", "pay", code=1)
+    assert NOTE.read_text() == "# My own plan\n" and not PLAN.exists()
+    NOTE.rename(PLANS / "own.md")
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    first = PLAN.read_bytes()
+    assert "name" in plans(capsys, "seed", "/basket", "--name", "pay", code=1)
+    assert PLAN.read_bytes() == first
+    edited = NOTE.read_text() + "\nMy remark\n"
+    NOTE.write_text(edited)
+    assert "-edited-" in save(capsys, cases=[case("C1", ids("seats max 8")[0])])
+    (copy,) = PLANS.glob("pay-edited-*.md")
+    assert copy.read_text() == edited and "| C1 |" in NOTE.read_text()
+    save(capsys, notes=["again"])
+    assert len(list(PLANS.glob("pay-edited-*.md"))) == 1
+    plans(capsys, "seed", "/checkout")
+    plans(capsys, "seed", "/checkout")
+    assert len(list(PLANS.glob("*.plan.json"))) == 3
+
+
+def test_a_plan_without_a_ledger_points_to_run(capsys: pytest.CaptureFixture[str]) -> None:
+    plans(capsys, "--init")
+    (PLANS / "old.md").write_text("# Old plan\n")
+    for name in ("old", ".dokimos/plans/old.md"):
+        shown = plans(capsys, "start", name, "--emit-only", code=1)
+        assert "/dokimos:run .dokimos/plans/old.md" in shown and "Coverage Ledger" in shown
+    assert plans(capsys, ".dokimos/plans/old.md").strip() == "OK .dokimos/plans/old.md"
+
+
+@pytest.mark.parametrize("change", ["link", "hardlink", "mode", "damaged", "newer", "folder"])
+def test_an_unsafe_or_damaged_ledger_is_refused_untouched(
+    change: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    drafted(capsys)
+    kept = Path("kept.json")
+    if change == "link":
+        PLAN.rename(kept)
+        PLAN.symlink_to(kept.absolute())
+    elif change == "hardlink":
+        os.link(PLAN, kept)
+    elif change == "mode":
+        PLAN.chmod(0o644)
+    elif change == "damaged":
+        PLAN.write_text('{"schema_version":1')
+    elif change == "newer":
+        PLAN.write_text(PLAN.read_text().replace('"schema_version": 1', '"schema_version": 2'))
+    else:
+        PLANS.rename("moved")
+        PLANS.symlink_to(Path("moved").absolute())
+    before = PLAN.read_bytes()
+    save(capsys, notes=["x"], code=1)
+    plans(capsys, "start", "pay", "--run", "one", code=1)
+    assert PLAN.read_bytes() == before and not Path(".dokimos/runs").exists()
+
+
+def test_a_linked_note_is_never_followed(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    Path("outside.md").write_text("mine\n")
+    NOTE.unlink()
+    NOTE.symlink_to(Path("outside.md").absolute())
+    before = PLAN.read_bytes()
+    save(capsys, notes=["x"], code=1)
+    assert Path("outside.md").read_text() == "mine\n" and PLAN.read_bytes() == before
+
+
+def test_two_writers_never_lose_a_save(capsys: pytest.CaptureFixture[str]) -> None:
+    import fcntl
+
+    drafted(capsys)
+    before = PLAN.read_bytes()
+    fd = os.open(PLANS, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        assert "Another" in save(capsys, notes=["x"], code=1)
+        plans(capsys, "start", "pay", "--run", "one", code=1)
+    finally:
+        os.close(fd)
+    assert PLAN.read_bytes() == before and not Path(".dokimos/runs").exists()
+
+
+@pytest.mark.parametrize("target", ["pay.plan.json", "pay.md"])
+def test_a_crash_while_saving_keeps_a_whole_plan(target: str, capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    old = ledger()
+    crash("os.rename", target, "save", "pay", "--record", '{"notes":["kept"]}')
+    assert ledger() == old | ({} if target == "pay.plan.json" else {"notes": ["kept"]})
+    save(capsys, notes=["kept"])
+    assert "kept" in ledger()["notes"] and "kept" in NOTE.read_text()
+    assert not list(PLANS.glob("pay-edited-*"))
+
+
+def test_a_crash_before_the_run_is_recorded_loses_neither(capsys: pytest.CaptureFixture[str]) -> None:
+    """The link is saved first. A linked run without a journal ran nothing, so no case counts as done."""
+    drafted(capsys)
+    crash("open", "report.jsonl", "start", "pay", "--run", "one")
+    assert ledger()["run_ids"] == ["one"] and not Path(".dokimos/runs/one/report.jsonl").exists()
+    waiting = plans(capsys, "start", "pay", "--emit-only", "--next-batch")
+    assert '"selected":["C1","C2"]' in waiting and "Run one" in waiting
+
+
+def test_a_refused_run_leaves_the_plan_unlinked(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    plans(capsys, "start", "pay", "--run", "one")
+    data = PLAN.read_bytes()
+    assert "in use" in plans(capsys, "start", "pay", "--run", "one", code=1)
+    assert PLAN.read_bytes() == data
+    plans(capsys, "seed", "/checkout", "--name", "other")
+    update = {"obligations": [{"id": "A1", "text": "Pay", "origin": "ai"}], "cases": [case("C1", "A1")]}
+    plans(capsys, "save", "other", "--record", json.dumps(update | {"rest": REST, "final": True}))
+    plans(capsys, "start", "other", "--run", "one", code=1)
+    assert "run_ids" not in json.loads((PLANS / "other.plan.json").read_text())
+
+
+def test_bad_input_is_explained_without_repeating_it(capsys: pytest.CaptureFixture[str]) -> None:
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    for text in ('{"hunter2":1}', '{"cases":[{"id":"hunter2"}]}', '{"final":"hunter2"}', "hunter2", "[]"):
+        shown = plans(capsys, "save", "pay", "--record", text, code=1)
+        assert "hunter2" not in shown and "Invalid" in shown
+    for name in ("../pay", ".dokimos/config.toml", ".dokimos/plans/sub/pay.md", "absent"):
+        plans(capsys, "save", name, "--record", "{}", code=1)
+    assert "name" in plans(capsys, "seed", "/checkout", "--name", "../x", code=1)
+
+
+def specs(count: int) -> dict[str, dict[str, Any]]:
+    """Map `count` tests of /checkout and cite the assertion in each."""
+    for i in range(count):
+        Path(f"specs/pay{i:02}.spec.ts").write_text(
+            "test('pays', async ({ page }) => {\n  await page.goto('/checkout')\n"
+            "  await expect(page.getByRole('main')).toBeVisible()\n})\n"
+        )
+    cfg = load_config()
+    with closing(db.connect(Path(".dokimos/state.db"))) as conn:
+        sync_repos(conn, cfg.repos)
+        found = read_inventory(conn, cfg, ["/checkout"])
+    tests = [test for page in found.pages for test in page.tests if "pay" in test.file]
+    assert len(tests) == count
+    return {
+        test.file: {
+            "page": "web:/checkout",
+            "file": test.file,
+            "line": 3,
+            "revision": test.revision,
+            "declaration": test.line,
+            "check": "expect(page.getByRole('main')).toBeVisible()",
+        }
+        for test in tests
+    }
+
+
+def test_automated_needs_the_exact_current_assertion(capsys: pytest.CaptureFixture[str]) -> None:
+    (cited,) = specs(1).values()
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    seats = ids("seats max 8")[0]
+    ruling = {"ids": [seats], "disposition": "automated", "citation": cited | {"line": 2}}
+    assert "citation" in save(capsys, dispositions=[ruling], code=1)
+    ruling["citation"] = cited
+    assert "automated 1" in save(capsys, dispositions=[ruling], rest=REST, final=True)
+    assert "citation" not in plans(capsys, "check", "pay")
+    Path("specs/pay00.spec.ts").write_text("test('pays', async () => {})\n")
+    assert "1 automated" in plans(capsys, "check", "pay")
+
+
+def test_an_unopened_citation_is_reported_and_never_verified(capsys: pytest.CaptureFixture[str]) -> None:
+    cited = {key: Citation(**value) for key, value in specs(21).items()}
+    found = pwtest.verify_citations(Path(".dokimos/state.db"), cited)
+    assert sorted(map(str, found.values())) == ["None"] + ["True"] * 20
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    names = [row["id"] for row in ledger()["obligations"]][:21]
+    rulings = [
+        {"ids": [name], "disposition": "automated", "citation": cite}
+        for name, cite in zip(names, specs(21).values(), strict=True)
+    ]
+    shown = save(capsys, dispositions=rulings)
+    assert "automated 20" in shown and "1 citation" in shown and "20 test files" in shown

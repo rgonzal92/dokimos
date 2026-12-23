@@ -3,7 +3,7 @@
 import re
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from functools import cache
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -16,6 +16,7 @@ from dokimos.codemap._addresses import Bindings, Constants, Methods
 from dokimos.codemap._assertions import body, checks, one_line, summarize
 from dokimos.core.config import load_config
 from dokimos.core.models import Locator
+from dokimos.core.plan import Citation
 from dokimos.core.report import CITED_FILE_CAP, Plan
 from dokimos.core.sanitize import NUMBER, mask, private, source_locator, spec_text
 from dokimos.store import codemap_store as store
@@ -397,34 +398,44 @@ def assertions(source: str) -> set[tuple[int, int, str]]:
     }
 
 
-def verify(database: Path, plan: Plan) -> dict[str, bool | None]:
-    """Report each planned case whose cited test is current: whether its assertion is there or omitted.
+def verify_citations(database: Path, citations: Mapping[str, Citation]) -> dict[str, bool | None]:
+    """Report each citation of a current test: whether its assertion is there or omitted.
 
-    A case is None when its test file was over the limit and never opened.
+    A result is None when its test file was over the limit and never opened. Any other citation is left out.
     """
     cited = {
-        c.id: (a, store.SpecCitation(a.page, a.file, a.declaration, a.revision))
-        for c in plan.cases
-        if (a := c.assertion) and a.declaration
+        key: (c, store.SpecCitation(c.page, c.file, c.declaration, c.revision))
+        for key, c in citations.items()
+        if c.declaration
     }
     if not cited:
         return {}
     try:
         with db.snapshot(database) as conn:
-            citations = [cite for _, cite in cited.values()]
-            fresh = store.read_fresh_specs(conn, load_config(), citations, max_files=CITED_FILE_CAP)
+            sites = [site for _, site in cited.values()]
+            fresh = store.read_fresh_specs(conn, load_config(), sites, max_files=CITED_FILE_CAP)
     except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, IndexError):
         return {}
     calls = {text: assertions(text) for text in fresh.texts.values()}
     verified: dict[str, bool | None] = {}
-    for case, (proof, cite) in cited.items():
-        if cite in fresh.omitted:
-            verified[case] = None
-        if cite not in fresh.texts:
+    for key, (proof, site) in cited.items():
+        if site in fresh.omitted:
+            verified[key] = None
+        if site not in fresh.texts:
             continue
-        found = calls[fresh.texts[cite]]
+        found = calls[fresh.texts[site]]
         if (proof.declaration, proof.line, one_line(proof.check)) in found:
-            verified[case] = True
+            verified[key] = True
         elif not proof.line and not proof.check and all(test != proof.declaration for test, _, _ in found):
-            verified[case] = False
+            verified[key] = False
     return verified
+
+
+def verify(database: Path, plan: Plan) -> dict[str, bool | None]:
+    """The same for each case of a plan preview that cites an assertion."""
+    cited = {
+        c.id: Citation(a.page, a.file, a.line, a.revision, a.declaration, a.check)
+        for c in plan.cases
+        if (a := c.assertion)
+    }
+    return verify_citations(database, cited)
