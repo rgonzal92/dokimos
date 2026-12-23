@@ -61,8 +61,10 @@ def _prefix_candidates(conn: sqlite3.Connection, route: str) -> str:
             if len(notes) == 2:
                 notes.append("Further prefix candidates omitted.")
                 break
-            before, after = map(shown, prefixes)
-            notes.append(f"Unverified candidate {shown(declared)} (prefix {before} vs {after}).")
+            display = shown(declared)
+            before = shown(prefixes[0]) if shown(route) == route else "[withheld]"
+            after = shown(prefixes[1]) if display == declared else "[withheld]"
+            notes.append(f"Unverified candidate {display} (prefix {before} vs {after}).")
     return " " + " ".join(notes) if notes else ""
 
 
