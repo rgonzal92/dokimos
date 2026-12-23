@@ -2,6 +2,7 @@
 
 import argparse
 import sqlite3
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
@@ -14,10 +15,12 @@ from dokimos.core.report import (
     DeploymentHistory,
     ExpectationAuthority,
     GeneralQA,
+    Input,
     JiraCriterion,
     JiraTicketCriteria,
     Plan,
     RecordResult,
+    Start,
     Visit,
     decode_group,
     decode_record,
@@ -91,21 +94,37 @@ def run(args: argparse.Namespace, database: Path) -> int:
         _show(args.run)
     elif args.record.lstrip().startswith("["):
         events = decode_group(args.record)
-        _print_result(record_group(args.run, events, authority=_authority(database)))
+        result = record_group(args.run, events, authority=_authority(database))
+        last = result.entry + len(events) - 1
+        _print_result(result, f"Recorded {len(events)} reviews (entries {result.entry}–{last}).")
     elif isinstance(event := decode_record(args.record), Plan):
         from dokimos.codemap import pwtest
 
         print(preview_plan(args.run, event, verify=partial(pwtest.verify, database)))
     else:
-        _print_result(record_event(args.run, event, authority=_authority(database), history=gitlab_history))
+        result = record_event(args.run, event, authority=_authority(database), history=gitlab_history)
+        _print_result(result, _confirmation(args.run, event, result.entry))
     return 0
 
 
-def _print_result(result: RecordResult) -> None:
-    if result.batch:
-        print(result.batch)
+def _confirmation(run: str, event: Input, entry: int) -> str:
+    kind = event.__struct_config__.tag
+    detail = f" (entry {entry})."
+    if isinstance(event, Start):
+        count = len(event.selected)
+        noun = "case" if count == 1 else "cases"
+        return f"Recorded start for {run} ({count} selected {noun}, entry {entry})."
+    if hasattr(event, "case") and hasattr(event, "attempt"):
+        return f"Recorded {kind} for {event.case} attempt {event.attempt}{detail}"
+    return f"Recorded {kind}{detail}"
+
+
+def _print_result(result: RecordResult, confirmation: str) -> None:
+    print(result.batch or confirmation)
+    if result.revision_blocked:
+        print("Application revision is unverified. This case will grade BLOCKED.", file=sys.stderr)
     if result.notice:
-        print(fence(result.notice))
+        print(fence(result.notice), file=sys.stderr)
 
 
 def _show(run_id: str) -> None:

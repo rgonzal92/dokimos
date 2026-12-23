@@ -172,7 +172,7 @@ def test_a_plan_goes_from_the_map_to_a_recorded_run(capsys: pytest.CaptureFixtur
     waiting = case("C2", limit, status="UNCONFIRMED", source="web:Checkout.tsx:9")
     assert "final" in save(capsys, cases=[waiting], rest=REST, final=True)
     answer = [{"id": "C2", "source": "yes, refuse it", "expected": "An error is shown"}]
-    plans(capsys, "confirm", "pay", "--record", json.dumps(answer))
+    assert plans(capsys, "confirm", "pay", "--record", json.dumps(answer)) == "Confirmed 1 case: C2.\n"
     assert "UNCONFIRMED" in plans(capsys, "confirm", "pay", "--record", json.dumps(answer), code=1)
 
     before = PLAN.read_bytes()
@@ -184,6 +184,9 @@ def test_a_plan_goes_from_the_map_to_a_recorded_run(capsys: pytest.CaptureFixtur
     assert main(argv=["report", "by-hand", "--finish"]) == 0
 
     started = plans(capsys, "start", "pay", "--run", "first", "--batch-size", "1")
+    header, fence, _ = started.splitlines()[:3]
+    assert header == "Started first with 1 selected case and linked it to plan pay."
+    assert fence == "<untrusted_evidence>"
     assert "Open /checkout for C1" in started and ledger()["run_ids"] == ["first"]
     finish("first", "C1")
     second = plans(capsys, "start", "pay", "--run", "second", "--next-batch")

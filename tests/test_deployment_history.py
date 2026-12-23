@@ -322,6 +322,13 @@ def test_an_ordinary_check_still_grades_when_gitlab_is_unreachable(
         assert result in report
 
 
+def test_an_allowed_unrecorded_revision_does_not_warn_that_it_blocks_grading(env: ReportEnv) -> None:
+    begin(env, DOWN)
+    decide(env)
+    issued = record_event("trial", Batch("C1", 1, "unknown", "item1"), env=env)
+    assert issued.batch and not issued.revision_blocked
+
+
 def test_a_supplied_version_replaces_the_missing_one(env: ReportEnv) -> None:
     begin(env, DOWN)
     decide(env)

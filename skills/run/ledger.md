@@ -31,7 +31,8 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
 - **obligations** holds each ticket claim (`jira`) and each risk you found
   (`ai`). Mapped rules are already there.
 - **cases** need one or more `obligation_ids`. PLANNED needs source, steps and
-  expected. UNCONFIRMED needs a suggested expected with its basis in source.
+  expected. For UNCONFIRMED cases, put the proposed result in `expected`
+  and its basis only in `source`. Use the basis text itself.
   BLOCKED needs a reason. Add `transition` and `protected` (true or
   false), `shared`, `dependencies` and `fix_components` as in the start record.
 - **dispositions** decides named Obligations no case checks: `excluded` (cite

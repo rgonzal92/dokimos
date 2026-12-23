@@ -254,6 +254,10 @@ def seed_context(
 
 def _saved(name: str, ledger: CoverageLedger, kept: str) -> None:
     print(f"Saved .dokimos/plans/{name}.plan.json ({'final' if ledger.final else 'draft'}) with {name}.md.")
+    _show_preserved(name, kept)
+
+
+def _show_preserved(name: str, kept: str) -> None:
     if kept:
         print(f"{name}.md had other edits. They are kept in .dokimos/plans/{kept} and are not in the ledger.")
 
@@ -283,14 +287,18 @@ def _save(args: argparse.Namespace, database: Path) -> None:
 
 def _confirm(args: argparse.Namespace) -> None:
     from dokimos.core.plan import Confirmation, apply_confirm, render_markdown
+    from dokimos.core.sanitize import shown
     from dokimos.surface._plan_files import plan_folder, plan_name
 
     name, answers = plan_name(args.plan), _decode(args.record, tuple[Confirmation, ...])
     with plan_folder(write=True) as folder:
         ledger = apply_confirm(folder.load(name), answers)
         kept = folder.save(ledger, render_markdown(ledger))
-    _saved(name, ledger, kept)
-    _show([ledger.tally()])
+    count = len(answers)
+    noun = "case" if count == 1 else "cases"
+    ids = ", ".join(shown(answer.id.strip()) for answer in answers)
+    print(f"Confirmed {count} {noun}: {ids}.")
+    _show_preserved(name, kept)
 
 
 def _some(title: str, lines: Sequence[str]) -> Iterator[str]:
@@ -411,7 +419,7 @@ def _start(args: argparse.Namespace) -> None:
     from dokimos.surface._plan_files import plan_folder, plan_name
     from dokimos.surface._report import gitlab_history
 
-    notice = ""
+    notice = kept = ""
     name, resume = plan_name(args.plan), args.next_batch or bool(args.prior_runs) and not args.cases
     request = BatchRequest(args.mode, args.batch_size, resume, tuple(args.cases), args.report)
     with plan_folder(write=not args.emit_only) as folder:
@@ -429,10 +437,13 @@ def _start(args: argparse.Namespace) -> None:
                 if isinstance(exc, SettingsError) or not _began(args.run, picked.start):
                     folder.restore(name, before)
                 raise
-            _saved(name, linked, kept)
+            count = len(picked.selected)
+            noun = "case" if count == 1 else "cases"
+            print(f"Started {args.run} with {count} selected {noun} and linked it to plan {name}.")
+    print(fence_json(picked.start if args.emit_only else _handoff(args.run, picked)))
+    _show_preserved(name, kept)
     for run in unreadable:
         print(f"Run {run} has no complete journal, so none of its cases counts as done. Check it first.")
-    print(fence_json(picked.start if args.emit_only else _handoff(args.run, picked)))
     if notice:
         print(fence(notice))
 

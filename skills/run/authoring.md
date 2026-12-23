@@ -28,7 +28,7 @@ but only the Submit rule. The ticket also mentions Cancel.
 | ID | Intent | Priority | Category | Source | Prerequisites | Steps & Data | Expected | Proof | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | C1 | CHECK BEHAVIOR | P1 | Happy path | User this run | Viewer signed in, `/items` ready | Inspect form | Submit visible | Form screenshot, passive errors | PLANNED |
-| C2 | REPRODUCE | P2 | Permissions | User goal, similar form | Same as C1 | Inspect form | Suggested: no accessible Delete button (basis: similar form) | Form screenshot, passive errors | UNCONFIRMED |
+| C2 | REPRODUCE | P2 | Permissions | User goal, similar form | Same as C1 | Inspect form | Suggested: no accessible Delete button | Form screenshot, passive errors | UNCONFIRMED |
 | C3 | UNCONFIRMED | P3 | Cancellation | Unknown | Same as C1 | Inspect Cancel | Unknown | None | BLOCKED: no sourced expectation |
 
 - **Intent** records the goal for each row. On mixed tickets split goals
@@ -55,6 +55,8 @@ but only the Submit rule. The ticket also mentions Cancel.
 - **Status** is PLANNED, UNCONFIRMED or BLOCKED with a reason.
   UNCONFIRMED means Expected is a suggestion:
   the suggested result and its basis, such as a Code Lead or a similar rule.
+  In a Coverage Ledger case, put the proposed result in `expected` and
+  its basis only in `source`.
   A suggestion is never a rule.
   The case gets no PASS or FAIL until the user confirms it. The user is then its
   source and it becomes PLANNED.
