@@ -27,7 +27,7 @@ def plan_name(raw: str) -> str:
     """The plan behind a bare name or a direct path to either of its files."""
     parts = Path(raw).parts
     if len(parts) == 3 and parts[:2] == (".dokimos", "plans"):
-        raw = parts[2].removesuffix(_LEDGER).removesuffix(".md")
+        raw = parts[2].removesuffix(_LEDGER if parts[2].endswith(_LEDGER) else ".md")
     if not ID.fullmatch(raw):
         raise SettingsError("Use a plan name or a direct file path under .dokimos/plans/.")
     return raw
@@ -116,6 +116,18 @@ class PlanFolder:
             ) from None
         return msgspec.structs.replace(ledger, plan_id=name)
 
+    def linking(self, run: str) -> CoverageLedger | None:
+        """The plan that started this run, if a readable one here did."""
+        for name in sorted(os.listdir(self._fd)):
+            if name.endswith(_LEDGER):
+                try:
+                    ledger = self.load(name.removesuffix(_LEDGER))
+                except SettingsError:
+                    continue
+                if run in ledger.run_ids:
+                    return ledger
+        return None
+
     def check_free(self, name: str) -> None:
         for path in (name + _LEDGER, name + ".md"):
             try:
@@ -143,11 +155,14 @@ class PlanFolder:
     def save(self, ledger: CoverageLedger, note: str) -> str:
         """Replace both files. Return where a note the user edited was kept, if there was one."""
         name, kept = ledger.plan_id + ".md", ""
+        data, body = msgspec.json.format(msgspec.json.encode(ledger), indent=1), _sealed(note)
+        if max(len(data), len(body)) > _LIMIT:
+            raise SettingsError("This plan is too large to save. Split it into several plans.")
         if not _generated(self.read(name) or b""):
             kept = f"{ledger.plan_id}-edited-{secrets.token_hex(4)}.md"
             os.rename(name, kept, src_dir_fd=self._fd, dst_dir_fd=self._fd)
-        self._replace(ledger.plan_id + _LEDGER, msgspec.json.format(msgspec.json.encode(ledger), indent=1))
-        self._replace(name, _sealed(note))
+        self._replace(ledger.plan_id + _LEDGER, data)
+        self._replace(name, body)
         return kept
 
     def snapshot(self, name: str) -> dict[str, bytes]:
@@ -160,8 +175,6 @@ class PlanFolder:
 
     def _replace(self, name: str, data: bytes) -> None:
         """Write a whole new file beside the old one, then swap them."""
-        if len(data) > _LIMIT:
-            raise SettingsError("This plan is too large to save. Split it into several plans.")
         draft = f".{name}.{secrets.token_hex(4)}.tmp"
         fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self._fd)
         try:

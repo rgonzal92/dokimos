@@ -87,14 +87,13 @@ def _uncovered(ledger: CoverageLedger) -> Iterator[str]:
 
 def _header(ledger: CoverageLedger) -> list[str]:
     created = datetime.fromtimestamp(ledger.created_ms / 1000, UTC).isoformat(timespec="seconds")
-    counts = " · ".join(f"{name} {count}" for name, count in ledger.counts().items())
     runs = _cell(", ".join(ledger.run_ids)) or "none"
     return [
         f"- Input: {_cell(ledger.target)}" + (f" · Ticket {_cell(ledger.ticket)}" if ledger.ticket else ""),
         f"- Created {created} · Source Map {_cell(ledger.generation) or 'unknown'}",
         f"- Dokimos {_cell(ledger.dokimos_build)}",
         f"- State: {'final' if ledger.final else 'draft'} · Runs: {runs}",
-        f"- Dispositions of {len(ledger.obligations)} Obligations: {counts}",
+        f"- Dispositions of {ledger.tally()}",
         "",
     ]
 

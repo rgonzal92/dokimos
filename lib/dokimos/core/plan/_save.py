@@ -7,8 +7,10 @@ from typing import Literal
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.endpoints import normalize_route
 from dokimos.core.obligations import Kind
 from dokimos.core.plan._batch import start_case
+from dokimos.core.plan._done import restamped, wording
 from dokimos.core.plan._model import (
     Citation,
     CoverageLedger,
@@ -30,17 +32,6 @@ _NAMED = 10
 _NEEDS_REASON = frozenset({"partial", "uncovered", "deferred", "blocked", "outside_browser", "excluded"})
 _FROM_CASES = frozenset({"covered", "partial"})
 _CITES = frozenset({"covered", "partial", "automated"})
-_LABELS = (
-    "id",
-    "obligation_ids",
-    "priority",
-    "category",
-    "source",
-    "proof",
-    "reason",
-    "deferred",
-    "after_runs",
-)
 
 
 class Claim(Record, frozen=True):
@@ -125,8 +116,8 @@ def _claims(ledger: CoverageLedger, claims: tuple[Claim, ...]) -> CoverageLedger
 def _check_case(case: PlannedCase, label: str) -> None:
     if not ID.fullmatch(case.id) or shown(case.id) != case.id:
         raise SettingsError(f"Use a short non-sensitive ID in {label}.id.")
-    if case.deferred or case.after_runs:
-        raise SettingsError(f"Omit deferred and after_runs from {label}. Dokimos supplies them.")
+    if case.deferred or case.after_runs or case.edited:
+        raise SettingsError(f"Omit deferred, after_runs and edited from {label}. Dokimos supplies them.")
     if case.status == "BLOCKED" and not case.reason:
         raise SettingsError(f"Say in {label}.reason what blocks this case.")
     if case.status == "PLANNED" and not all((case.source, case.steps, case.expected)):
@@ -151,17 +142,6 @@ def _placed(ledger: CoverageLedger, case: PlannedCase, label: str) -> PlannedCas
     return case
 
 
-def _meaning(case: PlannedCase) -> tuple[object, ...]:
-    """What the case does, without its labels. Letter case counts, because a check can depend on it."""
-    fields = msgspec.to_builtins(_replace(case, id="", obligation_ids=(), priority="P0"))
-    return tuple(
-        str(value).rstrip(" .") if isinstance(value, str) else repr(value)
-        for name in PlannedCase.__struct_fields__
-        if name not in _LABELS
-        for value in [fields.get(name, "")]
-    )
-
-
 def _merge(first: PlannedCase, repeat: PlannedCase) -> PlannedCase:
     sources = dict.fromkeys(filter(None, (*first.source.split(" + "), *repeat.source.split(" + "))))
     return _replace(
@@ -181,16 +161,11 @@ def _cases(ledger: CoverageLedger, new: tuple[PlannedCase, ...]) -> tuple[Covera
         case, old = _placed(ledger, raw, f"cases[{i}]"), kept.get(raw.id)
         if ledger.final and old and old.status != "PLANNED" and case.status == "PLANNED":
             raise SettingsError(f"cases[{i}] waits for the user. Use plans confirm after their answer.")
-        same = old is not None and _meaning(old) == _meaning(case)
-        kept[case.id] = _replace(
-            case,
-            deferred=old.deferred if old else "",
-            after_runs=old.after_runs if old and same else len(ledger.run_ids),
-        )
-    distinct: dict[tuple[object, ...], str] = {}
+        kept[case.id] = _replace(case, deferred=old.deferred if old else "")
+    distinct: dict[tuple[str, ...], str] = {}
     merged = {}
     for case in list(kept.values()):
-        first = distinct.setdefault(_meaning(case), case.id)
+        first = distinct.setdefault(wording(case), case.id)
         if first != case.id:
             kept[first] = _merge(kept[first], kept.pop(case.id))
             merged[case.id] = first
@@ -221,6 +196,17 @@ def _ruled(row: LedgerObligation, rule: Ruling, linked: list[PlannedCase], label
     return _replace(row, disposition=kept, reason=rule.reason, citation=rule.citation, outside=rule.outside)
 
 
+def _elsewhere(row: LedgerObligation, citation: Citation) -> bool:
+    """Whether the cited test opens a Page that this row is not on. A row without a Page fits any test."""
+    pages = {_route(page) for page in (row.page, *row.also) if page}
+    return bool(pages) and _route(citation.page) not in pages
+
+
+def _route(page: str) -> str:
+    """The Page without the application a citation names first, as in `web:/checkout`."""
+    return normalize_route(page if page.startswith("/") else page.partition(":")[2])
+
+
 def _rulings(
     ledger: CoverageLedger, rules: tuple[Ruling, ...], verified: Mapping[str, bool | None]
 ) -> tuple[CoverageLedger, tuple[str, ...]]:
@@ -237,6 +223,8 @@ def _rulings(
             if key not in rows:
                 raise SettingsError(f"{label}.ids holds an ID that is not in this plan.")
             chosen = rule
+            if rule.citation and _elsewhere(rows[key], rule.citation):
+                raise SettingsError(f"{label}.citation tests another Page than the Obligation is on.")
             if rule.citation and verified.get(key, False) is None:
                 unopened.append(key)
                 if rule.disposition == "automated":
@@ -292,5 +280,6 @@ def apply_save(
         final=ledger.final or update.final,
     )
     _check_complete(result)
+    result = restamped(ledger, result)
     statuses = Counter[str](case.status for case in result.cases)
     return result, SaveSummary(result.counts(), statuses, merged, unopened)

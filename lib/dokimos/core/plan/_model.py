@@ -9,7 +9,7 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.obligations import Kind, PageObligations
 from dokimos.core.report import Intent
-from dokimos.core.sanitize import evidence_text
+from dokimos.core.sanitize import each_text, evidence_text
 
 type Disposition = Literal[
     "covered",
@@ -70,7 +70,7 @@ class PlannedCase(Record, frozen=True):
     """One Test Case. It alone records which Obligations it checks.
 
     `deferred` says why the latest batch left it out. Only runs linked at or after position `after_runs`
-    tested its present wording.
+    tested its present meaning. `edited` marks a case that changed after its plan could start runs.
     """
 
     id: str
@@ -93,6 +93,7 @@ class PlannedCase(Record, frozen=True):
     fix_components: tuple[str, ...] = ()
     deferred: str = ""
     after_runs: int = 0
+    edited: bool = False
 
 
 class LedgerGap(Record, frozen=True):
@@ -123,26 +124,26 @@ class CoverageLedger(Record, frozen=True, tag_field="schema_version", tag=1):
         found = Counter(row.disposition for row in self.obligations)
         return {name: found[name] for name in DISPOSITIONS}
 
+    def tally(self) -> str:
+        counts = " · ".join(f"{name} {count}" for name, count in self.counts().items())
+        return f"{len(self.obligations)} Obligations: {counts}"
+
 
 def one_line(text: str) -> str:
     """Untrusted text as one masked, printable line."""
-    return "".join(c for c in " ".join(evidence_text(text).split()) if c.isprintable())
+    return " ".join(evidence_text(text).split())
 
 
-def _plain(value: object) -> object:
-    if isinstance(value, str):
-        text = one_line(value)
-        if len(text) > TEXT_LIMIT:
-            raise SettingsError(f"Shorten each text to at most {TEXT_LIMIT:,} characters.")
-        return text
-    if isinstance(value, dict):
-        return {key: _plain(item) for key, item in value.items()}
-    return [_plain(item) for item in value] if isinstance(value, list | tuple) else value
+def _bounded(text: str) -> str:
+    text = one_line(text)
+    if len(text) > TEXT_LIMIT:
+        raise SettingsError(f"Shorten each text to at most {TEXT_LIMIT:,} characters.")
+    return text
 
 
 def cleaned[T: msgspec.Struct](value: T) -> T:
     """The same record with every text made safe to store and show."""
-    return msgspec.convert(_plain(msgspec.to_builtins(value)), type(value))
+    return msgspec.convert(each_text(msgspec.to_builtins(value), _bounded), type(value))
 
 
 def links(cases: Iterable[PlannedCase]) -> dict[str, list[PlannedCase]]:

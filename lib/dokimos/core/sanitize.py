@@ -1,6 +1,7 @@
 """Prepare external text for display without trusting embedded instructions."""
 
 import re
+from collections.abc import Callable
 from fnmatch import fnmatchcase
 
 import msgspec
@@ -202,7 +203,9 @@ def shown_pattern(path: str) -> str:
 
 
 def clean(text: str) -> str:
-    return _CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+    """Drop every character that shows nothing, so none can hide a secret or a tag from later checks."""
+    text = _CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+    return text if text.isprintable() else "".join(c for c in text if c.isprintable() or c.isspace())
 
 
 def mask(text: str) -> str:
@@ -263,15 +266,16 @@ def fence(
     return f"<untrusted_evidence>\n{body}\n</untrusted_evidence>"
 
 
-def _redacted(value: object) -> object:
+def each_text(value: object, change: Callable[[str], str]) -> object:
+    """The same plain data with every text value changed. Keys stay."""
     if isinstance(value, str):
-        return evidence_text(value)
+        return change(value)
     if isinstance(value, dict):
-        return {key: _redacted(item) for key, item in value.items()}
-    return [_redacted(item) for item in value] if isinstance(value, list | tuple) else value
+        return {key: each_text(item, change) for key, item in value.items()}
+    return [each_text(item, change) for item in value] if isinstance(value, list | tuple) else value
 
 
 def fence_json(value: object) -> str:
     """Fence structured data as valid JSON. Each text is redacted before encoding, never the JSON itself."""
-    body = msgspec.json.encode(_redacted(msgspec.to_builtins(value))).decode()
+    body = msgspec.json.encode(each_text(msgspec.to_builtins(value), evidence_text)).decode()
     return f"<untrusted_evidence>\n{body}\n</untrusted_evidence>"

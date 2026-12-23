@@ -1,5 +1,6 @@
 """Start a Coverage Ledger from an Obligation Inventory without losing an entry."""
 
+import re
 from collections.abc import Iterator
 from hashlib import sha256
 from itertools import chain
@@ -10,6 +11,7 @@ from dokimos.core.obligations import EdgeSeed, Obligation, ObligationInventory
 from dokimos.core.plan._model import TEXT_LIMIT, CoverageLedger, LedgerGap, LedgerObligation, one_line
 
 _ROUTES = 40
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 
 def _short(text: str) -> str:
@@ -23,9 +25,14 @@ def _seed_id(parent: str, case: str) -> str:
 
 
 def _seed_digest(rule: Obligation, seed: EdgeSeed) -> str:
-    """Follow an exact value alone. Any other suggestion, such as `fail`, means what its rule means."""
-    exact = seed.measure or seed.case == f"valid:{seed.value}"
-    return f"{seed.value} {seed.measure}" if exact else f"{rule.digest} {seed.value}"
+    """Follow an exact value and how its rule compares it. Any other suggestion means what its rule means.
+
+    A listed value stays valid whatever else the list gains.
+    """
+    if seed.measure:
+        compared = sha256(_NUMBER.sub("~", rule.text).encode()).hexdigest()[:12]
+        return f"{seed.value} {seed.measure} {compared}"
+    return seed.value if seed.case == f"valid:{seed.value}" else f"{rule.digest} {seed.value}"
 
 
 def _seed_row(row: LedgerObligation, rule: Obligation, seed: EdgeSeed) -> LedgerObligation:

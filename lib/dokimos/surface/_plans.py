@@ -11,13 +11,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from dokimos.core import SettingsError
+from dokimos.core.build import running_build
 from dokimos.store import db
 
 if TYPE_CHECKING:
     from dokimos.core.config import WorkspaceConfig
     from dokimos.core.obligations import ObligationInventory
-    from dokimos.core.plan import BatchSelection, CoverageLedger, StaleReport
+    from dokimos.core.plan import BatchSelection, CoverageLedger, PriorRun, StaleReport
+    from dokimos.core.report import Start
     from dokimos.jira.client import Ticket
+    from dokimos.surface._plan_files import PlanFolder
 
 ACTIONS = ("seed", "save", "confirm", "check", "start")
 _LINES = 400
@@ -149,18 +152,14 @@ def _fresh_name(target: str) -> str:
     return f"{slug if slug and shown(slug) == slug else 'plan'}-{secrets.token_hex(4)}"
 
 
-def _counts(ledger: CoverageLedger) -> str:
-    counts = " · ".join(f"{name} {count}" for name, count in ledger.counts().items())
-    return f"{len(ledger.obligations)} Obligations: {counts}"
-
-
-def _seed(args: argparse.Namespace, database: Path) -> None:
+def _seed(
+    args: argparse.Namespace, database: Path, clock: Callable[[], int], build: Callable[[], str]
+) -> None:
     import msgspec
 
     from dokimos import __version__
     from dokimos.core.config import load_config
     from dokimos.core.plan import render_markdown, seed_ledger
-    from dokimos.core.report import DEFAULT_ENV
     from dokimos.core.sanitize import evidence_text
     from dokimos.jira.client import ticket_key
     from dokimos.surface._plan_files import plan_folder, plan_name
@@ -179,15 +178,13 @@ def _seed(args: argparse.Namespace, database: Path) -> None:
         plan_id=name,
         ticket="" if base else ticket_key(target, cfg.jira),
         target=target or f"changes since {base}",
-        dokimos_build=f"{__version__} build={DEFAULT_ENV.build()}",
+        dokimos_build=f"{__version__} build={build()}",
     )
-    ledger = msgspec.structs.replace(
-        ledger, base=base, pasted=args.paste is not None, created_ms=DEFAULT_ENV.now_ms()
-    )
+    ledger = msgspec.structs.replace(ledger, base=base, pasted=args.paste is not None, created_ms=clock())
     with plan_folder(write=True) as folder:
         folder.create(ledger, render_markdown(ledger))
     print(f"Seeded .dokimos/plans/{name}.plan.json with {name}.md beside it.")
-    _show([_counts(ledger), *(f"Gap: {gap.text}" for gap in ledger.gaps), *ledger.notes])
+    _show([ledger.tally(), *(f"Gap: {gap.text}" for gap in ledger.gaps), *ledger.notes])
 
 
 def _saved(name: str, ledger: CoverageLedger, kept: str) -> None:
@@ -208,7 +205,7 @@ def _save(args: argparse.Namespace, database: Path) -> None:
         ledger, summary = apply_save(folder.load(name), update, verified=verified)
         kept = folder.save(ledger, render_markdown(ledger))
     _saved(name, ledger, kept)
-    lines = [_counts(ledger)]
+    lines = [ledger.tally()]
     lines.append("Cases: " + (" · ".join(f"{k} {n}" for k, n in sorted(summary.cases.items())) or "none"))
     lines += [f"Merged {repeat} into {first}" for repeat, first in summary.merged.items()]
     if summary.unopened:
@@ -228,7 +225,7 @@ def _confirm(args: argparse.Namespace) -> None:
         ledger = apply_confirm(folder.load(name), answers)
         kept = folder.save(ledger, render_markdown(ledger))
     _saved(name, ledger, kept)
-    _show([_counts(ledger)])
+    _show([ledger.tally()])
 
 
 def _some(title: str, lines: Sequence[str]) -> Iterator[str]:
@@ -283,39 +280,34 @@ def _check(args: argparse.Namespace, database: Path) -> None:
     _show([*lines, *(f"Gap: {gap}" for gap in found.gaps)])
 
 
-def _completed(ledger: CoverageLedger, prior: list[str]) -> tuple[frozenset[str], list[str]]:
-    """Cases with a live PASS or FAIL in the linked runs, and the runs that could not be read."""
+def _prior_runs(
+    folder: PlanFolder, ledger: CoverageLedger, named: list[str]
+) -> tuple[list[PriorRun], list[str]]:
+    """The named or linked runs with their verdicts, and the linked ones that could not be read."""
+    from dokimos.core.plan import PriorRun
     from dokimos.core.report import load_run
 
-    planned, done, unreadable = {case.id: case for case in ledger.cases}, set(), []
-    order = {run: position for position, run in enumerate(ledger.run_ids)}
-    for run in prior or ledger.run_ids:
-        position = order.get(run)
+    found, unreadable = [], []
+    for run in named or ledger.run_ids:
         try:
             evidence = load_run(run)
             verdicts = {key: evidence.verdict(key) for key in evidence.start.selected}
         except (OSError, ValueError) as exc:
-            if prior:
+            if named:
                 raise SettingsError("Cannot read a run named in --prior-runs. Check its ID.") from exc
             unreadable.append(run)
             continue
-        if evidence.start.ticket != ledger.ticket:
-            if prior:
-                raise SettingsError("A run named in --prior-runs tested another ticket.")
-            continue
-        pages = {case.id: tuple(case.pages) for case in evidence.start.cases}
-        for key, verdict in verdicts.items():
-            case = planned.get(key)
-            tested = case and pages[key] == case.pages and (position is None or position >= case.after_runs)
-            if tested and verdict in ("PASS", "FAIL"):
-                done.add(key)
-    return frozenset(done), unreadable
+        plan = None if run in ledger.run_ids else folder.linking(run)
+        found.append(PriorRun(run, evidence.start, verdicts, plan))
+    return found, unreadable
 
 
 def _handoff(run: str, picked: BatchSelection) -> object:
     """What the runner needs from the plan, so it never has to read the saved file."""
     ledger, start = picked.ledger, picked.start
     cases = {case.id: case for case in ledger.cases}
+    outside = [row for row in ledger.obligations if row.disposition == "outside_browser"]
+    omitted = len(outside) - _ROWS
     return {
         "run": run,
         "plan": f".dokimos/plans/{ledger.plan_id}.md",
@@ -326,18 +318,28 @@ def _handoff(run: str, picked: BatchSelection) -> object:
         "questions": start.questions,
         "notes": ledger.notes,
         "outside_browser": [
-            {"check": row.text, "with": row.outside, "reason": row.reason}
-            for row in ledger.obligations
-            if row.disposition == "outside_browser"
+            {"check": row.text, "with": row.outside, "reason": row.reason} for row in outside[:_ROWS]
         ],
+        **({"outside_browser_omitted": omitted} if omitted > 0 else {}),
     }
+
+
+def _began(run: str, start: Start) -> bool:
+    """Whether the journal already holds this start, so that its link must stay."""
+    from dokimos.core.report import load_run
+
+    try:
+        saved = load_run(run).start
+    except (OSError, ValueError):
+        return False
+    return (saved.cases, saved.selected, saved.gaps) == (start.cases, start.selected, start.gaps)
 
 
 def _start(args: argparse.Namespace) -> None:
     """Link the run to its plan before the journal exists, so a crash cannot hide a run that began."""
     import msgspec
 
-    from dokimos.core.plan import BatchRequest, render_markdown, select_batch
+    from dokimos.core.plan import BatchRequest, completed, render_markdown, select_batch
     from dokimos.core.report import record_event
     from dokimos.core.sanitize import fence_json
     from dokimos.surface._plan_files import plan_folder, plan_name
@@ -346,17 +348,18 @@ def _start(args: argparse.Namespace) -> None:
     request = BatchRequest(args.mode, args.batch_size, resume, tuple(args.cases), args.report)
     with plan_folder(write=not args.emit_only) as folder:
         ledger = folder.load(name)
-        completed, unreadable = _completed(ledger, args.prior_runs)
-        picked = select_batch(ledger, request, completed=completed)
+        prior, unreadable = _prior_runs(folder, ledger, args.prior_runs)
+        picked = select_batch(ledger, request, completed=completed(ledger, prior))
         if not args.emit_only:
             before = folder.snapshot(name)
             runs = tuple(dict.fromkeys((*ledger.run_ids, args.run)))
             linked = msgspec.structs.replace(picked.ledger, run_ids=runs)
-            kept = folder.save(linked, render_markdown(linked, picked))
             try:
+                kept = folder.save(linked, render_markdown(linked, picked))
                 record_event(args.run, picked.start)
-            except SettingsError:
-                folder.restore(before)
+            except BaseException as exc:
+                if isinstance(exc, SettingsError) or not _began(args.run, picked.start):
+                    folder.restore(before)
                 raise
             _saved(name, linked, kept)
     for run in unreadable:
@@ -364,7 +367,13 @@ def _start(args: argparse.Namespace) -> None:
     print(fence_json(picked.start if args.emit_only else _handoff(args.run, picked)))
 
 
-def run(args: argparse.Namespace, database: Path) -> int:
+def run(
+    args: argparse.Namespace,
+    database: Path,
+    *,
+    clock: Callable[[], int] = db.now_ms,
+    build: Callable[[], str] = running_build,
+) -> int:
     action = args.command.partition(" ")[2]
     if not action:
         _legacy(args)
@@ -372,6 +381,8 @@ def run(args: argparse.Namespace, database: Path) -> int:
         _confirm(args)
     elif action == "start":
         _start(args)
+    elif action == "seed":
+        _seed(args, database, clock, build)
     else:
-        {"seed": _seed, "save": _save, "check": _check}[action](args, database)
+        {"save": _save, "check": _check}[action](args, database)
     return 0
