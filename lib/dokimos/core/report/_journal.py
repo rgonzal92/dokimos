@@ -102,13 +102,24 @@ def _opened(run: str, env: ReportEnv, *, create: bool = False, write: bool = Fal
         yield stream
 
 
+def _opening_group(events: Sequence[Event]) -> tuple[Start, Rollout] | None:
+    match events:
+        case [Start(versions=versions) as start, Rollout(reason="start") as deployment] if versions:
+            return start, deployment
+    return None
+
+
 def _step(run: str, reducer: RunReducer, raw: bytes) -> None:
     """Saved text is masked when shown, so a mask that widens later does not lock an older journal."""
     try:
         _, saved = msgspec.json.decode(raw, type=tuple[str, Event | list[Event]])
         if raw != msgspec.json.encode((run, saved)) + b"\n" or saved == []:
             raise ValueError
-        for event in saved if isinstance(saved, list) else [saved]:
+        events = saved if isinstance(saved, list) else [saved]
+        if (opening := _opening_group(events)) and not (opening[1].components or opening[1].unrecorded):
+            start, deployment = opening
+            events = [start, replace(deployment, components=start.versions, unrecorded=start.unrecorded)]
+        for event in events:
             reducer.step(event)
     except ValueError:
         entry = len(reducer.state.events) + 1
@@ -139,7 +150,12 @@ def read_run(run: str, env: ReportEnv) -> tuple[RunState, bool]:
 
 def _encode(run: str, *events: Event) -> bytes:
     """Entries recorded together share one line, so a torn write can never leave only some of them."""
-    data = msgspec.json.encode((run, events if len(events) > 1 else events[0]))
+    grouped: Event | tuple[Event, ...] = events if len(events) > 1 else events[0]
+    if opening := _opening_group(events):
+        start, deployment = opening
+        if (deployment.components, deployment.unrecorded) == (start.versions, start.unrecorded):
+            grouped = start, replace(deployment, components=(), unrecorded={})
+    data = msgspec.json.encode((run, grouped))
     text = data.decode()
     if len(data) > LIMIT:
         raise SettingsError(f"Shorten the report record to fit {LIMIT} bytes including the run ID.")
