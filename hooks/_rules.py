@@ -374,7 +374,9 @@ def _safe_dokimos(command: object, plugin_root: str, cwd: str) -> bool:
 @cache
 def _file_rules() -> dict[str, object]:
     with suppress(OSError):
-        return runpy.run_path(os.path.join(os.path.dirname(__file__), "_plugin_read.py"))
+        rules = runpy.run_path(os.path.join(os.path.dirname(__file__), "_plugin_read.py")).get("FILE_RULES")
+        if isinstance(rules, dict):
+            return rules
     return {}
 
 

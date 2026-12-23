@@ -107,3 +107,8 @@ def _safe_search(tool: str, args: dict[str, object], plugin_root: str) -> bool:
             return _search_tree(path, plugin_root)
         return bool(tool == "Grep" and info and stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
     return False
+
+
+FILE_RULES = {"_private": _private, "_plugin_path": _plugin_path, "_safe_search": _safe_search}
+
+__all__ = ["FILE_RULES"]
