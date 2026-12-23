@@ -642,6 +642,8 @@ def test_automated_and_blocked_cases_are_never_treated_as_run() -> None:
         ("Shown", "basis: matching form", "matching form"),
         ("Shown (basis: Matching form)", "(basis: matching form)", "matching form"),
         ("Shown (basis: similar form)", "basis: explicit rule", "similar form / explicit rule"),
+        ("Shown (basis: earlier) (basis: a (match))", "basis: (basis: a (match))", "earlier / a (match)"),
+        ("Shown (basis:)", "basis: matching form", "matching form"),
     ],
 )
 def test_questions_keep_one_basis(expected: str, source: str, basis: str) -> None:
