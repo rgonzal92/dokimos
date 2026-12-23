@@ -328,10 +328,13 @@ class _Execution(msgspec.Struct, frozen=True):
         batch = self.events[-1]
         if not isinstance(batch, Batch) or batch.batch != token:
             if any(isinstance(e, Began) and e.binding.batch == token for e in self.events):
-                raise SettingsError("This batch already started and may have acted. Never replay.")
+                raise SettingsError("This batch already started and may have acted.")
             raise SettingsError("This ID is not the run's latest entry. Copy the ID of a fresh batch.")
         if batch.build != self.env.build():
-            raise SettingsError("The running Dokimos build is not this batch's build. Stop and reconnect.")
+            raise SettingsError(
+                "The running Dokimos build is not this batch's build. Stop and reconnect. "
+                "If it still differs, start a new Attempt."
+            )
         return batch
 
     async def attempts(self, cmd: Act) -> tuple[StepResult, Observation]:
@@ -373,9 +376,9 @@ class _Execution(msgspec.Struct, frozen=True):
 
     async def checks(self, batch: Batch) -> StepResult:
         """Give each grouped Test Case its own batch and observation. Stop on anything but a mismatch."""
-        if not isinstance(d := self.events[-2], Decision):
-            raise ValueError
         self._current(self.cmd.run_id)
+        if not isinstance(d := self.events[-2], Decision):
+            raise SettingsError("Grouped checks must directly follow their decision. Start a new Attempt.")
         self._verify_checks(batch)
         deadline = self.env.monotonic_ns() + _DEADLINE_NS
         results: list[CheckResult] = []
@@ -433,7 +436,7 @@ def _refusal(exc: ValueError | OSError, *, started: bool) -> str:
         reason = "Another command is using this report. Wait for it, then send the same batch."
     elif isinstance(exc, SettingsError):
         reason = str(exc)
-    return f"Invalid batch. No step of this call ran. {reason}"
+    return f"Invalid batch. No step of this call ran. {reason} Never replay an earlier action."
 
 
 async def execute_batch(

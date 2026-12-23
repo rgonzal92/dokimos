@@ -234,7 +234,7 @@ def _check_save(events: list[Event], event: Began) -> None:
         and e.binding.batch not in unsent
         for e in events
     ):
-        raise ValueError
+        raise SettingsError("This change allows one Save click per case. Read the report before acting.")
 
 
 def validate_browser(events: list[Event], event: Began | Observation) -> None:
