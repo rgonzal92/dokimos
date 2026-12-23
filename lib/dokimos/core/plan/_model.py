@@ -59,11 +59,14 @@ class LedgerObligation(Record, frozen=True):
     reason: str = ""
     citation: Citation | None = None
     outside: Literal["", "unit", "API", "manual"] = ""
+    kept_for_confirmation: bool = False
 
     def reset(self) -> "LedgerObligation":
         """Forget every decision about this row."""
         start: Disposition = "needs_confirmation" if self.parent else "unknown"
-        return msgspec.structs.replace(self, disposition=start, reason="", citation=None, outside="")
+        return msgspec.structs.replace(
+            self, disposition=start, reason="", citation=None, outside="", kept_for_confirmation=False
+        )
 
 
 class PlannedCase(Record, frozen=True):

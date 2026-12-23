@@ -193,7 +193,14 @@ def _ruled(row: LedgerObligation, rule: Ruling, linked: list[PlannedCase], label
     if linked and rule.disposition not in _CITES:
         raise SettingsError(f"{label} names an Obligation whose linked case sets its Disposition.")
     kept = from_cases(linked) if rule.disposition == "covered" else rule.disposition
-    return _replace(row, disposition=kept, reason=rule.reason, citation=rule.citation, outside=rule.outside)
+    return _replace(
+        row,
+        disposition=kept,
+        reason=rule.reason,
+        citation=rule.citation,
+        outside=rule.outside,
+        kept_for_confirmation=bool(row.parent and kept == "needs_confirmation"),
+    )
 
 
 def _elsewhere(row: LedgerObligation, citation: Citation) -> bool:
@@ -240,12 +247,22 @@ def _rulings(
 
 
 def _swept(ledger: CoverageLedger, sweeps: tuple[Sweep, ...]) -> CoverageLedger:
-    rows = ledger.obligations
+    rows, linked = ledger.obligations, links(ledger.cases)
     for i, sweep in enumerate(sweeps):
         if not sweep.reason:
             raise SettingsError(f"Say in rest[{i}].reason why these stay open.")
+        swept = {row.id for row in rows if sweep.takes(row)}
+        if sweep.disposition != "needs_confirmation":
+            swept.update(
+                row.id
+                for row in rows
+                if row.parent in swept
+                and row.disposition == "needs_confirmation"
+                and row.id not in linked
+                and not (row.kept_for_confirmation or row.reason)
+            )
         rows = tuple(
-            _replace(row, disposition=sweep.disposition, reason=sweep.reason) if sweep.takes(row) else row
+            _replace(row, disposition=sweep.disposition, reason=sweep.reason) if row.id in swept else row
             for row in rows
         )
     return _replace(ledger, obligations=rows)

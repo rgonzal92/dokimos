@@ -222,7 +222,7 @@ def test_context_command_prints_the_inventory_for_a_target_ticket_and_diff(tmp_p
     shop(tmp_path)
     by_route = fenced(command(tmp_path, "context", "/checkout", "--inventory"))
     assert by_route["schema_version"] == 1 and by_route["pages"][0]["route"] == "/checkout"
-    (tmp_path / "ticket").write_text("Pay screen\nThe Basket summary is wrong on /nowhere.\n")
+    (tmp_path / "ticket").write_text('Pay screen\nThe "Basket summary" is wrong on /nowhere.\n')
     ticket = fenced(command(tmp_path, "context", "PROJ-7", "--paste", "@ticket", "--inventory"))
     assert "/checkout" in {page["route"] for page in ticket["pages"]}
     assert any("1 ticket route unresolved" in gap for gap in ticket["gaps"]), ticket["gaps"]
@@ -392,3 +392,34 @@ export function Checkout({ basket, busy }) {
     cut = listed(read(tmp_path, cfg, limits=InventoryLimits(obligations=earlier + 1)))
     kept = [text for text, item in cut.items() if item.kind == "condition"]
     assert kept == ["button (Pay now) disabled if busy"]
+
+
+def test_ticket_seed_keeps_an_explicit_route_ahead_of_keyword_rules(tmp_path: Path) -> None:
+    shop(tmp_path)
+    (tmp_path / "web/Basket.tsx").write_text(
+        'import { Panel } from "./Panel"\n'
+        "export function Basket(){ return <main><Panel/><h2>Cabinet access</h2>"
+        '<input name="cabinet" min={4}/></main> }'
+    )
+    copy = tmp_path / "copy"
+    copy.write_text("Check /checkout. The cabinet text also changed.")
+    args = ("PROJ-42", "--paste", "@copy")
+    packet = command(tmp_path, "context", *args)
+    assert "Keyword matches only" not in packet
+    command(tmp_path, "plans", "seed", *args, "--name", "one-route")
+    ledger = json.loads((tmp_path / ".dokimos/plans/one-route.plan.json").read_text())
+    assert [page["route"] for page in ledger["pages"]] == ["/checkout"]
+    assert any(row["text"] == "seats max 8" for row in ledger["obligations"])
+    assert not any("cabinet" in row["text"] for row in ledger["obligations"])
+    assert any("Tentative Pages not seeded" in note and "/basket" in note for note in ledger["notes"])
+
+
+def test_keyword_only_ticket_inventory_retains_pages_as_leads(tmp_path: Path) -> None:
+    shop(tmp_path)
+    (tmp_path / "web/Basket.tsx").write_text(
+        'export function Basket(){ return <main><h2>Cabinet access</h2><input name="slots" max={7}/></main> }'
+    )
+    (tmp_path / "copy").write_text("cabinet")
+    result = fenced(command(tmp_path, "context", "--inventory", "PROJ-42", "--paste", "@copy"))
+    assert result["pages"] == [] and result["general"] == []
+    assert any("Tentative Pages not seeded" in note and "/basket" in note for note in result["gaps"])

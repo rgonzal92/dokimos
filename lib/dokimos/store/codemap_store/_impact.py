@@ -54,6 +54,7 @@ class ImpactSearch(msgspec.Struct, frozen=True):
 
     pages: tuple[ImpactedPage, ...]
     page_nodes: tuple[int | None, ...]
+    direct_routes: frozenset[str]
     more: tuple[str, ...]
     gaps: tuple[str, ...]
     notes: tuple[str, ...]
@@ -80,6 +81,7 @@ class SearchState:
         self.reachable: dict[int, tuple[int, ...]] = {}
         self.primary: dict[int, tuple[int, ...]] = {}
         self.chosen: list[sqlite3.Row] = []
+        self._direct_routes = frozenset[str]()
         self.capped: set[int] = set()
         self._overflow, self._direct_overflow = (set[int]() for _ in range(2))
         named = [p for p in self._rows if p["route_pattern"] in self.found.names]
@@ -110,6 +112,7 @@ class SearchState:
         return ImpactSearch(
             pages=pages,
             page_nodes=tuple(p["node_id"] for p in self.chosen),
+            direct_routes=self._direct_routes,
             more=self.more,
             gaps=(*gaps, edges.SHARED_GAP) if self.capped else gaps,
             notes=tuple(sorted(found.notes)),
@@ -140,7 +143,9 @@ class SearchState:
         self.found.hidden.difference_update(self.found.start)
         self._index(rows)
         self._measure()
-        more, related, relevant = self._choose(window, self._rank(by_order))
+        ranked = self._rank(by_order)
+        self._direct_routes = frozenset(row[4] for row in ranked if row[0] < 2)
+        more, related, relevant = self._choose(window, ranked)
         if not wide and (extra := related - self.found.start) and (added := walk.fetch(extra, cap=None)):
             self.found.hydrate({n for src, dst, _ in added for n in (src, dst)})
             self.links.load(walk.sources, hydrate=True)

@@ -200,7 +200,7 @@ def test_every_disposition_is_reachable_and_counted_exactly() -> None:
     }
     assert summary.cases == {"PLANNED": 2, "UNCONFIRMED": 1, "BLOCKED": 1}
     left, summary = save(kept, rest=[LEAVE], final=True)
-    assert (summary.counts["uncovered"], summary.counts["unknown"]) == (1, 0)
+    assert (summary.counts["uncovered"], summary.counts["unknown"]) == (2, 0)
     assert rows(left)[SEATS.id].reason == LEAVE["reason"]
 
 
@@ -744,3 +744,29 @@ def test_markdown_lists_counts_views_checks_and_gaps_without_trusting_text() -> 
     table = [line for line in text.splitlines() if line.startswith("| C1 |")]
     assert table and all(line.replace("\\|", "").count("|") == 11 for line in table)
     assert render_markdown(ledger) != text
+
+
+@pytest.mark.parametrize("disposition", ["uncovered", "deferred", "blocked"])
+def test_sweeping_a_parent_keeps_only_linked_or_individually_decided_values(disposition: str) -> None:
+    parent = rule("days", "enum", "Early|Late")
+    ledger = seeded(SEATS, parent)
+    values = [item.id for item in ledger.obligations if item.parent == parent.id]
+    assert len(values) >= 2
+    ledger, _ = save(ledger, dispositions=[{"ids": [values[0]], "disposition": "needs_confirmation"}])
+    ledger, _ = save(
+        ledger,
+        cases=[case("C1", values[1], status="UNCONFIRMED")],
+        rest=[{"disposition": disposition, "reason": "Outside this check"}],
+        final=True,
+    )
+    found = rows(ledger)
+    assert all(
+        (item.disposition, item.reason) == (disposition, "Outside this check")
+        for item in found.values()
+        if item.id == SEATS.id or item.parent == SEATS.id
+    )
+    assert (found[parent.id].disposition, found[values[0]].disposition, found[values[1]].disposition) == (
+        disposition,
+        "needs_confirmation",
+        "needs_confirmation",
+    )

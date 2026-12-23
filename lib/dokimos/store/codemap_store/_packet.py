@@ -1,14 +1,15 @@
 """Read ranked Pages, keyword matches and reviewed evidence from a validated Workspace."""
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import partial
+from itertools import chain
 
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.obligations import TicketTerms
-from dokimos.core.sanitize import shown
+from dokimos.core.sanitize import cap_lines, shown
 from dokimos.store import db, navigation
 from dokimos.store.codemap_store import _base, _batch, _graph, _queries
 from dokimos.store.codemap_store._evidence import GENERATION, Entry, read_entries
@@ -31,11 +32,11 @@ def _keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> t
     return files[:limit], len(files) > limit
 
 
-def _named_pages(conn: sqlite3.Connection, terms: TicketTerms) -> tuple[dict[str, str], int]:
+def _named_pages(conn: sqlite3.Connection, terms: TicketTerms) -> tuple[dict[str, str], int, set[str]]:
     """Match an entire route, rendered component or distinctive UI phrase, never its router file.
 
     One word of UI Text counts only when the ticket names it outright and a single Page shows it.
-    Return where each Page's phrase was found, or "" for a name, and how many routes matched no Page.
+    Return each Page and phrase site, the unresolved count and the literal routes found.
     """
     names = (*terms.explicit, *terms.words)
     paths = {
@@ -44,7 +45,7 @@ def _named_pages(conn: sqlite3.Connection, terms: TicketTerms) -> tuple[dict[str
     keys = {name.casefold() for name in names if name not in paths}
     routes = sorted({path for path in paths.values() if path})
     if not keys and not routes:
-        return {}, len(paths)
+        return {}, len(paths), set()
     sql = """WITH terms AS (SELECT value FROM json_each(?)), explicit AS (SELECT value FROM json_each(?)),
         routes AS (SELECT value FROM json_each(?)),
         words AS (SELECT lower(t.name) FROM pages p JOIN page_nodes pn USING(page_id)
@@ -68,7 +69,7 @@ def _named_pages(conn: sqlite3.Connection, terms: TicketTerms) -> tuple[dict[str
         sql, tuple(map(msgspec.json.encode, (sorted(keys), explicit, routes)))
     ):
         result.setdefault(route, shown(f"{repo}:{path}:{line}") if line else "")
-    return result, sum(path not in result for path in paths.values())
+    return result, sum(path not in result for path in paths.values()), result.keys() & set(routes)
 
 
 class PageLead(msgspec.Struct, frozen=True):
@@ -124,6 +125,15 @@ def _rank(
     return PacketPages(targets, leads[: fit(leads, search.more)] if fit else leads), search
 
 
+def tentative_pages(routes: Iterable[str]) -> tuple[str, ...]:
+    names = tuple(dict.fromkeys(routes))
+    if not names:
+        return ()
+    preview = ", ".join(cap_lines(shown(route), max_chars=100) for route in names[:5])
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return (f"Note: Tentative Pages not seeded: {preview}{more}.",)
+
+
 def find_pages(
     conn: sqlite3.Connection,
     targets: list[str],
@@ -131,28 +141,38 @@ def find_pages(
     *,
     top: int = 10,
     fit: _Fit | None = None,
+    inventory: bool = False,
 ) -> tuple[PacketPages, ImpactSearch]:
     """Find the Pages behind these targets, or behind the ticket's own words, under the caller's snapshot."""
-    named, missing = _named_pages(conn, terms) if terms.explicit or terms.words else ({}, 0)
+    named, missing, literal = _named_pages(conn, terms) if terms.explicit or terms.words else ({}, 0, set())
     rank = partial(_rank, conn, top, fit)
     found, search = rank(targets, {}, ordered=False)
     notes: tuple[str, ...] = ()
     keyword = False
-    if terms.query and not search.pages:
+    if inventory and literal and not targets:
+        notes = tentative_pages(route for route in named if route not in literal)
+        named = {route: site for route, site in named.items() if route in literal}
+    if terms.query and not search.pages and not literal:
         matches, more = _keyword_matches(conn, terms.query)
         if matches:
             targets, keyword = matches, True
             omitted = ("Gap: additional keyword matches omitted",) if more else ()
-            notes = ("Keyword matches only. Impact is tentative.", *omitted)
+            label = "Note: " if inventory else ""
+            notes = (f"{label}Keyword matches only. Impact is tentative.", *omitted)
             if not named or _graph.words(terms.query) - {"or"} - _graph.words(" ".join(named)):
-                found, search = rank(targets, {}, ordered=True)
-                shown = {lead.page.route_pattern for lead in found.leads}
-                named = {route: site for route, site in named.items() if route not in shown}
+                nearby, ranked = rank(targets, {}, ordered=True)
+                if inventory:
+                    routes = chain((page.route_pattern for page in ranked.pages), ranked.more)
+                    notes += tentative_pages(route for route in routes if route not in named)
+                else:
+                    found, search = nearby, ranked
+                    shown = {lead.page.route_pattern for lead in found.leads}
+                    named = {route: site for route, site in named.items() if route not in shown}
     if named:
         pages = [] if keyword else [lead.page for lead in found.leads]
         git = {p.route_pattern: p.reason if p.route_pattern in named else "" for p in pages}
         origins = {route: (named.get(route), git.get(route)) for route in named | git}
-        extra = targets if not keyword or search.pages else []
+        extra = [] if keyword and (inventory or not search.pages) else targets
         found, search = rank([*named, *extra], origins, ordered=keyword)
     gap = f"Gap: {missing} ticket route{'s' if missing > 1 else ''} unresolved. Run trace." if missing else ""
     return msgspec.structs.replace(found, targets=targets, keyword=keyword, notes=notes, notice=gap), search

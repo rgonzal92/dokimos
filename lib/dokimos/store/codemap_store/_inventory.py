@@ -29,9 +29,16 @@ from dokimos.core.sanitize import describe_effect, describe_rule, shown
 from dokimos.store import db
 from dokimos.store.codemap_store import _base, _batch
 from dokimos.store.codemap_store._evidence import GENERATION, Entry, format_claim
+from dokimos.store.codemap_store._impact import ImpactSearch
 from dokimos.store.codemap_store._impact_match import CONDITIONS, Definition
 from dokimos.store.codemap_store._impact_scope import Scope, setting_editors, unlinked_request
-from dokimos.store.codemap_store._packet import PageLead, find_pages, read_evidence
+from dokimos.store.codemap_store._packet import (
+    PacketPages,
+    PageLead,
+    find_pages,
+    read_evidence,
+    tentative_pages,
+)
 from dokimos.store.codemap_store._specs import AssertionSummary, read_assertions
 from dokimos.store.findings import page_findings
 from dokimos.store.navigation import linked_tests
@@ -193,6 +200,19 @@ def _placed(scope: Scope, reach: _Reach, found: list[tuple[int, Obligation]]) ->
     return placed
 
 
+def _only_direct(found: PacketPages, search: ImpactSearch) -> tuple[PacketPages, int | None, tuple[str, ...]]:
+    direct = search.direct_routes
+    leads = tuple(lead for lead in found.leads if lead.page.route_pattern in direct)
+    routes = chain((page.route_pattern for page in search.pages), search.more)
+    notes = tentative_pages(route for route in routes if route not in direct)
+    count = len(leads) if len(leads) < len(found.leads) else None
+    return (
+        msgspec.structs.replace(found, leads=leads, notes=(*found.notes, *notes)),
+        count,
+        tuple(route for route in search.more if route in direct),
+    )
+
+
 def read_inventory(
     conn: sqlite3.Connection,
     cfg: WorkspaceConfig,
@@ -204,8 +224,10 @@ def read_inventory(
 ) -> ObligationInventory:
     """Everything the saved map holds about these targets, cut only at the limits and counted there."""
     declared, notice = read_evidence(conn, cfg, synced)
-    found, search = find_pages(conn, targets, keywords, top=limits.pages)
-    scope = Scope(conn, search, None, cfg.map.permission_helpers)
+    ticket = bool(keywords.query or keywords.explicit or keywords.words)
+    found, search = find_pages(conn, targets, keywords, top=limits.pages, inventory=ticket)
+    found, count, more = _only_direct(found, search) if ticket else (found, None, search.more)
+    scope = Scope(conn, search, count, cfg.map.permission_helpers)
     claims, keys = scope.claims(declared)
     editors = setting_editors(conn, keys)
     reach = _Reach(scope)
@@ -234,6 +256,6 @@ def read_inventory(
         pages=shown_pages,
         gaps=tuple(filter(None, gaps)),
         omitted=OmittedCounts(tests=pages.lost_tests, findings=pages.lost_findings),
-        omitted_routes=search.more,
+        omitted_routes=more,
     )
     return arrange(inventory, _placed(scope, reach, obligations), limits)
