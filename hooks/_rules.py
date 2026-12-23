@@ -3,6 +3,7 @@
 import os
 import re
 import shlex
+import stat
 import tomllib
 from collections.abc import Iterator
 from contextlib import suppress
@@ -23,6 +24,13 @@ _SAFE_SUBCOMMANDS = frozenset(
     {"report", "context", "ticket", "find", "trace", "impact", "doctor", "audit", "finding", "plans"}
 )
 _SAFE_TOKEN = re.compile(r"""(?:'[^']*'|"(?:\\.|[^"\\`$\n\r])*"|\\[^\n\r]|[^;&|\n\r`<>()$\\'"#\s])+|[ \t]+""")
+_SOURCE = re.compile(r".+\.(tsx?|jsx?|cs|graphql|gql)")
+_PRIVATE_NAME = re.compile(
+    r"/\.|secret|credential|passw|token|private|environment|keys?(?![a-z])|key(store|file|chain)"
+    r"|(?<![a-z])env(?![a-z])|\.allow(?![a-z])",
+    re.I,
+)
+_MAX_SETTINGS = 1_048_576
 WRAPPERS = {
     **dict.fromkeys("command exec -- nohup setsid time if then else elif do while until ! {".split(), ""),
     "sudo": "ugpCDhRTU",
@@ -43,9 +51,17 @@ def protected(raw: str) -> bool:
     return path in roots or path in (home, home + "/.claude", home + "/.codex")
 
 
+def _spellings(path: str, folder: str) -> str:
+    """The path as written and where its links lead, one per line."""
+    path = os.path.normpath(os.path.join(folder, path))
+    with suppress(ValueError):
+        return f"{path}\n{os.path.realpath(path)}"
+    return path
+
+
 def approval(paths: list[str], folder: str = "") -> str:
     for raw in paths:
-        path = os.path.normpath(os.path.join(folder, raw))
+        path = _spellings(raw, folder)
         if re.search(r"\.dokimos/[./]*config\.toml\b", path):
             return "Verify the exact Dokimos settings and approvals."
         if re.search(r"\.allow\b", path):
@@ -56,7 +72,18 @@ def approval(paths: list[str], folder: str = "") -> str:
 
 
 def settings_folder(path: str, folder: str) -> bool:
-    return bool(re.search(r"(^|/)\.dokimos$", os.path.normpath(os.path.join(folder, path))))
+    return bool(re.search(r"(?m)(^|/)\.dokimos$", _spellings(path, folder)))
+
+
+def _settings(folder: str) -> dict[str, object]:
+    """The Workspace settings, or nothing when they are linked, oversized or unreadable."""
+    path = os.path.join(os.path.realpath(folder), ".dokimos", "config.toml")
+    with suppress(OSError, ValueError, RecursionError):
+        info = os.stat(path)
+        if os.path.realpath(path) == path and stat.S_ISREG(info.st_mode) and info.st_size <= _MAX_SETTINGS:
+            with open(path, "rb") as fh:
+                return tomllib.load(fh)
+    return {}
 
 
 def external(rest: str) -> bool:
@@ -65,9 +92,9 @@ def external(rest: str) -> bool:
     if not re.search(write, rest):
         return False
     hosts = {"localhost", "127.0.0.1"}
-    with suppress(OSError, ValueError, KeyError, TypeError), open(".dokimos/config.toml", "rb") as fh:
-        if isinstance(allowed := tomllib.load(fh)["app"]["allowed_hosts"], list):
-            hosts.update(h.lower() for h in allowed if isinstance(h, str))
+    app = _settings("").get("app")
+    if isinstance(app, dict) and isinstance(allowed := app.get("allowed_hosts"), list):
+        hosts.update(h.lower() for h in allowed if isinstance(h, str))
     urls = re.findall(r"https?://([^/?#\s]+)", rest.lower())
     return not urls or any("@" in h or h not in hosts and h.split(":")[0] not in hosts for h in urls)
 
@@ -209,6 +236,40 @@ def _safe_dokimos(command: object, plugin_root: str, cwd: str) -> bool:
     )
 
 
+def _plain_file(path: str, root: str) -> bool:
+    """Whether this names a regular file below the root, with no link, `..` or second name on the way."""
+    rest = path.removeprefix(root)
+    if rest == path or not rest.startswith("/") or _PRIVATE_NAME.search(rest):
+        return False
+    info = os.lstat(path)
+    direct = os.path.realpath(path) == os.path.realpath(root) + rest
+    return direct and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
+def _source_roots(cwd: str) -> Iterator[str]:
+    """Configured source folders. Skip links, system folders and any folder that holds the home folder."""
+    home = os.path.realpath(os.path.expanduser("~")).lower() + "/"
+    repos = _settings(cwd).get("repos")
+    for repo in repos if isinstance(repos, list) else []:
+        raw = repo.get("root") if isinstance(repo, dict) else None
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        root = os.path.normpath(os.path.join(os.path.realpath(cwd), raw))
+        if root == os.path.realpath(root) and not protected(root) and not home.startswith(root.lower() + "/"):
+            yield root
+
+
+def _safe_read(path: object, plugin_root: str, cwd: str) -> bool:
+    if not isinstance(path, str):
+        return False
+    with suppress(OSError, ValueError):
+        if path.endswith(".md"):
+            return any(_plain_file(path, os.path.join(plugin_root, name)) for name in ("skills", "docs"))
+        if _SOURCE.fullmatch(path) and not _PRIVATE_NAME.search(path):
+            return any(_plain_file(path, root) for root in _source_roots(cwd))
+    return False
+
+
 def _tier_one_two(tool: str, tool_input: dict[str, object]) -> tuple[str, str] | None:
     found: list[tuple[str, str]] = []
     if re.match(r"mcp__.*(jira|atlassian)", tool, re.I):
@@ -234,4 +295,6 @@ def decide(event: object, plugin_root: str, cwd: str) -> tuple[str, str] | None:
         return ("allow", "Dokimos MCP tool.")
     if tool == "Bash" and _safe_dokimos(tool_input.get("command", ""), plugin_root, cwd):
         return ("allow", "Safe Dokimos launcher command.")
+    if tool == "Read" and _safe_read(tool_input.get("file_path"), plugin_root, cwd):
+        return ("allow", "Dokimos guide or configured source file.")
     return None
