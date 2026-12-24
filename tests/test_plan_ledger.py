@@ -344,6 +344,21 @@ def test_equivalent_cases_merge_the_same_way_every_time() -> None:
     assert again.cases == merged.cases and summary.merged == {"C2": "C1"}
 
 
+@pytest.mark.parametrize("label", ["Loading", "Loading.."])
+def test_loading_ellipsis_keeps_its_own_case_and_obligation(label: str) -> None:
+    first, second = condition("Initial label"), condition("Pending label")
+    cases = [
+        case("C1", first.id, steps="Open the form", expected=label),
+        case("C2", second.id, steps="Open the form", expected="Loading..."),
+    ]
+    ledger, _ = save(seeded(first, second), cases=cases, final=True)
+    assert picked(ledger).selected == ("C1", "C2")
+    assert [(c.expected, c.obligation_ids) for c in ledger.cases] == [
+        (label, (first.id,)),
+        ("Loading...", (second.id,)),
+    ]
+
+
 def test_cases_blocked_for_different_reasons_stay_apart() -> None:
     blocked = {"status": "BLOCKED", "steps": "Open the form", "expected": ""}
     cases = [
