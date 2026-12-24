@@ -9,16 +9,20 @@ from contextlib import redirect_stdout
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic_ns
-from typing import Any, get_args
+from typing import Any
 
 import msgspec
 
-from dokimos import __version__
 from dokimos.browser.connection import Browser, BrowserPort
 from dokimos.core.build import PLUGIN_ROOT
-from dokimos.core.models import Act, Command, MacroStep, MapQuery, Reset, Snapshot, StepResult
+from dokimos.core.models import Act, Command, MapQuery, Reset, Snapshot, StepResult
 from dokimos.surface import browser_settings, build_info
 from dokimos.surface.map_lookup import lookup
+from dokimos.surface.mcp_protocol import MAP_MODES, OPERATIONS, response_for
+from dokimos.surface.mcp_protocol import STEP as STEP
+from dokimos.surface.mcp_protocol import TOOLS as TOOLS
+from dokimos.surface.mcp_protocol import content as content
+from dokimos.surface.mcp_protocol import error as _error
 
 ARGUMENTS: dict[str, type[Act] | type[Snapshot] | type[Reset] | type[MapQuery]] = {
     "browser_act": Act,
@@ -26,59 +30,6 @@ ARGUMENTS: dict[str, type[Act] | type[Snapshot] | type[Reset] | type[MapQuery]] 
     "browser_reset": Reset,
     "map_query": MapQuery,
 }
-STRING = {"type": "string"}
-INT = {"type": "integer"}
-BOOL = {"type": "boolean"}
-OPERATIONS = get_args(msgspec.structs.fields(MacroStep)[0].type)
-STEP = {
-    "op": {"enum": OPERATIONS},
-    "target": STRING | {"description": "URL or locator"},
-    **{name: STRING.copy() for name in ("value", "scope", "save_as")},
-}
-STEPS = {
-    "type": "array",
-    "minItems": 1,
-    "maxItems": 20,
-    "items": {"type": "object", "properties": STEP, "required": ["op"]},
-}
-MAP_MODES = {"enum": get_args(msgspec.structs.fields(MapQuery)[0].type)}
-
-
-ASK = "Per user /dokimos:test or /dokimos:bug-hunt."
-ASK_FIRST = ASK + " Record prerequisites."
-
-
-_TYPES = {
-    "steps": STEPS,
-    "mode": MAP_MODES,
-    **dict.fromkeys(("max_lines", "page", "top", "source", "max_nodes"), INT),
-    "timeout": {"type": "number"},
-    **dict.fromkeys(
-        ("burst", "screenshot", "snapshot", "info_only", "reload_auth", "files", "details"), BOOL
-    ),
-}
-
-
-def tool(name: str, description: str, fields: str, *required: str) -> dict[str, Any]:
-    properties = {field: _TYPES.get(field, STRING) for field in fields.split()}
-    needed = {"required": list(required)} if required else {}
-    schema = {"type": "object", **needed, "properties": properties}
-    return {"name": name, "description": description, "inputSchema": schema}
-
-
-TOOLS = [
-    tool("browser_act", ASK_FIRST, "steps run_id burst screenshot snapshot snapshot_id scope find", "steps"),
-    tool("browser_snapshot", ASK_FIRST, "scope cursor max_lines find info_only snapshot_id"),
-    # The setup skill explains what reset closes and asks first.
-    tool("browser_reset", ASK, "reload_auth"),
-    tool(
-        "map_query",
-        ASK_FIRST,
-        "mode target focus gaps setting criterion cite page top source files details reason after "
-        "timeout max_nodes",
-        "mode",
-    ),
-]
 
 
 def _one_of(names: Sequence[str]) -> str:
@@ -107,14 +58,6 @@ def _argument_error(name: str, exc: msgspec.ValidationError) -> str:
 # Fields left out at their default; all others stay (test_act_reply_leaves_out_empty_fields).
 _OPTIONAL = ("matched_route", "healed_locators", "screenshot_path", "auth_expired", "error", "eval_results")
 _DEFAULTS = {f.name: f.default for f in msgspec.structs.fields(StepResult) if f.name in _OPTIONAL}
-
-
-def _error(code: int, message: str) -> dict[str, Any]:
-    return {"error": {"code": code, "message": message}}
-
-
-def content(text: str, failed: bool = False) -> dict[str, Any]:
-    return {"content": [{"type": "text", "text": text}], "isError": failed}
 
 
 def _measured(
@@ -232,37 +175,13 @@ class Server:
         return {"result": await self.call(args)}
 
     async def reply(self, line: bytes) -> dict[str, Any] | None:
-        response: dict[str, Any] = {"jsonrpc": "2.0", "id": None}
-
         try:
             request = msgspec.json.decode(line)
         except msgspec.DecodeError:
-            return response | _error(-32700, "Parse error")
-        method = request.get("method") if isinstance(request, dict) else None
-        if not isinstance(method, str) or request.get("jsonrpc") != "2.0":
-            return response | _error(-32600, "Invalid request")
-        if "id" not in request:
-            return None  # Includes notifications/initialized.
-        if type(request["id"]) not in (int, str):
-            return response | _error(-32600, "Invalid id")
-        response["id"] = request["id"]
-        params = request.get("params", {})
-        if not isinstance(params, dict):
-            return response | _error(-32602, "Invalid params")
-        if method == "initialize":
-            response["result"] = {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "dokimos", "version": __version__},
-            }
-        elif method == "ping":
-            response["result"] = {}
-        elif method == "tools/list":
-            response["result"] = {"tools": TOOLS}
-        elif method == "tools/call":
-            return response | await self._dispatch(params)
-        else:
-            return response | _error(-32601, "Method not found")
+            return {"jsonrpc": "2.0", "id": None} | _error(-32700, "Parse error")
+        response = response_for(request)
+        if response is not None and "result" not in response and "error" not in response:
+            return response | await self._dispatch(request.get("params", {}))
         return response
 
 

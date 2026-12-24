@@ -42,17 +42,27 @@ case ${1-} in
     --check|--install) mode=$1 ;;
     *) mode=run ;;
 esac
+mcp=no
+if [ "$#" = 1 ] && [ "$1" = mcp ]; then mcp=yes; fi
+standby() { exec python3 -ISB lib --standby "$data" "$project"; }
 start() {
     cd "$project" 2>/dev/null || fail "Cannot enter the project directory. Reopen the project and run /dokimos:setup."
+    # A waiting listener needs confirmation before it sends the handshake.
+    if [ "$mcp" = yes ] && [ "${DOKIMOS_HANDOFF-}" = 1 ]; then
+        unset DOKIMOS_HANDOFF
+        echo READY
+    fi
     exec "$venv/bin/python" -IB "$root/lib" "$@"
 }
 
 # A receipt contains data only. Compare stat identities including the interpreter
 # target before running anything from plugin storage. No uv or Python preflight.
 if [ "$mode" = run ]; then
+    candidate=no
     platform=$(uname -sm)
     for receipt in "$data/verified-$key-${platform% *}-${platform#* }-"cp3*; do
         [ -f "$receipt" ] && [ ! -L "$receipt" ] || continue
+        candidate=yes
         [ "$(stat -c %u:%a:%h "$receipt")" = "$owner:600:1" ] || continue
         { read -r name && read -r expected; } < "$receipt" || continue
         case "$name" in runtime-*) ;; *) continue ;; esac
@@ -64,19 +74,30 @@ if [ "$mode" = run ]; then
             "$venv/.ready" "$venv/pyvenv.cfg" 2>/dev/null) || continue
         [ "$stamp" = "$expected" ] && start "$@"
     done
+    if [ "$mcp" = yes ]; then
+        [ "${DOKIMOS_HANDOFF-}" != 1 ] || exit 0
+        [ "$candidate" = yes ] || standby
+    fi
 fi
-for tool in uv git python3; do
-    [ "$mode" != run ] || [ "$tool" = uv ] || continue
-    command -v "$tool" >/dev/null || fail "Make $tool available to Claude Code and retry /dokimos:setup."
-done
-if [ "$mode" != run ]; then
-    python3 -IS -c 'import tomllib' 2>/dev/null ||
-        fail "Make Python 3.11 or newer with tomllib available as python3 for the Guard."
-fi
-verifier=$(uv python find --offline --no-python-downloads --system '>=3.12') ||
-    fail "Make Python 3.12 or newer available to Claude Code and retry /dokimos:setup."
-case "$verifier" in /*) ;; *) fail "Check the system Python installation." ;; esac
-result=$("$verifier" -ISB lib/dokimos/bootstrap.py "$data" "$project" "$mode" "${2-}" "$lock")
+verify() {
+    for tool in uv git python3; do
+        [ "$mode" != run ] || [ "$tool" = uv ] || continue
+        command -v "$tool" >/dev/null || fail "Make $tool available to Claude Code and retry /dokimos:setup."
+    done
+    if [ "$mode" != run ]; then
+        python3 -IS -c 'import tomllib' 2>/dev/null ||
+            fail "Make Python 3.11 or newer with tomllib available as python3 for the Guard."
+    fi
+    verifier=$(uv python find --offline --no-python-downloads --system '>=3.12') ||
+        fail "Make Python 3.12 or newer available to Claude Code and retry /dokimos:setup."
+    case "$verifier" in /*) ;; *) fail "Check the system Python installation." ;; esac
+    "$verifier" -ISB lib/dokimos/bootstrap.py "$data" "$project" "$mode" "${2-}" "$lock"
+}
+result=$(verify "$@") || {
+    status=$?
+    [ "$mcp" != yes ] || standby
+    exit "$status"
+}
 if [ "$mode" != run ]; then
     echo "$result"
     exit 0

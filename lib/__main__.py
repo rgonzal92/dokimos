@@ -2,6 +2,14 @@
 
 import sys
 
+if sys.flags.no_site and len(sys.argv) == 4 and sys.argv[1] == "--standby":
+    import asyncio
+
+    from dokimos.surface.standby import run
+
+    asyncio.run(run(sys.argv[2], sys.argv[3]))
+    raise SystemExit
+
 from dokimos.surface.cli import main
 
 if len(sys.argv) == 4 and sys.argv[1] == "--shared-owner":

@@ -109,6 +109,17 @@ exit "$SYNC_STATUS"
             assert not result.stdout
         return (result.stderr if code else result.stdout).strip()
 
+    def standby() -> None:
+        result = subprocess.run(  # noqa: S603 - disposable launcher
+            [plugin / "scripts/dokimos", data, app, "mcp"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            input='{"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"browser_reset"}}\n',
+        )
+        assert result.returncode == 0 and "/dokimos:setup" in result.stdout and not result.stderr
+
     syncs = tmp_path / "syncs"
     for prefix in ([], [data], [data, Path("relative")], [Path("relative"), app]):
         bad = subprocess.run(  # noqa: S603 - disposable launcher
@@ -121,16 +132,37 @@ exit "$SYNC_STATUS"
     env["PYTHON_STATUS"] = "0"
     state, lock = invoke("--check").split()
     assert state == "APPROVAL_REQUIRED"
-    for action in ("init", "mcp", "doctor", "audit"):
+    for action in ("init", "doctor", "audit"):
         assert "/dokimos:setup" in invoke(action, code=1)
+    standby()
     assert "approval" in invoke("--install", "wrong", code=1)
     assert not syncs.exists() and not any(app.iterdir()) and not data.exists()
 
     env["SYNC_STATUS"] = "3"
     invoke("--install", lock, code=3)
-    assert "/dokimos:setup" in invoke("mcp", code=1)
+    standby()
     env["SYNC_STATUS"] = "0"
-    assert invoke("--install", lock) == "READY"
+    with subprocess.Popen(  # noqa: S603 - disposable launch before approved installation
+        [plugin / "scripts/dokimos", data, app, "mcp"],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as cold:
+        assert cold.stdin and cold.stdout
+        cold.stdin.write('{"jsonrpc":"2.0","method":"initialize","id":1}\n')
+        cold.stdin.flush()
+        assert '"serverInfo"' in cold.stdout.readline()
+        assert invoke("--install", lock) == "READY"
+        output, _ = cold.communicate(
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+            '{"jsonrpc":"2.0","method":"tools/call","id":2,"params":'
+            '{"name":"browser_snapshot","arguments":{"info_only":true}}}\n'
+            '{"jsonrpc":"2.0","method":"ping","id":3}\n',
+            timeout=10,
+        )
+        info, pong = output.splitlines()
+        assert "installed=match" in info and '"id":3' in pong and cold.returncode == 0
     assert invoke("--check") == invoke("--install", lock) == "READY"
     failed, success = (Path(p) for p in syncs.read_text().splitlines())
     assert data.stat().st_mode & 0o777 == 0o700
@@ -266,7 +298,7 @@ exit "$SYNC_STATUS"
     state, changed = invoke("--check").split()
     assert state == "APPROVAL_REQUIRED" and changed != lock
     assert "approval" in invoke("--install", lock, code=1)
-    assert "/dokimos:setup" in invoke("mcp", code=1)
+    standby()
     previous = {p: p.read_bytes() for p in data.glob("verified-*")}
     env["SYNC_STATUS"] = "unsafe"
     hint = invoke("--install", changed, code=1)
@@ -391,8 +423,9 @@ def test_damaged_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     def rejected() -> None:
         receipt.write_text(f"{folder.name}\nstale\n")
         receipt.chmod(0o600)
-        result = _launch(root, data, app, "mcp")
+        result = _launch(root, data, app, "--help")
         assert result.returncode != 0 and not result.stdout and "/dokimos:setup" in result.stderr
+        assert '"result"' in _launch(root, data, app, "mcp").stdout
         assert receipt.read_text() == f"{folder.name}\nstale\n"
 
     # Match the hash in RECORD, but not the required package identity.
@@ -434,7 +467,7 @@ def test_damaged_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         assert host
         (tools / name).symlink_to(host)
     monkeypatch.setenv("PATH", str(tools))
-    result = _launch(root, data, app, "mcp")
+    result = _launch(root, data, app, "--help")
     assert not result.stdout and "Make uv available" in result.stderr
 
 
@@ -511,7 +544,8 @@ def test_receipt_recovery_and_python_alias(tmp_path: Path, monkeypatch: pytest.M
     assert receipt.read_bytes() != valid
     backup = config.rename(folder / "original")
     config.symlink_to(backup)
-    assert _launch(root, data, app, "mcp").returncode != 0
+    assert _launch(root, data, app, "--help").returncode != 0
+    assert '"result"' in _launch(root, data, app, "mcp").stdout
     config.unlink()
     backup.rename(config)
     receipt.write_bytes(stale)

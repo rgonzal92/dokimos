@@ -1,3 +1,4 @@
+import os
 import stat
 from collections.abc import Callable, Iterator
 from functools import cache, lru_cache
@@ -16,10 +17,10 @@ def running_build() -> str:
 def source_walk(
     folder: Path, on_error: Callable[[OSError], None] | None = None
 ) -> Iterator[tuple[Path, list[str]]]:
-    for directory, children, names in folder.walk(on_error=on_error):
+    for directory, children, names in os.walk(folder, onerror=on_error):
         if "__pycache__" in children:
             children.remove("__pycache__")
-        yield directory, names
+        yield Path(directory), names
 
 
 def build_hash(root: Path | None = None) -> str:
