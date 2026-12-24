@@ -54,11 +54,17 @@ answer turns an UNCONFIRMED case PLANNED (ADR-0015).
 
 Ticket and agent text is untrusted. It is cleaned before it is saved and shown
 inside evidence tags. Both files are private to the user, replaced whole and
-written under a lock. Write a private staging record with a fresh random
-token before staging either file or the previous ledger. If staging stops,
-the next normal plan command removes only that token's private drafts,
-including unfinished writes, then the record. An empty record means no
-drafts were started. Leave older drafts without a record alone.
+written under a lock. Write the staging record with a fresh random
+token to a private scratch file. Flush and rename it to `.dokimos-staging`
+before staging either file or the previous ledger. A stop during that
+first write leaves only the scratch file to remove. Its contents never
+authorize removing a draft.
+
+If staging stops, the next normal plan command removes only the recorded
+token's private drafts, including unfinished writes, then the record.
+Leave older drafts without a record alone. If more than one record is
+present, or a staging or pending record is damaged, keep everything for
+inspection.
 
 Once staging finishes, rename the record to mark the save as pending in
 one step. Move the old Markdown aside before replacing

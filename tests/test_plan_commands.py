@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -47,6 +48,10 @@ sys.addaudithook(stop)
 from dokimos.surface.cli import main
 if event == "created":
     sys.setprofile(created)
+if event == "short":
+    import resource, signal
+    signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (20, 20))
 sys.exit(main(argv=sys.argv[3:]))
 """
 
@@ -148,9 +153,10 @@ def finish(
 
 
 def crash(event: str, target: str, *args: str) -> None:
-    command = [sys.executable, "-c", CRASH, event, target, "plans", *args]
+    command = [sys.executable, "-B", "-c", CRASH, event, target, "plans", *args]
     result = subprocess.run(command, capture_output=True, text=True, timeout=30)  # noqa: S603 - this interpreter
-    assert result.returncode == 9, result.stdout + result.stderr
+    expected = -signal.SIGXFSZ if event == "short" else 9
+    assert result.returncode == expected, result.stdout + result.stderr
 
 
 def test_ticket_pass_keeps_candidate_rules_visible_without_grading_them(
@@ -665,7 +671,7 @@ def interrupt(event, args):
             note.write("while starting")
         raise OSError("disk full")
     if targets == ["stage"]:
-        if event == "os.rename":
+        if event == "os.rename" and args[1] != ".dokimos-staging":
             raise AssertionError("published before staging both files")
         if event == "open" and args[2] & os.O_EXCL and str(args[0]).endswith(".note"):
             targets.pop()
@@ -751,7 +757,13 @@ def test_a_crash_while_saving_keeps_a_whole_plan(target: str, capsys: pytest.Cap
 
 @pytest.mark.parametrize(
     ("event", "target"),
-    [("created", ".dokimos-staging"), ("created", ".note"), ("os.rename", ".dokimos-save")],
+    [
+        ("created", ".dokimos-staging.tmp"),
+        ("short", ".dokimos-staging"),
+        ("os.rename", ".dokimos-staging"),
+        ("created", ".note"),
+        ("os.rename", ".dokimos-save"),
+    ],
 )
 def test_abandoned_drafts_are_removed_without_touching_other_files(
     capsys: pytest.CaptureFixture[str], event: str, target: str
@@ -765,6 +777,8 @@ def test_abandoned_drafts_are_removed_without_touching_other_files(
     crash(event, target, "save", "pay", "--record", '{"notes":["private"]}')
     if event == "created":
         assert next(PLANS.glob(f"*{target}")).read_bytes() == b""
+    if event == "short":
+        assert next(PLANS.glob(f"{target}*")).stat().st_size == 20
     assert "pay.md" in plans(capsys)
     assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
 
@@ -788,14 +802,20 @@ def test_abandoned_drafts_can_wait_for_writable_access_and_survive_another_stop(
     }
 
 
-def test_abandoned_drafts_are_kept_for_inspection_if_one_is_linked(
-    capsys: pytest.CaptureFixture[str],
+@pytest.mark.parametrize("damage", ["link", "empty", "malformed", "multiple"])
+def test_unverified_staging_keeps_all_drafts_for_inspection(
+    capsys: pytest.CaptureFixture[str], damage: str
 ) -> None:
     drafted(capsys)
     crash("os.rename", ".dokimos-save", "save", "pay", "--record", '{"notes":["private"]}')
-    (draft,) = PLANS.glob("*.note")
-    draft.rename("outside")
-    draft.symlink_to(Path("outside").absolute())
+    if damage == "link":
+        (draft,) = PLANS.glob("*.note")
+        draft.rename("outside")
+        draft.symlink_to(Path("outside").absolute())
+    elif damage == "multiple":
+        (PLANS / ".dokimos-staging.tmp").touch(mode=0o600)
+    else:
+        (PLANS / ".dokimos-staging").write_bytes(b"" if damage == "empty" else b"{")
     before = {path: path.read_bytes() for path in PLANS.iterdir()}
     plans(capsys, code=1)
     assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
