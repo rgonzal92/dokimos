@@ -17,7 +17,7 @@ from dokimos.core.report import DEFAULT_ENV, ReportEnv, RunAudit, newest_run, su
 from dokimos.store import db
 from dokimos.store.audit import DatabaseAudit, read_database
 from dokimos.surface import build_info
-from dokimos.surface._plan_files import RecoveryNeeded, plan_folder
+from dokimos.surface._plan_files import MissingPlanFolder, RecoveryNeeded, plan_folder
 
 
 class ConfigAudit(msgspec.Struct, frozen=True):
@@ -114,12 +114,16 @@ def _grant(name: str) -> GrantAudit:
 def _plans() -> PlanAudit:
     try:
         with plan_folder() as folder:
+            if folder.notice:
+                return PlanAudit(partial=True, recovery_needed=True)
             ledgers, unreadable, partial = folder.ledgers()
         return summarize_ledgers(ledgers, unreadable=unreadable, partial=partial)
     except RecoveryNeeded:
         return PlanAudit(partial=True, recovery_needed=True)
-    except SettingsError:
+    except MissingPlanFolder:
         return PlanAudit()
+    except SettingsError:
+        return PlanAudit(partial=True)
 
 
 def _build(plugin_root: Path | None) -> tuple[str, str, bool]:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import re
 import secrets
+import sys
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import closing, nullcontext
 from pathlib import Path
@@ -340,6 +341,8 @@ def _check(args: argparse.Namespace, database: Path) -> None:
     from dokimos.surface._plan_files import plan_folder, plan_name
 
     with plan_folder(write=not args.no_sync) as folder:
+        if folder.notice:
+            print(folder.notice, file=sys.stderr)
         ledger = folder.load(plan_name(args.plan))
     if ledger.pasted and args.paste is None:
         raise SettingsError("This plan came from a pasted ticket. Supply that ticket again with --paste.")
@@ -436,6 +439,8 @@ def _start(args: argparse.Namespace, database: Path) -> None:
     name, resume = plan_name(args.plan), args.next_batch or bool(args.prior_runs) and not args.cases
     request = BatchRequest(args.mode, args.batch_size, resume, tuple(args.cases), args.report)
     with plan_folder(write=not args.emit_only) as folder:
+        if folder.notice:
+            print(folder.notice, file=sys.stderr)
         ledger = folder.load(name)
         prior, unreadable = _prior_runs(folder, ledger, args.prior_runs)
         inferred, lookup = (

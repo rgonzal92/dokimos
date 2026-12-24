@@ -53,7 +53,7 @@ def _open_dir(parent_fd: int | None, name: str, *, create: bool = False) -> int:
         fd = os.open(name, flags, dir_fd=parent_fd)
     except FileNotFoundError:
         if not create:
-            raise SettingsError(f"Missing {name} directory.") from None
+            raise MissingPlanFolder(f"Missing {name} directory.") from None
         os.mkdir(name, 0o700, dir_fd=parent_fd)
         fd = os.open(name, flags, dir_fd=parent_fd)
     except OSError as exc:
@@ -63,6 +63,10 @@ def _open_dir(parent_fd: int | None, name: str, *, create: bool = False) -> int:
         os.close(fd)
         raise SettingsError(f"Unsafe ownership, type or permissions on {name}.")
     return fd
+
+
+class MissingPlanFolder(SettingsError):
+    """The workspace has no saved plans yet."""
 
 
 class RecoveryNeeded(SettingsError):
@@ -79,10 +83,13 @@ class _Save(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     before: str
     after: str
     body: str
+    original_body: str
 
     def __post_init__(self) -> None:
-        for digest in (self.after, self.body, self.before or self.after):
-            if not re.fullmatch("[0-9a-f]{64}", digest):
+        if not self.after or not self.body:
+            raise ValueError(_DAMAGED)
+        for digest in (self.after, self.body, self.before, self.original_body):
+            if digest and not re.fullmatch("[0-9a-f]{64}", digest):
                 raise ValueError(_DAMAGED)
         if not ID.fullmatch(self.name) or not re.fullmatch("[a-f0-9]{16}", self.token):
             raise ValueError(_DAMAGED)
@@ -111,9 +118,8 @@ class _Save(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     def original(self) -> str:
         return f".{self.token}.previous"
 
-    @property
-    def edited(self) -> str:
-        return f"{self.name}-edited-{self.token}.md"
+    def edited(self, token: str = "") -> str:
+        return f"{self.name}-edited-{token or self.token}.md"
 
 
 class PlanFolder:
@@ -121,6 +127,7 @@ class PlanFolder:
 
     def __init__(self, fd: int) -> None:
         self._fd = fd
+        self.notice = ""
 
     def recent(self) -> list[str]:
         """The names of the Markdown plans, newest first."""
@@ -250,7 +257,9 @@ class PlanFolder:
         name = ledger.plan_id
         old = None if create else self.read(name + _LEDGER, private=True)
         previous = None if create else self.read(name + ".md")
-        save = _Save(name, secrets.token_hex(8), _digest(old), _digest(data), _digest(body))
+        save = _Save(
+            name, secrets.token_hex(8), _digest(old), _digest(data), _digest(body), _digest(previous)
+        )
         self._prepare(save, data, body, old)
         ready = False
         try:
@@ -261,7 +270,7 @@ class PlanFolder:
             self._publish(save, save.markdown)
             os.fsync(self._fd)
             ready = True
-            yield save.edited if not _generated(previous or b"") else ""
+            yield save.edited() if not _generated(previous or b"") else ""
         except BaseException as exc:
             if not (ready and committed and committed(exc)):
                 self._rollback(save)
@@ -294,7 +303,7 @@ class PlanFolder:
     def _rollback(self, save: _Save) -> None:
         """Put the drafts back in a recoverable state before switching the ledger back."""
         try:
-            if self.read(save.markdown, private=True) is None:
+            if self.read(save.markdown, private=True) is None and _digest(self.read(save.note)) == save.body:
                 self._rename(save.note, save.markdown)
             if self.read(save.draft, private=True) is None:
                 if save.before:
@@ -305,7 +314,7 @@ class PlanFolder:
             os.fsync(self._fd)
         except OSError as exc:
             if not _generated(self.read(save.original) or b""):
-                self._rename(save.original, save.note)
+                self._publish(save, save.original)
             raise SettingsError(
                 "Dokimos could not restore the previous plan. Check both files and any hidden recovery "
                 "copies in .dokimos/plans/ before retrying."
@@ -320,14 +329,14 @@ class PlanFolder:
             save = msgspec.json.decode(marker, type=_Save)
         except msgspec.MsgspecError:
             raise SettingsError(_DAMAGED) from None
+        if not write:
+            self.notice = "Interrupted plan save. Run dokimos plans to finish recovery."
         installed = self._installed(save)
         draft = self.read(save.markdown, private=True)
         if installed and draft is None:
-            note = self.read(save.note)
-            if note is None or _generated(note) and _digest(note) != save.body:
-                raise SettingsError(_DAMAGED)
+            self._check_published(save)
         elif not write:
-            raise RecoveryNeeded("Interrupted plan save. Run dokimos plans to recover it first.")
+            raise RecoveryNeeded(self.notice)
         elif installed:
             if _digest(draft) != save.body or not _generated(draft or b""):
                 raise SettingsError(_DAMAGED)
@@ -337,6 +346,15 @@ class PlanFolder:
         if write:
             self._finish(save)
 
+    def _check_published(self, save: _Save) -> None:
+        """Cleanup can stop after either Markdown was restored for an unchanged ledger."""
+        note = self.read(save.note)
+        expected = {save.body}
+        if save.before == save.after:
+            expected.add(save.original_body)
+        if note is None or _generated(note) and _digest(note) not in expected:
+            raise SettingsError(_DAMAGED)
+
     def _restore_original(self, save: _Save) -> None:
         if not save.before:
             for path in (save.plan, save.note):
@@ -344,8 +362,15 @@ class PlanFolder:
                     self._remove(path)
         elif self.read(save.original) is not None:
             self._publish(save, save.original)
+        elif not save.original_body:
+            self._keep_edit(save)
+        elif _digest(self.read(save.note)) != save.original_body:
+            raise SettingsError(_DAMAGED)
 
     def _installed(self, save: _Save) -> bool:
+        original = self.read(save.original)
+        if original is not None and _digest(original) != save.original_body:
+            raise SettingsError(_DAMAGED)
         current = _digest(self.read(save.plan, private=True))
         draft = self.read(save.draft, private=True)
         if current == save.after and draft is None:
@@ -355,9 +380,12 @@ class PlanFolder:
         return False
 
     def _publish(self, save: _Save, source: str) -> None:
-        if self.read(save.note):
-            self._archive(save.note, f"{save.name}-edited-{secrets.token_hex(8)}.md")
+        self._keep_edit(save)
         self._rename(source, save.note)
+
+    def _keep_edit(self, save: _Save) -> None:
+        if self.read(save.note):
+            self._archive(save.note, save.edited(secrets.token_hex(8)))
 
     def _archive(self, source: str, destination: str) -> None:
         if self.read(destination) is not None:
@@ -370,7 +398,7 @@ class PlanFolder:
 
     def _finish(self, save: _Save) -> None:
         if not _generated(self.read(save.original) or b""):
-            self._archive(save.original, save.edited)
+            self._archive(save.original, save.edited())
         os.fsync(self._fd)
         for path in (save.original, save.backup, save.markdown, save.draft):
             self._remove(path)

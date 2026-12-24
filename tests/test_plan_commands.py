@@ -547,6 +547,11 @@ def interrupt(event, args):
     global created
     if not targets and sys.argv[1].endswith(",readonly") and event == "os.remove":
         raise OSError("read only")
+    if targets == ["journal"] and event == "open" and "report.jsonl" in str(args[0]):
+        targets.pop()
+        with open(".dokimos/plans/pay.md", "w") as note:
+            note.write("while starting")
+        raise OSError("disk full")
     if targets == ["stage"]:
         if event == "os.rename":
             raise AssertionError("published before staging both files")
@@ -709,6 +714,43 @@ def test_recovery_refuses_untrusted_files(damage: str, capsys: pytest.CaptureFix
     plans(capsys, code=1)
     assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
     assert not Path(".dokimos/escape.md").exists()
+    assert main(argv=["audit", "--detail"]) == 0
+    assert json.loads(capsys.readouterr().out)["plans"]["partial"]
+
+
+def test_rollback_protects_an_edit_during_run_start(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    before = PLAN.read_bytes(), NOTE.read_bytes()
+    interrupted("start", "journal", "--run", "one")
+    assert (PLAN.read_bytes(), NOTE.read_bytes()) == before
+    assert [p.read_text() for p in PLANS.glob("pay-edited-*.md")] == ["while starting"]
+
+
+def test_retrying_cleanup_keeps_the_batch_when_ledgers_match(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    plans(capsys, "start", "pay", "--run", "one", "--cases", "C2")
+    before = {path: path.read_bytes() for path in PLANS.iterdir()}
+    crash("os.rename", "pay.plan.json", "save", "pay", "--record", "{}")
+    crash("os.remove", ".dokimos-save")
+    plans(capsys)
+    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_recovery_checks_the_original_note_before_restoring_it(
+    capsys: pytest.CaptureFixture[str], missing: bool
+) -> None:
+    drafted(capsys)
+    NOTE.write_text("my edits")
+    crash("os.rename", "pay.plan.json", "save", "pay", "--record", '{"notes":["new"]}')
+    (original,) = (p for p in PLANS.iterdir() if p.read_bytes() == b"my edits")
+    if missing:
+        original.unlink()
+    else:
+        original.write_text("changed")
+    before = {path: path.read_bytes() for path in PLANS.iterdir()}
+    assert "Cannot recover" in plans(capsys, code=1)
+    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
 
 
 def test_a_crash_before_the_run_is_recorded_loses_neither(capsys: pytest.CaptureFixture[str]) -> None:
@@ -719,6 +761,9 @@ def test_a_crash_before_the_run_is_recorded_loses_neither(capsys: pytest.Capture
     assert ledger()["run_ids"] == ["one"] and not Path(".dokimos/runs/one/report.jsonl").exists()
     waiting = plans(capsys, "start", "pay", "--emit-only", "--next-batch")
     assert '"selected":["C1","C2"]' in waiting and "Run one" in waiting
+    assert "dokimos plans" in waiting
+    assert main(argv=["audit", "--detail"]) == 0
+    assert json.loads(capsys.readouterr().out)["plans"]["recovery_needed"]
     NOTE.write_text("after publish")
     plans(capsys)
     assert NOTE.read_text() == "after publish"
