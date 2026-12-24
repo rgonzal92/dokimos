@@ -5,14 +5,11 @@ import os
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
-from itertools import islice
 from pathlib import Path
 
 from dokimos.core import SettingsError
-from dokimos.core.files import safe_file
+from dokimos.core.files import ACTIVE_RUN_PREFIX, safe_file
 from dokimos.core.report._env import ReportEnv
-
-ACTIVE = ".active-"
 
 
 @contextmanager
@@ -28,7 +25,7 @@ def run_lock(env: ReportEnv) -> Iterator[Path]:
 @contextmanager
 def activate(run: str, env: ReportEnv) -> Iterator[None]:
     with run_lock(env) as folder:
-        marker = folder / (ACTIVE + run)
+        marker = folder / (ACTIVE_RUN_PREFIX + run)
         try:
             fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             try:
@@ -58,12 +55,17 @@ def release_marker(marker: Path) -> None:
     marker.unlink()
 
 
-def marked_runs(folder: Path) -> list[str]:
+def marked_runs(env: ReportEnv) -> list[str]:
+    deadline = env.monotonic_ns() + 1_000_000_000
     try:
-        with os.scandir(folder) as entries:
-            runs = [e.name.removeprefix(ACTIVE) for e in islice(entries, 4096) if e.name.startswith(ACTIVE)]
-            if next(entries, None):
-                raise SettingsError("Run scan incomplete. Check the runs folder before acting.")
-            return runs
+        entries = os.scandir(env.runs)
     except FileNotFoundError:
         return []
+    runs = []
+    with entries:
+        for entry in entries:
+            if env.monotonic_ns() >= deadline:
+                raise SettingsError("Run scan timed out. Retry or request a recorded batch.")
+            if entry.name.startswith(ACTIVE_RUN_PREFIX):
+                runs.append(entry.name.removeprefix(ACTIVE_RUN_PREFIX))
+    return runs

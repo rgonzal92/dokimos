@@ -171,3 +171,16 @@ def test_lookup_skips_an_empty_run_without_releasing_it(tmp_path: Path) -> None:
     data = read_usage(runs.parent / "usage.json", "live")
     assert data and isinstance(credited := data["run"], dict)
     assert credited["cli/find/ok"]["count"] == 1
+
+
+def test_lookup_skips_an_oversized_journal(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    command(tmp_path, "map", "sync")
+    env = ReportEnv(workspace=tmp_path)
+    record_event("large", start(), env=env)
+    with (env.runs / "large/report.jsonl").open("ab") as journal:
+        journal.truncate(4 * 1024 * 1024 + 1)
+    command(tmp_path, "find", "StatusBadge")
+    data = read_usage(env.runs.parent / "usage.json", "large")
+    assert data and isinstance(totals := data["workspace"], dict)
+    assert totals["cli/find/ok"]["count"] == 1 and data["run"] == "unrecorded"

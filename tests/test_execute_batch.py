@@ -810,7 +810,19 @@ async def test_only_an_unlocked_empty_start_releases_unrecorded_actions(
     assert journal.read_bytes() == fragment
 
 
+async def test_an_incomplete_run_scan_refuses_unrecorded_actions(work: Workspace) -> None:
+    work.env.runs.mkdir(mode=0o700)
+    (work.env.runs / "past").mkdir()
+    ticks = count(step=60_000_000_000)
+    work.env = msgspec.structs.replace(work.env, monotonic_ns=lambda: next(ticks))
+    with pytest.raises(SettingsError, match="timed out.*[Rr]etry"):
+        await work.act(Act([Step("click", "css:#save")]), reply())
+
+
 async def test_an_active_run_blocks_unrecorded_actions_but_not_reads(work: Workspace) -> None:
+    work.env.runs.mkdir(mode=0o700)
+    for i in range(4096):
+        (work.env.runs / str(i)).mkdir()
     work.start()
     click = Act([Step("click", "css:#save")])
     with pytest.raises(ValueError, match="Active run"):

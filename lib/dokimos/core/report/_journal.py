@@ -12,15 +12,14 @@ import msgspec
 from msgspec.structs import replace
 
 from dokimos.core import SettingsError
-from dokimos.core.files import safe_file
+from dokimos.core.files import ACTIVE_RUN_PREFIX, MAX_RUN, safe_file
 from dokimos.core.report import _checks, _deployment, _resolutions
-from dokimos.core.report._activity import ACTIVE, activate, marked_runs, release_marker, run_lock
+from dokimos.core.report._activity import activate, marked_runs, release_marker, run_lock
 from dokimos.core.report._authority import UNAVAILABLE_AUTHORITY, ExpectationAuthority
 from dokimos.core.report._env import (
     BATCH_SUPPLIED,
     DEFAULT_ENV,
     LIMIT,
-    MAX_RUN,
     READ_ONLY,
     ReportEnv,
     printable,
@@ -293,7 +292,7 @@ class RunSession:
 
     @property
     def is_active(self) -> bool:
-        return (self._env.runs / (ACTIVE + self.run)).is_file()
+        return (self._env.runs / (ACTIVE_RUN_PREFIX + self.run)).is_file()
 
     def authorize_preparation(self, batch: Batch, live: Live) -> dict[str, str]:
         return authorize(batch, live, self._env, self.state.changes)
@@ -347,10 +346,10 @@ def journal(run: str, env: ReportEnv = DEFAULT_ENV, *, create: bool = False) -> 
 def unrecorded_action(env: ReportEnv) -> Iterator[None]:
     """Release only abandoned starts. A writer holds the journal lock before creating its marker."""
     with run_lock(env) as folder:
-        for run in marked_runs(folder):
+        for run in marked_runs(env):
             with suppress(SettingsError, OSError), _opened(run, env, write=True) as stream:
                 if not os.fstat(stream.fileno()).st_size:
-                    release_marker(folder / (ACTIVE + run))
+                    release_marker(folder / (ACTIVE_RUN_PREFIX + run))
                     continue
             raise ValueError("Active run. Request a fresh batch and copy its ID into run_id before acting.")
         yield
@@ -477,7 +476,7 @@ def finish_run(run: str, *, env: ReportEnv = DEFAULT_ENV) -> FinishResult:
     with _opened(run, env, write=True) as stream:
         reducer, _ = _replay(run, stream, allow_empty=True, write=True)
         with run_lock(env) as folder:
-            release_marker(folder / (ACTIVE + run))
+            release_marker(folder / (ACTIVE_RUN_PREFIX + run))
     if not reducer.state.events:
         return FinishResult("Abandoned start released. The empty journal and run ID are preserved.")
     return FinishResult("Run finished. Journal and replay restrictions preserved.")

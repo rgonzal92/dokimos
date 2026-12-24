@@ -13,7 +13,7 @@ from pathlib import Path
 
 import msgspec
 
-from dokimos.core.files import read_regular, safe_file
+from dokimos.core.files import ACTIVE_RUN_PREFIX, MAX_RUN, read_regular, safe_file
 
 _MODES = ("context", "find", "trace", "impact", "unresolved", "sync", "unknown")
 _OUTCOMES = ("ok", "invalid", "failed", "timeout")
@@ -73,7 +73,7 @@ def _started(runs: int, run: str) -> bool:
         return True
     try:
         info = os.stat("report.jsonl", dir_fd=folder, follow_symlinks=False)
-        if not stat.S_ISREG(info.st_mode) or not safe_file(info):
+        if not stat.S_ISREG(info.st_mode) or not safe_file(info, limit=MAX_RUN):
             raise PermissionError
         return info.st_size > 0
     finally:
@@ -86,13 +86,13 @@ def _active(folder: int) -> tuple[set[str], bool]:
         try:
             with os.scandir(runs) as entries:
                 active = {
-                    _run_key(entry.name[8:])
+                    _run_key(run)
                     for entry in islice(entries, 4096)
-                    if entry.name.startswith(".active-")
-                    and _RUN.fullmatch(entry.name[8:])
+                    if entry.name.startswith(ACTIVE_RUN_PREFIX)
+                    and _RUN.fullmatch(run := entry.name.removeprefix(ACTIVE_RUN_PREFIX))
                     and safe_file(entry.stat(follow_symlinks=False))
                     and entry.is_file(follow_symlinks=False)
-                    and _started(runs, entry.name[8:])
+                    and _started(runs, run)
                 }
                 return active, next(entries, None) is None
         finally:

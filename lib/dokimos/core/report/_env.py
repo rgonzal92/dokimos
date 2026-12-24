@@ -20,7 +20,6 @@ BATCH_PREFIX = "b."
 BATCH_ID = re.compile(r"b\.[0-9a-f]{12}\.(.+)")
 HEX16 = re.compile("[0-9a-f]{16}")
 LIMIT = 65536
-MAX_RUN = 4 * 1024 * 1024
 READ_ONLY = {"goto", "wait", "check", "scroll", "field_state"}
 BACKGROUND = {"unassigned_graphql", "unassigned_http", "unassigned_console", "unassigned_page"}
 INCOMPLETE = {"graphql_incomplete", "frame_load_incomplete"}
