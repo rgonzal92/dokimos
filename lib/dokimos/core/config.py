@@ -244,6 +244,18 @@ class MapSettings(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         return "".join(f" {name}={value}" for name, value, default in limits if value != default)
 
 
+def _validate_knowledge(knowledge: tuple[KnowledgeInput, ...]) -> None:
+    if len({k.id for k in knowledge}) != len(knowledge) or len(knowledge) > 200:
+        raise ValueError("Expected unique knowledge IDs (at most 200)")
+    for item in knowledge:
+        if (
+            not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,47}", item.id)
+            or not re.fullmatch(r"(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.]json", item.file)
+            or re.search("secret|credential|password|token|private|keyfile|auth|environment", item.file, re.I)
+        ):
+            raise ValueError("Invalid knowledge input")
+
+
 class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     app: App
     browser: Browser = Browser()
@@ -257,19 +269,10 @@ class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     map: MapSettings = MapSettings()
 
     def __post_init__(self) -> None:
-        if len({k.id for k in self.knowledge}) != len(self.knowledge) or len(self.knowledge) > 200:
-            raise ValueError("Expected unique knowledge IDs (at most 200)")
+        _validate_knowledge(self.knowledge)
         repo_ids = {r.id for r in self.repos}
-        for item in self.knowledge:
-            if (
-                item.repo not in repo_ids
-                or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,47}", item.id)
-                or not re.fullmatch(r"(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.]json", item.file)
-                or re.search(
-                    "secret|credential|password|token|private|keyfile|auth|environment", item.file, re.I
-                )
-            ):
-                raise ValueError("Invalid knowledge input")
+        if any(item.repo not in repo_ids for item in self.knowledge):
+            raise ValueError("Invalid knowledge input")
         if self.field_state and not self.app.allowed(self.field_state.frame_origin):
             raise ValueError("Field origin outside the configured application.")
         if len(set(self.counted_controls)) != len(self.counted_controls):
@@ -325,7 +328,9 @@ def _diagnose(settings: dict[str, object]) -> None:
         dependency = dependencies.get(name)
         try:
             if dependency and dependency not in valid:
-                msgspec.convert(settings[name], type=field.type)
+                items = msgspec.convert(settings[name], type=field.type)
+                if name == "knowledge":
+                    _validate_knowledge(items)
                 continue
             section = {"app": {"base_url": "https://example.test"}, name: settings[name]}
             if dependency in valid:

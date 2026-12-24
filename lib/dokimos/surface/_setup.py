@@ -77,13 +77,17 @@ def _discovery(template: Path) -> None:
     print("Installed browsers:", ", ".join(browsers) or "none")
     print("Optional tools:", ", ".join(tools) or "none")
     patterns = ("tsconfig.json", "jsconfig.json", "playwright.config.*", "*.csproj")
+    found: set[str] = set()
     with os.scandir() as entries:
-        found = {
-            pattern
-            for entry in entries
-            for pattern in patterns
-            if fnmatchcase(entry.name, pattern) and entry.is_file(follow_symlinks=False)
-        }
+        for count, entry in enumerate(entries):
+            if count == 10_000:
+                print("Gap: Project markers may be incomplete after 10,000 entries.")
+                break
+            for pattern in patterns:
+                if fnmatchcase(entry.name, pattern) and entry.is_file(follow_symlinks=False):
+                    found.add(pattern)
+            if len(found) == len(patterns):
+                break
     print("Project markers:", ", ".join(p for p in patterns if p in found) or "none")
 
 

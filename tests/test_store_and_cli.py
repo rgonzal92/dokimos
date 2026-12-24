@@ -1228,12 +1228,18 @@ def test_plans_init_listing_and_validation(workspace: Path) -> None:
     assert "Unsafe" in run("plans", "--init", code=1)
 
 
-def test_doctor_reports_all_broken_sections(workspace: Path) -> None:
+@pytest.mark.parametrize(
+    "item", ['id = "private"', 'id = "bad id"\nfile = "item.json"', 'id = "ok"\nfile = "secret.json"']
+)
+def test_doctor_reports_all_broken_sections(workspace: Path, item: str) -> None:
     invoke("init")
-    cli.CONFIG.write_text("""
+    cli.CONFIG.write_text(f"""
 private_key = 0
 [[knowledge]]
-id = "private"
+{item}
+repo = "private"
+revision = 1
+purpose = "setting"
 [app]
 base_url = "private"
 [browser]
@@ -1252,3 +1258,9 @@ discovery_lookups = 0
     for section in ("app", "browser", "jira", "repos", "knowledge", "map"):
         assert any(line.startswith("FAIL") and section in line for line in status.splitlines())
     assert "discovery_lookups" in status
+
+
+def test_init_reports_partial_marker_scan(workspace: Path) -> None:
+    for i in range(10_001):
+        (workspace / str(i)).touch()
+    assert "Gap: Project markers" in invoke("init")
