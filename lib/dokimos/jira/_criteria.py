@@ -175,6 +175,9 @@ def has_grant(grants: set[str], site: str, project: str, label: str) -> bool:
     return hashlib.sha256(f"jira {site} {project} {label}".encode()).hexdigest() in grants
 
 
+_LIST_PREFIX = re.compile(r"^(?:[-*•]|[0-9]+[.)])\s+")
+
+
 def _claims(
     site: str, key: str, sources: dict[str, tuple[str, bool]], matched: set[str]
 ) -> tuple[Criterion, ...]:
@@ -185,10 +188,11 @@ def _claims(
         if trusted:
             reviewed.append((label, mask(text)))
         for line in text.splitlines():
-            expected = re.sub(r"^(?:[-*•]|[0-9]+[.)])\s+", "", mask(line.strip()))
+            clean = mask(line.strip())
+            expected = _LIST_PREFIX.sub("", clean)
             if expected:
                 approved = trusted and evidence_text(line) == line and not _UNCLEAR.search(expected)
-                normalized = _normalize(expected)
+                normalized = _normalize(clean)
                 _, labels = rules.setdefault((approved, normalized), (expected, []))
                 if label not in labels:
                     labels.append(label)
@@ -206,7 +210,7 @@ def _claims(
 
 
 def _normalize(text: str) -> str:
-    return " ".join(text.split()).removesuffix(".")
+    return _LIST_PREFIX.sub("", " ".join(text.split())).removesuffix(".")
 
 
 def _subject(text: str) -> str:
