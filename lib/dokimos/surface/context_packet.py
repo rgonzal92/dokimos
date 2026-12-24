@@ -446,15 +446,14 @@ def _brief(ticket: Ticket, key: str, wording: bool, room: int) -> str:
     if ticket.grant_note:
         header += "\n" + ticket.grant_note
     warning = "Ticket clipped. Read ticket <KEY> for full text."
-    comments = ("[Comments omitted]\n" if ticket.partial else "") + ticket.comments
+    clipped = ticket.partial or ticket.inline_comments is not None
+    comments = ("[Comments omitted]\n" if clipped else "") + ticket.comments
     limit = SECTIONS[0][1]
     summary = mask(summary)[:limit]
     criteria = "Criteria\n" + mask(ticket.cited_criteria())[:limit] if ticket.criteria else ""
     details = "Details\n" + mask(ticket.description)[:limit] if ticket.description else ""
     recent = "Recent comments\n" + mask(comments)[:limit] if comments else ""
-    text = "\n".join(
-        filter(None, (warning if ticket.partial else "", header, summary, criteria, details, recent))
-    )
+    text = "\n".join(filter(None, (warning if clipped else "", header, summary, criteria, details, recent)))
     safe = evidence_text(text)
     if cap_lines(safe, max_chars=limit, max_bytes=room) == safe:
         return text

@@ -861,9 +861,23 @@ def test_ticket_goal(
     assert row["intent"] == expected and basis in row["intent_basis"]
 
 
-@pytest.mark.parametrize("source", ["GitLab", "Git", "unrelated"])
+@pytest.mark.parametrize(
+    ("source", "subject"),
+    [
+        ("GitLab", "docs: PROJ-7"),
+        ("Git", "fix: PROJ-7"),
+        ("Git", "fix(pay): PROJ-7 checkout"),
+        ("Git", "PROJ-7 fix checkout"),
+        ("unrelated", "docs: PROJ-7"),
+        ("unrelated", "fix: PROJ-9 search (related to PROJ-7)"),
+    ],
+)
 def test_open_bug_requires_a_linked_fix(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    source: str,
+    subject: str,
 ) -> None:
     from test_gitlab import merged, serve_versions
 
@@ -875,7 +889,7 @@ def test_open_bug_requires_a_linked_fix(
         Path("merges").write_text(json.dumps([merged("PROJ-7 Fix checkout")]))
     web = Path("web").resolve()
     fixture_git(web, "add", ".")
-    fixture_git(web, "commit", "-m", "fix: PROJ-7" if source == "Git" else "docs: PROJ-7")
+    fixture_git(web, "commit", "-m", subject)
     fixture_git(web, "commit", "--allow-empty", "-m", "docs: PROJ-7 follow-up")
     context(capsys, "PROJ-7", "--seed", "pay", "--goal", "auto")
     intent, basis = ledger()["default_goal"]
@@ -894,7 +908,7 @@ def test_verified_ticket_and_code_keeps_a_seeded_defect_visible(
     issue = {
         "key": "PROJ-7",
         "self": "https://jira.example.test/rest/api/3/issue/PROJ-7",
-        "fields": {"description": "Open /checkout", "comment": [{"body": expected}]},
+        "fields": {"description": "Open /checkout", "comment": [{"body": expected}, "A", "B", "C"]},
     }
     Path("calls.json").write_text(json.dumps(issue))
     plans(capsys, "seed", "PROJ-7", "--name", "pay")
@@ -960,6 +974,8 @@ _UNRELATED = {
     "variant",
     [
         *_UNRELATED,
+        "partial comments",
+        "earlier conflict",
         "opposite",
         "unrelated",
         "stale",
@@ -979,10 +995,10 @@ _UNRELATED = {
 def test_ticket_and_code_requires_both_current_sources(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, variant: str
 ) -> None:
-    jira(monkeypatch)
+    calls = jira(monkeypatch)
     expected = "Choose at most 8 seats"
     code = {}
-    if variant not in ("opposite", "unrelated", "stale", "missing", "strict"):
+    if variant not in ("opposite", "unrelated", "stale", "missing", "strict", "earlier conflict"):
         expected = "Display the basket summary"
         code = {
             "code": {"file": "web:Checkout.tsx", "line": 10, "text": "return <main><h2>Basket summary</h2>"}
@@ -1010,11 +1026,15 @@ def test_ticket_and_code_requires_both_current_sources(
     elif variant == "unrelated":
         expected = "Choose at most 8 coupons"
     page = "/basket" if variant == "other page" else "/checkout"
-    issue = {
+    issue: dict[str, Any] = {
         "key": "PROJ-7",
         "self": "https://jira.example.test/rest/api/3/issue/PROJ-7",
         "fields": {"description": f"Open {page}\n{expected}"},
     }
+    if variant in ("partial comments", "earlier conflict"):
+        first = "Choose at most 9 seats" if variant == "earlier conflict" else "A"
+        total = 4 if variant == "earlier conflict" else 5
+        issue["fields"]["comment"] = {"total": total, "comments": [first, "B", "C", "D"]}
     Path("calls.json").write_text(json.dumps(issue))
     plans(capsys, "seed", "PROJ-7", "--name", "pay")
     links = [] if code else ids("seats max 8")
@@ -1052,6 +1072,8 @@ def test_ticket_and_code_requires_both_current_sources(
         Path("web/Checkout.tsx").write_text(CHECKOUT.replace("max(8)", "max(9)").replace("Basket", "Order"))
     plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
     start = load_run("trial").start
+    if variant == "partial comments":
+        assert calls.read_text().splitlines() == ["read", "read"]
     assert bool(start.questions) == (variant != "source")
     assert bool(ledger().get("inferred")) == (variant == "source")
 

@@ -189,7 +189,7 @@ def keywords(ticket: Ticket) -> TicketTerms:
     text = mask("\n".join((ticket.summary, ticket.criteria, ticket.description)))
     routes = re.compile(r"(?<![\w:/.])/(?!/)[\w:/-]+(?:\.[\w/-]+)*")
     named = [
-        path
+        path.rstrip(":")
         for path in routes.findall(text)
         if path.split("/", 2)[1].lower() != "api" and Path(path).suffix.lower() not in FILE_SUFFIXES
     ]

@@ -47,11 +47,14 @@ def ticket_history(repo: Repo, key: str, git_fn: GitRunner) -> tuple[set[str], s
     if log is None:
         return set(), "ticket history unavailable", ""
     paths, fix = set[str](), ""
+    ticket = rf"\[?{key}\b\]?"
+    verb = r"fix(?:es|ed)?\b"
+    direct = re.compile(rf"{ticket}[: -]+{verb}|{verb}(?:\([^)]*\))?!?[: -]+{ticket}", re.I)
     for group in log.removeprefix("\0\0").split("\0\0\0"):
         header, _, files = group.partition("\0")
         commit, _, subject = header.partition(" ")
         if re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", commit):
-            if not fix and re.match(rf"(?i)^(?:\[?{key}\]?[: -]+)?fix(?:es|ed)?\b", subject):
+            if not fix and direct.match(subject):
                 fix = f"linked Git fix {shown(repo.id)} {commit[:12]}"
             group = files.removeprefix("\n")
         paths.update(f"{repo.id}:{p}" for p in group.split("\0") if p)
