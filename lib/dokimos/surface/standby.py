@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import sys
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from dokimos.core.build import PLUGIN_ROOT
@@ -33,10 +34,40 @@ async def forward(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) ->
         writer.close()
 
 
+async def _output(source: asyncio.StreamReader) -> None:
+    while block := await source.read(65536):
+        sys.stdout.buffer.write(block)
+        sys.stdout.buffer.flush()
+
+
+async def _relay(
+    reader: asyncio.StreamReader,
+    source: asyncio.StreamReader,
+    sink: asyncio.StreamWriter,
+    grace_seconds: float,
+) -> None:
+    sending = asyncio.create_task(forward(reader, sink))
+    receiving = asyncio.create_task(_output(source))
+    try:
+        await asyncio.wait((sending, receiving), return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait_for(receiving, grace_seconds)
+    finally:
+        sending.cancel()
+        receiving.cancel()
+        await asyncio.gather(sending, receiving, return_exceptions=True)
+
+
 async def handoff(
-    reader: asyncio.StreamReader, command: list[str], initialize: bytes, initialized: bytes, call: bytes
+    reader: asyncio.StreamReader,
+    command: list[str],
+    handshake: tuple[bytes, bytes],
+    call: bytes,
+    *,
+    spawn: Callable[..., Awaitable[asyncio.subprocess.Process]] = asyncio.create_subprocess_exec,
+    grace_seconds: float = 15,
 ) -> bool:
-    worker = await asyncio.create_subprocess_exec(
+    initialize, initialized = handshake
+    worker = await spawn(
         *command,
         env={**os.environ, "DOKIMOS_HANDOFF": "1"},
         stdin=asyncio.subprocess.PIPE,
@@ -46,26 +77,28 @@ async def handoff(
     if not source or not sink:
         raise RuntimeError("Missing worker pipes")
     try:
-        if await source.readline() != b"READY\n":
-            return False
-        if initialize:
-            sink.write(initialize)
-            if not await source.readline():
-                return True
+        async with asyncio.timeout(grace_seconds):
+            if await source.readline() != b"READY\n":
+                return False
+            if initialize:
+                sink.write(initialize)
+                if not await source.readline():
+                    return True
         sink.write(initialized + call)
-        sending = asyncio.create_task(forward(reader, sink))
-        try:
-            while block := await source.read(65536):
-                sys.stdout.buffer.write(block)
-                sys.stdout.buffer.flush()
-        finally:
-            sending.cancel()
-            await asyncio.gather(sending, return_exceptions=True)
+        await _relay(reader, source, sink, grace_seconds)
         return True
+    except TimeoutError:
+        worker.kill()
+        raise SystemExit("Worker timed out. Reconnect Dokimos.") from None
     finally:
         sink.close()
-        status = await worker.wait()
-        if status:
+        try:
+            status = await asyncio.wait_for(worker.wait(), grace_seconds)
+        except TimeoutError:
+            worker.kill()
+            await asyncio.wait_for(worker.wait(), grace_seconds)
+            raise SystemExit("Worker timed out. Reconnect Dokimos.") from None
+        if status and not sys.exception():
             raise SystemExit(status)
 
 
@@ -86,7 +119,7 @@ async def listen(reader: asyncio.StreamReader, command: list[str]) -> None:
                 initialized = line
             continue
         if "result" not in response and "error" not in response:
-            if await handoff(reader, command, initialize, initialized, line):
+            if await handoff(reader, command, (initialize, initialized), line):
                 return
             response["result"] = unavailable(request.get("params", {}))
         elif "result" in response and request["method"] == "initialize":
