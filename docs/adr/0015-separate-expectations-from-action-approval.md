@@ -150,3 +150,42 @@ reproducing symptoms and verifying corrections. Asking about custom
 statuses would interrupt otherwise safe checks. Proceed with independent
 checks and retain all Deployment Evidence requirements. Neither inferred
 nor explicit goals establish expectations or approve Live Effects.
+
+## Amendment on Ticket + Code and non-writing navigation
+
+Bug reports and small tasks often had clear prose but no formal criteria.
+They stalled on UNCONFIRMED questions, even when the code agreed. The same
+restriction that prevented a save also prevented opening tabs to get proof.
+In the five-ticket Wayline trial recorded on issue 398,
+three such checks and two feature controls reduced questions from four to
+zero (100%). The trial caught the one seeded ordering defect with zero false
+passes. This small trial supports a narrow change.
+
+For ticket verification, let the reviewer propose an Inferred Expectation
+before observation. Verify an exact, unambiguous description or comment
+line from the identified live ticket without formal criteria against a
+freshly matched Source Map rule or an exact reviewed frontend source line.
+Check the actual meaning and conditions separately. Matching identifiers
+alone cannot establish intent. Keep the two citations together under
+**Ticket + Code** in the Coverage Ledger and Run Report. Use the run's
+opening snapshot to verify the case, source and wording. A Jira refresh
+retires this evidence for later decisions. Start another ticket run to
+recheck both sources. Keep the original plan row UNCONFIRMED for future
+runs. Set `[jira].strict_confirmation = true` before starting to keep
+manual confirmation. Old journals retain their recorded verdicts.
+
+Keep code-only guesses as Advisory leads. Elevating code to a Requirement
+could bless the bug being investigated. Hiding provenance would disguise
+an inference as personal approval. Use the ordinary Case Evidence and
+Deployment Evidence rules, including for failures and verified fixes.
+
+For Suggestion and Ticket + Code allow one reviewed tab, dialog or search
+action per navigation batch. Bind its Page path, exact named control,
+operation and local state handler. Verify the source before dispatch and
+check the actual element on the configured application. Refuse other
+handlers, submit keys, forms and uncertain controls. Review indirect
+effects before requesting the batch. Local state can trigger application
+code beyond the cited line. An automated check cannot establish that a
+handler has no indirect effects. Neither tier grants any Live Effect.
+Maintain ADR-0005 and ADR-0006 and the stricter recovery and protected
+Attempt rules.

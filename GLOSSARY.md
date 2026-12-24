@@ -205,13 +205,20 @@ by an agreed selection rule within an **Agency**. Designation alone grants
 no permission for a **Live Effect**.
 
 **Candidate Rule**: A Constraint from the Source Map on a matched Page, offered
-in the Context Packet as a possible acceptance criterion. It becomes an
-Unconfirmed Case only when a plan uses it, and never counts as a Requirement.
+in the Context Packet as a possible acceptance criterion. Code alone stays
+an Advisory lead on ticket tests. A corroborating rule can support an
+Inferred Expectation. A Candidate Rule never counts as a Requirement.
 _Avoid_: suggested criterion, derived requirement
 
 **Unconfirmed Case**: A **Test Case** whose suggested expectation has a stated
-basis and awaits user confirmation. Confirmation establishes the expectation
-for this run only, and PASS or FAIL still requires current **Case Evidence**.
+basis and awaits user confirmation unless the ticket run verifies an
+**Inferred Expectation**. Confirmation establishes the expectation for
+this run only. PASS or FAIL still requires current **Case Evidence**.
+
+**Inferred Expectation** (**Ticket + Code**): An expectation stated in the
+verified ticket description or comments and corroborated by a current
+Source Map rule or reviewed source line. Its citations travel together.
+It grants no approval. A Workspace can require manual confirmation instead.
 
 **Stale Case**: A saved **Test Case** whose expected result no
 longer matches the applicable rule. A change in wording alone leaves the

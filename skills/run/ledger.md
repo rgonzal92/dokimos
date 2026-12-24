@@ -58,6 +58,28 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
 - **gaps** need an `advisory` kind only under the advisory rules in
   `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`.
 
+## Ticket + Code
+
+For a live ticket without formal criteria, review the exact expectation,
+all qualifications and the matching implementation before collecting results.
+Never infer from a reported symptom alone, conflicting text or unrelated code.
+Save an UNCONFIRMED case with `"infer":true`. Use one whole description
+or comment line as both `expected` and the sole linked Jira claim's text.
+Explain the agreement in `source`. Choose one way to corroborate it.
+
+- Link a second Obligation for the same Page's mapped rule. Use matching
+  wording or a direct bound such as “Choose at most 8 seats” for “seats max 8”.
+- Or link just the claim and supply the exact frontend line on the case,
+  e.g. `"code":{"file":"web:Checkout.tsx","line":10,"text":"return <main><h2>Basket summary</h2>"}`.
+  Use one non-sensitive line with whitespace collapsed. Check the complete
+  path and conditions yourself. Dokimos checks up to 20 lines from JS or TS
+  files up to 1 MiB, including JSX and TSX.
+
+Use `plans start` with `--command test` and `--run`. Only IDs in the returned
+`inferred` qualify. Follow the report guide and keep other questions open.
+Set `strict_confirmation = true` under `[jira]` before starting if the user
+wants manual confirmation of every inference.
+
 ## Confirm
 
 Record only the user's own answer. It changes the UNCONFIRMED row alone.
@@ -86,8 +108,8 @@ Choose a batch and record its start in one command.
 - `--command test` verifies the full Ticket Scope at every priority, even
   when all cases are BLOCKED. Omit `--cases` and `--next-batch`.
   The Run Report lists unconfirmed cases linked only to Candidate Rules as
-  Advisory leads when the plan has cases with confirmed expectations. They
-  stay in the Test Plan and earn no verdict.
+  Advisory leads. They stay in the Test Plan and earn no verdict.
+  A plan containing only leads needs a ticket claim before verification.
 - `--emit-only` in place of `--run` prints the start for changes such as
   `observations`. Record it with the report command, and name that run in
   `--prior-runs` when you continue the plan.

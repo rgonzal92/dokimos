@@ -7,6 +7,7 @@ from dokimos.core import SettingsError
 from dokimos.core.models import BoundCheck
 from dokimos.core.report._env import HEX16, printable, short_label
 from dokimos.core.report._jira import JiraTicketCriteria
+from dokimos.core.report._navigation import Navigation
 from dokimos.core.report._revisions import ID as ID
 from dokimos.core.report._revisions import UNKNOWN_REVISIONS as UNKNOWN_REVISIONS
 from dokimos.core.report._revisions import Deployment as Deployment
@@ -291,7 +292,9 @@ class Decision(_AttemptEvent, tag="decision", frozen=True):
     source: str = ""
     authorized: bool = False
     verified: bool = False
-    rule: Literal["Current", "Stale Case", "Gap", "Suggestion", "Prerequisite", "Preparation"] = "Gap"
+    rule: Literal[
+        "Current", "Ticket + Code", "Stale Case", "Gap", "Suggestion", "Prerequisite", "Preparation"
+    ] = "Gap"
     revision: str = ""
     checkpoint: str = ""
     conditions: str = ""
@@ -415,6 +418,7 @@ class Batch(_Event, tag="batch"):
     components: dict[str, str] = {}
     revision_source: Literal["observed", "history", "user", "declared", "unknown", "config"] | None = None
     revision_unconfigured: bool = False
+    navigation: Navigation | None = None
 
     def bound(self, live: Live) -> bool:
         return bool(

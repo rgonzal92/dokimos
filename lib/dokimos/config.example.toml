@@ -27,6 +27,8 @@ viewport = { width = 1280, height = 720 }
 # keep_raw_console = false  # Opt in to save raw console errors privately in .dokimos/runs/<run>/console-raw.jsonl (human-only).
 
 [jira]
+# Require manual confirmation even when ticket prose and verified code agree.
+# strict_confirmation = true
 ticket_timeout_seconds = 90
 auth_timeout_seconds = 5
 # project_key = "DEMO"

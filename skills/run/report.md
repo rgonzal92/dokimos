@@ -157,6 +157,11 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 {"kind":"decision","case":"C1","attempt":2,"rule":"Current","note":"User requested a behavior check. Viewer verified in Sample Agency. Read-only access allowed.","expected":"Submit visible","source":"User this run, item form","authorized":true,"verified":true}
 ```
 
+   For each verified `inferred` ID use `"rule":"Ticket + Code"`. Copy its
+   exact citation to `source` and the linked ticket wording to `expected`.
+   Assess it normally without a confirmation. A Jira refresh withdraws the
+   inference. Recheck both sources in a new run before relying on it again.
+
    For a safe read-only suggestion use a separate decision. Supply the
    basis in `source` and proposed rule in `expected`. Set `conditions`,
    `checkpoint` and `decision.revision` as separate nonempty strings. The
@@ -173,13 +178,26 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 {"kind":"decision","case":"C2","attempt":1,"rule":"Suggestion","note":"User requested reproduction. Viewer verified. Read-only access allowed.","expected":"No accessible Delete button","source":"Similar form","authorized":true,"verified":true,"conditions":"Viewer","checkpoint":"Item form","revision":"abc"}
 ```
 
-3. Check every proposed step before requesting a batch. `Suggestion` and
-   `Prerequisite` allow only safe `goto`, `wait`, `check`, `scroll` and
-   `field_state`. Never click, fill, select or press keys in either Attempt,
-   even for a search, filter or tab. If another operation is needed, skip
-   that batch and record the check as BLOCKED with the reason in a decision note.
-   Continue safe independent reads. Never switch to `Current` to bypass
-   these limits.
+3. Check every proposed step before requesting a batch. `Prerequisite`,
+   `Suggestion` and `Ticket + Code` allow safe `goto`, `wait`, `check`,
+   `scroll` and `field_state`. Never switch to `Current` to bypass these limits.
+
+   Outside recovery and protected Attempts, `Suggestion` and `Ticket + Code`
+   also permit one verified non-writing action in its own batch. Inspect the
+   handler and indirect effects first. For a Live Effect or any doubt, stop
+   that action and follow the approval guide. Never infer safety from a label.
+   Bind the exact path, named role, operation and frontend line on the batch.
+   Example for opening a tab on the configured application
+
+   `"navigation":{"path":"/items","op":"click","target":"role:tab:History","code":{"file":"web:Panel.tsx","line":8,"text":"<button type='button' role='tab' onClick={() => setTab('History')}>History</button>"}}`
+
+   Send the same target and operation alone, without scope, saved intent or
+   burst. Use explicit non-submit tab buttons or dialog openers, `fill` on a
+   searchbox, `select` on a native combobox in a search region, or targeted
+   `press` of ArrowLeft, ArrowRight or Escape on a tab or searchbox. Keep
+   controls outside forms. Only simple inline handlers setting local tab,
+   filter, search, query, region, modal, dialog or details state qualify.
+   Leave unsupported actions blocked. Continue independent reads.
 
    Prefer batched UI Checks for routine assertions, e.g.
    `{"op":"check","target":"testid:save","value":"disabled"}`. Use lowercase

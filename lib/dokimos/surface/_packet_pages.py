@@ -4,10 +4,12 @@ import re
 import sqlite3
 from collections import Counter
 from collections.abc import Iterator
+from pathlib import Path
 
 from dokimos.codemap import NON_CODE
 from dokimos.codemap.sync import ASSETS, SUFFIXES
 from dokimos.core.config import WorkspaceConfig
+from dokimos.core.obligations import TicketTerms
 from dokimos.core.sanitize import evidence_text, mask
 from dokimos.jira.client import TICKET_KEY, Ticket
 from dokimos.store import codemap_store as store
@@ -180,3 +182,22 @@ def page_details(
     if regressed:
         controls.insert(0, f"Warning: a11y_regressed={regressed} (saved role or accessible name unavailable)")
     return lines, controls, bugs
+
+
+def keywords(ticket: Ticket) -> TicketTerms:
+    """Keep literal names and phrases separate from the ranked file search and from ordinary words."""
+    text = mask("\n".join((ticket.summary, ticket.criteria, ticket.description)))
+    routes = re.compile(r"(?<![\w:/.])/(?!/)[\w:/-]+(?:\.[\w/-]+)*")
+    named = [
+        path
+        for path in routes.findall(text)
+        if path.split("/", 2)[1].lower() != "api" and Path(path).suffix.lower() not in FILE_SUFFIXES
+    ]
+    named += re.findall(r"""["“‘'`]([\w -]{1,80})["”’'`]""", text)
+    named += re.findall(r"\b(?:and|or)\s+([A-Z]\w*)", text)
+    text = routes.sub(" ", text)
+    named += re.findall(r"\b[A-Z]\w+(?: [a-z]\w+){1,4}", text)
+    words = [w for w in re.findall(r"[a-zA-Z]\w{2,}", text) if w.lower() not in STOPWORDS]
+    terms = dict.fromkeys(w.lower() for w in words[:400])
+    query = " OR ".join(f'"{w}"' for w in terms)
+    return TicketTerms(query, tuple(dict.fromkeys(named))[:100], tuple(terms))

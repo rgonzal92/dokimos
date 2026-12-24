@@ -58,6 +58,16 @@ def check_decision(state: RunState, event: Batch) -> None:
 
 def validate_batch(state: RunState, event: Batch) -> None:
     check_decision(state, event)
+    if event.navigation and (
+        not state.active
+        or state.active.rule not in ("Ticket + Code", "Suggestion")
+        or state.active.live
+        or state.cases[event.case].protected
+        or event.visit
+        or event.checks
+        or state.recovery(event)
+    ):
+        raise SettingsError("Use navigation only for a fresh unprotected Suggestion or Ticket + Code batch.")
     if state.locked(event.record):
         raise SettingsError("Record locked by an uncertain action. Never replay.")
     if state.recovery(event, refusals=True) == attempt_of(event):
@@ -172,12 +182,16 @@ def validate_browser(state: RunState, event: Began | Observation) -> None:
         not event.ops or set(event.ops[:-1]) - {"check"} or event.ops[-1] not in ("check", "click")
     ):
         raise ValueError
+    if nav := event.binding.navigation:
+        if event.ops != [nav.op]:
+            raise ReadOnlyAttempt
+        return
     if not set(event.ops) - READ_ONLY:
         return
     saves = decision.general and decision.expected == "Persist"
     if saves and (event.ops != ["click"] or state.clicks.get(event.binding.case, set()) - state.refused):
         raise SettingsError("This change allows one Save click per case. Read the report before acting.")
-    if decision.rule in ("Suggestion", "Prerequisite") or state.recovery(event.binding):
+    if decision.rule in ("Suggestion", "Ticket + Code", "Prerequisite") or state.recovery(event.binding):
         raise ReadOnlyAttempt
 
 

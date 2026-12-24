@@ -412,7 +412,7 @@ def _recorded(state: RunState, event: Event, entry: int, notice: str = "") -> Re
     if not isinstance(event, Batch):
         return RecordResult(notice=notice, entry=entry)
     decision = state.decisions[attempt_of(event)]
-    blocked = decision.rule in ("Current", "Suggestion") and _deployment.revision_blocks(
+    blocked = decision.rule in ("Current", "Suggestion", "Ticket + Code") and _deployment.revision_blocks(
         state.start, state.cases[event.case], decision, event
     )
     return RecordResult(event.batch, notice, entry, blocked)

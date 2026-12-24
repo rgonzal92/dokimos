@@ -1,6 +1,5 @@
 """Assemble a bounded local briefing for one application."""
 
-import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -24,11 +23,10 @@ from dokimos.store.navigation import TEST_PREVIEW
 from dokimos.surface import CAPABILITIES, browser_settings
 from dokimos.surface._intent import ticket_history
 from dokimos.surface._packet_pages import (
-    FILE_SUFFIXES,
     FINDINGS_BUDGET,
     PAGE_BUDGET,
-    STOPWORDS,
     fit_pages,
+    keywords,
     page_details,
 )
 from dokimos.surface.map_report import chain_lines
@@ -157,25 +155,6 @@ def _git_gaps(gaps: list[tuple[str, str]], size: int = SECTIONS[1][1]) -> list[s
     return [*header, *groups.values(), *notice]
 
 
-def _keywords(ticket: Ticket) -> TicketTerms:
-    """Keep literal names and phrases separate from the ranked file search and from ordinary words."""
-    text = mask("\n".join((ticket.summary, ticket.criteria, ticket.description)))
-    routes = re.compile(r"(?<![\w:/.])/(?!/)[\w:/-]+(?:\.[\w/-]+)*")
-    named = [
-        path
-        for path in routes.findall(text)
-        if path.split("/", 2)[1].lower() != "api" and Path(path).suffix.lower() not in FILE_SUFFIXES
-    ]
-    named += re.findall(r"""["“‘'`]([\w -]{1,80})["”’'`]""", text)
-    named += re.findall(r"\b(?:and|or)\s+([A-Z]\w*)", text)
-    text = routes.sub(" ", text)
-    named += re.findall(r"\b[A-Z]\w+(?: [a-z]\w+){1,4}", text)
-    words = [w for w in re.findall(r"[a-zA-Z]\w{2,}", text) if w.lower() not in STOPWORDS]
-    terms = dict.fromkeys(w.lower() for w in words[:400])
-    query = " OR ".join(f'"{w}"' for w in terms)
-    return TicketTerms(query, tuple(dict.fromkeys(named))[:100], tuple(terms))
-
-
 class _MapState(NamedTuple):
     """Which Source Map a packet used. The footer shows the kind, or the counts of a synced map."""
 
@@ -260,7 +239,7 @@ class _Inputs(msgspec.Struct, frozen=True):
 
     def lookup(self) -> tuple[list[str], TicketTerms]:
         """What to look up: the touched files or the target, and the ticket's own words."""
-        terms = _keywords(self.ticket) if self.wording and not self.ticket.failed else TicketTerms()
+        terms = keywords(self.ticket) if self.wording and not self.ticket.failed else TicketTerms()
         return self.touched if self.touched is not None else [self.target], terms
 
 
@@ -353,10 +332,14 @@ def obligations(
     source: sqlite3.Connection | Path,
     config: WorkspaceConfig,
     request: PacketRequest,
+    *,
+    require_sync: bool = False,
     **ports: Unpack[_Ports],
 ) -> ObligationInventory:
     """Everything the map holds about `request`, found the same way as its Context Packet."""
     with _open_packet(source, config, request, **ports) as (conn, inputs):
+        if require_sync and inputs.state.kind != "synced":
+            return ObligationInventory()
         return _inventory(conn, config, inputs)
 
 

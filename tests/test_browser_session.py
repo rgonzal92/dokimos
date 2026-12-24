@@ -6502,3 +6502,116 @@ async def test_deferred_temporary_launch_uses_current_settings(app: Harness) -> 
         assert (await browser.execute(Snapshot())).error
     finally:
         await browser.close()
+
+
+@pytest.mark.parametrize(
+    ("step", "control", "event"),
+    [
+        (Step("click", "role:tab:History"), '<button type="button" role="tab">History</button>', "click"),
+        (
+            Step("fill", "role:searchbox:Search", "North"),
+            '<input type="search" aria-label="Search">',
+            "input",
+        ),
+        (
+            Step("select", "role:combobox:Region", "North"),
+            '<search><select aria-label="Region"><option>A</option><option>North</option></select></search>',
+            "change",
+        ),
+        (
+            Step("press", "role:tab:History", "ArrowRight"),
+            '<button type="button" role="tab">History</button>',
+            "keydown",
+        ),
+        (
+            Step("click", "role:button:Details"),
+            '<button type="button" aria-haspopup="dialog">Details</button>',
+            "click",
+        ),
+        (Step("click", "role:tab:History"), '<form><button role="tab">History</button></form>', ""),
+        (Step("click", "role:tab:Wrong route"), '<button type="button" role="tab">Wrong route</button>', ""),
+        (Step("click", "role:tab:Stale"), '<button type="button" role="tab">Stale</button>', ""),
+        (Step("click", "role:tab:Unsafe"), '<button type="button" role="tab">Unsafe</button>', ""),
+        (Step("click", "role:tab:Save"), '<button type="button" role="tab">Save</button>', ""),
+        (Step("fill", "role:searchbox:Search", "North"), '<input aria-label="Search" role="searchbox">', ""),
+        (
+            Step("select", "role:combobox:Region", "North"),
+            '<select aria-label="Region"><option>North</option></select>',
+            "",
+        ),
+        (Step("press", "role:tab:History", "Enter"), '<button type="button" role="tab">History</button>', ""),
+    ],
+)
+async def test_suggestion_only_reaches_the_reviewed_navigation_control(
+    app: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: Step, control: str, event: str
+) -> None:
+    from dokimos.core.report import Batch, Case, Decision, Start, decode_record, record_event
+
+    monkeypatch.chdir(tmp_path)
+    Path(".dokimos").mkdir(mode=0o700)
+    Path(".dokimos/config.toml").write_text(
+        f'[app]\nbase_url="{app.cfg.app.base_url}"\n[[repos]]\nid="web"\nroot="{tmp_path}"\nrole="frontend"\n'
+    )
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(control)
+    await app.page.evaluate("""() => {
+        window.events = [];
+        for (const e of ['click','input','change','keydown'])
+            document.addEventListener(e, () => events.push(e));
+    }""")
+    handler = {
+        "click": 'onClick={() => setTab("History")}',
+        "fill": "onChange={e => setSearch(e.target.value)}",
+        "select": "onChange={e => setRegion(e.target.value)}",
+        "press": 'onKeyDown={() => setTab("Next")}',
+    }[step.op]
+    if step.target == "role:tab:Unsafe":
+        handler = "onClick={() => postOrder()}"
+    source = re.sub(r"<(button|input|select) ", rf"<\1 {handler} ", control, count=1)
+    source = source.removeprefix("<search>").removesuffix("</search>")
+
+    Path("Panel.tsx").write_text(source)
+    case = Case("C1", "CHECK BEHAVIOR", [], ["/items/1"], [])
+    record_event("trial", Start("run", "", [], case.pages, [case], ["C1"]))
+    record_event(
+        "trial",
+        Decision(
+            "C1",
+            1,
+            "Reviewed local handler",
+            rule="Suggestion",
+            source="Panel",
+            authorized=True,
+            verified=True,
+            expected="History appears",
+            revision="r1",
+            conditions="Viewer",
+            checkpoint="Panel",
+        ),
+    )
+    batch = decode_record(
+        msgspec.json.encode(
+            dict(
+                kind="batch",
+                case="C1",
+                attempt=1,
+                revision="r1",
+                record="item",
+                navigation=dict(
+                    path="/items/2" if step.target == "role:tab:Wrong route" else "/items/1",
+                    op=step.op,
+                    target=step.target,
+                    code=dict(file="web:Panel.tsx", line=1, text=source),
+                ),
+            )
+        ).decode()
+    )
+    assert isinstance(batch, Batch)
+    token = record_event("trial", batch).batch
+    if step.target == "role:tab:Stale":
+        Path("Panel.tsx").write_text("removed")
+    result = await app.browser.execute(Act([step], token))
+    assert bool(result.result and result.result.ok) == bool(event), result
+    assert await app.page.evaluate("events") == (
+        ["input", "change"] if event == "change" else [event] if event else []
+    )

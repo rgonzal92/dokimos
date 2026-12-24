@@ -10,8 +10,9 @@ from urllib.parse import SplitResult, urlsplit
 import msgspec
 
 from dokimos.core import SettingsError
-from dokimos.core.files import regular_file, safe_file
+from dokimos.core.files import read_regular, regular_file, safe_file
 from dokimos.core.revisions import safe_revision
+from dokimos.core.sanitize import evidence_text
 
 _SIGN_IN_PATH = re.compile(r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)(?:/|$)", re.I)
 _ROUTE_PATH = re.compile(r"/[^?#\s]*")
@@ -129,6 +130,7 @@ class Jira(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     auth_timeout_seconds: Annotated[int, msgspec.Meta(ge=1, le=30)] = 5
     trusted_criteria_site: str = ""
     trusted_criteria: tuple[str, ...] = ()
+    strict_confirmation: bool = False
 
     def __post_init__(self) -> None:
         if not (self.trusted_criteria or self.trusted_criteria_site):
@@ -185,6 +187,35 @@ class Repo(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     id: str
     root: str
     role: Literal["frontend", "backend", "tests"]
+
+
+class SourceLine(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """A reviewed line in configured frontend source. No fuzzy matches or paths outside a source."""
+
+    file: str
+    line: int
+    text: str
+
+    def __post_init__(self) -> None:
+        if any(len(v) > 2000 or not v.isprintable() or evidence_text(v) != v for v in (self.file, self.text)):
+            raise SettingsError("Use one short, non-sensitive source line and file name.")
+
+    def current(self, repos: tuple[Repo, ...]) -> bool:
+        key, _, path = self.file.partition(":")
+        if (
+            not re.fullmatch(r"(?:[\w-]+/)*[\w-][\w.-]*\.[jt]sx?", path)
+            or re.search("secret|credential|password|token|private|keyfile|auth|environment", path, re.I)
+            or not 0 < self.line <= 100_000
+            or not self.text.strip()
+            or self.text.startswith(("//", "/*", "*"))
+        ):
+            return False
+        try:
+            root = next(repo.root for repo in repos if repo.id == key and repo.role == "frontend")
+            data = read_regular(Path(root).expanduser() / path, limit=1024 * 1024, private=False)
+            return " ".join(data.decode().splitlines()[self.line - 1].split()) == self.text
+        except (StopIteration, IndexError, OSError, ValueError):
+            return False
 
 
 class CountedControl(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
