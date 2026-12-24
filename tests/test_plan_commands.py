@@ -1267,6 +1267,7 @@ _UNRELATED = {
         *_UNRELATED,
         "partial comments",
         "earlier conflict",
+        "display conflict",
         "opposite",
         "unrelated",
         "stale",
@@ -1329,6 +1330,8 @@ def test_ticket_and_code_requires_both_current_sources(
         "self": "https://jira.example.test/rest/api/3/issue/PROJ-7",
         "fields": {"description": f"Open {page}\n{expected}"},
     }
+    if variant == "display conflict":
+        issue["fields"]["comment"] = ["Hide the basket summary.", "B", "C", "D"]
     if variant in ("partial comments", "earlier conflict"):
         first = "Choose at most 9 seats" if variant == "earlier conflict" else "A"
         total = 4 if variant == "earlier conflict" else 5

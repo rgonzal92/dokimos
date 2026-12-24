@@ -325,6 +325,8 @@ def test_commands_questions_and_redactions_are_not_expectations(connection: Path
     [
         ("Show total", "Hide total"),
         ("Show total", "Do not show total"),
+        ("Display a balance", "Do not show the balance;"),
+        ("Show the basket summary", "Hide basket summary!"),
         ("Total must be visible", "Total must not be visible"),
         ("Total is visible", "Total is hidden"),
         ("Enable alerts", "Disable alerts"),
@@ -544,11 +546,29 @@ def test_multiple_formal_sections_never_supply_prose_or_approve_a_conflicting_fi
         assert all(c.status != "Approved" for c in ticket.claims)
 
 
-@pytest.mark.parametrize("prefix", ["", "- ", "2. "])
-def test_opposite_prose_with_different_punctuation_stays_unconfirmed(connection: Path, prefix: str) -> None:
+@pytest.mark.parametrize("opposite", ["Hide tax.", "- Hide tax.", "2. Hide tax.", "• Hide the  tax !"])
+def test_opposite_prose_with_different_punctuation_stays_unconfirmed(connection: Path, opposite: str) -> None:
     from dokimos.core.config import load_config
     from dokimos.jira.client import read_ticket
 
-    connection.write_text(json.dumps(response("", f"Show tax\n{prefix}Hide tax.\nShow total.")))
+    description = f"Show tax\n{opposite}\nShow total.\nDisplay  total\nHide tax details"
+    connection.write_text(json.dumps(response("", description)))
     ticket = read_ticket(ISSUE, load_config().jira)
-    assert list(ticket.prose()) == ["Show total."]
+    assert list(ticket.prose()) == ["Show total.", "Display total", "Hide tax details"]
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_only_trusted_opposites_dispute_display_rules(connection: Path, trusted: bool) -> None:
+    from dokimos.core.config import load_config
+    from dokimos.jira.client import read_ticket
+
+    grant(*(FIELD, SECTION) if trusted else (FIELD,))
+    copy = response("Display tax\nShow total", "Requirements:\nHide tax.\nDisplay the total!")
+    connection.write_text(json.dumps(copy))
+    ticket = read_ticket(ISSUE, load_config().jira)
+    assert [(c.status, c.expected) for c in ticket.claims] == [
+        ("Conflict" if trusted else "Approved", "Display tax"),
+        ("Approved", "Show total"),
+        ("Conflict" if trusted else "Lead", "Hide tax."),
+        ("Approved" if trusted else "Lead", "Display the total!"),
+    ]
