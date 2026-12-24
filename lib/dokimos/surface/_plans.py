@@ -411,7 +411,7 @@ def _began(run: str, start: Start) -> bool:
     return (saved.cases, saved.selected, saved.gaps) == (start.cases, start.selected, start.gaps)
 
 
-def _start(args: argparse.Namespace) -> None:
+def _start(args: argparse.Namespace, database: Path) -> None:
     """Link the run to its plan before the journal exists, so a crash cannot hide a run that began."""
     import msgspec
 
@@ -419,7 +419,7 @@ def _start(args: argparse.Namespace) -> None:
     from dokimos.core.report import record_event
     from dokimos.core.sanitize import fence, fence_json
     from dokimos.surface._plan_files import plan_folder, plan_name
-    from dokimos.surface._report import gitlab_history
+    from dokimos.surface._report import authority, gitlab_history
 
     notice = kept = revision = ""
     started_ms = 0
@@ -435,12 +435,11 @@ def _start(args: argparse.Namespace) -> None:
             linked = msgspec.structs.replace(picked.ledger, run_ids=runs)
             try:
                 kept = folder.save(linked, render_markdown(linked, picked))
-                recorded = record_event(args.run, picked.start, history=gitlab_history)
-                notice, revision, started_ms = (
-                    recorded.notice,
-                    recorded.configured_revision,
-                    recorded.started_ms,
+                recorded = record_event(
+                    args.run, picked.start, history=gitlab_history, authority=authority(database)
                 )
+                notice, revision = recorded.notice, recorded.configured_revision
+                started_ms = recorded.started_ms
             except BaseException as exc:
                 if isinstance(exc, SettingsError) or not _began(args.run, picked.start):
                     folder.restore(name, before)
@@ -469,7 +468,7 @@ def run(
     elif action == "confirm":
         _confirm(args)
     elif action == "start":
-        _start(args)
+        _start(args, database)
     elif action == "seed":
         _seed(args, database, clock, build)
     else:

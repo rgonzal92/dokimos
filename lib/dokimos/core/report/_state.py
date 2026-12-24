@@ -22,10 +22,12 @@ from dokimos.core.report._events import (
     Fault,
     Live,
     Observation,
+    RefreshJira,
     Review,
     Rollout,
     Start,
 )
+from dokimos.core.report._jira import JiraTicketCriteria
 
 SETUP = ("Prerequisite", "Preparation")
 
@@ -38,7 +40,7 @@ def attempt_of(e: Batch | Decision | Fault | Assessment) -> AttemptKey:
 
 
 def case_id(e: Event) -> str | None:
-    if isinstance(e, (Start, Began, Review, Rollout)):
+    if isinstance(e, (Start, Began, RefreshJira, Review, Rollout)):
         return None
     return e.began.binding.case if isinstance(e, Observation) else e.case
 
@@ -174,6 +176,10 @@ class RunState:
         if not self.events or not isinstance(start := self.events[0], Start):
             raise ValueError
         return start
+
+    @property
+    def jira(self) -> JiraTicketCriteria | None:
+        return next(e.jira for e in reversed(self.events) if isinstance(e, (Start, RefreshJira)))
 
     def recovery(self, batch: Batch, *, refusals: bool = False) -> AttemptKey | None:
         """Return the Attempt whose failed read still limits this record. No later Attempt has read it."""

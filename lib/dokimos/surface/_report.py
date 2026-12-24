@@ -20,6 +20,7 @@ from dokimos.core.report import (
     JiraTicketCriteria,
     Plan,
     RecordResult,
+    RefreshJira,
     Review,
     Rollout,
     Start,
@@ -45,7 +46,7 @@ def _source_map(database: Path) -> Iterator[sqlite3.Connection]:
         raise OSError("Source Map unavailable.") from exc
 
 
-def _authority(database: Path) -> ExpectationAuthority:
+def authority(database: Path) -> ExpectationAuthority:
     def general_qa() -> list[ApprovedGeneralQA]:
         from dokimos.store.codemap_store import read_declarations
 
@@ -62,9 +63,12 @@ def _authority(database: Path) -> ExpectationAuthority:
             ]
 
     def jira_criteria(key: str) -> JiraTicketCriteria:
-        from dokimos.jira.client import read_ticket
+        from dokimos.jira.client import criteria_configured, read_ticket
 
-        ticket = read_ticket(key, DEFAULT_ENV.settings().jira)
+        jira = DEFAULT_ENV.settings().jira
+        if not criteria_configured(key, jira):
+            return JiraTicketCriteria()
+        ticket = read_ticket(key, jira)
         return JiraTicketCriteria(ticket.site, tuple(JiraCriterion(*claim) for claim in ticket.claims))
 
     def verify_visit(visit: Visit, base: str) -> int:
@@ -96,7 +100,7 @@ def run(args: argparse.Namespace, database: Path) -> int:
         _show(args.run)
     elif args.record.lstrip().startswith("["):
         events = decode_group(args.record)
-        result = record_group(args.run, events, authority=_authority(database))
+        result = record_group(args.run, events, authority=authority(database))
         last = result.entry + len(events) - 1
         _print_result(result, f"Recorded {len(events)} reviews (entries {result.entry}–{last}).")
     elif isinstance(event := decode_record(args.record), Plan):
@@ -104,7 +108,7 @@ def run(args: argparse.Namespace, database: Path) -> int:
 
         print(preview_plan(args.run, event, verify=partial(pwtest.verify, database)))
     else:
-        result = record_event(args.run, event, authority=_authority(database), history=gitlab_history)
+        result = record_event(args.run, event, authority=authority(database), history=gitlab_history)
         _print_result(result, _confirmation(args.run, event, result.entry, result.started_ms))
     return 0
 
@@ -117,7 +121,7 @@ def _confirmation(run: str, event: Input, entry: int, started_ms: int = 0) -> st
         noun = "case" if count == 1 else "cases"
         stamp = f", started_ms {started_ms}" if started_ms else ""
         return f"Recorded start for {run} ({count} selected {noun}, entry {entry}{stamp})."
-    if not isinstance(event, (Review, Rollout)):
+    if not isinstance(event, (RefreshJira, Review, Rollout)):
         return f"Recorded {kind} for {event.case} attempt {event.attempt}{detail}"
     return f"Recorded {kind}{detail}"
 

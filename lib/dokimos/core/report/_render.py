@@ -17,6 +17,7 @@ from dokimos.core.report._events import (
     Decision,
     Event,
     Observation,
+    RefreshJira,
     Review,
     Rollout,
     Start,
@@ -245,6 +246,12 @@ def _deployment_lines(start: Start) -> Iterator[str]:
         yield "Deployment Evidence from GitLab · " + fetched
 
 
+def _run_entries(events: list[Event]) -> Iterator[str]:
+    for i, event in enumerate(events, 1):
+        if isinstance(event, (RefreshJira, Review, Rollout)):
+            yield f"Entry {i}\n{display(event)}"
+
+
 def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
     start, events, reading = state.start, state.events, Grading(state, env)
     graded = {
@@ -268,7 +275,7 @@ def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
         summary(start, results, uncovered, pending) + " · Application " + builds,
         missing,
         *_deployment_lines(start),
-        *(f"Entry {i}\n{display(e)}" for i, e in enumerate(events, 1) if isinstance(e, (Review, Rollout))),
+        *_run_entries(events),
         " · ".join(f"{s} {list(results.values()).count(s)}" for s in ("PASS", "FAIL", "BLOCKED")),
         *(line for result in graded.values() for line in result.history),
         *(["Observations", fence("\n".join(notes), LIMIT, MAX_RUN)] if notes else []),

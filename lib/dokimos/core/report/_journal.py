@@ -33,6 +33,7 @@ from dokimos.core.report._events import (
     Fault,
     Input,
     Live,
+    RefreshJira,
     Review,
     Rollout,
     Start,
@@ -354,10 +355,9 @@ def run_lock(env: ReportEnv = DEFAULT_ENV) -> Iterator[Path]:
 
 
 def _supply(run: str, event: Input, env: ReportEnv) -> Input:
-    """Fill in the fields that Dokimos records itself.
-
-    Checks here apply to new records only, so older journals stay readable.
-    """
+    """Supply fields for new entries only so older journals stay readable."""
+    if isinstance(event, (Start, RefreshJira)) and event.jira is not None:
+        raise SettingsError("Omit jira. Dokimos reads the live ticket.")
     if isinstance(event, Assessment) and event.confirmation:
         if event.confirmation.build:
             raise SettingsError("Omit assessment.confirmation.build. Dokimos records the running build.")
@@ -435,6 +435,9 @@ def record_event(
 ) -> RecordResult:
     """Record one entry. A start or deployment record also reads the versions running now."""
     event, notice = _supply(run, event, env), ""
+    if isinstance(event, Start) and event.ticket and authority.jira_criteria:
+        event = replace(event, jira=authority.snapshot(event))
+        _encode(run, event)
     if isinstance(event, (Start, Rollout)):
         fetched = history()
         event, notice = _deployment.fill(event, fetched), fetched.notice()

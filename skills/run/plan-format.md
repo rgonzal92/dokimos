@@ -14,6 +14,11 @@ the rule within its current scope.
 A Trusted Jira Criterion can independently supply an expectation. Use
 only an `Approved [jira ...]` line in the live ticket's criteria for that
 exact site and issue. Keep its full citation and exact expectation together.
+Check the configured field and the section headed Acceptance Criteria,
+Expected Behavior, Expected Result, Requirements or Definition of Done.
+Use displayed text from inline code, links, quotes, panels and tables.
+Never follow links. At run start Dokimos verifies the criteria once and
+saves the applicable citations. Follow `skills/run/authority.md` for refresh.
 Read clipped criteria through the original ticket command. Compare all
 approved sources and conditions, including adjacent lines and exceptions.
 Dokimos flags some numeric differences, negations and opposite states.

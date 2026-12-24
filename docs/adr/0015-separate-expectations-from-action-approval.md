@@ -103,3 +103,29 @@ checkpoint with the assertion the agent inspected. The agent remains
 responsible for reading the assertion and checking its source. A file
 match or full automation coverage cannot remove a requested check.
 The preview neither edits the saved selection nor authorizes an action.
+
+## Amendment on Workspace trust and run snapshots
+
+Manual SHA-256 edits to `jira.allow` and narrow formatting and heading
+rules left ordinary criteria as unconfirmed leads. Rechecking the live
+issue at every journal entry added 20–40 redundant calls on a ten-case run.
+
+Allow setup to confirm read-only criteria sources for one verified HTTPS
+site and project in the Guard-protected Workspace config. Trust neither
+source by default. Honor existing personal grants independently. Recognize
+Acceptance Criteria, Expected Behavior, Expected Result, Requirements
+and Definition of Done. Accept inline code, link labels, quotes, panels
+and table cells. Ignore link targets. Preserve masking, fencing, ambiguity,
+instruction and conflict checks. No criterion authorizes a Live Effect.
+
+At run start verify the live issue once. Journal the matching criteria
+and their citations, including the digest over the complete approved
+sources. Use that snapshot for decisions, batches, assessments and reviews.
+Only refresh at the user's request. Append the new snapshot for later
+checks, withholding Jira authority if verification fails. Preserve earlier
+results and show the exact tested wording and source in each decision.
+Older journals without snapshots keep the previous checks until refreshed.
+
+This avoids requiring terminal edits or a network round trip on each
+append. It also means a mid-run ticket or grant change takes effect on
+explicit refresh or the next run. Personal action approvals remain separate.
