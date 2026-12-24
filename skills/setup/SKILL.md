@@ -37,8 +37,7 @@ On failure label saved results historical. Suggest /dokimos:map when folders ret
 ## 3. Verify sign-in and Agency
 
 Report browser readiness separately. Follow `skills/setup/sign-in.md` from the Info-only Check
-through visible verification. On default `page=open` with `headless=true`, reset directly.
-With `headless=false` on open or in Shared Browser mode, warn about draft loss and ask first.
+through visible verification, including permission checks before closing tabs.
 Only after verifying sign-in and the active Agency, finish with this message. Run neither command.
 
 Dokimos is ready. You can now use `/dokimos:test <ticket>` to test a ticket or
