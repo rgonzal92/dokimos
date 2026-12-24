@@ -450,7 +450,7 @@ def test_init_and_doctor(workspace: Path) -> None:
     status = run("doctor", "--jira")
     assert "acli authentication" in status and "private account" not in status
     cli.CONFIG.write_text(local.replace('root="."', 'root="missing"'))
-    assert "FAIL" in run("doctor", code=1)
+    assert "WARN  Source folder 1" in run("doctor")
     cli.CONFIG.write_text("broken settings")
     hint = run("doctor", code=1)
     assert "config.toml" in hint and "/dokimos:setup" in hint and "dokimos init" not in hint
@@ -1226,3 +1226,29 @@ def test_plans_init_listing_and_validation(workspace: Path) -> None:
     shutil.rmtree(plans_dir)
     plans_dir.symlink_to(workspace)
     assert "Unsafe" in run("plans", "--init", code=1)
+
+
+def test_doctor_reports_all_broken_sections(workspace: Path) -> None:
+    invoke("init")
+    cli.CONFIG.write_text("""
+private_key = 0
+[[knowledge]]
+id = "private"
+[app]
+base_url = "private"
+[browser]
+channel = "private"
+[jira]
+private_key = 1
+[[repos]]
+id = "private"
+root = ""
+role = "frontend"
+[map]
+discovery_lookups = 0
+""")
+    status = invoke("doctor", code=1)
+    assert "private" not in status
+    for section in ("app", "browser", "jira", "repos", "knowledge", "map"):
+        assert any(line.startswith("FAIL") and section in line for line in status.splitlines())
+    assert "discovery_lookups" in status

@@ -586,3 +586,46 @@ if [ "$CHANGE" = yes ]; then echo >> uv.lock; fi
     assert launch("--check") == f"APPROVAL_REQUIRED {lock}"
     with pytest.raises(SystemExit, match="/dokimos:setup"):
         launch("run")
+
+
+def test_init_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for tool in ("google-chrome", "microsoft-edge", "acli", "glab"):
+        Path(tool).symlink_to(sys.executable)
+    Path("nested").mkdir()
+    Path("nested/jsconfig.json").touch()
+    Path("jsconfig.json").symlink_to("nested/jsconfig.json")
+    for name in ("tsconfig.json", "playwright.config.ts", "private.csproj"):
+        Path(name).write_bytes(b"\xffprivate")
+        Path(name).chmod(0)
+    assert main(argv=["init"]) == 0
+    output = capsys.readouterr().out
+    assert "Workspace fresh" in output and "repos=0" in output
+    assert "chrome, msedge" in output and "acli, glab" in output
+    assert "tsconfig.json, playwright.config.*, *.csproj" in output
+    assert "jsconfig.json" not in output and "private" not in output
+    config = Path(".dokimos/config.toml")
+    custom = (
+        config.read_text().replace("app.example.test", "private.test")
+        + """
+[[repos]]
+id = "web"
+root = "private"
+role = "frontend"
+[standing_approval]
+agency = "private"
+allow = ["save"]
+"""
+    )
+    config.write_text(custom)
+    assert main(argv=["init"]) == 0
+    output = capsys.readouterr().out
+    assert "Workspace configured" in output and "repos=1" in output
+    assert "standing_approval=yes" in output and "private" not in output
+    assert config.read_text() == custom and not Path(".local/share/dokimos/profiles").exists()
