@@ -104,6 +104,15 @@ number are told apart by order. When one of them moves or goes, Dokimos compares
 their digests and flags what it cannot match. A Stale Case stays in its plan. Its
 replacement starts from a new seed.
 
+Moving a ticket or agent claim to another Page clears its previous
+Disposition and citation. Every linked case must list the new Page.
+Update the case or remove that link in the same save. Dokimos leaves the
+steps to the author and still requires a decision in a final plan.
+
+When resuming, compare the Page of each claim. A case with one matching
+Page already records it. A case with several Pages needs a digest that
+identifies which Page each claim checks. Earlier reports remain readable.
+
 ## Considered options
 
 - **Tables in `state.db`:** would add a migration and tie private plans to a map

@@ -360,6 +360,41 @@ def test_a_passed_case_runs_again_once_its_meaning_changes(
         assert ('"selected":["C1","C2"]' in shown) == again, shown
 
 
+def test_a_linked_case_must_cover_the_claims_new_page(capsys: pytest.CaptureFixture[str]) -> None:
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    checkout = CLAIM | {"page": "/checkout"}
+    save(capsys, obligations=[checkout], cases=[case("C1", "R1")], rest=REST, final=True)
+    moved = [CLAIM | {"page": "/basket"}]
+    error = save(capsys, obligations=moved, code=1)
+    assert "C1" in error and "R1" in error and "Page" in error
+    shown = plans(capsys, "start", "pay", "--emit-only")
+    assert json.loads(shown.splitlines()[1])["pages"] == ["/checkout"]
+    updated = case("C1", "R1", pages=["/basket"], steps="Read the basket")
+    assert "covered 1" in save(capsys, obligations=moved, cases=[updated])
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_resume_rechecks_only_the_claim_that_moved_between_pages(
+    capsys: pytest.CaptureFixture[str], manual: bool
+) -> None:
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    first = CLAIM | {"page": "/checkout"}
+    second = first | {"id": "R2", "text": "Claim 2"}
+    cases = [case("C1", "R1", pages=["/checkout", "/basket"]), case("C2", "R2")]
+    save(capsys, obligations=[first, second], cases=cases, rest=REST, final=True)
+    if manual:
+        start = plans(capsys, "start", "pay", "--emit-only").splitlines()[1]
+        assert main(argv=["report", "one", "--record", start]) == 0
+    else:
+        plans(capsys, "start", "pay", "--run", "one")
+    finish("one", "C1")
+    finish("one", "C2", first=2)
+    save(capsys, obligations=[first | {"page": "/basket"}, second | {"page": "/checkout/"}])
+    source = ("--prior-runs", "one") if manual else ("--next-batch",)
+    shown = plans(capsys, "start", "pay", "--emit-only", *source)
+    assert json.loads(shown.splitlines()[1])["selected"] == ["C1"]
+
+
 def test_external_runs_share_one_scan_until_all_links_are_found(capsys: pytest.CaptureFixture[str]) -> None:
     drafted(capsys, count=3)
     for run, case_id in (("one", "C1"), ("two", "C2")):
@@ -1111,6 +1146,20 @@ def test_automated_needs_the_exact_current_assertion(capsys: pytest.CaptureFixtu
     assert "citation" not in plans(capsys, "check", "pay")
     Path("specs/pay00.spec.ts").write_text("test('pays', async () => {})\n")
     assert "1 automated" in plans(capsys, "check", "pay")
+
+
+def test_moving_a_claim_reopens_its_automated_decision(capsys: pytest.CaptureFixture[str]) -> None:
+    (cited,) = specs(1).values()
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    rule = {"ids": ["R1"], "disposition": "automated", "citation": cited}
+    moved = [CLAIM | {"page": "/basket"}]
+    save(capsys, obligations=[CLAIM | {"page": "/checkout"}], dispositions=[rule], rest=REST)
+    assert "automated 1" in save(capsys, obligations=[CLAIM | {"page": "/checkout/"}])
+    assert "automated 0" in save(capsys, obligations=moved)
+    assert "R1" in save(capsys, final=True, code=1)
+    assert "Page" in save(capsys, dispositions=[rule], code=1)
+    save(capsys, obligations=[CLAIM | {"page": "/checkout"}], dispositions=[rule], final=True)
+    assert "R1" in save(capsys, obligations=moved, code=1)
 
 
 def test_an_unopened_citation_is_reported_and_never_verified(capsys: pytest.CaptureFixture[str]) -> None:

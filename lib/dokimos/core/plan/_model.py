@@ -9,6 +9,7 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.config import SourceLine
+from dokimos.core.endpoints import normalize_route
 from dokimos.core.obligations import Kind, PageObligations
 from dokimos.core.report import Intent
 from dokimos.core.sanitize import each_text, evidence_text
@@ -178,14 +179,26 @@ def wording(case: PlannedCase, *ignored: str) -> tuple[str, ...]:
     return tuple(v if isinstance(v, str) else repr(v) for v in values)
 
 
+def page_route(page: str) -> str:
+    """The Page without the application a citation names first, as in `web:/checkout`."""
+    return page and normalize_route(page if page.startswith("/") else page.partition(":")[2] or page)
+
+
 def case_digest(ledger: CoverageLedger, case: PlannedCase) -> str:
     """What a result for the case proves: its wording and everything it checks.
 
     The text of a rule can withhold a value, so its digest counts too.
     """
-    checks = sorted(
-        (r.id, r.origin, r.text, r.digest) for r in ledger.obligations if r.id in case.obligation_ids
-    )
+
+    def checked(row: LedgerObligation) -> tuple[str, ...]:
+        key = row.id, row.origin, row.text, row.digest
+        if row.origin != "map" and row.page:
+            page = page_route(row.page)
+            if len(case.pages) != 1 or page != page_route(case.pages[0]):
+                return (*key, page)
+        return key
+
+    checks = sorted(checked(r) for r in ledger.obligations if r.id in case.obligation_ids)
     meaning = wording(case, "status", "reason"), checks
     return sha256(msgspec.json.encode(meaning)).hexdigest()[:32]
 
