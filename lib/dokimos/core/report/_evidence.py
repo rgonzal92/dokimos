@@ -81,11 +81,19 @@ def load_run(run: str, *, env: ReportEnv = DEFAULT_ENV, allow_batch: bool = Fals
     return RunEvidence(run, state.start, Grading(state, env))
 
 
-def load_batch(batch: str, *, env: ReportEnv = DEFAULT_ENV) -> RunEvidence:
-    """Read the run that issued the batch."""
+def load_batch(
+    batch: str, *, env: ReportEnv = DEFAULT_ENV, page: dict[str, RunEvidence | None] | None = None
+) -> RunEvidence:
+    """Read the run that issued the batch, sharing reads only within one page."""
     if not (match := BATCH_ID.fullmatch(batch)):
         raise SettingsError("Invalid --batch. Copy the full batch ID, starting with b., from the Run Report.")
-    run = load_run(match[1], env=env)
-    if batch not in run._grading.state.issued_ids:
+    name = match[1]
+    if page is None:
+        page = {}
+    if name not in page:
+        page[name] = None
+        page[name] = load_run(name, env=env)
+    run = page[name]
+    if run is None or batch not in run._grading.state.issued_ids:
         raise SettingsError("Batch ID not issued by this run. Copy the batch ID from the Run Report.")
     return run

@@ -6,7 +6,7 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.models import Finding
-from dokimos.core.report import DEFAULT_ENV, CaseEvidence, ReportEnv, load_batch
+from dokimos.core.report import DEFAULT_ENV, CaseEvidence, ReportEnv, RunEvidence, load_batch
 from dokimos.core.sanitize import mask
 from dokimos.store import db
 from dokimos.store.findings._records import SavedFinding, finding_fields, get_finding, insert_finding, prepare
@@ -21,8 +21,8 @@ class Link(msgspec.Struct, omit_defaults=True):
     digest: str
     verified: bool = False
 
-    def evidence(self, env: ReportEnv) -> CaseEvidence:
-        saved = load_batch(self.batch, env=env).assessed(self.batch, current=False)
+    def evidence(self, env: ReportEnv, page: dict[str, RunEvidence | None] | None = None) -> CaseEvidence:
+        saved = load_batch(self.batch, env=env, page=page).assessed(self.batch, current=False)
         if saved.digest(env) != self.digest:
             raise SettingsError("Original Case Evidence changed. Keep this observation separate.")
         return saved
@@ -179,9 +179,9 @@ def record_failure(
     return RecordedFailure(key, possible if possible != key else "")
 
 
-def _proof(link: Link) -> Proof | None:
+def _proof(link: Link, page: dict[str, RunEvidence | None]) -> Proof | None:
     try:
-        saved = link.evidence(DEFAULT_ENV)
+        saved = link.evidence(DEFAULT_ENV, page)
     except (OSError, ValueError):
         return None
     d, a, last = saved.decision, saved.assessment, saved.proof[-1]
@@ -208,5 +208,6 @@ def finding_detail(conn: sqlite3.Connection, key: str, limit: int, offset: int =
         return None
     links = history(conn, key, limit + 1, offset)
     states = [state for _, state in statuses(conn, key)]
-    seen = [(link, _proof(link)) for link in links[:limit]]
+    page: dict[str, RunEvidence | None] = {}
+    seen = [(link, _proof(link, page)) for link in links[:limit]]
     return FindingDetail(fields, states, seen, len(links) > limit)
