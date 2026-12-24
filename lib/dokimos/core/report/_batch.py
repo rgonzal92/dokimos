@@ -5,7 +5,6 @@ from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from contextlib import nullcontext, suppress
 from enum import Enum
 from functools import partial
-from pathlib import Path
 
 import msgspec
 
@@ -15,7 +14,7 @@ from dokimos.core.report._artifacts import RawConsoleEntry, save_png, save_raw_c
 from dokimos.core.report._checks import fingerprint
 from dokimos.core.report._env import BATCH_PREFIX, DEFAULT_ENV, READ_ONLY, ReadOnlyAttempt, ReportEnv, run_of
 from dokimos.core.report._events import Batch, Began, Decision, Fault, Live, Observation, Visit
-from dokimos.core.report._journal import ACTIVE, RunSession, journal, run_lock
+from dokimos.core.report._journal import RunSession, journal, unrecorded_action
 from dokimos.core.report._validation import check_id
 
 _DEADLINE_NS = 30_000_000_000
@@ -437,9 +436,7 @@ async def _unrecorded(
 ) -> StepResult:
     check_id(cmd.run_id, "run")
     writes = any(step.op not in READ_ONLY for step in cmd.steps)
-    with run_lock(env) if writes else nullcontext(Path()) as folder:
-        if writes and folder.exists() and any(p.name.startswith(ACTIVE) for p in folder.iterdir()):
-            raise ValueError("Active run. Request a fresh batch and copy its ID into run_id before acting.")
+    with unrecorded_action(env) if writes else nullcontext():
         request = AttemptRequest(cmd)
         admitted = await admit(request) if admit else request
         outcome = admitted if isinstance(admitted, AttemptOutcome) else await run_attempt(admitted)

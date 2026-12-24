@@ -781,6 +781,35 @@ async def test_a_replaced_group_names_its_next_step(work: Workspace) -> None:
     assert work.errors() == []
 
 
+@pytest.mark.parametrize("fragment", [b"", b'["trial",'])
+async def test_only_an_unlocked_empty_start_releases_unrecorded_actions(
+    work: Workspace, fragment: bytes
+) -> None:
+    runs = work.env.runs
+    runs.mkdir(mode=0o700)
+    (runs / RUN).mkdir(mode=0o700)
+    journal, marker = runs / RUN / "report.jsonl", runs / f".active-{RUN}"
+    journal.touch(mode=0o600)
+    marker.touch(mode=0o600)
+    click = Act([Step("click", "css:#save")])
+    with journal.open("wb") as writer:
+        fcntl.flock(writer, fcntl.LOCK_EX)
+        with pytest.raises(ValueError, match="Active run"):
+            await work.act(click, reply())
+        assert marker.exists()
+        writer.write(fragment)
+    if fragment:
+        with pytest.raises(ValueError, match="Active run"):
+            await work.act(click, reply())
+        with pytest.raises(SettingsError, match="Invalid saved entry"):
+            finish_run(RUN, env=work.env)
+        assert marker.exists()
+    else:
+        assert (await work.act(click, reply()))[0].result
+        assert not marker.exists()
+    assert journal.read_bytes() == fragment
+
+
 async def test_an_active_run_blocks_unrecorded_actions_but_not_reads(work: Workspace) -> None:
     work.start()
     click = Act([Step("click", "css:#save")])

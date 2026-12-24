@@ -478,6 +478,20 @@ def test_a_group_names_its_malformed_entry(text: str, message: str) -> None:
     assert "moss" not in str(refused.value)
 
 
+def test_finish_releases_an_empty_start_but_keeps_its_id_reserved(env: ReportEnv) -> None:
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, limits[1]))
+    try:
+        with pytest.raises(OSError, match="File too large"):
+            record_event("trial", start(), env=env)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+    assert "Abandoned start" in finish_run("trial", env=env).text
+    assert not (env.runs / ".active-trial").exists() and journal(env).read_bytes() == b""
+    with pytest.raises(SettingsError, match="ID is in use"):
+        record_event("trial", start(), env=env)
+
+
 def test_finishing_releases_the_run_once_and_keeps_its_journal(env: ReportEnv) -> None:
     record_event("trial", start(), env=env)
     marker = env.runs / ".active-trial"

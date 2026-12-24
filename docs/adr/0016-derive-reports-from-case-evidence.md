@@ -420,3 +420,12 @@ easy to mistake that success for proof of the remaining work.
 
 New starts can carry an optional `outside_browser` list. Existing journals
 keep their recorded scope and need no migration.
+
+## 2026-12-24 amendment — Recover abandoned starts
+
+A writer marks the run active before saving its first entry. If it stops
+there, the empty journal cannot have authorized a browser batch. Finishing
+the run or checking an unrecorded action can release that marker while
+holding both the Workspace and journal locks. Keep the journal and reserve
+its run ID. Even one saved byte rules out this recovery. A partial entry
+still blocks the action and must never be replayed.
