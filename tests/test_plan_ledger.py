@@ -469,11 +469,20 @@ def test_only_an_answer_that_changes_nothing_keeps_a_result(expected: str, done:
     assert completed(later, [second]) == {"C1"}
 
 
-def test_a_screenshot_does_not_settle_a_later_pdf_check() -> None:
-    ledger = planned(proof="Screenshot").linked("one", "first")
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ({"proof": "Screenshot"}, {"proof": "Verify PDF"}),
+        ({"expected": "Loading"}, {"expected": "Loading..."}),
+    ],
+)
+def test_a_pass_requires_the_exact_proof_and_expected_result(
+    before: dict[str, str], after: dict[str, str]
+) -> None:
+    ledger = planned(1, **before).linked("one", "first")
     run = PriorRun("one", picked(ledger, plan_link="first").start, {"C1": "PASS"})
     assert completed(ledger, [run]) == {"C1"}
-    updated, _ = save(ledger, cases=[case("C1", "R1", pages=["/checkout"], proof="Verify PDF")])
+    updated, _ = save(ledger, cases=[case("C1", "R1", pages=["/checkout"], **after)])
     assert completed(updated, [run]) == set()
 
 
@@ -495,6 +504,12 @@ def test_a_result_ends_with_the_exact_rule_it_checked() -> None:
     for started, done in ((1_000, set()), (3_000, {"C1"})):
         by_hand = msgspec.structs.replace(start, started_ms=started, plan_link="")
         assert completed(seeded_later, [PriorRun("hand", by_hand, {"C1": "PASS"})]) == done
+
+
+def test_a_linked_run_cannot_settle_a_case_under_another_name() -> None:
+    ledger = planned().linked("one", "first")
+    start = picked(ledger, plan_link="first").start
+    assert completed(ledger, [PriorRun("other", start, {"C1": "PASS"})]) == set()
 
 
 def test_a_prior_run_of_another_ticket_is_refused() -> None:

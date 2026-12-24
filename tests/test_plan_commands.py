@@ -410,12 +410,16 @@ def test_an_external_run_finds_its_plan_past_an_interrupted_start(capsys: pytest
     assert json.loads(shown.splitlines()[1])["selected"] == ["C2"]
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
 @pytest.mark.parametrize("other", DIFFERENT_CASES)
 def test_a_manual_run_must_match_steps_and_required_proof(
-    capsys: pytest.CaptureFixture[str], other: dict[str, str]
+    capsys: pytest.CaptureFixture[str], other: dict[str, str], interrupted: bool
 ) -> None:
     proof_plan(capsys, "pay", proof="Verify PDF")
     proof_plan(capsys, "other", **other)
+    if interrupted:
+        crash("os.rename", "pay.md", "start", "pay", "--run", "one")
+        plans(capsys)
     start = plans(capsys, "start", "other", "--emit-only").splitlines()[1]
     assert main(argv=["report", "one", "--record", start]) == 0
     finish("one", "C1")

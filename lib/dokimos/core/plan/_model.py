@@ -154,7 +154,7 @@ def wording(case: PlannedCase, *ignored: str) -> tuple[str, ...]:
     """What the case does, without its labels. Letter case counts, because a check can depend on it."""
     names = (n for n in PlannedCase.__struct_fields__ if n not in _LABELS and n not in ignored)
     values = (getattr(case, name) for name in names)
-    return tuple(v.rstrip(" .") if isinstance(v, str) else repr(v) for v in values)
+    return tuple(v if isinstance(v, str) else repr(v) for v in values)
 
 
 def case_digest(ledger: CoverageLedger, case: PlannedCase) -> str:

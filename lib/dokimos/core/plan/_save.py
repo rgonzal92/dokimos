@@ -172,7 +172,8 @@ def _cases(ledger: CoverageLedger, new: tuple[PlannedCase, ...]) -> tuple[Covera
     distinct: dict[tuple[str, ...], str] = {}
     merged = {}
     for case in list(kept.values()):
-        first = distinct.setdefault(wording(case), case.id)
+        key = tuple(value.rstrip(" .") for value in wording(case))
+        first = distinct.setdefault(key, case.id)
         if first != case.id:
             kept[first] = _merge(kept[first], kept.pop(case.id))
             merged[case.id] = first
