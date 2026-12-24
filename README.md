@@ -20,8 +20,9 @@ claude plugin install --scope local dokimos@dokimos
 Start Claude Code there and run `/dokimos:setup`. If prompted, approve the
 Python packages. In the same conversation, enter your staging settings in one
 reply and review the proposed edit to `.dokimos/config.toml`. Setup checks those
-settings before browser sign-in. If the browser tools are disconnected, select
-Reconnect for Dokimos in `/mcp`.
+settings before browser sign-in. The tools connect before installation and
+start using the approved packages on the next tool call. You can stay in the
+same conversation.
 
 Before your first sign-in, setup asks once to create a private profile, let you
 sign in personally and load the verified session. The profile in

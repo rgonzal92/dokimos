@@ -1,6 +1,7 @@
 """TEST-009. Talk to the installed command over real pipes, with a temporary home."""
 
 import asyncio
+import os
 import re
 import signal
 import time
@@ -15,9 +16,10 @@ import pytest
 from dokimos import __version__
 from dokimos.browser.connection import Browser, BrowserInfo
 from dokimos.core.models import Act, Command, MacroStep, Outcome, Snapshot, StepResult
-from dokimos.surface import browser_settings, mcp_server
-from mcp_client import connect, launch
+from dokimos.surface import browser_settings, build_info, mcp_server
+from mcp_client import ROOT, Client, connect, launch
 from profile_lock import simulated_lock
+from runtime_fixture import prepared_runtime
 from synthetic_app import snapshot_id_of
 
 pytestmark = pytest.mark.asyncio
@@ -147,6 +149,53 @@ def descendants(pid: int) -> set[int]:
     return children.union(*(descendants(child) for child in children))
 
 
+@pytest.mark.parametrize("stop", ["eof", "signal", "crash"])
+async def test_cold_connection(tmp_path: Path, stop: str) -> None:
+    app, data = tmp_path / "app", tmp_path / "data"
+    app.mkdir()
+    proc = await asyncio.create_subprocess_exec(
+        ROOT / "scripts/dokimos",
+        data,
+        app,
+        "mcp",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    client = Client(proc)
+    try:
+        init = await client.request("initialize", "start", capabilities={})
+        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": __version__}
+        client.send(method="notifications/initialized")
+        assert (await client.request("ping"))["result"] == {}
+        tools = (await client.request("tools/list"))["result"]["tools"]
+        assert tools == msgspec.json.decode(msgspec.json.encode(mcp_server.TOOLS))
+        info = await client.tool("browser_snapshot", info_only=True)
+        assert build_info() in info and "runtime=not_installed" in info
+        for name in ("browser_snapshot", "browser_reset", "browser_act", "map_query"):
+            assert "/dokimos:setup" in await client.tool(name, error=True)
+        assert not data.exists() and not any(app.iterdir())
+        prepared_runtime(data, ROOT)
+        (receipt,) = data.glob("verified-*")
+        receipt.chmod(0o644)
+        assert "/dokimos:setup" in await client.tool("browser_reset", error=True)
+        receipt.chmod(0o600)
+        assert "installed=match" in await client.tool("browser_snapshot", info_only=True)
+        (worker,) = descendants(proc.pid)
+        if stop == "crash":
+            os.kill(worker, signal.SIGKILL)
+        elif stop == "signal":
+            proc.terminate()
+        else:
+            client.writer.close()
+        status = await asyncio.wait_for(proc.wait(), 5)
+        assert (status != 0) == (stop == "crash")
+        assert not Path(f"/proc/{worker}").exists()
+        assert not await client.reader.read()
+    finally:
+        client.writer.close()
+        await asyncio.wait_for(proc.wait(), 5)
+
+
 async def test_conversation(tmp_path: Path) -> None:
     fields = [mcp_server.STEP[key] for key in ("target", "value", "scope", "save_as")]
     assert fields[0] == {"type": "string", "description": "URL or locator"}
@@ -154,6 +203,8 @@ async def test_conversation(tmp_path: Path) -> None:
     assert len({id(field) for field in fields}) == len(fields)
     async with launch(tmp_path) as client:
         init = await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
+        argv = Path(f"/proc/{client.proc.pid}/cmdline").read_bytes().split(b"\0")
+        assert argv[1:] == [b"-IB", os.fsencode(ROOT / "lib"), b"mcp", b""]
         assert init["result"]["protocolVersion"] == "2024-11-05"
         assert init["result"]["serverInfo"] == {"name": "dokimos", "version": __version__}
         assert init["result"]["capabilities"] == {"tools": {}}

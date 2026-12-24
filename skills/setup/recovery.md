@@ -17,8 +17,10 @@ login.
 
 ## Reconnect
 
-Request reconnect if tools are absent, a startup failure is cached (even after `--install`) or
-the build or mode is uncertain. Explain when the host skipped a connection attempt. For changed
+On first install the tools wait for approval. After `READY`, continue with the Info-only Check
+on this connection. If it still reports `runtime=not_installed`, stop and repeat `--check`.
+Request reconnect if tools are absent or the build or mode is uncertain, including after a
+plugin update during this conversation. Explain when the host skipped a connection attempt. For changed
 settings (`settings=changed` or known edits while connected), reconnect only on `page=open` or
 `page=unknown`. Default mode reads settings on first use and reset. Only when reconnecting,
 warn that disconnecting can lose drafts and session-only sign-in. Let the user save work. Ask

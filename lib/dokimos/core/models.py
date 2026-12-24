@@ -5,6 +5,8 @@ from typing import Annotated, Literal
 
 import msgspec
 
+from dokimos.core.operations import MapMode, Operation
+
 SHORT_REF = re.compile(r"f\d+(?:e\d+)?|e\d+")
 # A snapshot ID is "s" and the generation number, as captures write it.
 _SNAPSHOT_ID = re.compile(r"s\d+")
@@ -22,21 +24,7 @@ class Locator(msgspec.Struct, frozen=True):
 
 
 class MacroStep(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    op: Literal[
-        "goto",
-        "click",
-        "fill",
-        "select",
-        "press",
-        "wait",
-        "eval",
-        "field_state",
-        "check",
-        "scroll",
-        "hover",
-        "back",
-        "reload",
-    ]
+    op: Operation
     target: str | None = None
     value: str | None | msgspec.UnsetType = msgspec.UNSET
     scope: str | None | msgspec.UnsetType = msgspec.UNSET
@@ -284,7 +272,7 @@ class Reset(msgspec.Struct, forbid_unknown_fields=True):
 
 
 class MapQuery(msgspec.Struct, forbid_unknown_fields=True):
-    mode: Literal["find", "trace", "impact", "unresolved", "context"]
+    mode: MapMode
     target: str | None = None
     focus: str | None = None
     gaps: str | None = None

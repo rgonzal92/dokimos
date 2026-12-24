@@ -22,3 +22,24 @@ isolated system Python after the user approves.
 ## Consequences
 
 Even a wording change in a skill needs a release commit.
+
+## Amendment on first connection
+
+Claude Code starts the server from `.mcp.json` before setup. It remembers a
+failed start, so installing the approved packages used to require a manual
+reconnect before the first browser check.
+
+Only `mcp` can start a standard-library listener without a verified receipt.
+It installs nothing and writes nothing to plugin data or the Workspace. It
+handles initialization, ping and discovery with the same four hand-written
+tool schemas as the worker (ADR-0014). Until setup succeeds, only the Info-only
+Check is available. It reports the build and `runtime=not_installed`.
+
+On a tool call the launcher checks the receipt again. Once verified, the
+listener replays the handshake and forwards the conversation to one worker.
+Worker exit ends the connection so a lost browser session cannot silently
+restart. Warm starts still run the verified worker directly.
+
+Installing at startup or in a `SessionStart` hook would bypass approval and
+risk a startup timeout. A setup-only tool followed by tools/list_changed
+would depend on Claude Code refreshing its cached tool list over stdio.
