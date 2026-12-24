@@ -15,7 +15,6 @@ from dokimos.core.report._batch import execute_batch as execute_batch
 from dokimos.core.report._correction import CaseEvidence as CaseEvidence
 from dokimos.core.report._correction import verifies_fix as verifies_fix
 from dokimos.core.report._deployment import DeploymentHistory as DeploymentHistory
-from dokimos.core.report._env import BATCH_ID as BATCH_ID
 from dokimos.core.report._env import DEFAULT_ENV as DEFAULT_ENV
 from dokimos.core.report._env import READ_ONLY as READ_ONLY
 from dokimos.core.report._env import ReportEnv as ReportEnv
@@ -41,6 +40,7 @@ from dokimos.core.report._events import Start as Start
 from dokimos.core.report._events import Visit as Visit
 from dokimos.core.report._events import known_revision as known_revision
 from dokimos.core.report._evidence import RunEvidence as RunEvidence
+from dokimos.core.report._evidence import load_batch as load_batch
 from dokimos.core.report._evidence import load_run as load_run
 from dokimos.core.report._input import REPORT_FIELDS as REPORT_FIELDS
 from dokimos.core.report._input import decode_group as decode_group

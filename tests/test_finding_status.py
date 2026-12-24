@@ -116,6 +116,14 @@ def image(run: str, case: str) -> str:
     return str(load_run(run).observations(case)[-1].screenshot)
 
 
+def test_verifying_a_missing_run_cannot_use_an_issued_batch_as_the_run(tmp_path: Path) -> None:
+    key = original(tmp_path)
+    verify = correction(key, "fixed")
+    verify[verify.index("fixed")] = "b.000000000000.fixed"
+    assert main(argv=verify) == 1
+    assert "status: OPEN" in command(tmp_path, "finding", "show", key)
+
+
 def test_unchecked_or_still_failing_pages_leave_the_finding_active(tmp_path: Path) -> None:
     key = original(tmp_path)
     partial = correction(key, "partial", ROUTES[:3])

@@ -20,7 +20,7 @@ from dokimos.core.report import (
     Review,
     decode_record,
     finish_run,
-    load_run,
+    load_batch,
     read_report,
     record_event,
     verifies_fix,
@@ -265,7 +265,7 @@ def test_empty_reviews_are_readable_only_in_old_journals(work: Workspace) -> Non
 
 def test_a_fix_requires_the_same_markers_on_each_deployed_revision(env: ReportEnv) -> None:
     def marked(batch: str, live: Live) -> CaseEvidence:
-        saved = load_run(batch, env=env).assessed(batch)
+        saved = load_batch(batch, env=env).assessed(batch)
         decision = msgspec.structs.replace(saved.decision, live=live)
         return msgspec.structs.replace(saved, decision=decision)
 

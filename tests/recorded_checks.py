@@ -14,7 +14,7 @@ from dokimos.core.report import (
     ReportEnv,
     ScreenshotCapture,
     execute_batch,
-    load_run,
+    load_batch,
 )
 
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -54,4 +54,4 @@ def run_check(
     act = Act([MacroStep("check", "css:#tax", "visible")], batch)
     timed = msgspec.structs.replace(env, monotonic_ns=lambda: elapsed)
     asyncio.run(execute_batch(act, attempt, validate=lambda _: None, env=timed))
-    return load_run(batch, env=env).observations(case)[-1]
+    return load_batch(batch, env=env).observations(case)[-1]
