@@ -27,8 +27,8 @@ def _confirmed(case: PlannedCase, answer: Confirmation, label: str) -> PlannedCa
         changed = "intent"
     if changed:
         raise SettingsError(f"{label}.{changed} changes a value that is not UNCONFIRMED. Nothing was saved.")
-    if answer.intent:
-        case = msgspec.structs.replace(case, intent=answer.intent)
+    if answer.intent and case.intent == "UNCONFIRMED":
+        case = msgspec.structs.replace(case, intent=answer.intent, intent_basis=answer.source)
     if not answer.expected:
         return case
     source = f"User confirmed: {answer.source}"

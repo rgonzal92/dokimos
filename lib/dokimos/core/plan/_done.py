@@ -9,7 +9,7 @@ from dokimos.core.plan._batch import start_case
 from dokimos.core.plan._model import CoverageLedger, PlannedCase
 from dokimos.core.report import Start
 
-_LABELS = frozenset("id obligation_ids priority category source proof deferred after_runs edited".split())
+_LABELS = frozenset("id obligation_ids priority category source deferred after_runs edited".split())
 
 
 class PriorRun(msgspec.Struct, frozen=True):
