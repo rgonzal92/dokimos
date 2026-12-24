@@ -39,12 +39,13 @@ def restamped(before: CoverageLedger, after: CoverageLedger) -> CoverageLedger:
 def _same(ledger: CoverageLedger, case: PlannedCase, run: PriorRun) -> bool:
     """Whether the run tested what the case now means.
 
-    A named run without a plan must still match an unedited case and its original digest.
+    If run IDs were cleared, a named run with a retained, unpaired link can still prove an
+    unedited case by its original digest, just like a manual start.
     A linked start also needs its own position after the last edit, even when retrying a run ID.
     """
     plan = ledger if run.run in ledger.run_ids else run.plan
     if not plan:
-        if run.start.plan_link and run.start.plan_link not in ledger.run_links:
+        if run.start.plan_link and run.start.plan_link not in ledger.run_links[len(ledger.run_ids) :]:
             return False
         later = run.start.started_ms >= ledger.created_ms
         return later and not case.edited and start_case(ledger, case) in run.start.cases

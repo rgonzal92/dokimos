@@ -218,7 +218,7 @@ class PlanFolder:
             except SettingsError:
                 continue
             for run in pending.intersection(ledger.run_ids):
-                if runs[run] and not ledger.owns(run, runs[run]):
+                if not ledger.owns(run, runs[run]):
                     continue
                 found[run] = ledger
                 pending.remove(run)
