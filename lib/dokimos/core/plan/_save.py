@@ -183,7 +183,7 @@ def _cases(ledger: CoverageLedger, new: tuple[PlannedCase, ...]) -> tuple[Covera
                 raise SettingsError(
                     f"Add the Page of {shown(claim_id)} to case {shown(case.id)} or remove that link."
                 )
-        key = tuple(value.rstrip(" .") for value in wording(case))
+        key = tuple(v if v.endswith("..") else v.removesuffix(".").rstrip() for v in wording(case))
         first = distinct.setdefault(key, case.id)
         if first != case.id:
             kept[first] = _merge(kept[first], kept.pop(case.id))
