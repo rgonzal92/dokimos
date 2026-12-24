@@ -8,7 +8,7 @@ from itertools import chain
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.obligations import TicketTerms
+from dokimos.core.obligations import KEYWORD_GAP, TicketTerms
 from dokimos.core.sanitize import cap_lines, shown
 from dokimos.store import db, navigation
 from dokimos.store.codemap_store import _base, _batch, _graph, _queries
@@ -178,7 +178,7 @@ def find_pages(
         matches, more = _keyword_matches(conn, terms.query)
         if matches:
             targets, keyword = matches, True
-            omitted = ("Gap: additional keyword matches omitted",) if more else ()
+            omitted = (KEYWORD_GAP,) if more else ()
             label = "Note: " if inventory else ""
             notes = (f"{label}Keyword matches only. Impact is tentative.", *omitted)
             if not named or _graph.words(terms.query) - {"or"} - _graph.words(" ".join(named)):

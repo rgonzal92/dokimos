@@ -7,6 +7,7 @@ from ast_grep_py import SgNode
 
 from dokimos.codemap.ts import _behavior as behavior
 from dokimos.core.models import Locator, Symbol
+from dokimos.core.obligations import DYNAMIC_CONTROL
 from dokimos.core.sanitize import mask, private, shown, source_locator
 
 _ROLES = {
@@ -233,8 +234,8 @@ class Controls:
                 or name
                 or any(k in props and not _literal(props, k) for k in ("data-testid", "id", "role"))
             ):
-                if "dynamic control or unsafe identity" not in owner.issues:
-                    owner.issues.append("dynamic control or unsafe identity")
+                if DYNAMIC_CONTROL not in owner.issues:
+                    owner.issues.append(DYNAMIC_CONTROL)
 
 
 class Labels:
