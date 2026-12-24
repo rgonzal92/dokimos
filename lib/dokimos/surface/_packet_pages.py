@@ -5,6 +5,8 @@ import sqlite3
 from collections import Counter
 from collections.abc import Iterator
 
+from dokimos.codemap import NON_CODE
+from dokimos.codemap.sync import ASSETS, SUFFIXES
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.sanitize import evidence_text, mask
 from dokimos.jira.client import TICKET_KEY, Ticket
@@ -12,6 +14,7 @@ from dokimos.store import codemap_store as store
 from dokimos.store.findings import finding_route, open_findings_for_page
 from dokimos.store.navigation import TEST_PREVIEW, Spec, existing_tests, page_hints
 
+FILE_SUFFIXES = SUFFIXES | ASSETS | {f".{ext}" for ext in NON_CODE} | {".log", ".py", ".sql", ".toml"}
 PAGE_BUDGET = 1000
 FINDINGS_BUDGET = 250
 # Filler words that would match code by chance.

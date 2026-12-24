@@ -161,6 +161,42 @@ def test_ticket_pass_keeps_candidate_rules_visible_without_grading_them(
     assert "C2 Candidate Rule" in report and "C2 PASS" not in report
 
 
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_browser_verdict_keeps_settled_claims_visible(capsys: pytest.CaptureFixture[str], count: int) -> None:
+    plans(capsys, "seed", "PROJ-7", "--paste", "@ticket.md", "--name", "pay")
+    outside = [{"id": f"X{i}", "origin": "jira", "text": f"Load {i}", "page": "/api"} for i in range(count)]
+    save(
+        capsys,
+        obligations=[
+            {"id": "AC1", "origin": "jira", "text": "Checkout opens"},
+            {"id": "OLD", "origin": "jira", "text": "Legacy orders", "page": "/old"},
+            *outside,
+        ],
+        dispositions=[
+            {"ids": ["OLD"], "disposition": "excluded", "reason": "Retired"},
+            *(
+                {"ids": [row["id"]], "disposition": "outside_browser", "outside": "API", "reason": "Bulk"}
+                for row in outside
+            ),
+        ],
+        cases=[case("C1", "AC1")],
+        rest=REST,
+        gaps=[{"text": row["text"], "advisory": "mapping"} for row in ledger()["gaps"]],
+        final=True,
+    )
+    plans(capsys, "start", "pay", "--run", "whole", "--command", "test")
+    finish("whole", "C1")
+    capsys.readouterr()
+    assert main(argv=["report", "whole"]) == 0
+    report = capsys.readouterr().out
+    detail = ["", " · 1 outside-browser check remaining", " · 2 outside-browser checks remaining"][count]
+    assert f"Ticket verdict PASS{detail} · Application" in report, report
+    assert "Exclusions" in report and "Legacy orders" in report and "Retired" in report
+    if count:
+        assert "Outside-Browser Checks" in report and "Bulk" in report and "API" in report
+        assert all(row["text"] in report for row in outside)
+
+
 def test_a_plan_goes_from_the_map_to_a_recorded_run(capsys: pytest.CaptureFixture[str]) -> None:
     shown = plans(capsys, "seed", "PROJ-7", "--paste", "@ticket.md", "--name", "pay")
     assert ".dokimos/plans/pay.plan.json" in shown and "unknown" in shown

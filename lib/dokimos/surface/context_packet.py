@@ -23,6 +23,7 @@ from dokimos.store import db
 from dokimos.store.navigation import TEST_PREVIEW
 from dokimos.surface import CAPABILITIES, browser_settings
 from dokimos.surface._packet_pages import (
+    FILE_SUFFIXES,
     FINDINGS_BUDGET,
     PAGE_BUDGET,
     STOPWORDS,
@@ -161,8 +162,12 @@ def _git_gaps(gaps: list[tuple[str, str]], size: int = SECTIONS[1][1]) -> list[s
 def _keywords(ticket: Ticket) -> TicketTerms:
     """Keep literal names and phrases separate from the ranked file search and from ordinary words."""
     text = mask("\n".join((ticket.summary, ticket.criteria, ticket.description)))
-    routes = re.compile(r"(?<![\w:/])/(?!/)[\w:/-]+")
-    named = routes.findall(text)
+    routes = re.compile(r"(?<![\w:/.])/(?!/)[\w:/-]+(?:\.[\w/-]+)*")
+    named = [
+        path
+        for path in routes.findall(text)
+        if path.split("/", 2)[1].lower() != "api" and Path(path).suffix.lower() not in FILE_SUFFIXES
+    ]
     named += re.findall(r"""["“‘'`]([\w -]{1,80})["”’'`]""", text)
     named += re.findall(r"\b(?:and|or)\s+([A-Z]\w*)", text)
     text = routes.sub(" ", text)

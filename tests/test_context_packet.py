@@ -2038,12 +2038,15 @@ def test_ticket_keeps_record_route_canonical_and_unresolved_route_visible(tmp_pa
         'const routes=<Route path="/orders/:orderId" element={<Refund/>}/>'
     )
     history(web)
-    (tmp_path / "copy").write_text("Check /orders/123 and /orders/456 then /unknown")
+    (tmp_path / "copy").write_text(
+        "Check /orders/123 and /orders/456 then /unknown and /users/jane.doe. "
+        "See /api/v1/orders, /src/Refund.tsx:9 and /data/orders.csv."
+    )
     output = command(tmp_path, "context", "PROJ-123", "--paste", "@copy")
     pages = _section(output, "Impacted Pages")
     assert pages.count("/orders/:id ") == 1 and "/orders/:id ticket name" in pages
     assert "/orders ticket name" not in pages
-    assert "Gap: 1 ticket route unresolved" in output
+    assert "Gap: 2 ticket routes unresolved" in output
 
 
 def test_truncation_notice() -> None:
