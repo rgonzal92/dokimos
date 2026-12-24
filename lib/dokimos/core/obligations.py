@@ -12,6 +12,10 @@ from blake3 import blake3
 
 from dokimos.core.sanitize import choices, fence_json, readable
 
+DYNAMIC_CONTROL = "dynamic control or unsafe identity"
+KEYWORD_GAP = "Gap: additional keyword matches omitted"
+PARENT_INPUT_GAP = "Gap: additional parent inputs omitted"
+
 type Kind = Literal["declaration", "rule", "prerequisite", "request", "effect", "condition", "display"]
 _KINDS: tuple[Kind, ...] = get_args(Kind.__value__)
 _LINE_MARK = re.compile(r"_L\d+_C\d+\b|(?<=\binput):\d+\b")

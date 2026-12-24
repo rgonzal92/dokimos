@@ -7,7 +7,14 @@ from itertools import chain
 
 import msgspec
 
-from dokimos.core.obligations import EdgeSeed, Obligation, ObligationInventory
+from dokimos.core.obligations import (
+    DYNAMIC_CONTROL,
+    KEYWORD_GAP,
+    PARENT_INPUT_GAP,
+    EdgeSeed,
+    Obligation,
+    ObligationInventory,
+)
 from dokimos.core.plan._model import TEXT_LIMIT, CoverageLedger, LedgerGap, LedgerObligation, one_line
 
 _ROUTES = 40
@@ -29,12 +36,7 @@ def _mapping_advisory(line: str) -> bool:
             and " has more than " in line
             and line.endswith(" callers. Remaining unknown.")
         )
-        or line
-        in {
-            "dynamic control or unsafe identity",
-            "Gap: additional keyword matches omitted",
-            "Gap: additional parent inputs omitted",
-        }
+        or line in {DYNAMIC_CONTROL, KEYWORD_GAP, PARENT_INPUT_GAP}
         or bool(re.match(r"Gap: shared dependency with at least \d+ consumers\b", line))
         or bool(re.match(r"(?:Gap: )?partial: paths deeper than \d+ links not checked\b", line))
         or bool(_SYNC_WARNINGS.fullmatch(line))

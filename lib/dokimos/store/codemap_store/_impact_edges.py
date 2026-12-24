@@ -4,6 +4,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable, Set
 
+from dokimos.core.obligations import PARENT_INPUT_GAP
 from dokimos.core.sanitize import shown
 from dokimos.store.codemap_store import _base
 
@@ -55,7 +56,7 @@ def possible_inputs(cur: sqlite3.Cursor, helpers: set[int]) -> set[str]:
     anchor = shown(f"{repo}:{path}:{line}")
     notes = {f"Possible input {shown(binding)} from {shown(helper)} in {shown(parent)} ({anchor})"}
     if len(rows) > 1:
-        notes.add("Gap: additional parent inputs omitted")
+        notes.add(PARENT_INPUT_GAP)
     return notes
 
 
