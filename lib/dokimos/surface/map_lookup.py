@@ -75,7 +75,9 @@ def _invalid(q: MapQuery, repo_count: int) -> str | None:
         parts = target.replace(":", "/").split("/")
         file = Path(target).suffix in SUFFIXES and not {"", ".", ".."}.intersection(parts)
         symbol = all(part.replace("$", "_").isidentifier() for part in target.split("."))
-        if not (target.startswith("/") or symbol or file) or q != MapQuery("context", target=target):
+        route = target.startswith("/")
+        allowed = MapQuery("context", target=target, details=route and q.details)
+        if not (route or symbol or file) or q != allowed:
             return "Context needs only a route, symbol or file. Use the launcher for tickets or changes."
         return None
     if q.mode == "impact":
@@ -159,6 +161,12 @@ def _read(
     from dokimos.surface.map_report import impact_report, unresolved_report
 
     if q.mode == "context":
+        if q.details:
+            from dokimos.core.obligations import InventoryLimits, render_inventory
+            from dokimos.store.codemap_store import read_inventory
+
+            limits = InventoryLimits(pages=1, details=True)
+            return Answer(render_inventory(read_inventory(conn, cfg, [q.target or ""], limits=limits)), "ok")
         from dokimos.surface.context_packet import saved_context
 
         return Answer(saved_context(conn, cfg, q.target or ""), "ok")

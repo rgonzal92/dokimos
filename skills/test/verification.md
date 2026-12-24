@@ -17,7 +17,7 @@ fit the remaining budget. If you cannot bound a read, leave a Gap.
    Follow qualified members, imports, aliases, wrappers, column callbacks and
    configuration to the view. Break cycles by definition site.
 3. Use one initial search per definition, at most
-   5 lookups and 50 unique locations. Five is the default lookup limit, which the
+   15 lookups and 50 unique locations. Fifteen is the default lookup limit, which the
    workspace can change as described below. Return location, enclosing symbol if known
    and one hit line. Allow 5 binding checks total, one per file and definition
    pair, up to 2 import, export or definition lines at known locations or by
@@ -60,8 +60,8 @@ For a route, symbol or diff hunt follow only the specific consumer or changed
 file behind that decision. Skip unrelated results and stop once resolved.
 
 **What counts?** After initial context use one shared budget across the
-investigation. Stop at 5 lookups, 50 unique locations, 5 binding checks,
-3 source excerpts of up to 40 lines each, 30,000 bytes of follow-up evidence
+investigation. Stop at 15 lookups, 50 unique locations, 5 binding checks,
+10 source excerpts of up to 200 lines each, 30,000 bytes of follow-up evidence
 or 60 seconds waiting for discovery, whichever comes first. When the Context
 Packet footer outside the evidence fences names `discovery_lookups`,
 `discovery_excerpts` or `discovery_excerpt_lines`, use that value for lookups,
@@ -72,6 +72,12 @@ Bound the next read by what remains. Keep each tool's tighter limits.
 A required freshness check before grading remains separate.
 
 **Which lookup?** Use the saved map and never refresh it during discovery.
+Before file reads, get the affected Page dossier with `map_query`,
+`mode="context"`, `target="<route>"` and `details=true`, or
+`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --details "<route>"`.
+Reuse it for controls, handlers, constraints, prerequisites, requests,
+sample routes, Findings and Existing Tests. Check omissions and Gaps.
+Read cited files for remaining questions and assertion verification.
 
 - For omitted Pages run Impact on the named symbol or changed file. If
   needed repeat the same target and top with the printed `after` value
@@ -141,11 +147,9 @@ Use the initial packet first. Reserve one of the shared source excerpts for a
 relevant assertion before reading application code. Identity and safety
 take priority. For a saved selection without a verified map, keep coverage
 unknown. Never refresh it or invent a citation. Even for a visible test title, if a citation is missing choose the most
-specific affected route. Use saved `map_query` with `mode="context"` or
-`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<route>"`.
-Spend from the shared discovery budget above. Never refresh for a test.
-Focused routes show repo:path:declaration-line @digest. A `[checks …]` list
-after a title gives the test's saved assertions. Use it to choose which test
+specific affected route. Use the Page dossier from the shared discovery budget.
+Read `file`, `line` and `revision` for the test declaration and digest.
+The `checks` list gives saved assertions. Use it to choose which test
 to read, never as a citation. For a ticket,
 read the strongest relevant test at that declaration before any second
 application excerpt. Prefer the actual UI behavior over unrelated exports.

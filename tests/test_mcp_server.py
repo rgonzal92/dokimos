@@ -1091,6 +1091,10 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
                 assert hint in full, full
                 assert hint in reply or "ms deadline)" in reply, reply
 
+        dossier = await client.tool("map_query", mode="context", target="/items/:itemId", details=True)
+        assert check_usage(dossier) == command(tmp_path, "context", "/items/:itemId", "--details").rstrip()
+        assert "Other.onClick → apply" in dossier and "/items/42" in dossier
+
         settings = tmp_path / ".dokimos/config.toml"
         with settings.open("a") as f:
             f.write('[standing_approval]\nagency="North Fleet"\nrole="QA"\nallow=["edit"]\n')

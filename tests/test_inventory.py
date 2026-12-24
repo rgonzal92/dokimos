@@ -434,3 +434,32 @@ def test_exact_ticket_route_keeps_case_distinct_from_another_page(tmp_path: Path
     (tmp_path / "copy").write_text("Check /Checkout")
     inventory = fenced(command(tmp_path, "context", "--inventory", "PROJ-42", "--paste", "@copy"))
     assert [page["route"] for page in inventory["pages"]] == ["/Checkout"]
+
+
+def test_page_details_read_saved_controls_rules_requests_and_assertions(tmp_path: Path) -> None:
+    cfg = shop(tmp_path, CHECKOUT.replace("<main>", "<main><button onClick={apply}>Apply</button>"))
+    (tmp_path / "specs/main.spec.ts").write_text(
+        "test('basket', async ({page}) => { await page.goto('/checkout');"
+        " await expect(page.getByText('Pay')).toBeVisible() })"
+    )
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        findings.add_finding(conn, Finding("/checkout", "Bad tax password=hidden", "x"))
+    (tmp_path / "web/Checkout.tsx").write_text("")
+    text = command(tmp_path, "context", "/checkout", "--details")
+    (page,) = fenced(text)["pages"]
+    assert page["samples"] == ["/checkout"]
+    assert any("apply" in control for control in page["controls"])
+    assert "Bad tax" in page["findings"][0]["title"] and "hidden" not in text
+    assert "Pay" in page["tests"][0]["checks"][0]
+    facts = [item["text"] for item in page["obligations"]]
+    assert len(facts) > 12 and "seats max 8" in facts
+    assert any("POST /api/pay" in fact for fact in facts)
+    assert any("disabled if !allows" in fact for fact in facts)
+
+
+def test_ticket_seeds_strong_stemmed_page_match_beside_exact_name(tmp_path: Path) -> None:
+    shop(tmp_path, CHECKOUT.replace("Basket summary", "Delivery schedules"))
+    (tmp_path / "copy").write_text("Review scheduled deliveries and Basket")
+    result = fenced(command(tmp_path, "context", "--inventory", "PROJ-42", "--paste", "@copy"))
+    assert {p["route"] for p in result["pages"]} == {"/basket", "/checkout"}

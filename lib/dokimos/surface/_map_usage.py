@@ -81,6 +81,8 @@ def lookup_cli(
     from dokimos.core.models import MapQuery
     from dokimos.surface.map_lookup import lookup
 
+    if mode == "context" and (args.paste is not None or args.diff is not None):
+        parser.error("Use --details with a route alone.")
     fields = {k: v for k, v in vars(args).items() if k in MapQuery.__struct_fields__}
     fields["mode"] = mode
     answer = lookup(database, MapQuery(**fields), start, clock)

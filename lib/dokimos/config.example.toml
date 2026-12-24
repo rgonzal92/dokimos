@@ -11,9 +11,9 @@ graphql_paths = []  # Additional exact paths, e.g. ["/query"]
 # [map]
 # permission_helpers = ["has*Permission"]
 # Limits the planning skills follow when looking for users of shared code. Dokimos does not enforce them.
-# discovery_lookups = 5  # 1 to 20
-# discovery_excerpts = 3  # 1 to 10, shared by application, test and helper reads
-# discovery_excerpt_lines = 40  # 10 to 120, per excerpt
+# discovery_lookups = 15  # 1 to 50
+# discovery_excerpts = 10  # 1 to 30, shared by application, test and helper reads
+# discovery_excerpt_lines = 200  # 10 to 500, per excerpt
 
 [browser]
 channel = "chrome"  # chrome or msedge
