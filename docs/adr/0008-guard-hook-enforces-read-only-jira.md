@@ -159,3 +159,28 @@ to Claude Code if the path or its search tree contains links, private names,
 special files or hidden paths, or if the tree exceeds the scan bound.
 Non-plugin searches receive no decision. These are preflight checks, so
 they share the existing limit on paths changed between check and use.
+
+## Amendment on searches in configured repositories
+
+Reviewing a route often requires searching a sibling repository, reading
+its JSON manifest and comparing the markup with a Markdown specification.
+Each search and each of those reads could pause for permission.
+
+After the deny and ask checks, the Guard can allow Read and Grep on direct
+regular files under verified `[[repos]]` roots. The source extensions above
+now also include `.html`, `.css`, `.scss`, `.json` and `.md`. Grep can also
+search a directory. Glob uses a directory and a relative pattern. The
+Guard checks the whole directory tree even when a pattern narrows the
+results. It leaves the decision to Claude Code if any entry is unsafe or
+unverified, a file type is outside this list, or the tree exceeds 4,096
+entries. Searches can still target a smaller clean folder.
+
+The earlier exclusions for hidden paths, links, special files, private
+names and paths outside verified roots still apply. This includes hard
+links to the settings file. The Guard also excludes `appsettings*.json`,
+`local.settings.json` and `launchSettings.json` in any case. These name
+checks cannot detect credentials stored under an ordinary file name.
+
+Allowing every extension would expose unrelated settings and data.
+Keeping all repository searches subject to prompts would interrupt
+routine investigation even in a verified source folder.

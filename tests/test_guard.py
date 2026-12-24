@@ -781,7 +781,23 @@ def test_plugin_search_stays_inside_verified_paths(tool: str, tmp_path: Path) ->
 @pytest.mark.parametrize(
     ("roots", "path", "expected"),
     [
-        (["."], "project/src/Panel.tsx", "allow"),
+        *[
+            (["."], f"project/src/{name}", "allow")
+            for name in (
+                "Panel.tsx",
+                "index.html",
+                "main.css",
+                "theme.scss",
+                "frame.json",
+                "spec.md",
+                "main.ts",
+                "main.js",
+                "App.jsx",
+                "Orders.cs",
+                "schema.graphql",
+                "query.gql",
+            )
+        ],
         (["../api"], "api/Orders.cs", "allow"),
         (["{tmp}/api"], "api/deep/er/schema.graphql", "allow"),
         (["../api"], "project/src/Panel.tsx", ""),
@@ -853,6 +869,12 @@ def test_plugin_search_stays_inside_verified_paths(tool: str, tmp_path: Path) ->
                 "effects.allow",
                 "effects.allow.ts",
                 "appsettings.json",
+                "AppSettings.Development.json",
+                "local.settings.json",
+                "launchSettings.json",
+                "mySecrets.json",
+                "credentials.json",
+                "accessToken.json",
                 "notes",
                 "Panel.tsx.bak",
             )
@@ -955,6 +977,10 @@ def test_settings_that_are_not_a_plain_file_open_no_source(
     config.chmod(0)
     assert read_decision(str(source), tmp_path, monkeypatch, capsys) == ""
     config.chmod(0o600)
+    second = tmp_path / "second.toml"
+    second.hardlink_to(config)
+    assert read_decision(str(source), tmp_path, monkeypatch, capsys) == ""
+    second.unlink()
     config.rename(tmp_path / "moved.toml")
     config.symlink_to(tmp_path / "moved.toml")
     assert read_decision(str(source), tmp_path, monkeypatch, capsys) == ""
@@ -1124,3 +1150,97 @@ def test_raw_console_log_is_denied_across_tools(
         run_guard({"tool_name": "Bash", "tool_input": {"command": review}}, tmp_path, monkeypatch, capsys)
     )["hookSpecificOutput"]
     assert allowed["permissionDecision"] == "allow"
+
+
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+def test_configured_search_requires_a_verified_tree(
+    tool: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = tmp_path / "project"
+    configure(project, "../web")
+    root = tmp_path / "web"
+    source = put(root / "src/Panel.tsx")
+    outside = put(tmp_path / "other/Panel.tsx")
+    put(root / "docs/guide.md")
+    put(root / "routes.json")
+    put(root / "theme.scss")
+
+    def decision(path: Path | str, **extra: str) -> str:
+        args = {"path": str(path), "pattern": "**/*.tsx" if tool == "Glob" else "Panel", **extra}
+        out = run_guard({"tool_name": tool, "tool_input": args}, project, monkeypatch, capsys)
+        return msgspec.json.decode(out)["hookSpecificOutput"]["permissionDecision"] if out else ""
+
+    assert decision(root) == "allow"
+    (project / "alias").symlink_to(root / "src")
+    configure(project, "alias/../../web")
+    assert not decision(root)
+    configure(project, "../web")
+    config = project / ".dokimos/config.toml"
+    config.chmod(0)
+    assert not decision(root)
+    config.chmod(0o600)
+    root.chmod(0)
+    assert not decision(root)
+    root.chmod(0o700)
+    assert decision(source.parent) == "allow"
+    assert decision(source) == ("allow" if tool == "Grep" else "")
+    assert not decision(outside.parent)
+    assert not decision(root / "../other")
+    assert not decision(str(root) + "//src")
+    assert not decision(root, cwd=str(outside.parent))
+    ambiguous = root / "src*"
+    ambiguous.mkdir()
+    assert not decision(ambiguous)
+    ambiguous.rmdir()
+    assert decision(root, pattern="console-raw") == "deny"
+    for pattern in (
+        "../*.tsx",
+        str(outside.parent / "*"),
+        "*.allow",
+        ".env*",
+        "**/appsettings*.json",
+        "--files",
+    ):
+        assert not decision(root, **{"pattern" if tool == "Glob" else "glob": pattern})
+    for name in (
+        "appsettings.prod.json",
+        "local.settings.json",
+        "launchSettings.json",
+        "secret.json",
+        "Credential.md",
+        "token.js",
+        ".env",
+        ".git/config",
+        "grant.allow",
+        "backup.zip",
+        "console-raw.jsonl",
+    ):
+        item = put(root / "docs" / name)
+        assert not decision(root), name
+        assert decision(item) != "allow", name
+        item.unlink()
+        if "/" in name:
+            item.parent.rmdir()
+    special = root / "other.ts"
+    special.symlink_to(outside)
+    assert not decision(root)
+    special.unlink()
+    special.hardlink_to(outside)
+    assert not decision(root)
+    special.unlink()
+    os.mkfifo(special)
+    assert not decision(root)
+    assert decision(source.parent) == "allow"
+
+
+def test_configured_search_stops_at_the_entry_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure(tmp_path, "web")
+    root = tmp_path / "web"
+    root.mkdir()
+    for i in range(4097):
+        (root / f"{i}.ts").touch()
+    for tool in ("Grep", "Glob"):
+        event = {"tool_name": tool, "tool_input": {"path": str(root), "pattern": "x"}}
+        assert not run_guard(event, tmp_path, monkeypatch, capsys)

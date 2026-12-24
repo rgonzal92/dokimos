@@ -328,5 +328,5 @@ instructions.
 
 **Guard**: The hook that checks shell commands, file reads and edits and Jira
 tool calls before they run. It keeps Jira read-only, blocks destructive shell
-commands, asks before settings edits and allows reads of Dokimos guides and
+commands, asks before settings edits and allows reads and searches of Dokimos guides and
 source files in configured folders.

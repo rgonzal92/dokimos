@@ -35,7 +35,6 @@ _SAFE_SUBCOMMANDS = frozenset(
     {"report", "context", "ticket", "find", "trace", "impact", "doctor", "audit", "finding", "plans"}
 )
 _SAFE_TOKEN = re.compile(r"""(?:'[^']*'|"(?:\\.|[^"\\`$\n\r])*"|\\[^\n\r]|[^;&|\n\r`<>()$\\'"#\s])+|[ \t]+""")
-_SOURCE = re.compile(r".+\.(tsx?|jsx?|cs|graphql|gql)")
 
 _MAX_SETTINGS = 65_536
 _MAX_FOLDER = 4096
@@ -75,9 +74,10 @@ class _Paths:
         if self.left < 0:
             raise _TooLong
 
-    def follow(self, path: str) -> str:
+    def follow(self, path: str, *, reject_links: bool = False) -> str:
         done = "" if path.startswith("/") else os.getcwd().rstrip("/")
         todo = path.split("/")[::-1]
+        linked = False
         while todo:
             part = todo.pop()
             if part == "..":
@@ -91,16 +91,19 @@ class _Paths:
                     if isinstance(exc, OSError) and exc.errno == EINVAL:
                         done = step
                         continue
+                    if reject_links:
+                        return ""
                     rest = os.path.normpath("/".join([step, *todo[::-1]]))
                     if rest == step or rest.startswith(step + "/"):
                         return rest
                     self._spend(rest)
                     done, todo = "", rest.split("/")[::-1]
                     continue
+                linked = True
                 self._spend(target)
                 done = "" if target.startswith("/") else done
                 todo.extend(target.split("/")[::-1])
-        return done or "/"
+        return "" if reject_links and linked else done or "/"
 
     def question(self, check: Callable[[], str]) -> str:
         """The check's question. Ask once when the work runs out, then skip later checks."""
@@ -137,7 +140,12 @@ def _settings(folder: str) -> dict[str, object]:
     path = os.path.join(os.path.realpath(folder), ".dokimos", "config.toml")
     with suppress(OSError, ValueError, RecursionError):
         info = os.stat(path)
-        if os.path.realpath(path) == path and stat.S_ISREG(info.st_mode) and info.st_size <= _MAX_SETTINGS:
+        if (
+            os.path.realpath(path) == path
+            and stat.S_ISREG(info.st_mode)
+            and info.st_nlink == 1
+            and info.st_size <= _MAX_SETTINGS
+        ):
             with open(path, "rb") as fh:
                 return tomllib.load(fh)
     return {}
@@ -372,26 +380,6 @@ def _safe_dokimos(command: object, plugin_root: str, cwd: str) -> bool:
     )
 
 
-@cache
-def _file_rules() -> dict[str, object]:
-    with suppress(OSError):
-        rules = runpy.run_path(os.path.join(os.path.dirname(__file__), "_plugin_read.py")).get("FILE_RULES")
-        if isinstance(rules, dict):
-            return rules
-    return {}
-
-
-def _plain_file(path: str, root: str) -> bool:
-    """Whether this names a regular file below the root, with no link, `..` or second name on the way."""
-    rest = path.removeprefix(root)
-    private = _file_rules().get("_private")
-    if rest == path or not rest.startswith("/") or not callable(private) or private(rest):
-        return False
-    info = os.lstat(path)
-    direct = os.path.realpath(path) == os.path.realpath(root) + rest
-    return direct and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-
-
 def _source_roots(cwd: str) -> Iterator[str]:
     """Configured source folders. Skip links, system folders and any folder that holds the home folder."""
     home, base, work = (
@@ -404,24 +392,9 @@ def _source_roots(cwd: str) -> Iterator[str]:
         raw = repo.get("root") if isinstance(repo, dict) else None
         if not isinstance(raw, str) or not raw.strip():
             continue
-        root = os.path.normpath(os.path.join(base, os.path.expanduser(raw)))
-        if root == work.follow(root) and not protected(root) and not home.startswith(root.lower() + "/"):
+        root = work.follow(os.path.join(base, os.path.expanduser(raw)), reject_links=True)
+        if root and not protected(root) and not home.startswith(root.lower() + "/"):
             yield root
-
-
-def _safe_read(path: object, plugin_root: str, cwd: str) -> bool:
-    if not isinstance(path, str):
-        return False
-    with suppress(OSError, ValueError, _TooLong):
-        plugin_path = _file_rules().get("_plugin_path")
-        if callable(plugin_path) and isinstance(info := plugin_path(path, plugin_root), os.stat_result):
-            return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-        if path.startswith(plugin_root + "/"):
-            return False
-        private = _file_rules().get("_private")
-        if _SOURCE.fullmatch(path) and callable(private) and not private(path):
-            return any(_plain_file(path, root) for root in _source_roots(cwd))
-    return False
 
 
 def _raw_console_hit(paths: list[str], folder: str, work: _Paths, *, runs_dir: bool = False) -> str:
@@ -490,10 +463,11 @@ def decide(event: object, plugin_root: str, cwd: str) -> tuple[str, str] | None:
         return ("allow", "Dokimos MCP tool.")
     if safe_launcher:
         return ("allow", "Safe Dokimos launcher command.")
-    if tool == "Read" and _safe_read(tool_input.get("file_path"), plugin_root, cwd):
-        return ("allow", "Dokimos plugin or configured source file.")
-    if tool in {"Grep", "Glob"}:
-        search = _file_rules().get("_safe_search")
-        if callable(search) and search(tool, tool_input, plugin_root):
-            return ("allow", "Dokimos plugin source search.")
+    if tool in {"Read", "Grep", "Glob"}:
+        with suppress(OSError, ValueError, _TooLong):
+            inspect = runpy.run_path(os.path.join(os.path.dirname(__file__), "_plugin_read.py")).get(
+                "safe_inspection"
+            )
+            if callable(inspect) and inspect(tool, tool_input, plugin_root, _source_roots(cwd)):
+                return ("allow", "Dokimos plugin or configured source inspection.")
     return None
