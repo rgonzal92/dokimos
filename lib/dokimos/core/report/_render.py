@@ -5,10 +5,11 @@ from collections.abc import Callable, Iterable, Iterator
 
 import msgspec
 
+from dokimos.core.files import MAX_RUN
 from dokimos.core.report._artifacts import RAW_CONSOLE_FILE
 from dokimos.core.report._correction import describe
 from dokimos.core.report._deployment import UNRECORDED, revision_gaps
-from dokimos.core.report._env import BACKGROUND, LIMIT, MAX_RUN, ReportEnv, run_of
+from dokimos.core.report._env import BACKGROUND, LIMIT, ReportEnv, run_of
 from dokimos.core.report._events import (
     Assessment,
     Batch,

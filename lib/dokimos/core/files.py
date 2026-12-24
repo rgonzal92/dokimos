@@ -10,6 +10,8 @@ from pathlib import Path
 
 import msgspec
 
+ACTIVE_RUN_PREFIX = ".active-"
+MAX_RUN = 4 * 1024 * 1024
 _GRANT = re.compile("[0-9a-f]{64}")
 
 
