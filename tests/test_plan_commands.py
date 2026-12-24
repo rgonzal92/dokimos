@@ -1097,6 +1097,9 @@ def test_inferred_goal_survives_save_and_report(
         final=True,
     )
     assert "REPRODUCE" in NOTE.read_text() and basis in NOTE.read_text()
+    save(capsys, cases=[case("C1", "AC1", intent="REPRODUCE", steps="Reopen /checkout")])
+    assert "Reopen /checkout" in NOTE.read_text() and basis in NOTE.read_text()
+    assert ledger()["cases"][0]["intent_basis"] == basis
     started = plans(capsys, "start", "pay", "--run", "whole", "--command", "test")
     assert "What is the goal" not in started
     assert main(argv=["report", "whole"]) == 0

@@ -417,6 +417,16 @@ def test_editing_a_final_case_keeps_the_users_explicit_goal_in_the_run() -> None
     assert (recorded.intent, recorded.intent_basis) == ("REPRODUCE", "User command")
 
 
+def test_a_final_case_accepts_a_new_reason_and_drops_it_when_the_goal_changes() -> None:
+    final = planned(intent="REPRODUCE", intent_basis="Open bug")
+    row = case("C1", "R1", pages=["/checkout"], intent="REPRODUCE")
+    edited, _ = save(final, cases=[row | {"intent_basis": "Customer report"}])
+    assert edited.cases[0].intent_basis == "Customer report"
+    changed, _ = save(edited, cases=[row | {"intent": "CHECK BEHAVIOR"}])
+    recorded = picked(changed).start.cases[0]
+    assert (recorded.intent, recorded.intent_basis) == ("CHECK BEHAVIOR", "")
+
+
 def test_only_the_users_answer_confirms_a_suggestion() -> None:
     ledger = planned()
     claim = {"id": "R2", "text": "Second", "origin": "ai"}
