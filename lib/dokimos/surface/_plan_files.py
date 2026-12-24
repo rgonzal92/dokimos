@@ -5,7 +5,7 @@ import os
 import re
 import secrets
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from hashlib import sha256
 from itertools import islice
@@ -117,14 +117,17 @@ class PlanFolder:
             ) from None
         return msgspec.structs.replace(ledger, plan_id=name)
 
-    def ledgers(self) -> tuple[list[CoverageLedger], int, bool]:
-        """Read a bounded set of owner-only ledgers and report any partial scan."""
+    def _ledger_names(self) -> tuple[list[str], bool]:
         with os.scandir(self._fd) as entries:
             names = [entry.name for entry in islice(entries, 4096) if entry.name.endswith(_LEDGER)]
-            partial = next(entries, None) is not None
+            return sorted(names), next(entries, None) is not None
+
+    def ledgers(self) -> tuple[list[CoverageLedger], int, bool]:
+        """Read a bounded set of owner-only ledgers and report any partial scan."""
+        names, partial = self._ledger_names()
         ledgers = []
         unreadable = 0
-        for name in sorted(names)[:128]:
+        for name in names[:128]:
             try:
                 ledgers.append(self.load(name.removesuffix(_LEDGER)))
             except SettingsError:
@@ -137,8 +140,9 @@ class PlanFolder:
         if not pending:
             return {}
         found: dict[str, CoverageLedger] = {}
-        for name in sorted(os.listdir(self._fd)):
-            if not name.endswith(_LEDGER) or name == current.plan_id + _LEDGER:
+        names, partial = self._ledger_names()
+        for name in names:
+            if name == current.plan_id + _LEDGER:
                 continue
             try:
                 ledger = self.load(name.removesuffix(_LEDGER))
@@ -149,6 +153,11 @@ class PlanFolder:
                 pending.remove(run)
             if not pending:
                 break
+        if pending and partial:
+            raise SettingsError(
+                "Could not verify all prior runs within 4096 entries. "
+                "Move unrelated files out of .dokimos/plans/ and retry."
+            )
         return found
 
     def check_free(self, name: str) -> None:
@@ -169,8 +178,7 @@ class PlanFolder:
                 claimed.append(path)
             self.save(ledger, note)
         except BaseException as exc:
-            for path in claimed:
-                os.unlink(path, dir_fd=self._fd)
+            self._cleanup(claimed, failed=True)
             if isinstance(exc, FileExistsError):
                 self.check_free(ledger.plan_id)
             raise
@@ -195,16 +203,17 @@ class PlanFolder:
             kept = f"{ledger.plan_id}-edited-{secrets.token_hex(4)}.md"
         temps: set[str] = set()
         backups: dict[str, str] = {}
-        published: dict[str, str] = {}
+        attempted: dict[str, str] = {}
         ready = False
+        failed = True
         try:
             drafts = {plan: self._stage(plan, data, temps), name: self._stage(name, body, temps)}
             for path, old in previous.items():
                 if old is not None:
                     backups[path] = self._stage(path, old, temps, kept if path == name else "")
             for path, draft in drafts.items():
+                attempted[path] = draft
                 os.rename(draft, path, src_dir_fd=self._fd, dst_dir_fd=self._fd)
-                published[path] = backups.get(path, "")
                 temps.remove(draft)
             os.fsync(self._fd)
             ready = True
@@ -213,24 +222,40 @@ class PlanFolder:
             if ready and committed and committed(exc):
                 temps.discard(kept)
             else:
-                self._restore(published, temps)
+                self._restore(attempted, backups, temps)
             raise
         else:
             temps.discard(kept)
+            failed = False
         finally:
-            for path in temps:
-                os.unlink(path, dir_fd=self._fd)
+            self._cleanup(temps, failed=failed)
 
-    def _restore(self, published: dict[str, str], temps: set[str]) -> None:
-        temps.difference_update(published.values())
+    def _cleanup(self, paths: Iterable[str], *, failed: bool) -> None:
+        for path in paths:
+            try:
+                os.unlink(path, dir_fd=self._fd)
+            except OSError:
+                if not failed:
+                    raise
+
+    def _restore(self, attempted: dict[str, str], backups: dict[str, str], temps: set[str]) -> None:
+        temps.difference_update(backups.values())
         try:
-            for path, backup in published.items():
-                if backup:
+            for path, draft in attempted.items():
+                if draft in temps:
+                    try:
+                        os.stat(draft, dir_fd=self._fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        temps.remove(draft)
+                    else:
+                        continue
+                if backup := backups.pop(path, None):
                     os.rename(backup, path, src_dir_fd=self._fd, dst_dir_fd=self._fd)
                 else:
                     os.unlink(path, dir_fd=self._fd)
-            if published:
+            if attempted:
                 os.fsync(self._fd)
+            temps.update(backups.values())
         except OSError as exc:
             raise SettingsError(
                 "Dokimos could not restore the previous plan. Check both files and any hidden recovery "

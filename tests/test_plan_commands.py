@@ -343,12 +343,21 @@ def test_prior_runs_of_another_plan_count_only_the_same_case(capsys: pytest.Capt
     assert '"selected":["C1","C3"]' in shown
 
 
-def test_a_run_recorded_by_hand_counts_until_its_case_is_edited(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("overflow", [False, True])
+def test_a_run_recorded_by_hand_counts_until_its_case_is_edited(
+    capsys: pytest.CaptureFixture[str], overflow: bool
+) -> None:
     drafted(capsys)
     start = plans(capsys, "start", "pay", "--emit-only")
     body = re.sub(r"</?untrusted_evidence>", "", start)
     assert main(argv=["report", "by-hand", "--record", body.strip()]) == 0
     finish("by-hand", "C1")
+    if overflow:
+        for i in range(4096):
+            (PLANS / str(i)).touch()
+        error = plans(capsys, "start", "pay", "--emit-only", "--prior-runs", "by-hand", code=1)
+        assert "4096" in error
+        return
     assert '"selected":["C2"]' in plans(capsys, "start", "pay", "--emit-only", "--prior-runs", "by-hand")
     save(capsys, cases=[case("C1", "R1", steps="Open /checkout as a guest")])
     shown = plans(capsys, "start", "pay", "--emit-only", "--prior-runs", "by-hand")
@@ -536,6 +545,8 @@ targets = sys.argv[1].split(",")
 created = 0
 def interrupt(event, args):
     global created
+    if not targets and sys.argv[1].endswith(",readonly") and event == "os.remove":
+        raise OSError("read only")
     if targets == ["stage"]:
         if event == "os.rename":
             raise AssertionError("published before staging both files")
@@ -544,11 +555,29 @@ def interrupt(event, args):
             if created == 2:
                 targets.pop()
                 raise OSError("disk full")
+    elif event == "os.rename" and targets and targets[0] == "after:" + str(args[1]):
+        targets.pop()
     elif event == "os.rename" and targets and args[1] == targets[0]:
         targets.pop(0)
+        if targets == ["readonly"]:
+            targets.pop()
         raise OSError("disk full")
+def stop(frame, event, fn):
+    if not targets and event == "c_return" and fn is os.rename:
+        sys.setprofile(None)
+        raise KeyboardInterrupt
 sys.addaudithook(interrupt)
-status = main(argv=sys.argv[2:])
+if sys.argv[1].startswith("after:"):
+    sys.setprofile(stop)
+try:
+    status = main(argv=sys.argv[2:])
+except KeyboardInterrupt:
+    if not sys.argv[1].startswith("after:"):
+        raise
+    status = 1
+else:
+    if sys.argv[1].startswith("after:"):
+        raise AssertionError("interruption lost")
 sys.exit(2 if targets else status)
 """
     command = [sys.executable, "-c", fail, target, "plans", action, "pay", *args]
@@ -557,17 +586,22 @@ sys.exit(2 if targets else status)
     return result.stderr
 
 
-def test_a_failed_recovery_warns_and_keeps_the_previous_files(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("cleanup", ["", ",readonly"])
+def test_a_failed_recovery_warns_and_keeps_the_previous_files(
+    capsys: pytest.CaptureFixture[str], cleanup: str
+) -> None:
     drafted(capsys)
     NOTE.write_text("My own line\n")
     before = PLAN.read_bytes()
-    error = interrupted("save", "pay.md,pay.plan.json", "--record", '{"notes":["new"]}')
+    error = interrupted("save", "pay.md,pay.plan.json" + cleanup, "--record", '{"notes":["new"]}')
     assert "could not restore" in error
     assert NOTE.read_text() == "My own line\n"
     assert any(path.read_bytes() == before for path in PLANS.iterdir())
 
 
-@pytest.mark.parametrize("target", ["stage", "pay.plan.json", "pay.md"])
+@pytest.mark.parametrize(
+    "target", ["stage", "pay.plan.json", "pay.md", "after:pay.plan.json", "after:pay.md"]
+)
 @pytest.mark.parametrize("action", ["save", "confirm", "start"])
 def test_a_failed_replacement_keeps_both_plan_files(
     capsys: pytest.CaptureFixture[str], target: str, action: str
@@ -1011,6 +1045,7 @@ _UNRELATED = {
         "source",
         "other page",
         "same file",
+        "shared line",
         "rerouted",
         "refresh failed",
         "changed",
@@ -1035,6 +1070,12 @@ def test_ticket_and_code_requires_both_current_sources(
             Path("web/Checkout.tsx").write_text(
                 CHECKOUT.replace("return <main><h2>Basket summary</h2>", _UNRELATED[variant])
             )
+        elif variant == "shared line":
+            Path("web/Checkout.tsx").write_text(
+                "export function Checkout(){return <main/>} export function Receipt(){\n"
+                "  return <main><h2>Basket summary</h2>\n  </main>\n}"
+            )
+            code["code"]["line"] = 2
         elif variant == "same file":
             Path("web/Checkout.tsx").write_text(
                 CHECKOUT.replace("Basket summary", "Total")

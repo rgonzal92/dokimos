@@ -68,11 +68,18 @@ def _binding_signature(binding: Bindings) -> str:
 def owns_label(source: str, declaration: int, line: int) -> bool:
     """Require the JSX label to belong to the mapped component declaration."""
     root = SgRoot(source, "tsx").root()
+    owners = [
+        node
+        for kind in _OWNER_KINDS
+        for node in root.find_all(kind=kind)
+        if (name := node.field("name")) and name.range().start.line + 1 == declaration
+    ]
+    if len(owners) != 1:
+        return False
     for element in root.find_all(kind="jsx_element"):
         if element.range().start.line + 1 == line:
             owner = next((node for node in element.ancestors() if node.kind() in _OWNER_KINDS), None)
-            name = owner.field("name") if owner else None
-            return bool(name and name.range().start.line + 1 == declaration)
+            return owner == owners[0]
     return False
 
 

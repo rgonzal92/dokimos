@@ -544,10 +544,11 @@ def test_multiple_formal_sections_never_supply_prose_or_approve_a_conflicting_fi
         assert all(c.status != "Approved" for c in ticket.claims)
 
 
-def test_opposite_prose_with_different_punctuation_stays_unconfirmed(connection: Path) -> None:
+@pytest.mark.parametrize("prefix", ["", "- ", "2. "])
+def test_opposite_prose_with_different_punctuation_stays_unconfirmed(connection: Path, prefix: str) -> None:
     from dokimos.core.config import load_config
     from dokimos.jira.client import read_ticket
 
-    connection.write_text(json.dumps(response("", "Show tax\nHide tax.\nShow total.")))
+    connection.write_text(json.dumps(response("", f"Show tax\n{prefix}Hide tax.\nShow total.")))
     ticket = read_ticket(ISSUE, load_config().jira)
     assert list(ticket.prose()) == ["Show total."]
