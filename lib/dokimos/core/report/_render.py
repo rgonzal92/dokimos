@@ -154,7 +154,7 @@ def scope_text(
     pending: list[str],
     scope: dict[str, dict[str, list[str]]],
     actions: list[str],
-    missing: dict[str, str],
+    deployment_gaps: list[str],
 ) -> str:
     data = {
         "Exclusions": start.exclusions,
@@ -162,7 +162,7 @@ def scope_text(
             f"{key} {kind}": start.gaps[int(key[1:]) - 1] for key, kind in start.advisories.items()
         },
         "Questions and Gaps": pending,
-        "Deployment Gaps": revision_gaps(missing),
+        "Deployment Gaps": deployment_gaps,
         "Next actions": actions,
         **scope,
     }
@@ -179,12 +179,20 @@ def uncovered_items(scope: dict[str, dict[str, list[str]]], results: dict[str, s
     ]
 
 
-def revisions(events: list[Event], start: Start) -> tuple[str, str]:
+def revisions(state: RunState) -> tuple[str, str, list[str]]:
+    start, events = state.start, state.events
+    unknown = state.rollouts[-1].unrecorded if state.rollouts else start.unrecorded
+    gaps = revision_gaps(unknown)
+    if any(isinstance(e, Began) and e.binding.revision_unconfigured for e in events):
+        gaps.append(f"{UNRECORDED}. No version source configured.")
     latest = {e.binding.case: e.binding for e in events if isinstance(e, Began)}
-    missing = [key for key, b in latest.items() if b.revision_source == "unknown"]
+    missing = [
+        key for key, b in latest.items() if b.revision_source == "unknown" and not b.revision_unconfigured
+    ]
     labels = dict.fromkeys(revision_label(b, start) for b in latest.values())
     label = UNRECORDED if start.unrecorded else "Application revision unknown"
-    return ", ".join(labels) or "unrecorded", (f"{label} for " + ", ".join(missing) if missing else "")
+    warning = f"{label} for " + ", ".join(missing) if missing else ""
+    return ", ".join(labels) or "unrecorded", warning, gaps
 
 
 def startup_notices(state: RunState) -> list[str]:
@@ -250,8 +258,7 @@ def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
     uncovered = uncovered_items(scope, results)
     pending, notes = classify(state)
     actions = next_steps(state, uncovered, results)
-    builds, missing = revisions(events, start)
-    unknown = state.rollouts[-1].unrecorded if state.rollouts else start.unrecorded
+    builds, missing, gaps = revisions(state)
     lines = [
         f"# /dokimos:{start.command}",
         fence(start.ticket) if start.ticket else "",
@@ -271,7 +278,7 @@ def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
             for e in events
             if isinstance(e, Assessment) and e.relevance == "unrelated"
         ),
-        scope_text(start, pending + uncovered, scope, actions, unknown),
+        scope_text(start, pending + uncovered, scope, actions, gaps),
     ]
     lines.extend(evidence(state, results, reading.image_bytes))
     return "\n\n".join(lines)

@@ -26,7 +26,7 @@ from dokimos.core.report._state import SETUP, AssessedRecord, Attempt, RunState,
 
 def revision_label(batch: Batch, start: Start) -> str:
     """The revision after the word Application."""
-    if start.unrecorded and batch.revision_source == "unknown":
+    if (start.unrecorded or batch.revision_unconfigured) and batch.revision_source == "unknown":
         return UNRECORDED.removeprefix("Application ")
     source = {"user": "user-confirmed", "declared": "declared, unverified", "config": "from config"}.get(
         batch.revision_source or "", batch.revision_source or "source unrecorded"

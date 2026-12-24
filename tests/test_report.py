@@ -409,6 +409,7 @@ def test_verify_fix_requires_deployment_before_action(
     assert record(decision | dict(rule="Prerequisite", verified=False)) == 0
     assert record(batch | dict(revision="pending")) == 0
     assert record(decision | dict(attempt=2)) == 0
+    assert record(batch | dict(attempt=2, revision="unknown")) == 1
     assert record(batch | dict(attempt=2)) == 1
     assert "VERIFY FIX" in capsys.readouterr().err
 
@@ -909,7 +910,7 @@ def test_graded_scope(capsys: pytest.CaptureFixture[str], command: str) -> None:
     assert "PASS 0" in note_only
 
 
-@pytest.mark.parametrize("revision,decisive", [("unknown", True), ("abc", False)])
+@pytest.mark.parametrize("revision,decisive", [("pending", True), ("abc", False)])
 def test_inconclusive_proof(capsys: pytest.CaptureFixture[str], revision: str, decisive: bool) -> None:
 
     run = "proof-" + revision

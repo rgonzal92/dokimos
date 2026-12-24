@@ -55,8 +55,11 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    note. Dokimos derives observed or history from matching release evidence and config from
    the saved Workspace revision. Use declared for a
    supplied, unverified revision and unknown for missing information. Never guess. Separate
-   Dokimos build from application revision. Keep unknown revisions
-   and Deployment Evidence conflicts open. Put planned checks of sign-in,
+   Dokimos build from application revision. Keep Deployment Evidence conflicts open.
+   Without a configured version source or visible revision, use
+   `"revision":"unknown","revision_source":"unknown"` for ordinary `Current`
+   CHECK BEHAVIOR and REPRODUCE checks. Keep the Deployment Gap visible.
+   For build-pinned checks or corrections, require a known revision. Put planned checks of sign-in,
    role, Agency and filters in Prerequisites. Cite verified sign-in in notes.
    Separate each observable fact from any required role, Agency or flag.
    Do not turn routine pre-run unknowns into an opening gap. Verify them
