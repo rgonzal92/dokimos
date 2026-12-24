@@ -141,6 +141,26 @@ def test_page_continuation_keeps_conflicting_comments_without_reopening(
     assert len(Path("requests").read_text().splitlines()) == 1
 
 
+@pytest.mark.parametrize(
+    ("reply", "conflict"),
+    [
+        ("Keep the route\n2) HIDE  tax!", True),
+        ("Show tax", False),
+        ("Do not hide tax", False),
+        ("Do not display the tax", True),
+        ("Display the tax.", False),
+        ("Hide tax details", False),
+    ],
+)
+def test_comment_warning_compares_each_line_without_changing_citations(
+    jira: Path, reply: str, conflict: bool
+) -> None:
+    issue(ISSUE, comments=[dict(id="10", body="Display the tax."), dict(id="20", body=reply)])
+    output = command(jira, "ticket", ISSUE, *QUESTION)
+    assert ("Possible conflicting comments" in output) == conflict
+    assert "Comment 10 · Lead\nDisplay the tax." in output and f"Comment 20 · Lead\n{reply}" in output
+
+
 def test_same_key_on_another_site_cannot_extend_a_question(
     jira: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

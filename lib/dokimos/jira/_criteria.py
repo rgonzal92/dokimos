@@ -3,6 +3,7 @@
 import hashlib
 import re
 from collections import Counter
+from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 import msgspec
@@ -192,25 +193,45 @@ def _claims(
             expected = _LIST_PREFIX.sub("", clean)
             if expected:
                 approved = trusted and evidence_text(line) == line and not _UNCLEAR.search(expected)
-                normalized = _normalize(clean)
+                normalized = _normalize(clean).removesuffix(".")
                 _, labels = rules.setdefault((approved, normalized), (expected, []))
                 if label not in labels:
                     labels.append(label)
-    counts = Counter(_subject(text) for approved, text in rules if approved)
+    conflicts = _conflicts(text for (approved, _), (text, _) in rules.items() if approved)
     revision = hashlib.sha256(msgspec.json.encode(reviewed)).hexdigest()[:16]
     result = []
-    for (approved, normalized), (expected, labels) in rules.items():
+    for (approved, _), (expected, labels) in rules.items():
         source = f"jira {site} {key} {'+'.join(labels)}"
         status = "Lead"
         if approved:
             source += " " + revision
-            status = "Conflict" if counts[_subject(normalized)] > 1 else "Approved"
+            status = "Conflict" if expected in conflicts else "Approved"
         result.append(Criterion(status, source, expected))
     return tuple(result)
 
 
 def _normalize(text: str) -> str:
-    return _LIST_PREFIX.sub("", " ".join(text.split())).removesuffix(".")
+    return _LIST_PREFIX.sub("", " ".join(text.split()))
+
+
+def _statement(line: str) -> str:
+    text = _normalize(line)
+    folded = text.casefold()
+    verb = re.search(r"\b((?:do )?(?:not|never) )?(show|display|hide) (?:(?:the|an?) )?", folded)
+    if not verb:
+        return text.removesuffix(".")
+    hide = verb[2] == "hide"
+    if verb[1]:
+        hide = not hide
+    text = folded[: verb.start()] + ("hide " if hide else "show ") + folded[verb.end() :]
+    return re.sub(r"[.,:;!?]$", "", text).rstrip()
+
+
+def _conflicts(lines: Iterable[str]) -> set[str]:
+    statements = {line: _statement(line) for line in lines}
+    subjects = {text: _subject(text) for text in set(statements.values())}
+    counts = Counter(subjects.values())
+    return {line for line, text in statements.items() if counts[subjects[text]] > 1}
 
 
 def _subject(text: str) -> str:

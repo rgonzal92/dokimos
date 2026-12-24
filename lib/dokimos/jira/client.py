@@ -3,7 +3,6 @@
 import re
 import shutil
 import subprocess
-from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -18,8 +17,7 @@ from ._criteria import (
     _HEADING,
     _UNCLEAR,
     Criterion,
-    _normalize,
-    _subject,
+    _conflicts,
     extract,
     flatten,
     has_grant,
@@ -64,11 +62,11 @@ class Ticket(NamedTuple):
             for i, line in enumerate(text.splitlines(), 1)
             if line.strip()
         }
-        subjects = Counter(_subject(text) for text in set(map(_normalize, lines)))
+        conflicts = _conflicts(lines)
         return {
             line: where
             for line, where in lines.items()
-            if subjects[_subject(_normalize(line))] == 1 and not _UNCLEAR.search(line)
+            if line not in conflicts and not _UNCLEAR.search(line)
         }
 
     def cited_criteria(self) -> str:
@@ -106,8 +104,7 @@ class _Comments(NamedTuple):
         return mask("\n".join(body for _, body in self.rows)).strip()
 
     def cited(self) -> str:
-        lines = [body.strip() for _, body in self.rows]
-        conflict = len({_subject(line) for line in lines}) < len(set(lines))
+        conflict = _conflicts(line for _, body in self.rows for line in body.splitlines())
         rows = [
             f"Comment {ident if ident.isdecimal() else f'#{i}'} · Lead\n{body}"
             for i, (ident, body) in enumerate(self.rows, 1)
