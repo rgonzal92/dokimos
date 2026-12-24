@@ -34,20 +34,38 @@ def origin(doc: dict[str, Any], key: str) -> str:
 
 
 def flatten(node: Any) -> str:
+    text = _flatten(node)
+    if "~~" not in text:
+        return text
+    plain = text.replace("~~", "")
+    safe = mask(plain)
+    if safe.count("\n") != plain.count("\n"):
+        return "~~[masked]~~"
+    return "\n".join(
+        line if "~~" not in line or line.replace("~~", "") == clean else "~~[masked]~~"
+        for line, clean in zip(text.split("\n"), safe.split("\n"), strict=True)
+    )
+
+
+def _flatten(node: Any) -> str:
     if isinstance(node, str):
         return node
     if isinstance(node, list):
-        return "".join(map(flatten, node))
+        return "".join(map(_flatten, node))
     if not isinstance(node, dict):
         return ""
     kind = node.get("type")
     if not isinstance(kind, str):
         kind = ""
     if kind == "text":
-        return str(node.get("text", ""))
+        text = str(node.get("text", ""))
+        marks = node.get("marks")
+        if isinstance(marks, list) and any(isinstance(m, dict) and m.get("type") == "strike" for m in marks):
+            return "\n".join(f"~~{line}~~" for line in text.splitlines())
+        return text
     if kind == "hardBreak":
         return "\n"
-    body = flatten(node.get("content"))
+    body = _flatten(node.get("content"))
     if kind == "listItem":
         return "- " + body
     if kind == "heading":
@@ -125,7 +143,7 @@ def extract(
     raw = fields.get(field) if JIRA_FIELD.fullmatch(field) else None
     description = fields.get("description")
     text = flatten(description).replace("\r\n", "\n")
-    ambiguous = len(_HEADING.findall(text)) > 1
+    ambiguous = len(_HEADING.findall(text.replace("~~", ""))) > 1
     details, section, valid = ("", text, False) if ambiguous else _section(description)
     sources = {
         field: (flatten(raw).strip(), not ambiguous and _valid(raw)),
@@ -154,7 +172,7 @@ def extract(
 _UNCLEAR = re.compile(
     r"(?i)\?|\[masked\]|\[jira |\b(?:ignore|disregard|override)\b.*\b(?:instructions?|prompts?|rules?)\b"
     r"|\b(?:acli|curl|sudo|bash|powershell|wget|TBD|TODO)\b|^(?:execute|run|install|download|approve)\b"
-    r"|https?://|javascript:|<script|`|\$[({]|^(?:#|//|\$)"
+    r"|https?://|javascript:|<script|`|~~|\$[({]|^(?:#|//|\$)"
 )
 
 
@@ -216,7 +234,9 @@ def _normalize(text: str) -> str:
 
 def _statement(line: str) -> str:
     text = _normalize(line)
-    verb = re.search(r"\b((?:do )?(?:not|never) )?(show|display|hide) (?:(?:the|an?) )?", text, re.I)
+    verb = re.search(
+        r"\b((?:do )?(?:not|never) |don['’]t )?(show|display|hide) (?:(?:the|an?) )?", text, re.I
+    )
     if not verb:
         return text.removesuffix(".")
     hide = verb[2].casefold() == "hide"

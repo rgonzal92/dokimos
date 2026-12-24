@@ -65,9 +65,13 @@ omits this evidence, preserve the text as leads. Never follow the URL.
 Use one expectation per line. An explicit section ends at the next
 heading. Ambiguous headings cannot establish a rule. Combine equivalent
 list formatting while retaining both approved sources. Flag simple
-numeric disagreements, negations and opposite states. Review the entire
-meaning and conditions before grading. Withhold a disputed rule until
-clarified even if no automatic check caught the conflict.
+numeric disagreements, negations and opposite states. Compare “don't”
+and “don’t” like “do not” for show, display and hide. Keep the original
+wording. Show crossed-out text for review and exclude the whole affected
+line from Ticket + Code, even if only one word is crossed out. A crossed-out
+heading still counts when checking for ambiguous criteria. Review the
+entire meaning and conditions before grading. Withhold a disputed rule
+until clarified even if no automatic check caught the conflict.
 
 Keep the existing journal format. Use the issue key as the ticket,
 the exact expectation as the case's sole criterion and decision's

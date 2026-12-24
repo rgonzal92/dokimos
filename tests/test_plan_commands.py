@@ -1456,6 +1456,8 @@ _UNRELATED = {
         "partial comments",
         "earlier conflict",
         "display conflict",
+        "contracted conflict",
+        "struck",
         "opposite",
         "unrelated",
         "stale",
@@ -1521,6 +1523,8 @@ def test_ticket_and_code_requires_both_current_sources(
     }
     if variant == "display conflict":
         issue["fields"]["comment"] = ["Hide the basket summary.", "B", "C", "D"]
+    if variant == "contracted conflict":
+        issue["fields"]["comment"] = [{"body": "Don’t display the basket summary."}]
     if variant in ("partial comments", "earlier conflict"):
         first = "Choose at most 9 seats" if variant == "earlier conflict" else "A"
         total = 4 if variant == "earlier conflict" else 5
@@ -1551,6 +1555,13 @@ def test_ticket_and_code_requires_both_current_sources(
     if variant == "strict":
         cfg = Path(".dokimos/config.toml")
         cfg.write_text(cfg.read_text().replace("[jira]", "[jira]\nstrict_confirmation=true"))
+    if variant == "struck":
+        retired = dict(type="text", text=expected, marks=[dict(type="strike")])
+        issue["fields"]["description"] = "Open /checkout"
+        issue["fields"]["comment"] = [
+            dict(body=dict(type="doc", content=[dict(type="paragraph", content=[retired])]))
+        ]
+        Path("calls.json").write_text(json.dumps(issue))
     if variant == "missing":
         Path("calls.json").write_text("{}")
     if variant == "refresh failed":
