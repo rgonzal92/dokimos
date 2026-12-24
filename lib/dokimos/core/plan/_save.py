@@ -163,8 +163,11 @@ def _cases(ledger: CoverageLedger, new: tuple[PlannedCase, ...]) -> tuple[Covera
     for i, raw in enumerate(new):
         _check_case(raw, f"cases[{i}]")
         case, old = _placed(ledger, raw, f"cases[{i}]"), kept.get(raw.id)
-        if ledger.final and old and old.status != "PLANNED" and case.status == "PLANNED":
-            raise SettingsError(f"cases[{i}] waits for the user. Use plans confirm after their answer.")
+        if ledger.final and old:
+            if old.status != "PLANNED" and case.status == "PLANNED":
+                raise SettingsError(f"cases[{i}] waits for the user. Use plans confirm after their answer.")
+            if case.intent == old.intent and not case.intent_basis:
+                case = _replace(case, intent_basis=old.intent_basis)
         kept[case.id] = _replace(case, deferred=old.deferred if old else "")
     distinct: dict[tuple[str, ...], str] = {}
     merged = {}
