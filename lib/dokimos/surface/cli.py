@@ -190,6 +190,7 @@ def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
     for cmd in (ticket, context):
         cmd.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
     extra = context.add_mutually_exclusive_group()
+    _flag(extra, "--details", "Read the saved Page dossier for a route as JSON")
     _flag(extra, "--inventory", "Print every obligation, test and Finding behind the target as JSON")
     extra.add_argument("--seed", metavar="NAME", help="Also start this saved Test Plan and print its IDs")
     _flag(context, "--no-sync", "Read the saved map read-only without syncing sources")
@@ -296,7 +297,8 @@ def _workspace(
     reading_warnings = args.command == "map" and args.action == "unresolved"
     if not CONFIG.is_file():
         parser.error("Run /dokimos:setup or use the launcher with 'init' first.")
-    if reading_warnings or args.command in ("find", "trace", "impact"):
+    details = args.command == "context" and args.details
+    if details or reading_warnings or args.command in ("find", "trace", "impact"):
         return _map_usage.lookup_cli(
             DATABASE,
             args,

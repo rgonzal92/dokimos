@@ -717,9 +717,9 @@ def test_invalid_deadline(tmp_path: Path, setting: str) -> None:
 @pytest.mark.parametrize(
     ("section", "name", "low", "high"),
     [
-        ("map", "discovery_lookups", 1, 20),
-        ("map", "discovery_excerpts", 1, 10),
-        ("map", "discovery_excerpt_lines", 10, 120),
+        ("map", "discovery_lookups", 1, 50),
+        ("map", "discovery_excerpts", 1, 30),
+        ("map", "discovery_excerpt_lines", 10, 500),
         ("browser", "settle_timeout_seconds", 2, 10),
         ("browser", "wait_timeout_seconds", 4, 15),
     ],

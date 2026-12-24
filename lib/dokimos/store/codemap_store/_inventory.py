@@ -25,7 +25,7 @@ from dokimos.core.obligations import (
     obligation,
     with_hidden,
 )
-from dokimos.core.sanitize import describe_effect, describe_rule, shown
+from dokimos.core.sanitize import describe_effect, describe_rule, operation_kind, shown
 from dokimos.store import db
 from dokimos.store.codemap_store import _base, _batch
 from dokimos.store.codemap_store._evidence import GENERATION, Entry, format_claim
@@ -41,7 +41,7 @@ from dokimos.store.codemap_store._packet import (
 )
 from dokimos.store.codemap_store._specs import AssertionSummary, read_assertions
 from dokimos.store.findings import page_findings
-from dokimos.store.navigation import linked_tests
+from dokimos.store.navigation import linked_tests, page_hints
 
 _CHANGES = frozenset({"transition", "throws", "sets"})
 _SHOWS = frozenset({"binds", "displays"})
@@ -97,9 +97,12 @@ def _rules(scope: Scope) -> _Found:
         yield node, msgspec.structs.replace(found, seeds=seeds)
 
 
-def _behavior(scope: Scope) -> _Found:
+def _behavior(scope: Scope, details: bool) -> _Found:
     known = {(item.source, item.name) for _, item, _ in scope.code() if item.kind in CONDITIONS}
     for node, item, effects in sorted(scope.code(), key=lambda found: (found[1].source, found[1].line)):
+        if details and item.kind == "operation":
+            text = shown(item.name) + operation_kind(scope.symbols.get(node))
+            yield node, obligation("request", item.source, text, text, source=item.anchor())
         if item.kind in CONDITIONS:
             kind: Kind = "prerequisite" if scope.required(node) else "condition"
             meaning = f"{item.kind} {item.name}"
@@ -144,6 +147,7 @@ class _Pages:
 
     def __init__(self, conn: sqlite3.Connection, limits: InventoryLimits) -> None:
         self._conn, self._limits = conn, limits
+        self.gaps: list[str] = []
         self.lost_tests = self.lost_findings = 0
 
     def read(self, leads: tuple[PageLead, ...], scope: Scope, reach: _Reach) -> tuple[PageObligations, ...]:
@@ -155,6 +159,11 @@ class _Pages:
 
     def _page(self, lead: PageLead, views: tuple[str, ...]) -> PageObligations:
         route = lead.page.route_pattern
+        samples, controls = list[str](), list[str]()
+        if self._limits.details:
+            samples, controls, _ = page_hints(self._conn, lead.page.page_id, route, "", limit=101)
+            if len(samples) > 100 or len(controls) > 100:
+                self.gaps.append("Gap: Additional route samples or controls omitted.")
         return PageObligations(
             route,
             lead.reason,
@@ -162,6 +171,9 @@ class _Pages:
             views,
             tests=tuple(self._tests(lead.page.page_id)),
             findings=tuple(self._findings(route)),
+            samples=tuple(samples[:100]),
+            controls=tuple(controls[:100]),
+            frame=shown(lead.page.frame_chain) if self._limits.details and lead.page.frame_chain else "",
         )
 
     def _tests(self, page_id: int) -> Iterator[ExistingTest]:
@@ -236,7 +248,7 @@ def read_inventory(
     obligations = [
         *_declared(scope, claims),
         *_rules(scope),
-        *_behavior(scope),
+        *_behavior(scope, limits.details),
         *(
             (-1, obligation("prerequisite", site.rpartition(":")[0], text, text, source=site))
             for text, site in editors
@@ -249,6 +261,7 @@ def read_inventory(
         *found.notes,
         *search.gaps,
         *search.notes,
+        *pages.gaps,
         *(text for text, site in editors if not site),
     )
     inventory = ObligationInventory(

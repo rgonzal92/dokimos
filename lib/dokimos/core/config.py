@@ -247,9 +247,9 @@ class KnowledgeInput(msgspec.Struct, frozen=True, forbid_unknown_fields=True, om
 
 class MapSettings(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     permission_helpers: tuple[str, ...] = ()
-    discovery_lookups: Annotated[int, msgspec.Meta(ge=1, le=20)] = 5
-    discovery_excerpts: Annotated[int, msgspec.Meta(ge=1, le=10)] = 3
-    discovery_excerpt_lines: Annotated[int, msgspec.Meta(ge=10, le=120)] = 40
+    discovery_lookups: Annotated[int, msgspec.Meta(ge=1, le=50)] = 15
+    discovery_excerpts: Annotated[int, msgspec.Meta(ge=1, le=30)] = 10
+    discovery_excerpt_lines: Annotated[int, msgspec.Meta(ge=10, le=500)] = 200
 
     def __post_init__(self) -> None:
         if len(self.permission_helpers) > 16 or any(
@@ -261,9 +261,9 @@ class MapSettings(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     def changed_limits(self) -> str:
         """List the discovery limits that differ from their defaults, for planning skills to follow."""
         limits = (
-            ("discovery_lookups", self.discovery_lookups, 5),
-            ("discovery_excerpts", self.discovery_excerpts, 3),
-            ("discovery_excerpt_lines", self.discovery_excerpt_lines, 40),
+            ("discovery_lookups", self.discovery_lookups, 15),
+            ("discovery_excerpts", self.discovery_excerpts, 10),
+            ("discovery_excerpt_lines", self.discovery_excerpt_lines, 200),
         )
         return "".join(f" {name}={value}" for name, value, default in limits if value != default)
 

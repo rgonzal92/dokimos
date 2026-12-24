@@ -32,6 +32,26 @@ def _keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> t
     return files[:limit], len(files) > limit
 
 
+def _strong_match(conn: sqlite3.Connection, words: tuple[str, ...]) -> str:
+    """Promote only a unique leader with at least two matching words on the Page itself."""
+    sql = """WITH hits AS MATERIALIZED (
+        SELECT term.value word,n.node_id,n.kind,n.repo_id,n.rel_path
+        FROM json_each(?) term CROSS JOIN code_fts f JOIN code_nodes n ON n.node_id=f.rowid
+        WHERE code_fts MATCH 'name:"'||term.value||'"' AND n.kind IN ('component','ui_text','route')
+    ), sites AS (
+        SELECT pn.page_id,pn.node_id route,c.node_id component,c.repo_id,c.rel_path
+        FROM page_nodes pn JOIN code_edges e ON pn.node_id=e.src AND e.kind='render'
+        JOIN code_nodes c ON c.node_id=e.dst
+    ), matched AS (
+        SELECT page_id,word FROM sites JOIN hits ON hits.node_id IN (route,component)
+        UNION SELECT page_id,word FROM sites JOIN hits USING(repo_id,rel_path) WHERE hits.kind='ui_text'
+    )
+    SELECT route_pattern,count(*) score FROM matched JOIN pages USING(page_id)
+    GROUP BY page_id HAVING score>=2 ORDER BY score DESC LIMIT 2"""
+    best = conn.execute(sql, (msgspec.json.encode(words),)).fetchall()
+    return best[0][0] if best and (len(best) == 1 or best[0][1] > best[1][1]) else ""
+
+
 def _named_pages(conn: sqlite3.Connection, terms: TicketTerms) -> tuple[dict[str, str], int, set[str]]:
     """Match an entire route, rendered component or distinctive UI phrase, never its router file.
 
@@ -153,6 +173,8 @@ def find_pages(
         notes = tentative_pages(route for route in named if route not in literal)
         named = {route: site for route, site in named.items() if route in literal}
     if terms.query and not search.pages and not literal:
+        if len(terms.words) > 1 and (strong := _strong_match(conn, terms.words)):
+            named.setdefault(strong, "")
         matches, more = _keyword_matches(conn, terms.query)
         if matches:
             targets, keyword = matches, True

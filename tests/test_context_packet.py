@@ -46,7 +46,7 @@ def test_route_only_cached_effects(tmp_path: Path) -> None:
     clipped = command(tmp_path, "context", "/orders")
     assert heading in clipped and "item_0_" in clipped
     assert "Warning: a11y_regressed=2" in clipped and "#private" not in clipped
-    assert len(clipped) <= 7500
+    assert len(clipped) <= 24_000
     brief = clipped.split("## Touched Files")[0]
     assert "/orders" in brief and "\nCriteria\n" not in brief and "BLOCKED" not in brief
     assert "Code max 8" in clipped
@@ -108,17 +108,17 @@ def test_map_footer_is_separate(tmp_path: Path) -> None:
                 f"version={version} {build} {capabilities} mode=default approval=none "
                 f"bytes={len(body.encode())}"
             )
-            assert len(output) < 7500
+            assert len(output) < 24_000
 
 
 def test_footer_names_only_changed_discovery_limits(tmp_path: Path) -> None:
     workspace(tmp_path)
     conf = tmp_path / ".dokimos/config.toml"
-    conf.write_text(conf.read_text() + "\n[map]\ndiscovery_lookups=5\ndiscovery_excerpts=3\n")
+    conf.write_text(conf.read_text() + "\n[map]\ndiscovery_lookups=15\ndiscovery_excerpts=10\n")
     command(tmp_path, "map", "sync")
     default = command(tmp_path, "context", "--no-sync", "/orders")
     assert "discovery_" not in default
-    conf.write_text(conf.read_text().replace("lookups=5", "lookups=12") + "discovery_excerpt_lines=60\n")
+    conf.write_text(conf.read_text().replace("lookups=15", "lookups=12") + "discovery_excerpt_lines=60\n")
     footer = command(tmp_path, "context", "--no-sync", "/orders").rstrip("\n").rsplit("\n", 1)[1]
     assert re.findall(r"discovery_\S+", footer) == ["discovery_lookups=12", "discovery_excerpt_lines=60"]
 
@@ -180,7 +180,7 @@ def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     ]
     assert all("## " + title in result for title, _ in SECTIONS)
     assert (
-        len(result) <= 7500
+        len(result) <= 24_000
         and result.count("<untrusted_evidence>") == result.count("</untrusted_evidence>") == 8
     )
     for text in (
@@ -214,7 +214,7 @@ def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     )
     assert re.fullmatch(f"map parsed=8 reused=0 {saved}{suffix}", fresh)
     assert re.fullmatch(f"map parsed=0 reused=8 {saved}{suffix}", warm)
-    assert len(pasted) <= 7500
+    assert len(pasted) <= 24_000
     fake.write_text("#!/bin/sh\nexit 2\n")
     result = command(tmp_path, "context", "PROJ-123")
     assert "[WARN]" in result and "--paste @file" in result and "web:Orders.tsx" in result
@@ -277,7 +277,7 @@ def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.Monkey
     files = _section(output, "Touched Files")
     for repo in ("web", "api", "specs"):
         assert f"Gap: {repo} ticket history unavailable" in files
-    assert "Criteria\nCheck length" in output and len(output) <= 7500
+    assert "Criteria\nCheck length" in output and len(output) <= 24_000
     assert "/invoices" in output and "StatusValidator" in output
     assert "Jira read unavailable" in command(tmp_path, "context", "PROJ-23")
     (tmp_path / "web/Badge.tsx").write_text(
@@ -545,12 +545,12 @@ def test_ticket_shares_unused_criteria_space_with_details_and_comments(
 def test_oversized_details_do_not_cut_criteria_that_fit(
     tmp_path: Path, criteria: str, context: Callable[..., str]
 ) -> None:
-    fields = dict(summary="Dispatch", customfield_10000=criteria, description="x" * 3000)
+    fields = dict(summary="Dispatch", customfield_10000=criteria, description="x" * 6000)
     (tmp_path / "copy").write_bytes(msgspec.json.encode(fields))
     packet = context("PROJ-12", "--no-sync", "--paste", "@copy")
     brief = _section(packet, "Ticket")
     assert f"Criteria\n{criteria}\nDetails" in brief and "Ticket clipped" in brief
-    assert len(packet.encode()) <= 7500
+    assert len(packet.encode()) <= 24_000
 
 
 def test_ticket_masks_before_deciding_what_fits(tmp_path: Path) -> None:
@@ -567,7 +567,7 @@ def test_ticket_masks_before_deciding_what_fits(tmp_path: Path) -> None:
 
 def test_clipped_ticket_with_similar_key(tmp_path: Path, context: Callable[..., str]) -> None:
     history(tmp_path / "web")
-    long = "é" * 2200
+    long = "é" * 3400
     copy = tmp_path / "clip"
     copy.write_bytes(
         msgspec.json.encode(
@@ -585,23 +585,23 @@ def test_clipped_ticket_with_similar_key(tmp_path: Path, context: Callable[..., 
     assert brief.count("…") == 3 and "[Comments omitted]" in brief and "[masked]" in brief
     assert "é" * 1200 in brief and "Ticket clipped" in brief and "ticket" in brief
     assert "hidden" not in output and "web:Orders.tsx" not in output
-    assert len(output) <= 7500 and output.count("</untrusted_evidence>") == 8
+    assert len(output) <= 24_000 and output.count("</untrusted_evidence>") == 8
     body, footer = output.rstrip("\n").rsplit("\n", 1)
     assert footer.endswith(f"bytes={len(body.encode())}")
 
 
 def test_unicode_routes_reserve_space_for_the_ellipsis_at_both_limits(context: Callable[..., str]) -> None:
     sample = "/" + "a" * 999
-    room = 7500 - len(context("--no-sync", sample).encode()) + len(sample)
+    room = 24_000 - len(context("--no-sync", sample).encode()) + len(sample)
     # A four-byte final character overflows by one byte.
     count, padding = divmod(room, 4)
     over_bytes = "/" + "a" * padding + "📦" * count
     # Exactly enough bytes, but trimming one extra character needs a three-byte ellipsis.
-    count, padding = divmod(room - 2701, 3)
-    over_chars = "/" + "📦" * count + "é" * padding + "a" * (2700 - count - padding)
+    count, padding = divmod(room - 5001, 3)
+    over_chars = "/" + "📦" * count + "é" * padding + "a" * (5000 - count - padding)
     for target in (over_chars, over_bytes):
         packet = context("--no-sync", target)
-        assert len(packet.encode()) <= 7500
+        assert len(packet.encode()) <= 24_000
         assert _section(packet, "Ticket").endswith("…")
 
 
@@ -615,7 +615,7 @@ def test_full_unicode_packet_reserves_the_footer_and_all_evidence_fences(
     with (tmp_path / ".dokimos/config.toml").open("a") as settings:
         settings.write(
             f'\n[standing_approval]\nagency="{"N" * 120}"\nallow=["save","create","edit"]\n'
-            "[map]\ndiscovery_lookups=20\ndiscovery_excerpts=10\ndiscovery_excerpt_lines=120\n"
+            "[map]\ndiscovery_lookups=20\ndiscovery_excerpts=11\ndiscovery_excerpt_lines=120\n"
         )
     web = tmp_path / "web"
     routes = []
@@ -652,12 +652,12 @@ def test_full_unicode_packet_reserves_the_footer_and_all_evidence_fences(
         detail = _section(output, title)
         assert any(x in detail for x in kept), detail
         assert not any(route in detail for route in listed[-1].split(": ")[-1].split(", ")), detail
-    assert len(output) <= 7500
+    assert len(output) <= 24_000
     assert body.count("<untrusted_evidence>") == body.count("</untrusted_evidence>") == 8
     assert body.count("</untrusted_evidence>\n\n## ") == 7
     assert body.endswith("</untrusted_evidence>") and "\nPROJ-123 &lt;/untrusted_evidence>📦" in body
-    assert len(output.encode()) <= 7500
-    assert "discovery_lookups=20 discovery_excerpts=10 discovery_excerpt_lines=120" in footer
+    assert len(output.encode()) <= 24_000
+    assert "discovery_lookups=20 discovery_excerpts=11 discovery_excerpt_lines=120" in footer
     assert "N" * 120 in footer
     assert footer.endswith(f"bytes={len(body.encode())}")
 
@@ -666,7 +666,7 @@ def test_full_unicode_packet_reserves_the_footer_and_all_evidence_fences(
     output = command(tmp_path, "context", "PROJ-123", "--paste", "@copy")
     brief = _section(output, "Ticket")
     assert "📦" in brief and "Recent comments\n完了 [masked]" in brief
-    assert len(brief.encode()) < 2700 and len(output.encode()) <= 7500
+    assert len(brief.encode()) < 5000 and len(output.encode()) <= 24_000
 
 
 def test_rule_sources_and_conflicting_story_stay_separate(tmp_path: Path) -> None:
@@ -939,7 +939,7 @@ def test_context_without_repositories_only_accepts_a_fresh_empty_map(tmp_path: P
 
 def test_busy_page_keeps_field_constraint_and_counts_cut_rules(tmp_path: Path) -> None:
     workspace(tmp_path)
-    conditions = "".join(f" if (stateNumber{i} > limitNumber{i}) setValue{i}(0)\n" for i in range(30))
+    conditions = "".join(f" if (stateNumber{i} > limitNumber{i}) setValue{i}(0)\n" for i in range(160))
     (tmp_path / "web/busy_routes.tsx").write_text(
         'import {Busy} from "./Busy"\nconst routes = <Route path="/busy" element={<Busy/>}/>\n'
     )
@@ -960,7 +960,7 @@ def test_busy_page_keeps_field_constraint_and_counts_cut_rules(tmp_path: Path) -
     assert [line.split(" (")[0] for line in shown[:2]] == ["  amount max 500", "  amount required"], body
     assert all(line.startswith("  checks stateNumber") for line in shown[2:]), body
     left_out = int(notice.removeprefix("Notice: ").removesuffix(" more rules: run trace"))
-    assert len(shown) + left_out == 33, body
+    assert len(shown) + left_out == 163, body
 
 
 def _prerequisites(packet: str) -> str:
@@ -1011,12 +1011,12 @@ def test_rules_and_prerequisites_list_actions_declarations_and_reads(
     assert "site.panels requires site.profile" in body and "site.profile depends site.region" in body
     assert "/signals reads flag beta.cards, signals.approve, site.panels, tenant.policy" in body, body
     assert "more rules" not in body and len(body) <= dict(SECTIONS)["Rules and Prerequisites"]
-    assert len(packet) <= 7500 and packet.count("</untrusted_evidence>") == 8
+    assert len(packet) <= 24_000 and packet.count("</untrusted_evidence>") == 8
 
 
 def test_rules_and_prerequisites_count_cut_rules(tmp_path: Path) -> None:
     workspace(tmp_path)
-    buttons = "".join(f"{{ready{i} && <button onClick={{save{i}}}>Save</button>}}\n" for i in range(40))
+    buttons = "".join(f"{{ready{i} && <button onClick={{save{i}}}>Save</button>}}\n" for i in range(160))
     (tmp_path / "web/busy_routes.tsx").write_text(
         'import {Busy} from "./Busy"\nconst routes = <Route path="/busy" element={<Busy/>}/>\n'
     )
@@ -1025,7 +1025,7 @@ def test_rules_and_prerequisites_count_cut_rules(tmp_path: Path) -> None:
     *shown, notice = body.splitlines()
     assert len(body) <= dict(SECTIONS)["Rules and Prerequisites"]
     assert all(" event button.onClick save" in line for line in shown), body
-    assert len(shown) + int(notice.removeprefix("Notice: ").removesuffix(" more rules: run trace")) == 40, (
+    assert len(shown) + int(notice.removeprefix("Notice: ").removesuffix(" more rules: run trace")) == 160, (
         body
     )
 
@@ -1233,7 +1233,7 @@ def test_ticket_lists_top_ten_pages_with_components_and_the_rest_as_gaps(tmp_pat
     routes = {f"/reports/section-{n[-2:]}" for n in names}
     listed = {line.split()[0] for line in shown}
     assert gaps == "Gaps: affected Pages not shown (2): " + ", ".join(sorted(routes - listed)), gaps
-    assert len(packet) <= 7500
+    assert len(packet) <= 24_000
 
 
 def _settings_page(root: Path, body: str) -> None:
@@ -1350,7 +1350,7 @@ def test_packet_lists_candidate_rules_under_each_matched_page(tmp_path: Path) ->
         "  limit required (web:Settings.tsx:1)",
     ], rules
     assert "  note min 2 (web:Badge.tsx:2)" in rules[orders:], rules
-    assert len(set(rules)) == len(rules) and len(packet) <= 7500, rules
+    assert len(set(rules)) == len(rules) and len(packet) <= 24_000, rules
 
 
 def test_packet_lists_access_gates_and_flags_only_in_prerequisites(tmp_path: Path) -> None:
@@ -1679,7 +1679,7 @@ def test_ticket_keeps_verified_paths_and_pages_when_history_is_incomplete(tmp_pa
     assert files.startswith("Gap: api ticket history unavailable") and files.count("Gap:") == 1
     assert "web:Orders.tsx" in files and "tentative" not in files
     assert "display customer order" in body and "/orders" in _section(body, "Impacted Pages")
-    assert len(body.encode()) < 7500
+    assert len(body.encode()) < 24_000
 
 
 def test_many_git_gaps_keep_the_tentative_warning(tmp_path: Path) -> None:
@@ -1700,7 +1700,7 @@ def test_many_git_gaps_keep_the_tentative_warning(tmp_path: Path) -> None:
     files = _section(body, "Touched Files")
     assert "Impact is tentative" in files and "18 repositories" in files
     assert "ticket history unavailable" in files and all(repo.id in files for repo in cfg.repos)
-    assert len(files.encode()) <= 400 and len(body.encode()) < 7500
+    assert len(files.encode()) <= 400 and len(body.encode()) < 24_000
 
 
 def test_ticket_with_only_unmapped_changes_uses_tentative_keyword_matches(tmp_path: Path) -> None:
@@ -1794,7 +1794,7 @@ def test_packet_surfaces_matched_declarations_after_approved_requirements(
     config.write_text(before)
     claim = None
     with config.open("a") as out:
-        for index, relation in enumerate(relations.split() * 2):
+        for index, relation in enumerate(relations.split() * 14):
             name = f"C{index}"
             out.write("[[knowledge]]" + required.replace("R1", name).replace("requirement", "contract"))
             claim = file.with_name(name + ".json")
@@ -1819,7 +1819,7 @@ def test_packet_surfaces_matched_declarations_after_approved_requirements(
     warning, rules = _prerequisites(clipped).split("\n", 1)
     assert warning.startswith("Gap: Workspace evidence") and "stale" in command(tmp_path, "trace", "/signals")
     assert rules.startswith("expected [R1") and "more rules" in rules
-    assert len(clipped.encode()) <= 7500
+    assert len(clipped.encode()) <= 24_000
 
 
 def test_packet_and_trace_distinguish_graphql_operations(tmp_path: Path) -> None:
@@ -1837,7 +1837,11 @@ def test_packet_and_trace_distinguish_graphql_operations(tmp_path: Path) -> None
         )
     )
     packet = command(tmp_path, "context", "/settings")
-    for output in [packet, command(tmp_path, "trace", "/settings")]:
+    for output in [
+        packet,
+        command(tmp_path, "trace", "/settings"),
+        command(tmp_path, "context", "/settings", "--details"),
+    ]:
         for operation in ("Status [query]", "Save [mutation]", "Watch [subscription]"):
             assert operation in output, output
 
@@ -2244,3 +2248,18 @@ def test_saved_page_prefix_candidates_are_bounded_and_redacted(tmp_path: Path) -
     assert answer.count("Unverified candidate") == 2 and "Further prefix candidates omitted." in answer
     assert "credential-demo" not in answer and "Unverified candidate [withheld]" in answer
     assert "prefix /shell-a vs [withheld]" in answer
+
+
+def test_ticket_keeps_many_rules_past_preview_limits(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    _settings_page(
+        tmp_path,
+        "".join(
+            f"{{ready{i} && <button onClick={{save{i}}} disabled={{pending{i}}}>Save</button>}}\n"
+            for i in range(70)
+        ),
+    )
+    packet = command(tmp_path, "context", "/settings")
+    assert _prerequisites(packet).count("button.onClick") == 70
+    assert _section(packet, "Candidate Rules").count("disabled if pending") == 70
+    assert "more rules:" not in packet and len(packet.encode()) <= 24_000

@@ -40,6 +40,7 @@ class InventoryLimits(msgspec.Struct, frozen=True):
     tests: int = 100
     findings: int = 20
     fixed_findings: int = 3
+    details: bool = False
 
 
 class EdgeSeed(msgspec.Struct, frozen=True):
@@ -94,6 +95,9 @@ class PageObligations(msgspec.Struct, frozen=True, omit_defaults=True):
     obligations: tuple[Obligation, ...] = ()
     tests: tuple[ExistingTest, ...] = ()
     findings: tuple[KnownFinding, ...] = ()
+    samples: tuple[str, ...] = ()
+    controls: tuple[str, ...] = ()
+    frame: str = ""
 
 
 class OmittedCounts(msgspec.Struct, frozen=True):

@@ -108,11 +108,16 @@ churn
 **Map Lookup**: A read-only query of the saved Source Map: Find (search by
 phrase), Trace (one Page or setting to its conditions), Impact (Pages a change
 can reach), Unresolved (saved warning counts for one source) or Context (a
-Context Packet for a route or symbol). The CLI and MCP `map_query` answer each
-the same way when reading the saved map.
+Context Packet for a route, symbol or file). For a Page, `map_query` with
+`mode="context"` and `details=true` or `dokimos context <route> --details`
+reads a dossier from the saved map. Its fenced JSON adds route samples,
+controls, handlers and GraphQL operations to the Obligation Inventory,
+including linked test assertions, Findings and counts of omissions.
 
-**Context Packet**: A short briefing for a ticket, route, symbol or `--diff`
-base. It combines touched files, affected Pages, the code chain, Candidate
+**Context Packet**: A briefing of up to 24,000 bytes for a ticket, route,
+symbol or `--diff` base. Alongside exact names, a clear lead on multiple
+stemmed words in route segments, component names or UI Text can seed a Page.
+It combines touched files, affected Pages, the code chain, Candidate
 Rules, Rules and Prerequisites, Intent Locators and active Findings. The chain
 identifies GraphQL queries, mutations and subscriptions. Candidate Rules include
 HTML input bounds. Rules and Prerequisites lists approved Requirements first,

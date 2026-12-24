@@ -21,3 +21,7 @@ check compares it with the expected build.
 
 Adding a tool still means editing the schema list, the argument types and the
 call handling. Reopen this decision if tools start to be added often.
+
+The Page dossier uses the existing `map_query` context mode and `details`
+flag. The build still advertises `map=query`. The planning guide documents
+the combination without adding another tool or schema field.

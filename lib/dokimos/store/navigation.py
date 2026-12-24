@@ -322,17 +322,17 @@ def _control_hint(item: sqlite3.Row, seeds: set[str], handlers: dict[str, str]) 
 
 
 def page_hints(
-    conn: sqlite3.Connection, page_id: int, route: str, frame: str, base_url: str = ""
+    conn: sqlite3.Connection, page_id: int, route: str, frame: str, base_url: str = "", limit: int = 0
 ) -> tuple[list[str], list[str], int]:
-    hints = [urljoin(base_url, "/" + s.lstrip("/")) for s in list_route_samples(conn, route) if shown(s) == s]
-    if frame:
-        hints.append(f"frame:{_hint(frame)}")
+    samples = list_route_samples(conn, route, limit or 2)
+    hints = [urljoin(base_url, "/" + s.lstrip("/")) for s in samples if shown(s) == s]
+    hints.extend([f"frame:{_hint(frame)}"] if frame else [])
     sources = control_sources(conn, page_id)
     rows = conn.execute(
         """SELECT intent,frame_chain,aria_role,aria_name,test_id,stable_selector,
                   sum(a11y_regressed) OVER () AS regressed
-           FROM locator_cache WHERE page_id=? ORDER BY hit_count DESC, intent LIMIT 25""",
-        (page_id,),
+           FROM locator_cache WHERE page_id=? ORDER BY hit_count DESC, intent LIMIT ?""",
+        (page_id, limit or 25),
     ).fetchall()
     return hints, [_control_hint(r, *sources) for r in rows], rows[0]["regressed"] if rows else 0
 
@@ -347,10 +347,10 @@ def record_hit(conn: sqlite3.Connection, page_id: int, intent: str) -> bool:
     return hit.rowcount == 1
 
 
-def list_route_samples(conn: sqlite3.Connection, route: str) -> list[str]:
+def list_route_samples(conn: sqlite3.Connection, route: str, limit: int = 2) -> list[str]:
     sql = """SELECT sample_path FROM route_samples WHERE route_pattern=?
-             ORDER BY updated_ms DESC,sample_path LIMIT 2"""
-    return [r[0] for r in conn.execute(sql, (route,))]
+             ORDER BY updated_ms DESC,sample_path LIMIT ?"""
+    return [r[0] for r in conn.execute(sql, (route, limit))]
 
 
 def page_memories(conn: sqlite3.Connection, route: str) -> tuple[list[str], bool]:

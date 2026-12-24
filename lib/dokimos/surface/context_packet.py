@@ -16,7 +16,7 @@ from dokimos.codemap.sync import GitListingError, GitRunner, MapChanged, git, sy
 from dokimos.core import SettingsError
 from dokimos.core.config import Repo, WorkspaceConfig
 from dokimos.core.obligations import ObligationInventory, TicketTerms
-from dokimos.core.sanitize import MAX_LINES, cap_lines, evidence_text, fence, mask, shown
+from dokimos.core.sanitize import cap_lines, evidence_text, fence, mask, shown
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
 from dokimos.store import db
@@ -32,13 +32,14 @@ from dokimos.surface._packet_pages import (
 )
 from dokimos.surface.map_report import chain_lines
 
+RULE_LINES = 150
 SECTIONS = (
-    ("Ticket & Acceptance Criteria", 2700),
+    ("Ticket & Acceptance Criteria", 5000),
     ("Touched Files", 400),
     ("Impacted Pages & Iframes (with sample URLs)", PAGE_BUDGET + TEST_PREVIEW),
-    ("Component-to-Backend Chain (repo:path:line)", 850),
-    ("Candidate Rules by Page (Constraints, Conditions & Edge-Case Seeds)", 680),
-    ("Rules and Prerequisites", 1340),
+    ("Component-to-Backend Chain (repo:path:line)", 1800),
+    ("Candidate Rules by Page (Constraints, Conditions & Edge-Case Seeds)", 7400),
+    ("Rules and Prerequisites", 9200),
     ("Cached Locators (effects unknown)", 320),
     ("Known Open Findings", FINDINGS_BUDGET),
 )
@@ -54,14 +55,14 @@ def _fit_rules[T](
     def fits(keep: int) -> list[str] | None:
         notice = [f"Notice: {len(lines) - keep} more rules: run trace"] if keep < len(lines) else []
         out = [*shown(lines[:keep]), *notice]
-        # fence also stops at MAX_LINES lines.
-        if len(out) < MAX_LINES and len("\n".join(map(evidence_text, out)).encode()) <= size:
+        # fence also stops at RULE_LINES lines.
+        if len(out) < RULE_LINES and len("\n".join(map(evidence_text, out)).encode()) <= size:
             return out
         return None
 
-    if len(lines) < MAX_LINES and (all_lines := fits(len(lines))) is not None:
+    if len(lines) < RULE_LINES and (all_lines := fits(len(lines))) is not None:
         return all_lines
-    low, high = 0, min(len(lines) - 1, MAX_LINES - 2)
+    low, high = 0, min(len(lines) - 1, RULE_LINES - 2)
     best = []
     while low <= high:
         keep = (low + high) // 2
@@ -432,7 +433,13 @@ def _render(conn: sqlite3.Connection | None, config: WorkspaceConfig, inputs: _I
     )
     rest = "".join(
         f"\n\n## {title}\n"
-        + fence("\n".join(filter(None, lines)) or "None", max_bytes=size, whole_lines=whole)
+        + fence(
+            "\n".join(filter(None, lines)) or "None",
+            max_lines=RULE_LINES,
+            max_chars=size,
+            max_bytes=size,
+            whole_lines=whole,
+        )
         for (title, size), (lines, whole) in zip(SECTIONS[1:], bodies, strict=True)
     )
     footer = state.footer(saved.saved_ms, config)
@@ -483,10 +490,10 @@ def _brief(ticket: Ticket, key: str, wording: bool, room: int) -> str:
 
 
 def _assemble(ticket: Ticket, key: str, wording: bool, rest: str, footer: str) -> str:
-    """Reserve the four-digit UTF-8 byte count and the CLI newline."""
+    """Reserve the five-digit UTF-8 byte count and the CLI newline."""
     title, limit = SECTIONS[0]
     heading = f"## {title}\n"
-    room = 7500 - len(f"{heading}{fence('')}{rest}\n{footer} bytes=0000\n".encode())
+    room = 24_000 - len(f"{heading}{fence('')}{rest}\n{footer} bytes=00000\n".encode())
     body = (
         heading + fence(_brief(ticket, key, wording, room) or "None", max_chars=limit, max_bytes=room) + rest
     )
