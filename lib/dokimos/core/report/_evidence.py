@@ -6,10 +6,10 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.report._correction import CaseEvidence
-from dokimos.core.report._env import DEFAULT_ENV, ReportEnv, run_of
-from dokimos.core.report._events import Observation, Rollout, Start
+from dokimos.core.report._env import BATCH_ID, DEFAULT_ENV, ReportEnv
+from dokimos.core.report._events import ID, Observation, Rollout, Start
 from dokimos.core.report._grading import Grading
-from dokimos.core.report._journal import read_run
+from dokimos.core.report._journal import _folder, read_run
 
 
 class RunEvidence(msgspec.Struct, frozen=True):
@@ -58,10 +58,31 @@ class RunEvidence(msgspec.Struct, frozen=True):
             yield self.assessed(claim.batch)
 
 
-def load_run(ref: str, *, env: ReportEnv = DEFAULT_ENV) -> RunEvidence:
-    """Read a complete run by its run ID or by the ID of any of its batches."""
-    run = run_of(ref)
+def _has_run(run: str, env: ReportEnv) -> bool:
+    if not ID.fullmatch(run):
+        return False
+    try:
+        _folder(run, env, create=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def load_run(run: str, *, env: ReportEnv = DEFAULT_ENV, allow_batch: bool = False) -> RunEvidence:
+    """Prefer the literal run ID even when --prior-runs also accepts issued batch IDs."""
+    if allow_batch and BATCH_ID.fullmatch(run) and not _has_run(run, env):
+        return load_batch(run, env=env)
     state, interrupted = read_run(run, env)
     if interrupted:
         raise SettingsError("Interrupted report entry. Keep the original journal and never replay.")
     return RunEvidence(run, state.start, Grading(state, env))
+
+
+def load_batch(batch: str, *, env: ReportEnv = DEFAULT_ENV) -> RunEvidence:
+    """Read the run that issued the batch."""
+    if not (match := BATCH_ID.fullmatch(batch)):
+        raise SettingsError("Invalid --batch. Copy the full batch ID, starting with b., from the Run Report.")
+    run = load_run(match[1], env=env)
+    if batch not in run._grading.state.issued_ids:
+        raise SettingsError("Batch ID not issued by this run. Copy the batch ID from the Run Report.")
+    return run

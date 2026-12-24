@@ -28,6 +28,7 @@ from dokimos.core.report import (
     decode_group,
     decode_record,
     finish_run,
+    load_batch,
     load_run,
     preview_plan,
     read_report,
@@ -520,12 +521,20 @@ def test_a_plan_preview_touches_no_run_and_cannot_be_recorded(tmp_path: Path) ->
 
 def test_a_run_or_batch_id_loads_the_same_case_evidence(env: ReportEnv) -> None:
     batch = check(env, "trial", "contradiction")
-    by_batch, by_run = load_run(batch, env=env), load_run("trial", env=env)
+    record_event(batch, start(), env=env)
+    assert load_run(batch, env=env).verdict("C1") == "BLOCKED"
+    by_batch, by_run = load_batch(batch, env=env), load_run("trial", env=env)
     evidence = by_batch.assessed(batch)
     assert (by_batch.run, evidence.verdict, evidence.run) == ("trial", "FAIL", "trial")
     assert by_run.assessed(batch) == evidence == next(by_run.linked("0123456789abcdef"))
     assert by_run.proof("C1", 1) == by_run.observations("C1") == evidence.proof
     assert by_run.proof("C1", 2) == []
+
+
+def test_a_batch_must_have_been_issued_by_the_run(env: ReportEnv) -> None:
+    check(env, "trial", "match")
+    with pytest.raises(SettingsError, match="not issued"):
+        load_batch("b.000000000000.trial", env=env)
 
 
 def test_saved_finding_digests_stay_valid(env: ReportEnv) -> None:
@@ -556,7 +565,7 @@ def test_saved_finding_digests_stay_valid(env: ReportEnv) -> None:
         (env.workspace / name).write_bytes(data)
     # Computed by release 0.1.84 from this same journal and image.
     digest = "94a662bf05bcc5fa9b703e6fa83d0a27a83b007e233153eef6cb5fc3f49326fa"
-    assert load_run(batch, env=env).assessed(batch).digest(env) == digest
+    assert load_batch(batch, env=env).assessed(batch).digest(env) == digest
 
 
 def test_an_archived_run_is_graded_in_place_and_stays_read_only(env: ReportEnv, tmp_path: Path) -> None:
@@ -599,7 +608,7 @@ def failed(env: ReportEnv, run: str) -> str:
 
 def test_a_fix_needs_the_original_conditions_on_a_changed_revision(env: ReportEnv) -> None:
     batches = failed(env, "old"), fixed(env, "same", "A"), fixed(env, "new", "B")
-    old, same, new = (load_run(batch, env=env).assessed(batch) for batch in batches)
+    old, same, new = (load_batch(batch, env=env).assessed(batch) for batch in batches)
     assert (old.verdict, same.verdict, new.verdict) == ("FAIL", "PASS", "PASS")
     assert verifies_fix(old, new)
     assert not verifies_fix(old, same) and not verifies_fix(new, old)
@@ -621,7 +630,7 @@ def test_a_fix_keeps_the_original_sampling_threshold(env: ReportEnv) -> None:
     plan = Intermittent("Rare", "Save", "Blank", "Next row", 3, "Fresh rows", ("#n", "1"), "#v", "#t", "on")
 
     def sampled(batch: str, threshold: int) -> CaseEvidence:
-        saved = load_run(batch, env=env).assessed(batch)
+        saved = load_batch(batch, env=env).assessed(batch)
         sampling = msgspec.structs.replace(plan, threshold=threshold)
         changed = msgspec.structs.replace(saved.decision, intermittent=sampling)
         return msgspec.structs.replace(saved, decision=changed)

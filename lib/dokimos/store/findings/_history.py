@@ -6,7 +6,7 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.models import Finding
-from dokimos.core.report import BATCH_ID, DEFAULT_ENV, CaseEvidence, ReportEnv, load_run
+from dokimos.core.report import DEFAULT_ENV, CaseEvidence, ReportEnv, load_batch
 from dokimos.core.sanitize import mask
 from dokimos.store import db
 from dokimos.store.findings._records import SavedFinding, finding_fields, get_finding, insert_finding, prepare
@@ -22,7 +22,7 @@ class Link(msgspec.Struct, omit_defaults=True):
     verified: bool = False
 
     def evidence(self, env: ReportEnv) -> CaseEvidence:
-        saved = load_run(self.batch, env=env).assessed(self.batch, current=False)
+        saved = load_batch(self.batch, env=env).assessed(self.batch, current=False)
         if saved.digest(env) != self.digest:
             raise SettingsError("Original Case Evidence changed. Keep this observation separate.")
         return saved
@@ -149,9 +149,7 @@ def record_failure(
     trigger: str,
     dependency: str,
 ) -> RecordedFailure:
-    if not BATCH_ID.fullmatch(batch):
-        raise SettingsError("Invalid --batch. Copy the full batch ID, starting with b., from the Run Report.")
-    evidence = load_run(batch).assessed(batch)
+    evidence = load_batch(batch).assessed(batch)
     last = evidence.proof[-1]
     route, fingerprint, normalized = prepare(conn, finding)
     if not route or route != last.route or route not in evidence.case.pages:

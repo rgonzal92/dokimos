@@ -119,7 +119,7 @@ def finish(
     rule: str = "Current",
     expected: str = "total",
     source: str = "user",
-) -> None:
+) -> str:
     """Record one real browser result for this case in the run."""
 
     def record(**event: Any) -> None:
@@ -138,7 +138,7 @@ def finish(
     )
     record(kind="batch", case=name, attempt=attempt, revision="r1", record=name)
     line = Path(f".dokimos/runs/{run}/report.jsonl").read_text().splitlines()[-1]
-    batch = json.loads(line)[1]["batch"]
+    batch: str = json.loads(line)[1]["batch"]
     env = msgspec.structs.replace(clock(db.now_ms(), first), build=DEFAULT_ENV.build)
     run_check(batch, name, "/checkout", env, error=None if verdict == "match" else "check_failed")
     record(
@@ -150,6 +150,7 @@ def finish(
         conclusion=verdict,
         decisive=True,
     )
+    return batch
 
 
 def crash(event: str, target: str, *args: str) -> None:
@@ -502,9 +503,7 @@ def test_a_case_that_returns_under_an_old_id_starts_again(capsys: pytest.Capture
 def test_a_batch_id_names_the_run_and_the_plan_behind_it(capsys: pytest.CaptureFixture[str]) -> None:
     drafted(capsys)
     plans(capsys, "start", "pay", "--run", "one")
-    finish("one", "C1")
-    line = Path(".dokimos/runs/one/report.jsonl").read_text()
-    batch = re.findall(r'"batch":"([^"]+)"', line)[-1]
+    batch = finish("one", "C1")
     plans(capsys, "seed", "/checkout", "--name", "other")
     claims = [{"id": f"R{i}", "text": f"Claim {i}", "origin": "jira"} for i in (1, 2)]
     cases = [case("C1", "R1", steps="Refuse an expired card"), case("C2", "R2")]
@@ -514,6 +513,19 @@ def test_a_batch_id_names_the_run_and_the_plan_behind_it(capsys: pytest.CaptureF
     (PLANS / "other.plan.json").write_text(json.dumps(data | {"created_ms": 0}))
     assert '"selected":["C1","C2"]' in plans(capsys, "start", "other", "--emit-only", "--prior-runs", batch)
     assert '"selected":["C2"]' in plans(capsys, "start", "pay", "--emit-only", "--prior-runs", batch)
+
+
+def test_a_run_named_like_a_real_batch_resumes_only_its_own_cases(capsys: pytest.CaptureFixture[str]) -> None:
+    proof_plan(capsys, "pay")
+    proof_plan(capsys, "other")
+    plans(capsys, "start", "pay", "--run", "one")
+    batch = finish("one", "C1")
+    plans(capsys, "start", "other", "--run", batch)
+    for source in (("--next-batch",), ("--prior-runs", batch)):
+        shown = plans(capsys, "start", "other", "--emit-only", *source)
+        assert json.loads(shown.splitlines()[1])["selected"] == ["C1", "C2"]
+    (DEFAULT_ENV.runs / batch / "report.jsonl").unlink()
+    assert "prior-runs" in plans(capsys, "start", "other", "--emit-only", "--prior-runs", batch, code=1)
 
 
 def test_a_run_that_cannot_be_read_counts_nothing_and_is_named(capsys: pytest.CaptureFixture[str]) -> None:

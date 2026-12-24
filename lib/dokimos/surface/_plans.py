@@ -373,7 +373,7 @@ def _prior_runs(
     found, unreadable = [], []
     for run in dict.fromkeys(named or ledger.run_ids):
         try:
-            evidence = load_run(run)
+            evidence = load_run(run, allow_batch=bool(named))
             verdicts = {key: evidence.verdict(key) for key in evidence.start.selected}
         except (OSError, ValueError) as exc:
             if named:

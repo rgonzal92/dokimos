@@ -3694,7 +3694,7 @@ async def test_document_and_frame_lifetime(app: Harness) -> None:
 
 
 async def test_source_heading_in_learned_frame(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
-    from dokimos.core.report import load_run
+    from dokimos.core.report import load_batch
     from test_report import issue, start
     from test_report import record as report
 
@@ -3714,7 +3714,7 @@ async def test_source_heading_in_learned_frame(app: Harness, capsys: pytest.Capt
     ):
         token = issue(capsys, case, run="headings")
         result = await app.act([Step("wait", target), Step("check", target, "text=Open")], run_id=token)
-        observation = load_run(token).observations(case)[-1]
+        observation = load_batch(token).observations(case)[-1]
         record(
             f"heading {method}",
             ms=observation.duration_ms,
