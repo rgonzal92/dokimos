@@ -38,6 +38,10 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   `shared`, `dependencies` and `fix_components` are arrays of ID strings.
   Omit them when empty. `fix_components` must be a subset of `dependencies`.
   Example: `"shared":["setting-id"],"dependencies":["web"],"fix_components":["web"]`.
+- For `/dokimos:test`, save the printed Case Intent as `intent`. The seed
+  supplies its basis automatically. For an exception to an inferred goal
+  supply both `intent` and `intent_basis` (the specific user instruction or
+  independent deployment citation). Keep `source` for the expectation.
 - **dispositions** decides named Obligations no case checks: `excluded` (cite
   the evidence), `outside_browser` (with `outside` set to `unit`, `API` or
   `manual`), `uncovered`, `deferred`, `blocked` or `needs_confirmation`. For a

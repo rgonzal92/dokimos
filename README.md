@@ -134,7 +134,11 @@ Run checks on staging. These use the browser and save evidence.
   saved plan. Without case IDs it runs the next batch by risk. Ask it to continue
   with the next batch later.
 - `/dokimos:test PROJ-123` plans regression cases and runs them in one step.
-  Jira access is read-only.
+  Jira access is read-only. Dokimos checks expected behavior by default,
+  tries to reproduce open bugs and verifies fixes when a version source is
+  available. The plan and report explain the choice. Override it with
+  `/dokimos:test PROJ-123 --goal "REPRODUCE"`, `"VERIFY FIX"` or
+  `"CHECK BEHAVIOR"`.
 - `/dokimos:bug-hunt /orders` hunts for defects on a route. It starts with up to
   10 affected pages and can expand to 15 when new risks justify it.
 

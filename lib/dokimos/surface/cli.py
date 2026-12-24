@@ -193,6 +193,11 @@ def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
     _flag(extra, "--details", "Read the saved Page dossier for a route as JSON")
     _flag(extra, "--inventory", "Print every obligation, test and Finding behind the target as JSON")
     extra.add_argument("--seed", metavar="NAME", help="Also start this saved Test Plan and print its IDs")
+    context.add_argument(
+        "--goal",
+        choices=("auto", "CHECK BEHAVIOR", "REPRODUCE", "VERIFY FIX"),
+        help="Choose Case Intent with --seed for a ticket",
+    )
     _flag(context, "--no-sync", "Read the saved map read-only without syncing sources")
 
 
@@ -233,6 +238,8 @@ def _planning(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
         from dokimos.surface import _ticket
 
         return _ticket.run(args, cfg.jira)
+    if args.goal and not args.seed:
+        raise SettingsError("Supply --seed with --goal.")
     if args.seed is not None:
         return _plans.seed_context(args, cfg, DATABASE)
     from dokimos.core.obligations import render_inventory

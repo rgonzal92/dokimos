@@ -38,7 +38,7 @@ def _case(case: PlannedCase) -> tuple[str, ...]:
     steps = case.steps + (" Compare before and after." if case.transition else "")
     return (
         case.id,
-        case.intent,
+        case.intent + (f" · {case.intent_basis}" if case.intent_basis else ""),
         case.priority,
         case.category,
         case.source,

@@ -11,7 +11,7 @@ import msgspec
 
 from dokimos.core.config import JIRA_FIELD, JIRA_SITE, Jira
 from dokimos.core.files import read_regular
-from dokimos.core.sanitize import fence, mask
+from dokimos.core.sanitize import evidence_text, fence, mask
 
 from ._criteria import Criterion, _subject, extract, flatten, has_grant, jira_allowlist, origin
 
@@ -33,6 +33,9 @@ class Ticket(NamedTuple):
     related: tuple[str, ...] = ()
     cited_comments: str = ""
     grant_note: str = ""
+    issuetype: str = ""
+    status: str = ""
+    resolution: str = ""
 
     def cited_criteria(self) -> str:
         if not self.claims:
@@ -110,6 +113,14 @@ def _comments(data: object, full: bool) -> _Comments:
     return _Comments(items, expected)
 
 
+def _name(value: object) -> str:
+    if isinstance(value, dict):
+        value = value.get("name")
+    if not isinstance(value, str) or len(value) > 80 or not value.isprintable():
+        return ""
+    return evidence_text(value.strip())
+
+
 def _parse(raw: str, jira: Jira, *, key: str = "", full: bool = False) -> tuple[Ticket, _Comments]:
     if not raw.strip():
         raise ValueError("Empty ticket copy")
@@ -123,8 +134,7 @@ def _parse(raw: str, jira: Jira, *, key: str = "", full: bool = False) -> tuple[
         if not isinstance(fields, dict):
             raise ValueError("Missing ticket fields")
         comments = _comments(fields.get("comment") or fields.get("comments") or [], full)
-        if full:
-            links = _links(fields.get("issuelinks"))
+        links = _links(fields.get("issuelinks")) if full else {}
     else:
         summary, _, description = raw.strip().partition("\n")
         if re.match(r"(?i)^[ #*]*acceptance criteria\b", summary):
@@ -147,6 +157,9 @@ def _parse(raw: str, jira: Jira, *, key: str = "", full: bool = False) -> tuple[
         key=key if site else "",
         claims=rules,
         grant_note=grant_note,
+        issuetype=_name(fields.get("issuetype")),
+        status=_name(fields.get("status")),
+        resolution=_name(fields.get("resolution")),
     )
     return ticket, comments
 
@@ -250,7 +263,8 @@ def read_ticket(
         extra = "," + jira.acceptance_criteria_field if jira.acceptance_criteria_field else ""
         if full:
             extra += ",issuelinks"
-        cmd = ["jira", "workitem", "view", key, "--json", "--fields", "summary,description,comment" + extra]
+        fields = "summary,description,comment,issuetype,status,resolution" + extra
+        cmd = ["jira", "workitem", "view", key, "--json", "--fields", fields]
         raw, reason = _call(cmd, jira.ticket_timeout_seconds, run)
         if raw is not None:
             try:

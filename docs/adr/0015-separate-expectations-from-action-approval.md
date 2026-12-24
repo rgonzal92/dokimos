@@ -90,7 +90,7 @@ Leave ambiguous goals open. Selecting a ticket, route or saved row alone
 does not resolve one.
 
 An explicit `--goal` on `/dokimos:test` confirms Case Intent for that run.
-Without it, save the Test Plan and ask at the end before browser access.
+Without it, use the ticket defaults below.
 Invoking `/dokimos:bug-hunt` chooses exploratory CHECK BEHAVIOR unless the
 user states another goal. Unconfirmed Candidate Rules are Suggestion
 rules for read-only observation. On a ticket test, extra Candidate Rules
@@ -129,3 +129,24 @@ Older journals without snapshots keep the previous checks until refreshed.
 This avoids requiring terminal edits or a network round trip on each
 append. It also means a mid-run ticket or grant change takes effect on
 explicit refresh or the next run. Personal action approvals remain separate.
+
+## Amendment on default Case Intent for ticket tests
+
+Requiring an explicit goal stopped every plain `/dokimos:test <ticket>`
+before browser access, contradicting setup and the README.
+
+Read Jira `issuetype`, `status` and `resolution` with the existing read-only
+lookup. Honor the user's command, including `--goal`, first. For other
+cases, check expected behavior for non-bugs and unknown workflows. Try
+to reproduce an open Bug or Defect. A testing, staging, review, resolved
+or done status, a resolution or a linked Git fix or GitLab deployment
+indicates a fix check. Choose VERIFY FIX with a configured GitLab target,
+application revision or independent visible Deployment Evidence. Otherwise
+use CHECK BEHAVIOR. Record the intent and its basis for each case in the
+Test Plan and Run Report. Keep older plans and journals unchanged.
+
+Checking behavior for every ticket would lose the distinction between
+reproducing symptoms and verifying corrections. Asking about custom
+statuses would interrupt otherwise safe checks. Proceed with independent
+checks and retain all Deployment Evidence requirements. Neither inferred
+nor explicit goals establish expectations or approve Live Effects.

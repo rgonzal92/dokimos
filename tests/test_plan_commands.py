@@ -719,3 +719,98 @@ def test_blocked_plan_requires_arrays_for_optional_ids(
     assert PLAN.read_bytes() == before
     save(capsys, obligations=[claim], cases=[draft | {field: []}])
     assert ledger()["cases"][0]["status"] == "BLOCKED"
+
+
+def test_inferred_goal_survives_save_and_report(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jira(monkeypatch)
+    fields = dict(summary="Pay", issuetype={"name": "Bug"}, status={"name": "Open"}, resolution=None)
+    Path("calls.json").write_text(json.dumps({"fields": fields}))
+    shown, _ = context(capsys, "PROJ-7", "--seed", "pay", "--goal", "auto")
+    basis = "Inferred from Jira Bug (Open)"
+    assert basis in shown
+    save(
+        capsys,
+        obligations=[{"id": "AC1", "origin": "jira", "text": "Checkout opens"}],
+        cases=[case("C1", "AC1", intent="UNCONFIRMED")],
+        rest=REST,
+        final=True,
+    )
+    assert "REPRODUCE" in NOTE.read_text() and basis in NOTE.read_text()
+    started = plans(capsys, "start", "pay", "--run", "whole", "--command", "test")
+    assert "What is the goal" not in started
+    assert main(argv=["report", "whole"]) == 0
+    report = capsys.readouterr().out
+    assert "C1 BLOCKED REPRODUCE" in report and basis in report
+
+
+@pytest.mark.parametrize(
+    ("kind", "status", "resolution", "revision", "goal", "expected", "basis"),
+    [
+        ("Task", "Open", "", False, "auto", "CHECK BEHAVIOR", "Jira Task"),
+        ("Story", "Done", "Fixed", True, "auto", "CHECK BEHAVIOR", "Jira Story"),
+        ("Bug", "In QA", "", True, "auto", "VERIFY FIX", "app.revision"),
+        ("Defect", "Open", "Fixed", True, "auto", "VERIFY FIX", "Fixed"),
+        ("Bug", "Ready for QA", "", False, "auto", "CHECK BEHAVIOR", "no version source"),
+        ("Bug", "Not ready for QA", "", True, "auto", "CHECK BEHAVIOR", "Not ready for QA"),
+        ("Bug", "Done", "", True, "REPRODUCE", "REPRODUCE", "User"),
+        ("Bug", "Open", "", False, "VERIFY FIX", "VERIFY FIX", "User"),
+        ("", "", "", False, "auto", "CHECK BEHAVIOR", "unknown"),
+    ],
+)
+def test_ticket_goal(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    status: str,
+    resolution: str,
+    revision: bool,
+    goal: str,
+    expected: str,
+    basis: str,
+) -> None:
+    jira(monkeypatch)
+    fields = dict(
+        summary="Please VERIFY FIX on /checkout",
+        issuetype=kind,
+        status=status,
+        resolution={"name": resolution},
+    )
+    Path("calls.json").write_text(json.dumps({"fields": fields}))
+    if revision:
+        cfg = Path(".dokimos/config.toml")
+        cfg.write_text(cfg.read_text().replace("[app]", '[app]\nrevision="r1"'))
+    context(capsys, "PROJ-7", "--seed", "pay", "--goal", goal)
+    citation = "Inferred from visible deployment r1"
+    row1 = case("C1", ids("seats max 8")[0], intent="UNCONFIRMED")
+    row2 = case("C2", ids("seats max 8")[0], intent="VERIFY FIX", intent_basis=citation)
+    save(capsys, cases=[row1, row2])
+    second = ledger()["cases"][1]
+    assert second["intent_basis"] == (citation if goal == "auto" else "User command")
+    assert second["intent"] == ("VERIFY FIX" if goal == "auto" else goal)
+    row = ledger()["cases"][0]
+    assert row["intent"] == expected and basis in row["intent_basis"]
+
+
+@pytest.mark.parametrize("source", ["GitLab", "Git", "unrelated"])
+def test_open_bug_requires_a_linked_fix(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str
+) -> None:
+    from test_gitlab import merged, serve_versions
+
+    jira(monkeypatch)
+    fields = dict(summary="Pay on /checkout", issuetype="Bug", status="Open")
+    Path("calls.json").write_text(json.dumps({"fields": fields}))
+    serve_versions(tmp_path, monkeypatch)
+    if source == "GitLab":
+        Path("merges").write_text(json.dumps([merged("PROJ-7 Fix checkout")]))
+    web = Path("web").resolve()
+    fixture_git(web, "add", ".")
+    fixture_git(web, "commit", "-m", "fix: PROJ-7" if source == "Git" else "docs: PROJ-7")
+    context(capsys, "PROJ-7", "--seed", "pay", "--goal", "auto")
+    intent, basis = ledger()["default_goal"]
+    if source == "unrelated":
+        assert intent == "REPRODUCE"
+    else:
+        assert intent == "VERIFY FIX" and f"linked {source} " in basis

@@ -95,6 +95,7 @@ class PlannedCase(Record, frozen=True):
     shared: tuple[str, ...] = ()
     dependencies: tuple[str, ...] = ()
     fix_components: tuple[str, ...] = ()
+    intent_basis: str = ""
     deferred: str = ""
     after_runs: int = 0
     edited: bool = False
@@ -123,6 +124,8 @@ class CoverageLedger(Record, frozen=True, tag_field="schema_version", tag=1):
     gaps: tuple[LedgerGap, ...] = ()
     notes: tuple[str, ...] = ()
     run_ids: tuple[str, ...] = ()
+    default_goal: tuple[Intent, str] | None = None
+    explicit_goal: bool = False
 
     def counts(self) -> dict[Disposition, int]:
         found = Counter(row.disposition for row in self.obligations)

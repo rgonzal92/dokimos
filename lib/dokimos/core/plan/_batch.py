@@ -51,6 +51,7 @@ def start_case(ledger: CoverageLedger, case: PlannedCase) -> Case:
         case.shared,
         case.dependencies,
         case.fix_components,
+        case.intent_basis,
     )
 
 

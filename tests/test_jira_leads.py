@@ -65,7 +65,10 @@ def test_older_comment_leads_to_two_selected_tickets_only(jira: Path) -> None:
     third = command(jira, "ticket", "PROJ-3", *QUESTION, "--after", cursor(second))
     assert "The earlier delay caused timeouts." in third
     assert not Path(".dokimos/state.db").exists()
-    view = "jira workitem view {} --json --fields summary,description,comment,customfield_10000,issuelinks"
+    view = (
+        "jira workitem view {} --json --fields "
+        "summary,description,comment,issuetype,status,resolution,customfield_10000,issuelinks"
+    )
     assert Path("requests").read_text().splitlines() == [
         view.format(ISSUE),
         "jira workitem comment list --key PROJ-1 --json --paginate",

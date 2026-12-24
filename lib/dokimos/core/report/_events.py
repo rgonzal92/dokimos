@@ -31,6 +31,7 @@ class Case(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
     shared: tuple[str, ...] = ()
     dependencies: tuple[str, ...] = ()
     fix_components: tuple[str, ...] = ()
+    intent_basis: str = ""
 
     def __post_init__(self) -> None:
         if any(not ID.fullmatch(alias) or private(alias) for alias in self.shared):
