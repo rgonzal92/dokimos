@@ -7,7 +7,7 @@ import pytest
 
 from dokimos.core.report import Assessment, Batch, Case, Decision, Start, record_event
 from dokimos.surface.cli import main
-from recorded_checks import clock, run_check
+from recorded_checks import OTHER_PNG, clock, run_check
 from sample_code import command, workspace
 
 ROUTES = ("/orders", "/invoices", "/other", "/returns", "/detail")
@@ -150,7 +150,7 @@ def test_a_gap_in_one_run_never_licenses_a_new_match(tmp_path: Path, damage: str
     if damage == "lost":
         image.unlink()
     elif damage == "replaced":
-        image.write_bytes(b"\x89PNG\r\n\x1a\nrun.2")
+        image.write_bytes(OTHER_PNG)
     elif damage == "unreadable":
         report.chmod(0o644)
     elif damage == "partial":

@@ -53,6 +53,10 @@ def _shows_start(first: Observation, last: Observation) -> bool:
     return bool(first.screenshot and first.screenshot != last.screenshot and ops and ops <= {"check", "wait"})
 
 
+def missing_image(o: Observation, size: Callable[[str], int]) -> bool:
+    return bool((o.screenshot and not size(o.screenshot)) or (o.last_clean and not size(o.last_clean[1])))
+
+
 def grade(
     start: Start, case: Case, record: AssessedRecord, rollout: Rollout | None, size: Callable[[str], int]
 ) -> str:
@@ -86,8 +90,7 @@ def grade(
         or o.began.binding.build != last.began.binding.build
         or (d.live and (not o.live_checked or not o.began.binding.bound(d.live)))
         or not permits(start, case, d, o.began.binding, o.began.at, rollout)
-        or (o.screenshot and not size(o.screenshot))
-        or (o.last_clean and not size(o.last_clean[1]))
+        or missing_image(o, size)
         for o in proof
     ):
         return "BLOCKED"

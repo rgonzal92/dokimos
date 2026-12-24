@@ -4,9 +4,8 @@ from hashlib import sha256
 
 import msgspec
 
-from dokimos.core.files import read_regular
 from dokimos.core.report._deployment import configured_revision
-from dokimos.core.report._env import DEFAULT_ENV, ReportEnv, run_of
+from dokimos.core.report._env import DEFAULT_ENV, IMAGE_LIMIT, ReportEnv, read_png, run_of
 from dokimos.core.report._events import (
     Assessment,
     Case,
@@ -63,18 +62,16 @@ class CaseEvidence(msgspec.Struct, frozen=True):
         return last.began.at + last.duration_ms
 
     def digest(self, env: ReportEnv = DEFAULT_ENV) -> str:
-        remaining = 64 * 1024 * 1024
+        remaining = IMAGE_LIMIT
         images = []
         for item in self.proof:
             for filename in (item.screenshot, item.last_clean and item.last_clean[1]):
                 if not filename:
                     continue
                 path = env.image(filename)
-                if path.parent != env.runs / self.run or path.suffix != ".png":
+                if path.parent != env.runs / self.run:
                     raise ValueError
-                data = read_regular(path, limit=remaining, private=env.private)
-                if not data.startswith(b"\x89PNG\r\n\x1a\n"):
-                    raise ValueError
+                data = read_png(path, limit=remaining, private=env.private)
                 remaining -= len(data)
                 images.append(sha256(data).hexdigest())
         return sha256(msgspec.json.encode((self, images))).hexdigest()

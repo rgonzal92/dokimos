@@ -320,6 +320,21 @@ def test_next_batch_skips_only_a_live_pass_or_fail_of_the_present_case(
     assert "prior-runs" in plans(capsys, "start", "pay", "--emit-only", "--prior-runs", "absent", code=1)
 
 
+def test_damaged_screenshot_returns_a_case_to_the_next_batch(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    plans(capsys, "start", "pay", "--run", "one")
+    finish("one", "C1")
+    assert main(argv=["report", "one", "--finish"]) == 0
+    preview = "start", "pay", "--emit-only", "--next-batch"
+    assert '"selected":["C2"]' in plans(capsys, *preview)
+    (image,) = Path(".dokimos/runs/one").glob("*.png")
+    image.write_bytes(b"x")
+    assert '"selected":["C1","C2"]' in plans(capsys, *preview)
+    assert main(argv=["report", "one"]) == 0
+    report = capsys.readouterr().out
+    assert "C1 BLOCKED" in report and "Screenshot unavailable" in report
+
+
 CLAIM = {"id": "R1", "text": "Claim 1", "origin": "jira"}
 
 

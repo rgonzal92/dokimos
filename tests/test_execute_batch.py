@@ -30,6 +30,7 @@ from dokimos.core.report import (
     read_report,
     record_event,
 )
+from recorded_checks import PNG
 
 pytestmark = pytest.mark.asyncio
 SITE = "https://staging.example.test"
@@ -157,7 +158,7 @@ def reply(
     *,
     done: int = 1,
     failure: AttemptFailure | None = None,
-    png: bytes = b"\x89PNG",
+    png: bytes = PNG,
     needed: bool = True,
     mismatch: bool = False,
     expired: bool = False,
@@ -662,7 +663,7 @@ async def test_cancelling_while_an_image_saves_keeps_the_safety_stop(work: Works
     assert work.errors() == [None, "safety"]
     last = load_run(RUN, env=work.env).observations("C0")[-1]
     assert last.last_clean and {last.last_clean[1]} == work.images
-    assert work.env.image_bytes(last.last_clean[1]) == len(b"\x89PNG")
+    assert work.env.image_bytes(last.last_clean[1]) == len(PNG)
     with pytest.raises(SettingsError, match="requires a stop"):
         work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item2")
 

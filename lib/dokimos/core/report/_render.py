@@ -23,7 +23,7 @@ from dokimos.core.report._events import (
     Rollout,
     Start,
 )
-from dokimos.core.report._grading import CaseOutcome, Grading, revision_label
+from dokimos.core.report._grading import CaseOutcome, Grading, missing_image, revision_label
 from dokimos.core.report._state import SETUP, Change, RunState, attempt_of, case_id
 from dokimos.core.sanitize import fence
 
@@ -117,7 +117,7 @@ def block_reason(related: list[Event], image_bytes: Callable[[str], int]) -> str
     for o in proof:
         if o.error:
             return f"Batch {o.began.binding.batch} stopped ({o.error}). See skills/run/recovery.md."
-        if o.screenshot and not image_bytes(o.screenshot):
+        if missing_image(o, image_bytes):
             return "Screenshot unavailable for " + o.began.binding.batch
     if not proof or not proof[-1].screenshot:
         return "Missing observation or decisive screenshot."

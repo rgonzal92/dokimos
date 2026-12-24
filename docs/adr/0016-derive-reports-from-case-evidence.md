@@ -429,3 +429,15 @@ the run or checking an unrecorded action can release that marker while
 holding both the Workspace and journal locks. Keep the journal and reserve
 its run ID. Even one saved byte rules out this recovery. A partial entry
 still blocks the action and must never be replayed.
+
+## 2026-12-24 amendment — Check saved screenshots when grading
+
+A file can still exist after losing part of its image. When grading a run,
+resuming a plan or linking a Finding, check each required PNG's header,
+chunk lengths, checksums, compressed stream and end marker. Read at most
+64 MiB per image and stop at 16,384 chunks or 256 MiB of expanded data.
+Keep the existing 64 MiB total limit when hashing a Finding's evidence.
+
+An unavailable or damaged screenshot leaves the Attempt BLOCKED. Keep the
+case eligible for the next batch without replaying any action. These checks
+cannot establish what the image shows. Reviewers still verify the claim.

@@ -537,6 +537,29 @@ def test_a_batch_must_have_been_issued_by_the_run(env: ReportEnv) -> None:
         load_batch("b.000000000000.trial", env=env)
 
 
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        pytest.param(PNG[:8], id="signature-only"),
+        pytest.param(PNG[:-1], id="truncated-end"),
+        pytest.param(PNG[:33] + PNG[-12:], id="no-pixels"),
+        pytest.param(PNG[:-1] + b"!", id="bad-checksum"),
+        pytest.param(PNG[:57] + PNG[-12:], id="missing-final-image-chunk"),
+        pytest.param(PNG[:33] + PNG[57:], id="missing-first-image-chunk"),
+        pytest.param(PNG + b"junk", id="after-end"),
+    ],
+)
+def test_damaged_screenshot_blocks_the_report_and_finding(env: ReportEnv, damaged: bytes) -> None:
+    batch = check(env, "trial", "contradiction")
+    evidence = load_batch(batch, env=env).assessed(batch)
+    assert evidence.verdict == "FAIL"
+    (image,) = (env.runs / "trial").glob("*.png")
+    image.write_bytes(damaged)
+    assert "## C1 BLOCKED" in read_report("trial", env=env).text
+    with pytest.raises(ValueError, match="Invalid screenshot"):
+        evidence.digest(env)
+
+
 def test_saved_finding_digests_stay_valid(env: ReportEnv) -> None:
     image = ".dokimos/runs/trial/tax.png"
     case = dict(id="C1", intent="CHECK BEHAVIOR", criteria=["Show tax"], pages=["/orders"])
@@ -559,12 +582,12 @@ def test_saved_finding_digests_stay_valid(env: ReportEnv) -> None:
     lines = (json.dumps(["trial", entry], separators=(",", ":")) + "\n" for entry in entries)
     for folder in (env.runs, env.runs / "trial"):
         folder.mkdir(mode=0o700)
-    saved = {image: PNG + b"trial", ".dokimos/runs/trial/report.jsonl": "".join(lines).encode()}
+    saved = {image: PNG, ".dokimos/runs/trial/report.jsonl": "".join(lines).encode()}
     for name, data in saved.items():
         (env.workspace / name).touch(mode=0o600)
         (env.workspace / name).write_bytes(data)
     # Computed by release 0.1.84 from this same journal and image.
-    digest = "94a662bf05bcc5fa9b703e6fa83d0a27a83b007e233153eef6cb5fc3f49326fa"
+    digest = "f443259a494fa82c4b3ba58c34f31ec2b6b20a41ef831fe2210eca7296b506ce"
     assert load_batch(batch, env=env).assessed(batch).digest(env) == digest
 
 

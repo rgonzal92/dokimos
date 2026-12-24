@@ -1,10 +1,10 @@
 """Everything a report reads outside its journal, with real defaults."""
 
-import os
 import re
 import secrets
 import time
-from collections.abc import Callable
+import zlib
+from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
 
@@ -13,13 +13,14 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.build import running_build
 from dokimos.core.config import InvalidApplicationRevision, WorkspaceConfig, load_config
-from dokimos.core.files import read_allowlist, regular_file, safe_file
+from dokimos.core.files import read_allowlist, read_regular
 from dokimos.core.sanitize import private
 
 BATCH_PREFIX = "b."
 BATCH_ID = re.compile(r"b\.[0-9a-f]{12}\.(.+)")
 HEX16 = re.compile("[0-9a-f]{16}")
 LIMIT = 65536
+IMAGE_LIMIT = 64 * 1024 * 1024
 READ_ONLY = {"goto", "wait", "check", "scroll", "field_state"}
 BACKGROUND = {"unassigned_graphql", "unassigned_http", "unassigned_console", "unassigned_page"}
 INCOMPLETE = {"graphql_incomplete", "frame_load_incomplete"}
@@ -64,6 +65,51 @@ def run_of(ref: str) -> str:
     """Return the run that a batch ID belongs to. A run ID stands for itself."""
     batch = BATCH_ID.fullmatch(ref)
     return batch[1] if batch else ref
+
+
+def _png_blocks(data: bytes) -> Iterator[bytes]:
+    if not data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
+        raise ValueError
+    if not int.from_bytes(data[16:20]) or not int.from_bytes(data[20:24]):
+        raise ValueError
+    view, offset = memoryview(data), 8
+    block_size = 64 * 1024
+    for _ in range(16_384):
+        size = int.from_bytes(data[offset : offset + 4])
+        kind = data[offset + 4 : offset + 8]
+        end = offset + 8 + size
+        if end + 4 > len(data) or (kind == b"IHDR" and offset != 8):
+            raise ValueError
+        if zlib.crc32(view[offset + 4 : end]) != int.from_bytes(data[end : end + 4]):
+            raise ValueError
+        if kind == b"IDAT":
+            for start in range(offset + 8, end, block_size):
+                yield data[start : min(start + block_size, end)]
+        if kind == b"IEND":
+            if size or end + 4 != len(data):
+                raise ValueError
+            return
+        offset = end + 4
+    raise ValueError
+
+
+def read_png(path: Path, *, private: bool, limit: int = IMAGE_LIMIT) -> bytes:
+    try:
+        if path.suffix != ".png":
+            raise ValueError
+        data = read_regular(path, limit=limit, private=private)
+        stream, expanded = zlib.decompressobj(), 0
+        for block in _png_blocks(data):
+            while block:
+                expanded += len(stream.decompress(block, 1024 * 1024))
+                if expanded > 256 * 1024 * 1024 or stream.unused_data:
+                    raise ValueError
+                block = stream.unconsumed_tail
+        if not expanded or not stream.eof:
+            raise ValueError
+    except (ValueError, zlib.error):
+        raise ValueError("Invalid screenshot.") from None
+    return data
 
 
 class ReportEnv(msgspec.Struct, frozen=True):
@@ -112,11 +158,9 @@ class ReportEnv(msgspec.Struct, frozen=True):
 
     def image_bytes(self, filename: str) -> int:
         try:
-            with regular_file(self.image(filename)) as fd:
-                info = os.fstat(fd)
+            return len(read_png(self.image(filename), private=self.private))
         except (OSError, ValueError):
             return 0
-        return info.st_size if safe_file(info, private=self.private) else 0
 
 
 DEFAULT_ENV = ReportEnv()

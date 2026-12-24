@@ -242,9 +242,9 @@ _Avoid_: log, results file
 confirmed defects and the scope actually explored. It is separate from
 individual **Test Case** verdicts and an overall ticket verdict.
 
-**Case Evidence**: What a PASS or FAIL needs from the live browser: expected and
-actual result, a screenshot and passive error counts. _Avoid_: proof (except as
-the plan column name)
+**Case Evidence**: A PASS or FAIL needs the expected and actual results, a
+complete PNG screenshot of the decisive browser state and passive error
+counts. _Avoid_: proof (except as the plan column name)
 
 **Finding**: A local record of one confirmed defect that may affect several
 **Pages** and **Test Cases**, each with its own evidence. Discovery during
