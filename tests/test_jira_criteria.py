@@ -542,3 +542,12 @@ def test_multiple_formal_sections_never_supply_prose_or_approve_a_conflicting_fi
         assert not ticket.failed and not ticket.prose()
         assert "Hide cost" in ticket.cited_criteria()
         assert all(c.status != "Approved" for c in ticket.claims)
+
+
+def test_opposite_prose_with_different_punctuation_stays_unconfirmed(connection: Path) -> None:
+    from dokimos.core.config import load_config
+    from dokimos.jira.client import read_ticket
+
+    connection.write_text(json.dumps(response("", "Show tax\nHide tax.\nShow total.")))
+    ticket = read_ticket(ISSUE, load_config().jira)
+    assert list(ticket.prose()) == ["Show total."]

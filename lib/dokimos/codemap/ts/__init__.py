@@ -8,7 +8,7 @@ import msgspec
 from ast_grep_py import SgNode, SgRoot
 
 from dokimos.codemap.ts import _frames
-from dokimos.codemap.ts._extract import extract_root
+from dokimos.codemap.ts._extract import _OWNER_KINDS, extract_root
 from dokimos.codemap.ts._modules import Bindings, Module, describe_root
 from dokimos.codemap.ts._projects import Projects, config_file
 from dokimos.codemap.ts._resolve import Resolver
@@ -23,6 +23,7 @@ __all__ = [
     "RepoInputs",
     "analyze_repo",
     "extract_source",
+    "owns_label",
 ]
 
 
@@ -62,6 +63,17 @@ def _binding_signature(binding: Bindings) -> str:
         binding.types,
     )
     return sha256(msgspec.json.encode(parts)).hexdigest()
+
+
+def owns_label(source: str, declaration: int, line: int) -> bool:
+    """Require the JSX label to belong to the mapped component declaration."""
+    root = SgRoot(source, "tsx").root()
+    for element in root.find_all(kind="jsx_element"):
+        if element.range().start.line + 1 == line:
+            owner = next((node for node in element.ancestors() if node.kind() in _OWNER_KINDS), None)
+            name = owner.field("name") if owner else None
+            return bool(name and name.range().start.line + 1 == declaration)
+    return False
 
 
 def extract_source(source: str) -> list[Symbol]:

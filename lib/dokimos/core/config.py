@@ -3,6 +3,7 @@
 import os
 import re
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import SplitResult, urlsplit
@@ -200,7 +201,7 @@ class SourceLine(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         if any(len(v) > 2000 or not v.isprintable() or evidence_text(v) != v for v in (self.file, self.text)):
             raise SettingsError("Use one short, non-sensitive source line and file name.")
 
-    def current(self, repos: tuple[Repo, ...]) -> bool | None:
+    def current(self, repos: tuple[Repo, ...], check: Callable[[str], bool] | None = None) -> bool | None:
         """Return None when the citation is ineligible for a file read."""
         key, _, path = self.file.partition(":")
         if (
@@ -216,7 +217,9 @@ class SourceLine(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             return None
         try:
             data = read_regular(Path(root).expanduser() / path, limit=1024 * 1024, private=False)
-            return " ".join(data.decode().splitlines()[self.line - 1].split()) == self.text
+            source = data.decode()
+            matches = " ".join(source.splitlines()[self.line - 1].split()) == self.text
+            return matches and (check is None or check(source))
         except (IndexError, OSError, ValueError):
             return False
 

@@ -188,7 +188,7 @@ def _claims(
             expected = re.sub(r"^(?:[-*•]|[0-9]+[.)])\s+", "", mask(line.strip()))
             if expected:
                 approved = trusted and evidence_text(line) == line and not _UNCLEAR.search(expected)
-                normalized = " ".join(expected.split()).removesuffix(".")
+                normalized = _normalize(expected)
                 _, labels = rules.setdefault((approved, normalized), (expected, []))
                 if label not in labels:
                     labels.append(label)
@@ -203,6 +203,10 @@ def _claims(
             status = "Conflict" if counts[_subject(normalized)] > 1 else "Approved"
         result.append(Criterion(status, source, expected))
     return tuple(result)
+
+
+def _normalize(text: str) -> str:
+    return " ".join(text.split()).removesuffix(".")
 
 
 def _subject(text: str) -> str:
