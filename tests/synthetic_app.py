@@ -41,6 +41,10 @@ def reply(path: str, port: int, frame_port: int) -> tuple[int, str, str]:
         return 200, html, "<script>setTimeout(() => window.close(), 900)</script>"
     if path == "/login/return":
         return 302, "Location: /items/1", ""
+    if path == "/bounce":
+        return 302, f"Location: http://localhost:{port}/return", ""
+    if path == "/return":
+        return 302, f"Location: http://127.0.0.1:{port}/items/1", ""
     if path == "/redirect":
         return 302, f"Location: http://localhost:{port}/login", ""
     if path in {"/500", "/400", "/401", "/ignored"}:

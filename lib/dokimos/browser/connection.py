@@ -45,7 +45,7 @@ class _Blocked(NamedTuple):
     """Why a connection refuses browser work until a reset succeeds.
 
     A failed reset or setup is returned as a plain error and lifts once a later reset gets past setup.
-    A stopped tab or expired sign-in is returned as an act result and lifts only when a local page opens.
+    A stopped tab or expired sign-in is returned as an act result until reset or a new local page.
     """
 
     reason: str
@@ -188,10 +188,9 @@ class Browser:
     def _mark_crashed(self, _: Page) -> None:
         self._crashed = True
 
-    async def _open_local(self, reload_auth: bool) -> str:
+    async def _open_local(self) -> None:
         assert self._cfg is not None and self._conn is not None  # noqa: S101 - established by _prepare
         self._blocked = _Blocked(RESET_FAILED)
-        self._reload_auth = reload_auth
         async with self._resources as stack:
             if self._live:
                 async with asyncio.timeout(5):
@@ -199,12 +198,12 @@ class Browser:
             else:
                 self._profile = None
                 path: Path | str = ""
-                if reload_auth:
+                if self._reload_auth:
                     path = stack.enter_context(auth.profile(self._cfg))
                     self._profile = os.stat(path, follow_symlinks=False)
                 ctx = auth.browser_page(self._cfg, path, self._cfg.browser.headless, driver=self._driver)
                 page = await stack.enter_async_context(ctx)
-            hint = SAVED_EXPIRY if reload_auth else TEMP_EXPIRY
+            hint = SAVED_EXPIRY if self._reload_auth else TEMP_EXPIRY
             options = PageOptions(expiry_hint=hint, load_cfg=self._load_cfg, settle=self._settle)
             live = LivePage(self._cfg, self._conn, page, self._generations, options)
             page.once("framenavigated", self._mark_used)
@@ -212,6 +211,8 @@ class Browser:
             self._live, self._resources = live, stack.pop_all()
             self._acted = self._crashed = False
         self._blocked = None
+
+    def _reset_summary(self) -> str:
         if not self._pending_unassigned:
             return ""
         pending = f"\nreset_id={token_hex(8)}\n{activity_summary(self._pending_unassigned)}"
@@ -243,14 +244,20 @@ class Browser:
         assert self._cfg is not None  # noqa: S101 - established by _prepare
         if isinstance(command, Reset):
             swapped = self._live is not None
-            pending = await self._open_local(command.reload_auth)
-            mode = "Saved profile" if command.reload_auth else "Temporary browser without saved sign-in"
+            self._reload_auth = command.reload_auth
+            mode = "Temporary browser without saved sign-in"
+            if command.reload_auth or self._cfg.browser.shared:
+                await self._open_local()
+                mode = "Saved profile opened" if command.reload_auth else f"{mode} opened"
+            else:
+                self._blocked = None
+                mode += " opens on first use"
             head = "Replaced managed tabs." if swapped else "Closed any prior session on this connection."
             if self._cfg.browser.shared:
                 head = "Detached from shared mode."
             text = (
-                f"{head} {mode} opened. Verify sign-in and Agency selection before protected actions."
-                f"{pending}"
+                f"{head} {mode}. Verify sign-in and Agency selection before protected actions."
+                f"{self._reset_summary()}"
             )
             return Outcome(text=f"{self.build}\n{text}" if self.build else text)
         if self._live and self._crashed:
@@ -262,7 +269,7 @@ class Browser:
             if self._live and self._live.health_error(check_url=False) == TAB_STOP:
                 return Outcome(error=TAB_STOP)
         if not self._live:
-            await self._open_local(self._reload_auth)
+            await self._open_local()
         assert self._live is not None  # noqa: S101 - opened above
         self._acted |= isinstance(command, Act)
         try:

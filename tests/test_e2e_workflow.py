@@ -145,6 +145,19 @@ def test_plugin_contract() -> None:
         assert STEP.findall((ROOT / f"skills/{name}/SKILL.md").read_text()) == list("123456")
 
 
+def test_setup_sign_in_commands(tmp_path: Path) -> None:
+    guide = (ROOT / "skills/setup/sign-in.md").read_text()
+    default = guide.split("## Default mode\n")[1].split("## ")[0]
+    assert all(
+        token in default
+        for token in ("UNCHECKED", "`auth login --no-verify`", "`reload_auth=true`", "`goto`")
+    )
+    assert "auth status --live" not in default
+    for section in ("Shared Browser", "After expiry"):
+        assert "`auth status --live`" in guide.split(f"## {section}\n")[1].split("## ")[0]
+    assert "--no-verify" in command(tmp_path, "auth", "login", "--help")
+
+
 def test_documented_commands_and_tools(tmp_path: Path) -> None:
     assert "usage:" in command(tmp_path, "doctor", "--jira", "--help")
     tools: set[str] = set()

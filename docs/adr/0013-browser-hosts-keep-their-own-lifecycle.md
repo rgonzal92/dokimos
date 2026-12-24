@@ -36,3 +36,28 @@ Expiry, a closed or crashed window, an approved reset after a popup stop,
 changed browser settings, a switch to temporary mode and MCP shutdown still
 close Chromium and release the lock after draining saved writes. The Shared
 Browser keeps its separate lifecycle under ADR-0002.
+
+## Amendment, 2026-12-24
+
+Default setup used to open a temporary Chromium just to release the Saved
+Profile and run separate headless sign-in checks before MCP opened the same app.
+A default reset with `reload_auth=false` now closes the browser, releases the
+profile, reports unassigned activity and clears any stop. Temporary Chromium
+starts on the next action or ordinary snapshot. Until then an Info-only Check
+reports `page=none`.
+
+Setup opens an UNCHECKED Saved Profile directly in MCP and verifies sign-in
+and the active Agency there. Ordinary `goto` checks intermediate redirects
+for sign-in URLs and disallowed hosts, as the live sign-in check does. On
+expiry the local host withholds page content, closes Chromium and unlocks the
+profile. A direct HTTP 401 on navigation also expires the session. Background
+401s still get a separate check.
+
+For MCP setup, `auth login --no-verify` checks the landing URL and leaves the
+saved sign-in UNCHECKED. Standalone login still reopens the profile to verify
+persistence by default. Shared Browser keeps its existing checks.
+
+This reduces repeat setup from two launches to one and open-tab login from
+five to two. Deferring only the temporary browser would leave duplicate live
+checks. A new MCP login tool would mix personal sign-in with browser control
+and expand the tool definitions (ADRs 0001, 0007 and 0014).

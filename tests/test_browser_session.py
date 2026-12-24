@@ -211,6 +211,7 @@ async def app(browser: Harness, empty_database: sqlite3.Connection, tmp_path: Pa
     await browser.reset(reload_auth=False)
     empty_database.backup(browser.conn)
     browser.settle_hook = Monitor.settle
+    await browser.snapshot()
     return browser
 
 
@@ -1412,6 +1413,7 @@ async def test_page_state(app: Harness) -> None:
     assert (await app.act([Step("eval", value="document.write('<input value=draft>')")])).ok
     assert app.page.url == "about:blank" and app.browser.info().page == "open"
     await app.reset(False)
+    await app.snapshot()
     async with app.page.expect_popup():
         await app.page.evaluate("window.open('about:blank')")
     assert app.page.url == "about:blank" and app.browser.info().page == "open"
@@ -1419,7 +1421,7 @@ async def test_page_state(app: Harness) -> None:
     expired = await app.act([HOME, Step("eval", value="fetch('/401').then(r => r.status)")])
     assert not expired.ok and not expired.auth_expired and app.is_open
     await app.reset(False)
-    assert app.browser.info().page == "blank"
+    assert app.browser.info().page == "none" and not app.is_open
 
 
 async def test_extra_page_does_not_wait_for_popup() -> None:
@@ -1511,6 +1513,7 @@ async def test_idle_errors_stay_outside_the_next_case(app: Harness) -> None:
 
     receipts = set()
     for _ in range(2):
+        await app.snapshot()
         await app.page.evaluate(events)
         summary = await app.reset(False)
         assert summary.endswith("\nunassigned_console=1 unassigned_dialog=1 unassigned_page=1")
@@ -1610,6 +1613,7 @@ async def test_between_batch_events(app: Harness) -> None:
     assert result.evidence == {"unassigned_popup": 1} and result.steps_completed == 0
     assert (await app.act([HOME])).evidence is None
     assert "unassigned_" not in await app.reset(False)
+    await app.snapshot()
     await app.page.context.new_page()
     extra = await app.act([HOME])
     assert not extra.ok and not extra.evidence
@@ -4127,8 +4131,8 @@ async def test_ui_check_counts_all_matches_of_saved_selector(app: Harness) -> No
     assert result.ok and not result.cache
 
 
-@pytest.mark.parametrize("path", ["/login", "/login/return"])
-async def test_same_host_login_stops_batch(app: Harness, path: str) -> None:
+@pytest.mark.parametrize("path", ["/login", "/login/return", "/bounce"])
+async def test_login_stops_batch(app: Harness, path: str) -> None:
     result = await app.act([HOME, Step("goto", path), HOME], screenshot=True)
     assert result.auth_expired and result.steps_completed == 1
     assert not app.is_open and not result.screenshot_path
@@ -5210,7 +5214,7 @@ async def test_reconnect_starts_unverified_without_old_refs(app: Harness) -> Non
         info = again.info()
         assert info.page == "none" and not info.owned
         assert "Verify sign-in and Agency selection" in (await again.execute(Reset(False))).text
-        assert again.info().page == "blank"
+        assert again.info().page == "none"
         result = (await again.execute(Act([Step("click", old)]))).result
         assert result and result.steps_completed == 0 and "Current snapshot=none" in str(result.error)
     finally:

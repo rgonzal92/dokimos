@@ -329,7 +329,7 @@ class LivePage:
         if step.op == "scroll":
             await self._view.scroll_region(scope)
         elif step.op == "goto":
-            await _navigation.goto(self.page, self.cfg, step.target, visit)
+            await _navigation.goto(self.page, self.cfg, step.target, visit, self._monitor.expire)
         elif step.op in ("back", "reload"):
             await _navigation.history(self.page, self.cfg, step.op, self._check_page)
         elif step.op == "eval":
