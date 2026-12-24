@@ -87,7 +87,7 @@ def _legacy(args: argparse.Namespace) -> None:
 
     if args.init and args.path:
         raise SettingsError("Use --init without a plan path.")
-    with plan_folder(create=args.init) as folder:
+    with plan_folder(create=args.init, write=True) as folder:
         if args.path:
             parts = Path(args.path).parts
             if len(parts) != 3 or parts[:2] != (".dokimos", "plans") or parts[2] in ("", ".", ".."):
@@ -166,7 +166,7 @@ def _free_name(given: str, name: str | None) -> str:
     if not given or evidence_text(given) != given or not given.isprintable():
         raise SettingsError("Supply one short target without private values.")
     name = plan_name(name) if name is not None else _fresh_name(given)
-    with plan_folder(create=True) as folder:
+    with plan_folder(create=True, write=True) as folder:
         folder.check_free(name)
     return name
 
@@ -203,7 +203,7 @@ def _create(
         ledger = msgspec.structs.replace(ledger, default_goal=goal, explicit_goal=args.goal != "auto")
         _show(["Case Intent: " + " · ".join(goal)])
     with plan_folder(write=True) as folder:
-        folder.create(ledger, render_markdown(ledger))
+        folder.save(ledger, render_markdown(ledger), create=True)
     print(f"Seeded .dokimos/plans/{name}.plan.json with {name}.md beside it.")
     _show([ledger.tally(), *(f"Gap: {gap.text}" for gap in ledger.gaps), *ledger.notes, *_rows(ledger)])
 
@@ -339,7 +339,7 @@ def _check(args: argparse.Namespace, database: Path) -> None:
     from dokimos.core.plan import check_stale
     from dokimos.surface._plan_files import plan_folder, plan_name
 
-    with plan_folder() as folder:
+    with plan_folder(write=not args.no_sync) as folder:
         ledger = folder.load(plan_name(args.plan))
     if ledger.pasted and args.paste is None:
         raise SettingsError("This plan came from a pasted ticket. Supply that ticket again with --paste.")

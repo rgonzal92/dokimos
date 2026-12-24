@@ -108,7 +108,12 @@ Understand the code. These read the saved map and never open the browser.
 
 Plan checks. These save a private Test Plan in `.dokimos/plans/` that you can
 read. Ask Dokimos for changes, so its counts and links stay right. Text you
-edit yourself in the `.md` is kept as a separate copy. Where a ticket lacks a rule, the plan suggests an expected result
+edit yourself in the `.md` is kept as a separate copy. If a save stops partway
+through, the Markdown file may be missing. Run `dokimos plans` to restore the
+copy that matches the saved plan. Your edits stay in `<plan>-edited-*.md`
+when Dokimos publishes a new copy.
+
+Where a ticket lacks a rule, the plan suggests an expected result
 marked `UNCONFIRMED`. After saving, the command asks you once to confirm or
 correct every suggestion. For ticket tests without formal criteria,
 Dokimos can grade a clear ticket statement supported by verified source.

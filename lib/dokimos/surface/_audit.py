@@ -17,7 +17,7 @@ from dokimos.core.report import DEFAULT_ENV, ReportEnv, RunAudit, newest_run, su
 from dokimos.store import db
 from dokimos.store.audit import DatabaseAudit, read_database
 from dokimos.surface import build_info
-from dokimos.surface._plan_files import plan_folder
+from dokimos.surface._plan_files import RecoveryNeeded, plan_folder
 
 
 class ConfigAudit(msgspec.Struct, frozen=True):
@@ -116,6 +116,8 @@ def _plans() -> PlanAudit:
         with plan_folder() as folder:
             ledgers, unreadable, partial = folder.ledgers()
         return summarize_ledgers(ledgers, unreadable=unreadable, partial=partial)
+    except RecoveryNeeded:
+        return PlanAudit(partial=True, recovery_needed=True)
     except SettingsError:
         return PlanAudit()
 
@@ -161,7 +163,12 @@ def render_detail(snapshot: AuditSnapshot) -> str:
     data = msgspec.to_builtins(snapshot)
     db_info, plans, report, cfg = snapshot.database, snapshot.plans, snapshot.latest_run, snapshot.workspace
     data["database"]["schema_placeholders"] = db_info.schema_placeholders
-    data["plans"].update(finalized=plans.finalized, linked_runs=plans.linked_runs, multi_run=plans.multi_run)
+    data["plans"].update(
+        finalized=plans.finalized,
+        linked_runs=plans.linked_runs,
+        multi_run=plans.multi_run,
+        recovery_needed=plans.recovery_needed,
+    )
     data["latest_run"].update(
         assessments=report.assessments,
         diagnostics_dropped=report.diagnostics_dropped,
