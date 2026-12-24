@@ -200,7 +200,8 @@ class SourceLine(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         if any(len(v) > 2000 or not v.isprintable() or evidence_text(v) != v for v in (self.file, self.text)):
             raise SettingsError("Use one short, non-sensitive source line and file name.")
 
-    def current(self, repos: tuple[Repo, ...]) -> bool:
+    def current(self, repos: tuple[Repo, ...]) -> bool | None:
+        """Return None when the citation is ineligible for a file read."""
         key, _, path = self.file.partition(":")
         if (
             not re.fullmatch(r"(?:[\w-]+/)*[\w-][\w.-]*\.[jt]sx?", path)
@@ -209,12 +210,14 @@ class SourceLine(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             or not self.text.strip()
             or self.text.startswith(("//", "/*", "*"))
         ):
-            return False
+            return None
+        root = next((repo.root for repo in repos if repo.id == key and repo.role == "frontend"), None)
+        if root is None:
+            return None
         try:
-            root = next(repo.root for repo in repos if repo.id == key and repo.role == "frontend")
             data = read_regular(Path(root).expanduser() / path, limit=1024 * 1024, private=False)
             return " ".join(data.decode().splitlines()[self.line - 1].split()) == self.text
-        except (StopIteration, IndexError, OSError, ValueError):
+        except (IndexError, OSError, ValueError):
             return False
 
 

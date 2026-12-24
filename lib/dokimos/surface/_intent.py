@@ -47,7 +47,7 @@ def ticket_history(repo: Repo, key: str, git_fn: GitRunner) -> tuple[set[str], s
     if log is None:
         return set(), "ticket history unavailable", ""
     paths, fix = set[str](), ""
-    for group in log.split("\0\0"):
+    for group in log.removeprefix("\0\0").split("\0\0\0"):
         header, _, files = group.partition("\0")
         commit, _, subject = header.partition(" ")
         if re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", commit):

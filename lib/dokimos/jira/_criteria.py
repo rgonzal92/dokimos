@@ -122,8 +122,14 @@ def extract(
 ) -> tuple[str, str, tuple[Criterion, ...], str]:
     field = jira.acceptance_criteria_field
     raw = fields.get(field) if JIRA_FIELD.fullmatch(field) else None
-    details, section, valid = _section(fields.get("description"))
-    sources = {field: (flatten(raw).strip(), _valid(raw)), "section": (section.strip(), valid)}
+    description = fields.get("description")
+    text = flatten(description).replace("\r\n", "\n")
+    ambiguous = len(_HEADING.findall(text)) > 1
+    details, section, valid = ("", text, False) if ambiguous else _section(description)
+    sources = {
+        field: (flatten(raw).strip(), not ambiguous and _valid(raw)),
+        "section": (section.strip(), valid),
+    }
     text = mask("\n".join(s for s, _ in sources.values() if s))
     if not site:
         return details, text, (), ""

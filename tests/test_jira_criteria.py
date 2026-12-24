@@ -515,3 +515,30 @@ def test_start_without_grants_skips_jira_and_cannot_accept_a_forged_snapshot(con
     assert record(opening) == 0
     assert record(dict(kind="refresh-jira", jira=dict(site=SITE))) == 1
     assert not (connection.parent / "calls").exists()
+
+
+@pytest.mark.parametrize("rich", [False, True])
+def test_multiple_formal_sections_never_supply_prose_or_approve_a_conflicting_field(
+    connection: Path, rich: bool
+) -> None:
+    from dokimos.core.config import load_config
+    from dokimos.jira.client import read_ticket
+
+    grant(SECTION, FIELD)
+    blocks = [
+        ("heading", "Requirements"),
+        ("paragraph", "Show ETA"),
+        ("heading", "Expected Result"),
+        ("paragraph", "Hide cost"),
+    ]
+    description = (
+        dict(type="doc", content=[block(*item) for item in blocks])
+        if rich
+        else "\n".join(text for _, text in blocks)
+    )
+    for field in ("", "Show cost"):
+        connection.write_text(json.dumps(response(field, description)))
+        ticket = read_ticket(ISSUE, load_config().jira)
+        assert not ticket.failed and not ticket.prose()
+        assert "Hide cost" in ticket.cited_criteria()
+        assert all(c.status != "Approved" for c in ticket.claims)

@@ -6531,6 +6531,8 @@ async def test_deferred_temporary_launch_uses_current_settings(app: Harness) -> 
         (Step("click", "role:tab:History"), '<form><button role="tab">History</button></form>', ""),
         (Step("click", "role:tab:Wrong route"), '<button type="button" role="tab">Wrong route</button>', ""),
         (Step("click", "role:tab:Stale"), '<button type="button" role="tab">Stale</button>', ""),
+        (Step("click", "role:tab:Extra"), '<button type="button" role="tab">Extra</button>', ""),
+        (Step("click", "role:tab:Second"), '<button type="button" role="tab">Second</button>', ""),
         (Step("click", "role:tab:Unsafe"), '<button type="button" role="tab">Unsafe</button>', ""),
         (Step("click", "role:tab:Save"), '<button type="button" role="tab">Save</button>', ""),
         (Step("fill", "role:searchbox:Search", "North"), '<input aria-label="Search" role="searchbox">', ""),
@@ -6570,6 +6572,10 @@ async def test_suggestion_only_reaches_the_reviewed_navigation_control(
     source = re.sub(r"<(button|input|select) ", rf"<\1 {handler} ", control, count=1)
     source = source.removeprefix("<search>").removesuffix("</search>")
 
+    if step.target == "role:tab:Extra":
+        source = source.replace("<button ", "<button onMouseDown = {postOrder} ")
+    if step.target == "role:tab:Second":
+        source = source.replace("Second", "First") + control
     Path("Panel.tsx").write_text(source)
     case = Case("C1", "CHECK BEHAVIOR", [], ["/items/1"], [])
     record_event("trial", Start("run", "", [], case.pages, [case], ["C1"]))

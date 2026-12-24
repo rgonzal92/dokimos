@@ -14,7 +14,17 @@ from dokimos.core.config import JIRA_FIELD, JIRA_SITE, Jira
 from dokimos.core.files import read_regular
 from dokimos.core.sanitize import evidence_text, fence, mask
 
-from ._criteria import _UNCLEAR, Criterion, _subject, extract, flatten, has_grant, jira_allowlist, origin
+from ._criteria import (
+    _HEADING,
+    _UNCLEAR,
+    Criterion,
+    _subject,
+    extract,
+    flatten,
+    has_grant,
+    jira_allowlist,
+    origin,
+)
 
 type Runner = Callable[[list[str], int], subprocess.CompletedProcess[str]]
 TICKET_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[0-9]+")
@@ -41,6 +51,8 @@ class Ticket(NamedTuple):
     def prose(self) -> dict[str, str]:
         """Clear individual ticket lines outside formal criteria, with their location."""
         if self.failed or self.partial or not self.site or self.criteria:
+            return {}
+        if _HEADING.search(self.description) or _HEADING.search(self.comments):
             return {}
         lines = {
             " ".join(line.split()): f"{self.site} {self.key} {part} line {i}"
