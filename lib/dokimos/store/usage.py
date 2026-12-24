@@ -65,6 +65,21 @@ def read_usage(path: Path, run: str | None = None) -> dict[str, object] | None:
     return result
 
 
+def _started(runs: int, run: str) -> bool:
+    """Keep standalone markers, but skip an empty journal even while its writer is starting."""
+    try:
+        folder = os.open(run, _FLAGS | os.O_DIRECTORY, dir_fd=runs)
+    except FileNotFoundError:
+        return True
+    try:
+        info = os.stat("report.jsonl", dir_fd=folder, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or not safe_file(info):
+            raise PermissionError
+        return info.st_size > 0
+    finally:
+        os.close(folder)
+
+
 def _active(folder: int) -> tuple[set[str], bool]:
     with suppress(OSError):
         runs = os.open("runs", _FLAGS | os.O_DIRECTORY, dir_fd=folder)
@@ -77,6 +92,7 @@ def _active(folder: int) -> tuple[set[str], bool]:
                     and _RUN.fullmatch(entry.name[8:])
                     and safe_file(entry.stat(follow_symlinks=False))
                     and entry.is_file(follow_symlinks=False)
+                    and _started(runs, entry.name[8:])
                 }
                 return active, next(entries, None) is None
         finally:

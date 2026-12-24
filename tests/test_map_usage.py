@@ -8,11 +8,13 @@ from pathlib import Path
 
 import pytest
 
+from dokimos.core.report import ReportEnv, record_event
 from dokimos.store import db
 from dokimos.store.usage import read_usage
 from dokimos.surface.cli import main
 from mcp_client import launch
 from sample_code import command, workspace
+from test_report_interface import start
 
 
 @pytest.mark.asyncio
@@ -147,3 +149,25 @@ def test_ambiguous_lookup_counts_only_for_workspace(tmp_path: Path, ambiguous: s
     assert totals["cli/find/ok"]["count"] == 2
     assert after["run"] == before["run"]
     assert read_usage(path, "second") == {"workspace": totals, "run": "unrecorded"}
+
+
+def test_lookup_skips_an_empty_run_without_releasing_it(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    command(tmp_path, "map", "sync")
+    runs = tmp_path / ".dokimos/runs"
+    runs.mkdir(mode=0o700, exist_ok=True)
+    (runs / "one").mkdir(mode=0o700)
+    journal = runs / "one/report.jsonl"
+    marker = runs / ".active-one"
+    journal.touch(mode=0o600)
+    marker.touch(mode=0o600)
+    assert "StatusBadge" in command(tmp_path, "find", "StatusBadge")
+    data = read_usage(runs.parent / "usage.json", "one")
+    assert data and isinstance(totals := data["workspace"], dict)
+    assert totals["cli/find/ok"]["count"] == 1 and data["run"] == "unrecorded"
+    assert marker.exists() and journal.read_bytes() == b""
+    record_event("live", start(), env=ReportEnv(workspace=tmp_path))
+    command(tmp_path, "find", "StatusBadge")
+    data = read_usage(runs.parent / "usage.json", "live")
+    assert data and isinstance(credited := data["run"], dict)
+    assert credited["cli/find/ok"]["count"] == 1

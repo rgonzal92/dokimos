@@ -165,7 +165,9 @@ regular file. Unavailable storage, unsafe files and lock contention leave
 the lookup result unchanged.
 
 Count each lookup once for the Workspace. Credit a run only when a complete
-scan finds exactly one valid active marker. Keep earlier counts unchanged.
+scan finds exactly one valid active marker. Skip an empty journal even
+while its writer is starting. A lookup leaves markers and earlier counts
+unchanged.
 When the sidecar reaches its size cap, drop older run buckets before active
 ones so workspace counters keep updating. An unavailable run bucket reports
 `unrecorded`.

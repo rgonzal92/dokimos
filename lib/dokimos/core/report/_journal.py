@@ -4,7 +4,7 @@ import fcntl
 import os
 import stat
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import BinaryIO, cast
 
@@ -14,6 +14,7 @@ from msgspec.structs import replace
 from dokimos.core import SettingsError
 from dokimos.core.files import safe_file
 from dokimos.core.report import _checks, _deployment, _resolutions
+from dokimos.core.report._activity import ACTIVE, activate, marked_runs, release_marker, run_lock
 from dokimos.core.report._authority import UNAVAILABLE_AUTHORITY, ExpectationAuthority
 from dokimos.core.report._env import (
     BATCH_SUPPLIED,
@@ -44,8 +45,6 @@ from dokimos.core.report._render import render
 from dokimos.core.report._state import RunState, attempt_of
 from dokimos.core.report._validation import RunReducer, Transition, check_id
 from dokimos.core.sanitize import mask
-
-ACTIVE = ".active-"
 
 
 class ReportView(msgspec.Struct, frozen=True):
@@ -85,6 +84,8 @@ def _folder(run: str, env: ReportEnv, create: bool) -> Path:
 
 @contextmanager
 def _opened(run: str, env: ReportEnv, *, create: bool = False, write: bool = False) -> Iterator[BinaryIO]:
+    if write and env.runs_dir is not None:
+        raise SettingsError("Archived runs are read-only.")
     flags = os.O_RDWR | os.O_APPEND if write else os.O_RDONLY
     if create:
         flags |= os.O_CREAT | os.O_EXCL
@@ -134,7 +135,7 @@ def _step(run: str, reducer: RunReducer, raw: bytes) -> None:
 
 
 def _replay(
-    run: str, stream: BinaryIO, *, create: bool = False, write: bool = False
+    run: str, stream: BinaryIO, *, allow_empty: bool = False, write: bool = False
 ) -> tuple[RunReducer, bool]:
     """Read the valid entries. Only a reader may stop before an unfinished one, reported as true."""
     reducer = RunReducer()
@@ -142,7 +143,7 @@ def _replay(
         if not write and reducer.state.events and not raw.endswith(b"\n") and len(raw) <= LIMIT:
             return reducer, True
         _step(run, reducer, raw)
-    if not reducer.state.events and not create:
+    if not reducer.state.events and not allow_empty:
         raise SettingsError("Empty report journal. Verify the run ID. Never replay uncertain actions.")
     return reducer, False
 
@@ -337,21 +338,22 @@ class RunSession:
 @contextmanager
 def journal(run: str, env: ReportEnv = DEFAULT_ENV, *, create: bool = False) -> Iterator[RunSession]:
     """Hold the run's write lock while the caller checks its entries and appends new ones."""
-    if env.runs_dir is not None:
-        raise SettingsError("Archived runs are read-only.")
     with _opened(run, env, create=create, write=True) as stream:
-        reducer, _ = _replay(run, stream, create=create, write=True)
+        reducer, _ = _replay(run, stream, allow_empty=create, write=True)
         yield RunSession(run, env, stream.fileno(), reducer)
 
 
 @contextmanager
-def run_lock(env: ReportEnv = DEFAULT_ENV) -> Iterator[Path]:
-    fd = os.open(env.workspace, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield env.runs
-    finally:
-        os.close(fd)
+def unrecorded_action(env: ReportEnv) -> Iterator[None]:
+    """Release only abandoned starts. A writer holds the journal lock before creating its marker."""
+    with run_lock(env) as folder:
+        for run in marked_runs(folder):
+            with suppress(SettingsError, OSError), _opened(run, env, write=True) as stream:
+                if not os.fstat(stream.fileno()).st_size:
+                    release_marker(folder / (ACTIVE + run))
+                    continue
+            raise ValueError("Active run. Request a fresh batch and copy its ID into run_id before acting.")
+        yield
 
 
 def _supply(run: str, event: Input, env: ReportEnv) -> Input:
@@ -384,26 +386,6 @@ def _supply_start(run: str, event: Start, env: ReportEnv) -> Start:
     RunReducer().prepare(event)
     _encode(run, event)
     return event
-
-
-@contextmanager
-def _active(run: str, env: ReportEnv) -> Iterator[None]:
-    with run_lock(env) as folder:
-        marker = folder / (ACTIVE + run)
-        try:
-            with marker.open("xb") as stream:
-                os.fchmod(stream.fileno(), 0o600)
-            created = True
-        except FileExistsError:
-            if marker.is_symlink() or not marker.is_file():
-                raise PermissionError from None
-            created = False
-        try:
-            yield
-        except SettingsError:
-            if created:
-                marker.unlink()
-            raise
 
 
 def _recorded(state: RunState, event: Event, entry: int, notice: str = "") -> RecordResult:
@@ -447,7 +429,7 @@ def record_event(
         entry = len(session.state.events) + 1
         event = authority.check(session.state, event, env)
         if isinstance(event, (Start, Decision, Batch)):
-            with _active(run, env):
+            with activate(run, env):
                 if isinstance(event, Start) and (release := _deployment.opening(event)):
                     session.append_group((event, release))
                 else:
@@ -469,7 +451,7 @@ def record_group(
         case [Decision() as decision, Batch() as batch]:
             with journal(run, env) as session:
                 batch = authority.check_pair(session.state, decision, batch, env)
-                with _active(run, env):
+                with activate(run, env):
                     saved = session.append_group([decision, batch])
                 return _recorded(session.state, saved, len(session.state.events))
         case [_, _, *_] as reviews if all(
@@ -492,9 +474,10 @@ def read_report(run: str, *, env: ReportEnv = DEFAULT_ENV) -> ReportView:
 
 
 def finish_run(run: str, *, env: ReportEnv = DEFAULT_ENV) -> FinishResult:
-    with journal(run, env), run_lock(env) as folder:
-        marker = folder / (ACTIVE + run)
-        if not marker.is_file():
-            raise SettingsError("No active run with that ID.")
-        marker.unlink()
+    with _opened(run, env, write=True) as stream:
+        reducer, _ = _replay(run, stream, allow_empty=True, write=True)
+        with run_lock(env) as folder:
+            release_marker(folder / (ACTIVE + run))
+    if not reducer.state.events:
+        return FinishResult("Abandoned start released. The empty journal and run ID are preserved.")
     return FinishResult("Run finished. Journal and replay restrictions preserved.")
