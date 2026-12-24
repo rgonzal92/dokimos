@@ -324,6 +324,7 @@ def test_commands_questions_and_redactions_are_not_expectations(connection: Path
     ("first", "second"),
     [
         ("Show total", "Hide total"),
+        ('Show exact label "OK"', 'Show exact label "ok"'),
         ("Show total", "Do not show total"),
         ("Display a balance", "Do not show the balance;"),
         ("Show the basket summary", "Hide basket summary!"),
@@ -546,12 +547,24 @@ def test_multiple_formal_sections_never_supply_prose_or_approve_a_conflicting_fi
         assert all(c.status != "Approved" for c in ticket.claims)
 
 
-@pytest.mark.parametrize("opposite", ["Hide tax.", "- Hide tax.", "2. Hide tax.", "• Hide the  tax !"])
-def test_opposite_prose_with_different_punctuation_stays_unconfirmed(connection: Path, opposite: str) -> None:
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Show tax", "Hide tax."),
+        ("Show tax", "- Hide tax."),
+        ("Show tax", "2. Hide tax."),
+        ("Show tax", "• Hide the  tax !"),
+        ("Show tax", "Hide tax!!"),
+        ("Show tax", "Hide tax..."),
+        ("Show tax", "Hide tax…"),
+        ('Show exact label "OK"', 'Display exact label "ok"'),
+    ],
+)
+def test_disputed_prose_stays_unconfirmed(connection: Path, first: str, second: str) -> None:
     from dokimos.core.config import load_config
     from dokimos.jira.client import read_ticket
 
-    description = f"Show tax\n{opposite}\nShow total.\nDisplay  total\nHide tax details"
+    description = f"{first}\n{second}\nShow total.\nDisplay  total\nHide tax details"
     connection.write_text(json.dumps(response("", description)))
     ticket = read_ticket(ISSUE, load_config().jira)
     assert list(ticket.prose()) == ["Show total.", "Display total", "Hide tax details"]

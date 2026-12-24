@@ -216,15 +216,14 @@ def _normalize(text: str) -> str:
 
 def _statement(line: str) -> str:
     text = _normalize(line)
-    folded = text.casefold()
-    verb = re.search(r"\b((?:do )?(?:not|never) )?(show|display|hide) (?:(?:the|an?) )?", folded)
+    verb = re.search(r"\b((?:do )?(?:not|never) )?(show|display|hide) (?:(?:the|an?) )?", text, re.I)
     if not verb:
         return text.removesuffix(".")
-    hide = verb[2] == "hide"
+    hide = verb[2].casefold() == "hide"
     if verb[1]:
         hide = not hide
-    text = folded[: verb.start()] + ("hide " if hide else "show ") + folded[verb.end() :]
-    return re.sub(r"[.,:;!?]$", "", text).rstrip()
+    text = text[: verb.start()] + ("hide " if hide else "show ") + text[verb.end() :]
+    return text.rstrip(" .,:;!?…")
 
 
 def _conflicts(lines: Iterable[str]) -> set[str]:
