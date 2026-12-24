@@ -193,6 +193,14 @@ def _questions(cases: Iterable[PlannedCase]) -> Iterator[str]:
             yield f"{case.id}: Is this the expected result? {_suggestion(case)}"
 
 
+def _settled(ledger: CoverageLedger, disposition: Literal["excluded", "outside_browser"]) -> list[str]:
+    return [
+        " — ".join(filter(None, (f"{row.id} {row.text}", row.outside, row.reason)))
+        for row in ledger.obligations
+        if row.disposition == disposition
+    ]
+
+
 def _start(
     ledger: CoverageLedger,
     request: BatchRequest,
@@ -205,7 +213,13 @@ def _start(
     if request.command == "run":
         shown += [case for key, case in every.items() if key not in chosen]
     cases = [start_case(ledger, case) for case in shown]
-    claims = [row for row in ledger.obligations if row.origin == "jira" and request.command == "test"]
+    claims = [
+        row
+        for row in ledger.obligations
+        if request.command == "test"
+        and row.origin == "jira"
+        and row.disposition not in ("excluded", "outside_browser")
+    ]
     criteria = [row.text for row in claims] + [text for case in cases for text in case.criteria]
     pages = [row.page for row in claims if row.page] + [page for case in cases for page in case.pages]
     questions = list(_questions(shown[: len(chosen)]))
@@ -217,7 +231,6 @@ def _start(
         if words not in seen:
             seen.add(words)
             gaps.append(lead)
-    excluded = [r for r in ledger.obligations if r.disposition == "excluded" and r.origin != "map"]
     return Start(
         request.command,
         ledger.ticket,
@@ -227,7 +240,8 @@ def _start(
         chosen,
         gaps=[gap.text for gap in gaps],
         questions=questions,
-        exclusions=[f"{row.id} {row.text} — {row.reason}" for row in excluded],
+        exclusions=_settled(ledger, "excluded"),
+        outside_browser=_settled(ledger, "outside_browser"),
         advisories={f"g{i}": gap.advisory for i, gap in enumerate(gaps, 1) if gap.advisory},
     )
 

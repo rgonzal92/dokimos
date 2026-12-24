@@ -398,3 +398,25 @@ batch so the rendered report shows a private pointer without reading or printing
 raw text. The Guard denies agent reads of `console-raw.jsonl` so raw page
 console text stays human-only and never enters agent context. Saving raw entries
 is best-effort and never blocks or drops an `Observation` or safety `Fault`.
+
+## 2026-12-24 amendment — Grade the browser scope of a ticket
+
+Source Map limits blocked all nine Wayline tickets before the first browser
+step. Settled Outside-Browser Checks and Exclusions also appeared as uncovered
+criteria or Pages, even though a browser Test Case cannot cover them.
+
+Seed dynamic controls or unsafe identities, omitted keyword matches, shared
+dependency fan-out, path depth and omitted parent inputs as mapping Advisories.
+Do the same for inventory overflow only when every dropped Obligation is a
+display. Missing rules, offline repositories, unresolved Page routes and other
+dropped Obligations still block. Ignore API paths and file names in ticket
+route hints.
+
+Leave settled Outside-Browser Checks and Exclusions out of browser criteria
+and Pages. Show both in the Run Report and count remaining Outside-Browser
+Checks beside a passing ticket verdict. Keeping the ticket permanently blocked
+would obscure a successful browser check. Omitting the count would make it
+easy to mistake that success for proof of the remaining work.
+
+New starts can carry an optional `outside_browser` list. Existing journals
+keep their recorded scope and need no migration.

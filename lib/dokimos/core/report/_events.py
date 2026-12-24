@@ -61,6 +61,7 @@ class Start(_Event, tag="start"):
     versions: tuple[Deployment, ...] = ()
     unrecorded: dict[str, str] = {}
     configured_revision: str = ""
+    outside_browser: list[str] = []
 
     def scope(self) -> dict[str, dict[str, list[str]]]:
         """Link claims and Pages to the selected checks, including unassigned ticket work."""

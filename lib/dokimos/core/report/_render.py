@@ -146,6 +146,8 @@ def summary(start: Start, results: dict[str, str], uncovered: list[str], pending
         return f"Hunt Result {label}{detail}"
     if start.command == "run":
         return f"Execution Scope {status} · Ticket Not reassessed{detail}"
+    if status == "PASS" and (count := len(start.outside_browser)):
+        detail = f" · {count} outside-browser {'check' if count == 1 else 'checks'} remaining"
     return f"Ticket verdict {status}{detail}"
 
 
@@ -158,6 +160,7 @@ def scope_text(
 ) -> str:
     data = {
         "Exclusions": start.exclusions,
+        "Outside-Browser Checks": start.outside_browser,
         "Advisories": {
             f"{key} {kind}": start.gaps[int(key[1:]) - 1] for key, kind in start.advisories.items()
         },

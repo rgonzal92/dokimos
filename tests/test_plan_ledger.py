@@ -145,9 +145,16 @@ def test_a_seed_lists_every_rule_value_and_omission() -> None:
         row = found[f"{SEATS.id}:{name}"]
         assert (row.disposition, row.parent) == ("needs_confirmation", SEATS.id) and value in row.text
     gaps = [gap.text for gap in ledger.gaps]
+    assert ledger.gaps[1].advisory == "mapping"
     assert gaps[0] == "Unresolved import" and ledger.notes == ("Note: skipped a folder",)
     for part in ("4 Obligations: 4 display", "1 Pages: /late", "2 Existing Tests", "1 Findings"):
         assert any(part in gap for gap in gaps), part
+
+
+@pytest.mark.parametrize("kind", ["rule", "prerequisite", "effect", "request", "condition", "declaration"])
+def test_dropped_requirements_still_block_when_displays_also_overflow(kind: str) -> None:
+    ledger = seeded(omitted=OmittedCounts(obligations={"display": 4, kind: 1}))
+    assert ledger.gaps[0].advisory == "" and f"1 {kind}" in ledger.gaps[0].text
 
 
 def test_seed_marks_map_limit_warnings_as_mapping_advisories_and_keeps_real_gaps_blocking() -> None:
@@ -157,9 +164,16 @@ def test_seed_marks_map_limit_warnings_as_mapping_advisories_and_keeps_real_gaps
         "limit: guard with no effect found",
         "Gap: Possible guard, no effect found at web:Guard.tsx",
         "unresolved=4 alias=2 warnings=6",
+        "dynamic control or unsafe identity",
+        "Gap: additional keyword matches omitted",
+        "Gap: additional parent inputs omitted",
+        "Gap: shared dependency with at least 5 consumers. Some Pages omitted. Count unknown.",
+        "Gap: partial: paths deeper than 16 links not checked. Paths remaining unknown. "
+        "Try a focused Find or Trace.",
     )
     blocking_lines = (
         "Gap: Source 1 (web) offline at sync. Refresh when available.",
+        "Gap: missing rule",
         "Gap: 1 ticket route unresolved. Run trace.",
         "Gap: /orders. Saved Page without a source root. Effects unknown.",
     )

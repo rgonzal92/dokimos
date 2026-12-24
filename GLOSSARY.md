@@ -91,7 +91,10 @@ startup message, script and application origin.
 
 **Advisory**: A Gap about mapping, a tentative lead or automation coverage
 that cannot affect the requested check. It remains visible without giving
-credit or blocking independent proof. An unclassified Gap still blocks.
+credit or blocking independent proof. Mapping Advisories include limits on
+control extraction, keyword matches, shared dependencies, path depth and
+parent inputs, plus inventory overflow limited to display Obligations.
+An unclassified Gap still blocks.
 
 **Exclusion**: A candidate check or dependency shown by cited evidence to
 fall outside the requested scope. Uncertain relevance remains a **Gap**.
@@ -180,7 +183,8 @@ without identifying the build. It cannot establish a verified fix.
 
 **Outside-Browser Check**: A risk that needs a unit test, API test or manual
 check beyond the passive, single-tab browser. It stays visible in the plan
-without using a browser Test Case slot.
+and Run Report without using a browser Test Case slot. A passing browser
+verdict shows how many Outside-Browser Checks remain.
 
 **Prerequisite**: A condition that must hold before a Test Case can run, such as
 a role, Agency, flag, data or earlier state. Unobserved values stay unknown.

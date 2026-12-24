@@ -29,6 +29,14 @@ def _mapping_advisory(line: str) -> bool:
             and " has more than " in line
             and line.endswith(" callers. Remaining unknown.")
         )
+        or line
+        in {
+            "dynamic control or unsafe identity",
+            "Gap: additional keyword matches omitted",
+            "Gap: additional parent inputs omitted",
+        }
+        or bool(re.match(r"Gap: shared dependency with at least \d+ consumers\b", line))
+        or bool(re.match(r"(?:Gap: )?partial: paths deeper than \d+ links not checked\b", line))
         or bool(_SYNC_WARNINGS.fullmatch(line))
     )
 
@@ -89,7 +97,8 @@ def _omitted(inventory: ObligationInventory) -> Iterator[LedgerGap]:
     if lost.obligations:
         kinds = ", ".join(f"{count} {kind}" for kind, count in sorted(lost.obligations.items()))
         total = sum(lost.obligations.values())
-        yield LedgerGap(f"The inventory limit left out {total} Obligations: {kinds}. None is in this plan.")
+        text = f"The inventory limit left out {total} Obligations: {kinds}. None is in this plan."
+        yield LedgerGap(text, "mapping" if lost.obligations.keys() == {"display"} else "")
     if lost.pages:
         names = ", ".join(inventory.omitted_routes[:_ROUTES])
         more = lost.pages - min(len(inventory.omitted_routes), _ROUTES)
