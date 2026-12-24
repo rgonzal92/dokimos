@@ -6322,7 +6322,11 @@ OPEN, NEXT = Step("goto", "/noisy/1"), Step("click", "text:Next")
         ("console.error('Failed to load resource: load failed')", [OPEN], ""),
         (LOUD.replace(")", ", {status: 500})"), [OPEN], ""),
         (LOUD, [OPEN], "<script src='/other.js'></script>"),
-        (LOUD, [OPEN], "<iframe src='https://outside.example.test/'></iframe>"),
+        (
+            LOUD,
+            [OPEN, Step("wait", "css:iframe#loaded")],
+            """<iframe src="https://outside.example.test/" onload="this.id='loaded'"></iframe>""",
+        ),
         (LOUD, [OPEN, Step("click", "text:Go")], "<script></script>" + CLICKED),
         ("", [OPEN, Step("eval", value=f"() => {LOUD}")], ""),
         (LOUD, [Step("eval", value="() => 1"), OPEN], ""),
