@@ -290,7 +290,7 @@ def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
         ),
         scope_text(start, pending + uncovered, scope, actions, gaps),
     ]
-    lines.extend(evidence(state, results, reading.image_bytes))
+    lines.extend(evidence(state, graded, reading.image_bytes))
     return "\n\n".join(lines)
 
 
@@ -309,7 +309,9 @@ def display(e: Event | Case) -> str:
     return fence(msgspec.json.encode(e).decode(), LIMIT, LIMIT)
 
 
-def evidence(state: RunState, results: dict[str, str], image_bytes: Callable[[str], int]) -> list[str]:
+def evidence(
+    state: RunState, results: dict[str, CaseOutcome], image_bytes: Callable[[str], int]
+) -> list[str]:
     by_case: dict[str | None, list[Event]] = {}
     pending: dict[str, list[Began]] = {}
     for event in state.events:
@@ -318,7 +320,7 @@ def evidence(state: RunState, results: dict[str, str], image_bytes: Callable[[st
         pending.setdefault(action.binding.case, []).append(action)
     lines = []
     for case in state.start.cases:
-        status = results.get(case.id, "Not rerun")
+        status = results.get(case.id, CaseOutcome("Not rerun"))
         lines.extend(
             case_evidence(
                 state.start, case, status, by_case.get(case.id, []), pending.get(case.id, []), image_bytes
@@ -330,7 +332,7 @@ def evidence(state: RunState, results: dict[str, str], image_bytes: Callable[[st
 def case_evidence(
     start: Start,
     case: Case,
-    status: str,
+    outcome: CaseOutcome,
     related: list[Event],
     pending: list[Began],
     image_bytes: Callable[[str], int],
@@ -340,8 +342,8 @@ def case_evidence(
     images.extend(image_bytes(o.last_clean[1]) for o in checked if o.last_clean)
     cost = f"{sum(o.duration_ms for o in checked)} ms · {len(images)} captures · {sum(images)} bytes"
     build = revision_label(checked[-1].began.binding, start) if checked else "unrecorded"
-    inferred = any(isinstance(e, Decision) and e.rule == "Ticket + Code" for e in related)
-    badge = " · Ticket + Code" if inferred else ""
+    status = outcome.verdict
+    badge = " · Ticket + Code" if outcome.rule == "Ticket + Code" else ""
     lines = [
         f"## {case.id} {status} {case.intent}{badge} · Application {build}",
         f"Case Evidence · {cost}",

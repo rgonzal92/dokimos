@@ -129,6 +129,7 @@ class CaseOutcome(msgspec.Struct, frozen=True):
     verdict: str
     finding: str = ""
     history: tuple[str, ...] = ()
+    rule: str = ""
 
 
 class Grading:
@@ -187,18 +188,24 @@ class Grading:
             ):
                 verdict = "BLOCKED"
             if state.start.started_ms and (failures or rollouts):
-                parts = (f"{name}={rev}" for name, rev in zip(case.dependencies, versions, strict=False))
-                label = ",".join(parts) if release else versions[0]
-                history.append(
-                    f"{case.id} Attempt {attempt.decision.attempt} · {label} · {verdict}"
-                    f" · {revision_label(attempt.proof[-1].began.binding, state.start)}"
-                )
+                history.append(_history_line(found, versions, verdict))
         verdict, reason = disposition(state.start, case, attempts, rollouts, verdict, versions)
-        failure = next((old.assessment for key, old in failures if key == current), None)
+        failure = next((old for key, old in failures if key == current), None)
         if status := _intermittent.progress(case, attempts[-1], "FAIL" if failure else verdict):
             history.append(status)
         if failure:
-            return CaseOutcome("FAIL", failure.finding or f"for {case.id}", tuple(history))
+            finding = failure.assessment.finding or f"for {case.id}"
+            return CaseOutcome("FAIL", finding, tuple(history), failure.decision.rule)
         if reason:
             history.append(f"Deployment {case.id} · {reason}")
-        return CaseOutcome(verdict if versions == current else "BLOCKED", history=tuple(history))
+        result = verdict if versions == current else "BLOCKED"
+        return CaseOutcome(result, history=tuple(history), rule=attempts[-1].decision.rule)
+
+
+def _history_line(found: CaseEvidence, versions: tuple[str, ...], verdict: str) -> str:
+    parts = (f"{name}={rev}" for name, rev in zip(found.case.dependencies, versions, strict=False))
+    label = ",".join(parts) if found.deployment else versions[0]
+    return (
+        f"{found.case.id} Attempt {found.decision.attempt} · {label} · {verdict}"
+        f" · {revision_label(found.proof[-1].began.binding, found.start)}"
+    )

@@ -11,7 +11,6 @@ from dokimos.core.plan import BatchRequest, CoverageLedger, seed_ledger
 from dokimos.core.report import CITED_FILE_CAP, ExpectationAuthority, JiraCriterion, JiraTicketCriteria
 from dokimos.jira.client import Ticket, read_ticket
 from dokimos.store import db
-from dokimos.surface._packet_pages import STOPWORDS
 from dokimos.surface._report import authority
 from dokimos.surface.context_packet import PacketRequest, obligations
 
@@ -29,17 +28,15 @@ def _matches(expected: str, mapped: str) -> bool:
 
 
 def _related(expected: str, code: str) -> bool:
-    claim = expected.lower()
-    source = re.sub("([a-z])([A-Z])", r"\1 \2", code).lower()
-    numbers = r"\b\d+(?:\.\d+)?\b"
-    if set(re.findall(numbers, claim)) != set(re.findall(numbers, source)):
+    claim = re.fullmatch(r"(?:display|show) (?:the )?([\w -]+)\.?", expected, re.I)
+    if not claim or re.search(
+        r"\b(no|not|never|hide|hidden|disabled|without|least|most|minimum|maximum)\b", expected, re.I
+    ):
         return False
-    if re.search(r"\b(no|not|never|hide|hidden|disabled|without|least|most|minimum|maximum)\b", claim):
-        return False
-    if re.search(r"!|\b(hide|hidden|disabled|false|exclude|remove|reverse)\b", source):
-        return False
-    words = set(re.findall(r"[a-z]{3,}", claim)) - STOPWORDS
-    return len(words.intersection(re.findall(r"[a-z]{3,}", source))) >= 2
+    label = re.fullmatch(
+        r"(?:return )?(?:<main>)?<(h[1-6]|p|span|div|label)>([\w -]+)</\1>(?:</main>)?", code
+    )
+    return bool(label and label[2].casefold() == claim[1].casefold())
 
 
 def _verify(
@@ -55,13 +52,11 @@ def _verify(
         if [r.text for r in rows if r.origin == "jira"] != [case.expected]:
             continue
         if case.code:
-            reads += 1
-            if (
-                reads > CITED_FILE_CAP
-                or len(rows) != 1
-                or not _related(case.expected, case.code.text)
-                or not case.code.current(cfg.repos)
-            ):
+            if len(rows) != 1 or not _related(case.expected, case.code.text):
+                continue
+            verified = reads < CITED_FILE_CAP and case.code.current(cfg.repos)
+            reads += verified is not None
+            if not verified:
                 continue
             citation = f"{case.code.file}:{case.code.line} · {case.code.text}"
         else:
@@ -83,6 +78,8 @@ def _verify(
             citation = f"{now.source} · {now.text} ({now.digest})"
         source = f"Ticket + Code · {lines[case.expected]} · {citation}"
         found[case.id] = (case.expected, source)
+    if reads > CITED_FILE_CAP:
+        print(f"Gap: checked {CITED_FILE_CAP} source lines. Further source checks need confirmation.")
     return found
 
 

@@ -101,6 +101,7 @@ def finish(
     verdict: str = "match",
     *,
     first: int = 1,
+    attempt: int = 1,
     rule: str = "Current",
     expected: str = "total",
     source: str = "user",
@@ -113,7 +114,7 @@ def finish(
     record(
         kind="decision",
         case=name,
-        attempt=1,
+        attempt=attempt,
         note="Read the total",
         rule=rule,
         expected=expected,
@@ -121,7 +122,7 @@ def finish(
         authorized=True,
         verified=True,
     )
-    record(kind="batch", case=name, attempt=1, revision="r1", record=name)
+    record(kind="batch", case=name, attempt=attempt, revision="r1", record=name)
     line = Path(f".dokimos/runs/{run}/report.jsonl").read_text().splitlines()[-1]
     batch = json.loads(line)[1]["batch"]
     env = msgspec.structs.replace(clock(db.now_ms(), first), build=DEFAULT_ENV.build)
@@ -129,7 +130,7 @@ def finish(
     record(
         kind="assessment",
         case=name,
-        attempt=1,
+        attempt=attempt,
         batch=batch,
         actual="seen",
         conclusion=verdict,
@@ -817,6 +818,7 @@ def test_open_bug_requires_a_linked_fix(
     web = Path("web").resolve()
     fixture_git(web, "add", ".")
     fixture_git(web, "commit", "-m", "fix: PROJ-7" if source == "Git" else "docs: PROJ-7")
+    fixture_git(web, "commit", "--allow-empty", "-m", "docs: PROJ-7 follow-up")
     context(capsys, "PROJ-7", "--seed", "pay", "--goal", "auto")
     intent, basis = ledger()["default_goal"]
     if source == "unrelated":
@@ -825,8 +827,9 @@ def test_open_bug_requires_a_linked_fix(
         assert intent == "VERIFY FIX" and f"linked {source} " in basis
 
 
+@pytest.mark.parametrize("abandoned", [False, True])
 def test_verified_ticket_and_code_keeps_a_seeded_defect_visible(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, abandoned: bool
 ) -> None:
     calls = jira(monkeypatch)
     expected = "Choose at most 8 seats"
@@ -863,17 +866,42 @@ def test_verified_ticket_and_code_keeps_a_seeded_defect_visible(
         word in source for word in ("Ticket + Code", "PROJ-7", "comment", "Checkout.tsx", "seats max 8")
     )
     assert "Ticket + Code" in NOTE.read_text()
-    finish("trial", "C1", "contradiction", rule="Ticket + Code", expected=expected, source=source)
+    if abandoned:
+        decision = dict(
+            kind="decision",
+            case="C1",
+            attempt=1,
+            note="Initial check",
+            rule="Ticket + Code",
+            expected=expected,
+            source=source,
+            authorized=True,
+            verified=True,
+        )
+        assert main(argv=["report", "trial", "--record", json.dumps(decision)]) == 0
+        finish("trial", "C1", "contradiction", attempt=2, expected=expected)
+    else:
+        finish("trial", "C1", "contradiction", rule="Ticket + Code", expected=expected, source=source)
     assert load_run("trial").verdict("C1") == "FAIL"
     assert main(argv=["report", "trial"]) == 0
     report = capsys.readouterr().out
     assert "C1 FAIL" in report and source in report and expected in report
+    heading = next(line for line in report.splitlines() if line.startswith("## C1 FAIL"))
+    assert ("Ticket + Code" in heading) != abandoned
     assert calls.read_text().splitlines() == ["read", "read"]
+
+
+_UNRELATED = {
+    "identifier": "const basketSummary = data",
+    "unavailable": "return <h2>Basket summary unavailable</h2>",
+    "unrelated display": "return <h2>Basket charge summary</h2>",
+}
 
 
 @pytest.mark.parametrize(
     "variant",
     [
+        *_UNRELATED,
         "opposite",
         "unrelated",
         "stale",
@@ -892,12 +920,17 @@ def test_ticket_and_code_requires_both_current_sources(
     jira(monkeypatch)
     expected = "Choose at most 8 seats"
     code = {}
-    if variant in ("source", "changed", "hide", "numeric", "dotfile"):
+    if variant in ("source", "changed", "hide", "numeric", "dotfile", *_UNRELATED):
         expected = "Display the basket summary"
         code = {
             "code": {"file": "web:Checkout.tsx", "line": 10, "text": "return <main><h2>Basket summary</h2>"}
         }
-        if variant == "hide":
+        if variant in _UNRELATED:
+            code["code"]["text"] = _UNRELATED[variant]
+            Path("web/Checkout.tsx").write_text(
+                CHECKOUT.replace("return <main><h2>Basket summary</h2>", _UNRELATED[variant])
+            )
+        elif variant == "hide":
             expected = "Hide the basket summary"
         elif variant == "numeric":
             expected = "Display 2 basket summary rows"
@@ -945,3 +978,44 @@ def test_ticket_and_code_requires_both_current_sources(
     start = load_run("trial").start
     assert bool(start.questions) == (variant != "source")
     assert bool(ledger().get("inferred")) == (variant == "source")
+
+
+def test_only_eligible_source_lines_count_towards_reported_limit(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jira(monkeypatch)
+    expected = "Display the basket summary"
+    Path("calls.json").write_text(
+        json.dumps(
+            {
+                "key": "PROJ-7",
+                "self": "https://jira.example.test/rest/api/3/issue/PROJ-7",
+                "fields": {"description": "Open /checkout\n" + expected},
+            }
+        )
+    )
+    plans(capsys, "seed", "PROJ-7", "--name", "pay")
+    save(
+        capsys,
+        obligations=[{"id": "T1", "text": expected, "origin": "jira"}],
+        cases=[
+            case(
+                f"C{i}",
+                "T1",
+                status="UNCONFIRMED",
+                expected=expected,
+                infer=True,
+                code=dict(
+                    file="web:.hidden.tsx" if i == 2 else "web:Checkout.tsx",
+                    line=10,
+                    text="let basketSummary" if i == 1 else "return <main><h2>Basket summary</h2>",
+                ),
+            )
+            for i in range(1, 24)
+        ],
+        rest=REST,
+        final=True,
+    )
+    output = plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
+    assert set(ledger()["inferred"]) == {f"C{i}" for i in range(3, 23)}
+    assert "Gap" in output and "20 source lines" in output
