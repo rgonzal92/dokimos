@@ -8,7 +8,7 @@ from dokimos.core import SettingsError
 from dokimos.core.report._correction import CaseEvidence
 from dokimos.core.report._env import BATCH_ID, DEFAULT_ENV, ReportEnv
 from dokimos.core.report._events import ID, Observation, Rollout, Start
-from dokimos.core.report._grading import Grading
+from dokimos.core.report._grading import Grading, missing_image
 from dokimos.core.report._journal import _folder, read_run
 
 
@@ -55,7 +55,10 @@ class RunEvidence(msgspec.Struct, frozen=True):
             if a.finding == finding or not a.finding and a.conclusion == "contradiction"
         }
         for claim in latest.values():
-            yield self.assessed(claim.batch)
+            item = self.assessed(claim.batch)
+            if claim.finding and any(missing_image(o, self._grading.image_bytes) for o in item.proof):
+                raise SettingsError("Cannot verify the Finding. A linked screenshot is unavailable.")
+            yield item
 
 
 def _has_run(run: str, env: ReportEnv) -> bool:

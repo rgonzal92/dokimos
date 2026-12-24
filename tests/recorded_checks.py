@@ -1,6 +1,7 @@
 """Record finished browser checks through `execute_batch`, without a browser."""
 
 import asyncio
+from base64 import b64decode
 from itertools import count
 
 import msgspec
@@ -17,7 +18,15 @@ from dokimos.core.report import (
     load_batch,
 )
 
-PNG = b"\x89PNG\r\n\x1a\n"
+# One black and one white pixel captured with Chromium.
+PNG = b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGJiYG"
+    "AAAAAA///5C/FYAAAABklEQVQDAAAMAAMmccOwAAAAAElFTkSuQmCC"
+)
+OTHER_PNG = b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGL5//8/"
+    "AAAA//+rxzhLAAAABklEQVQDAAYOAwJctCtXAAAAAElFTkSuQmCC"
+)
 COUNTS = dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
 
 
@@ -49,7 +58,7 @@ def run_check(
             check_failed=error == "check_failed" or msgspec.UNSET,
         )
         failure = AttemptFailure(error) if error and error != "check_failed" else None
-        return AttemptOutcome(result, failure, ScreenshotCapture(PNG + request.batch.batch.encode()))
+        return AttemptOutcome(result, failure, ScreenshotCapture(PNG))
 
     act = Act([MacroStep("check", "css:#tax", "visible")], batch)
     timed = msgspec.structs.replace(env, monotonic_ns=lambda: elapsed)

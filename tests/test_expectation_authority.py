@@ -37,6 +37,7 @@ from dokimos.core.report import (
     record_event,
     record_group,
 )
+from recorded_checks import PNG
 
 SITE = "https://app.example.test"
 JIRA = "https://jira.example.test"
@@ -131,7 +132,7 @@ def observe(env: ReportEnv, kind: str, http: int = 0, *, image: bool = True) -> 
     seen = StepResult(True, 1, SITE + "/orders", matched_route="/orders", evidence=counts)
 
     async def attempt(_: AttemptRequest) -> AttemptOutcome:
-        return AttemptOutcome(seen, capture=ScreenshotCapture(b"\x89PNG\r\n\x1a\n") if image else None)
+        return AttemptOutcome(seen, capture=ScreenshotCapture(PNG) if image else None)
 
     act = Act([MacroStep("check", "css:h1", "visible")], issued)
     asyncio.run(execute_batch(act, attempt, validate=lambda _: None, env=env))

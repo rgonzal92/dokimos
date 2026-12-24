@@ -26,7 +26,7 @@ from dokimos.core.report import (
 from dokimos.store import db, findings
 from dokimos.store.db import now_ms
 from dokimos.surface.cli import main
-from recorded_checks import PNG, clock, run_check
+from recorded_checks import OTHER_PNG, clock, run_check
 from sample_code import command
 from test_finding_history import ROUTES, failure
 from test_finding_history import setup as setup
@@ -189,7 +189,7 @@ def test_passes_must_cover_the_original_behavior_on_one_changed_deployment(tmp_p
     config.write_text(prior)
     for bad in (good[:-2], [*good, "--trigger", "Delete"], [*good, "--dependency", "unrelated"]):
         assert main(argv=bad) == 1
-    Path(image("run.2", "C1")).write_bytes(PNG + b"wrong")
+    Path(image("run.2", "C1")).write_bytes(OTHER_PNG)
     assert main(argv=good) == 1
     assert "status: OPEN" in command(tmp_path, "finding", "show", key)
 
