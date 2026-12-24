@@ -31,6 +31,9 @@ ticket_timeout_seconds = 90
 auth_timeout_seconds = 5
 # project_key = "DEMO"
 # acceptance_criteria_field = "customfield_10000"
+# Confirm these optional read-only sources in /dokimos:setup.
+# trusted_criteria_site = "https://jira.example.test"
+# trusted_criteria = ["customfield_10000", "section"]
 
 # Optional staging versions. Set one environment or release tag prefix per component.
 # Keep sign-in in glab. Never enter credentials here.

@@ -28,3 +28,10 @@ browser mode and declared change. A new target or changed scope needs a
 new decision. In Shared Browser the digest also binds the Snapshot,
 frame and row. The journal records the basis for each grant. A journal
 entry alone never grants permission.
+
+## Read-only Jira criteria
+
+Setup may confirm a verified Jira site, project and criteria sources in
+the Guard-protected `.dokimos/config.toml` (ADR-0015). This grants no action
+authority. Personal approvals in `effects.allow`, `console.allow`,
+`counted.allow` and `knowledge.allow` remain outside the Workspace.

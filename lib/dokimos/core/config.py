@@ -117,11 +117,35 @@ class Browser(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     keep_raw_console: bool = False
 
 
+JIRA_FIELD = re.compile(r"customfield_[0-9]+")
+_JIRA_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+JIRA_SITE = re.compile(rf"https://{_JIRA_LABEL}(?:\.{_JIRA_LABEL})+")
+
+
 class Jira(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     project_key: str = ""
     acceptance_criteria_field: str = ""
     ticket_timeout_seconds: Annotated[int, msgspec.Meta(ge=1, le=300)] = 90
     auth_timeout_seconds: Annotated[int, msgspec.Meta(ge=1, le=30)] = 5
+    trusted_criteria_site: str = ""
+    trusted_criteria: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not (self.trusted_criteria or self.trusted_criteria_site):
+            return
+        sources = {"section"}
+        if JIRA_FIELD.fullmatch(self.acceptance_criteria_field):
+            sources.add(self.acceptance_criteria_field)
+        if not (
+            len(self.trusted_criteria_site) <= 261
+            and JIRA_SITE.fullmatch(self.trusted_criteria_site)
+            and re.fullmatch(r"[A-Z][A-Z0-9_]*", self.project_key)
+            and self.trusted_criteria
+            and set(self.trusted_criteria) <= sources
+        ):
+            raise SettingsError(
+                "Confirm the Jira HTTPS site, project and criteria sources in /dokimos:setup."
+            )
 
 
 class GitLabComponent(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

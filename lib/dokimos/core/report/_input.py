@@ -21,6 +21,7 @@ from dokimos.core.report._events import (
     Decision,
     Deployment,
     Input,
+    RefreshJira,
     Rollout,
     Start,
     Visit,
@@ -35,7 +36,8 @@ _SUPPLIED: dict[object, tuple[str, ...]] = {
     Decision: ("offset",),
     Deployment: ("links",),
     Rollout: ("environment", "build", "since", "at", "unrecorded"),
-    Start: ("started_ms", "scoped", "versions", "unrecorded"),
+    RefreshJira: ("jira",),
+    Start: ("jira", "started_ms", "scoped", "versions", "unrecorded"),
     Visit: ("generation",),
 }
 

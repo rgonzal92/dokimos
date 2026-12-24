@@ -27,7 +27,8 @@ Run `init`. Unless it reports `Git excludes .dokimos/`, stop and explain privacy
 collecting private details. Summarize fresh or configured state, installed browsers, optional
 tools (`acli`, `glab`) and project markers. Follow `skills/setup/workspace.md` for questions.
 Skip unavailable or configured options unless requested. Apply confirmed changes in one Edit to
-`.dokimos/config.toml`. The Guard's diff confirms exact `[standing_approval]` text. Skip duplicate
+`.dokimos/config.toml`. The Guard's diff confirms exact `[standing_approval]` text
+and any Jira site, project and criteria sources verified per `skills/setup/jira.md`. Skip duplicate
 chat confirmation. Stop if the edit prompt is missing or declined.
 Run `doctor --jira` for requested Jira, otherwise `doctor`. Resolve failures except offline sources
 before running `map sync` once for all configured sources. Report Generation and indexed files by

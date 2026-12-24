@@ -6,6 +6,7 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.models import BoundCheck
 from dokimos.core.report._env import HEX16, printable, short_label
+from dokimos.core.report._jira import JiraTicketCriteria
 from dokimos.core.report._revisions import ID as ID
 from dokimos.core.report._revisions import UNKNOWN_REVISIONS as UNKNOWN_REVISIONS
 from dokimos.core.report._revisions import Deployment as Deployment
@@ -41,6 +42,10 @@ class Case(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
             raise SettingsError("Use distinct fix_components from the case dependencies.")
 
 
+class RefreshJira(_Event, tag="refresh-jira"):
+    jira: JiraTicketCriteria | None = None
+
+
 class Start(_Event, tag="start"):
     command: Literal["run", "test", "bug-hunt"]
     ticket: str
@@ -62,6 +67,7 @@ class Start(_Event, tag="start"):
     unrecorded: dict[str, str] = {}
     configured_revision: str = ""
     outside_browser: list[str] = []
+    jira: JiraTicketCriteria | None = None
 
     def scope(self) -> dict[str, dict[str, list[str]]]:
         """Link claims and Pages to the selected checks, including unassigned ticket work."""
@@ -479,5 +485,5 @@ class Review(_Event, tag="review"):
     after: int = 0
 
 
-Input = Review | Start | Decision | Batch | Assessment | Fault | Rollout
+Input = RefreshJira | Review | Start | Decision | Batch | Assessment | Fault | Rollout
 Event = Input | Began | Observation

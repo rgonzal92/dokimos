@@ -15,10 +15,12 @@ from dokimos.core.report._events import (
     Decision,
     GeneralQA,
     Input,
+    RefreshJira,
     Review,
     Start,
     Visit,
 )
+from dokimos.core.report._jira import JiraTicketCriteria
 from dokimos.core.report._resolutions import activity_batch
 from dokimos.core.report._state import RunState, attempt_of
 
@@ -46,19 +48,6 @@ class ApprovedGeneralQA(msgspec.Struct, frozen=True):
         )
 
 
-class JiraCriterion(msgspec.Struct, frozen=True):
-    status: str
-    source: str
-    expected: str
-
-
-class JiraTicketCriteria(msgspec.Struct, frozen=True):
-    """One live read of a ticket. Leave `site` empty unless the read proved the site and issue key."""
-
-    site: str = ""
-    claims: tuple[JiraCriterion, ...] = ()
-
-
 class ExpectationAuthority(msgspec.Struct, frozen=True):
     """Read-only lookups of live approvals. A missing or failing lookup approves nothing."""
 
@@ -68,6 +57,8 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
 
     def check(self, state: RunState, event: Input, env: ReportEnv) -> Input:
         """Return the record to save, downgraded when its source is not approved now."""
+        if isinstance(event, RefreshJira):
+            return replace(event, jira=self.snapshot(state.start))
         if not state.events:
             return event
         if isinstance(event, Review):
@@ -83,7 +74,7 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
         return _withhold(event, gap) if gap else event
 
     def check_pair(self, state: RunState, decision: Decision, batch: Batch, env: ReportEnv) -> Batch:
-        """Check a decision and its first batch against one live read, or refuse them both."""
+        """Check a decision and its first batch against one source, or refuse them both."""
         if batch.visit:
             batch = replace(batch, visit=self._mapped(batch.visit, env))
         if gap := self._record_gap(state, decision, batch):
@@ -108,13 +99,13 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
         case = state.cases.get(event.case)
         if not active or not case or event.case not in state.start.selected or not _needs_source(active):
             return ""
-        return self._source_gap(state.start, case, active, event)
+        return self._source_gap(state, case, active, event)
 
     def _source_gap(
-        self, start: Start, case: Case, rule: Decision, event: Decision | Batch | Assessment | Review
+        self, state: RunState, case: Case, rule: Decision, event: Decision | Batch | Assessment | Review
     ) -> str:
         if _cites_jira(rule):
-            return self._jira_gap(start, case, rule)
+            return self._jira_gap(state, case, rule)
         if (
             rule.rule == "Current"
             and not (isinstance(event, Batch) and rule.general and event.revision != rule.general.build)
@@ -132,20 +123,29 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
         except (OSError, ValueError):
             return False
 
-    def _jira_gap(self, start: Start, case: Case, rule: Decision) -> str:
+    def snapshot(self, start: Start) -> JiraTicketCriteria:
+        ticket = self._read(start.ticket) or JiraTicketCriteria()
+        criteria = set(start.criteria)
+        claims = tuple(c for c in ticket.claims if c.expected in criteria and c.status != "Lead")
+        return replace(ticket, claims=claims)
+
+    def _read(self, key: str) -> JiraTicketCriteria | None:
+        try:
+            return self.jira_criteria(key) if self.jira_criteria else None
+        except (OSError, ValueError):
+            return None
+
+    def _jira_gap(self, state: RunState, case: Case, rule: Decision) -> str:
         if (
             rule.general
             or case.criteria != [rule.expected]
             or (case.intent == "UNCONFIRMED" and not rule.confirmed_intent)
             or not rule.source.startswith("jira https://")
-            or rule.source.split()[2:3] != [start.ticket]
+            or rule.source.split()[2:3] != [state.start.ticket]
             or rule.rule != "Current"
         ):
             return "Jira criterion outside this case or ticket."
-        try:
-            ticket = self.jira_criteria(start.ticket) if self.jira_criteria else None
-        except (OSError, ValueError):
-            ticket = None
+        ticket = state.jira or self._read(state.start.ticket)
         return _claim_gap(ticket, rule) if ticket else "Jira settings unavailable."
 
     def _check_review(self, state: RunState, event: Review) -> None:
@@ -165,7 +165,7 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
             raise SettingsError("Copy review.evidence from the approved decision.expected.")
         if event.reference != rule.source:
             raise SettingsError("Copy review.reference from the approved decision.source.")
-        if not _needs_source(rule) or self._source_gap(state.start, case, rule, event):
+        if not _needs_source(rule) or self._source_gap(state, case, rule, event):
             raise SettingsError("Current approved source required for this item.")
 
 

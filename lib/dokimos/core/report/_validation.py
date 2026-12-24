@@ -16,6 +16,7 @@ from dokimos.core.report._events import (
     Event,
     Fault,
     Observation,
+    RefreshJira,
     Review,
     Rollout,
     Start,
@@ -270,6 +271,9 @@ class RunReducer:
             validate_browser(self.state, event)
         elif isinstance(event, (Review, Rollout)):
             validate_review(self.state, event)
+        elif isinstance(event, RefreshJira):
+            if not self.state.events or not self.state.start.ticket or event.jira is None:
+                raise SettingsError("Refresh Jira only for a started ticket run.")
         elif isinstance(event, Start):
             validate_start(self.state, event)
         else:

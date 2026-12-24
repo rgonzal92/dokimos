@@ -54,12 +54,14 @@ stability, save persistence or withholding raw exceptions. One personal
 review covers the named **Pages** in one application under a specific role,
 build and set of **Prerequisites**. It supplies only that expectation.
 
-**Trusted Jira Criterion**: A clear, undisputed expectation from a current
-live issue on a verified Jira site. The user personally approves the
-dedicated acceptance criteria field, the explicitly headed Acceptance
-Criteria section or both for that project. The default is neither. A copy
-cannot establish trust. A criterion supplies neither **Case Intent** nor
-permission for a **Live Effect**.
+**Trusted Jira Criterion**: A clear, undisputed expectation from a verified
+Jira site and project confirmed in setup or by an existing personal grant.
+Trust the dedicated field, a section headed Acceptance Criteria, Expected
+Behavior, Expected Result, Requirements or Definition of Done, or both.
+Default to neither. Inline code, link labels, quotes, panels and table cells
+can supply text. Verify once at run start and refresh only on request.
+Copies supply no trust. No criterion grants **Case Intent** or permission
+for a **Live Effect**.
 
 **Setting** and **Contract**: Evidence Declarations in which a setting
 definition or a documented contract asserts a relationship. They need no

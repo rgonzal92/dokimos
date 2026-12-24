@@ -467,3 +467,14 @@ def test_interaction_needs_a_change_and_persistence_needs_reopening(env: ReportE
     persist = decision("general", expected="Persist")
     assert not assessment.supports(case, persist, proof)
     assert assessment.supports(case, persist, [*proof, reopen, seen])
+
+
+def test_interrupted_jira_read_leaves_the_run_id_available(env: ReportEnv) -> None:
+    def interrupted(_: str) -> JiraTicketCriteria:
+        raise asyncio.CancelledError
+
+    case = Case("C1", "CHECK BEHAVIOR", [RULE], ["/orders"], [])
+    opening = Start("test", "INV-1", [RULE], case.pages, [case], ["C1"])
+    with pytest.raises(asyncio.CancelledError):
+        record_event("trial", opening, env=env, authority=ExpectationAuthority(jira_criteria=interrupted))
+    assert record_event("trial", opening, env=env, authority=APPROVED["jira"]).entry == 1

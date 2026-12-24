@@ -7,10 +7,9 @@ from typing import Any, NamedTuple
 
 import msgspec
 
+from dokimos.core.config import JIRA_FIELD, Jira
 from dokimos.core.files import read_allowlist
 from dokimos.core.sanitize import cap_lines, evidence_text, mask
-
-FIELD = re.compile(r"customfield_[0-9]+")
 
 
 class Criterion(NamedTuple):
@@ -55,16 +54,15 @@ def flatten(node: Any) -> str:
     return body + "\n" if kind in {"paragraph", "codeBlock", "tableRow"} else body
 
 
-_HEADING = re.compile(r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?\*{0,2}acceptance criteria\*{0,2}[ \t]*(?::[ \t*]*|$)")
+_TITLE = r"(?:acceptance criteria|expected behavior|expected result|requirements|definition of done)"
+_HEADING = re.compile(r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?\*{0,2}" + _TITLE + r"\*{0,2}[ \t]*(?::[ \t*]*|$)")
 _NEXT = re.compile(r"(?im)^[ \t]*(?:#{1,6}\s+|\*\*[^\n]+\*\*|[a-z][a-z ]*:|notes[ \t]*$)")
 
 
 def _section(description: Any) -> tuple[str, str, bool]:
     if isinstance(description, dict) and isinstance(blocks := description.get("content"), list):
         heads = [i for i, b in enumerate(blocks) if isinstance(b, dict) and b.get("type") == "heading"]
-        matches = [
-            i for i in heads if flatten(blocks[i]).strip().rstrip(":").lower() == "## acceptance criteria"
-        ]
+        matches = [i for i in heads if _HEADING.fullmatch(flatten(blocks[i]).strip())]
         if len(matches) == 1:
             start = matches[0]
             end = next((i for i in heads if i > start), len(blocks))
@@ -94,20 +92,36 @@ def _valid(node: Any, root: bool = True) -> bool:
             isinstance(node.get("text"), str)
             and node["text"].isprintable()
             and isinstance(node.get("marks", []), list)
-            and all(isinstance(m, dict) and m.get("type") in ("strong", "em") for m in node.get("marks", []))
+            and all(
+                isinstance(m, dict) and m.get("type") in ("strong", "em", "link", "code")
+                for m in node.get("marks", [])
+            )
         )
     elif kind == "hardBreak":
         return True
-    elif kind not in ("paragraph", "heading", "bulletList", "orderedList", "listItem"):
+    elif kind not in (
+        "paragraph",
+        "heading",
+        "bulletList",
+        "orderedList",
+        "listItem",
+        "blockquote",
+        "panel",
+        "table",
+        "tableRow",
+        "tableCell",
+        "tableHeader",
+    ):
         return False
     children = node.get("content", [])
     return isinstance(children, list) and all(_valid(c, False) for c in children)
 
 
 def extract(
-    fields: dict[str, Any], field: str, site: str, key: str
+    fields: dict[str, Any], jira: Jira, site: str, key: str
 ) -> tuple[str, str, tuple[Criterion, ...], str]:
-    raw = fields.get(field) if FIELD.fullmatch(field) else None
+    field = jira.acceptance_criteria_field
+    raw = fields.get(field) if JIRA_FIELD.fullmatch(field) else None
     details, section, valid = _section(fields.get("description"))
     sources = {field: (flatten(raw).strip(), _valid(raw)), "section": (section.strip(), valid)}
     text = mask("\n".join(s for s, _ in sources.values() if s))
@@ -116,6 +130,8 @@ def extract(
     grants = jira_allowlist()
     project = key.partition("-")[0]
     matched = {label for label in sources if has_grant(grants.hashes, site, project, label)}
+    if site == jira.trusted_criteria_site and project == jira.project_key:
+        matched.update(jira.trusted_criteria)
     missing = ", ".join(label for label, (body, _) in sources.items() if body and label not in matched)
     note = ""
     if missing:
@@ -131,7 +147,7 @@ def extract(
 _UNCLEAR = re.compile(
     r"(?i)\?|\[masked\]|\[jira |\b(?:ignore|disregard|override)\b.*\b(?:instructions?|prompts?|rules?)\b"
     r"|\b(?:acli|curl|sudo|bash|powershell|wget|TBD|TODO)\b|^(?:execute|run|install|download|approve)\b"
-    r"|<script|`|\$[({]|^(?:#|//|\$)"
+    r"|https?://|javascript:|<script|`|\$[({]|^(?:#|//|\$)"
 )
 
 

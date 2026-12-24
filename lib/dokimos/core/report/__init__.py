@@ -7,8 +7,6 @@ from dokimos.core.report._audit import summarize_run as summarize_run
 from dokimos.core.report._authority import UNAVAILABLE_AUTHORITY as UNAVAILABLE_AUTHORITY
 from dokimos.core.report._authority import ApprovedGeneralQA as ApprovedGeneralQA
 from dokimos.core.report._authority import ExpectationAuthority as ExpectationAuthority
-from dokimos.core.report._authority import JiraCriterion as JiraCriterion
-from dokimos.core.report._authority import JiraTicketCriteria as JiraTicketCriteria
 from dokimos.core.report._batch import AttemptFailure as AttemptFailure
 from dokimos.core.report._batch import AttemptOutcome as AttemptOutcome
 from dokimos.core.report._batch import AttemptRequest as AttemptRequest
@@ -36,6 +34,7 @@ from dokimos.core.report._events import Intermittent as Intermittent
 from dokimos.core.report._events import Live as Live
 from dokimos.core.report._events import Marker as Marker
 from dokimos.core.report._events import Observation as Observation
+from dokimos.core.report._events import RefreshJira as RefreshJira
 from dokimos.core.report._events import Review as Review
 from dokimos.core.report._events import Rollout as Rollout
 from dokimos.core.report._events import Start as Start
@@ -47,6 +46,8 @@ from dokimos.core.report._input import REPORT_FIELDS as REPORT_FIELDS
 from dokimos.core.report._input import decode_group as decode_group
 from dokimos.core.report._input import decode_record as decode_record
 from dokimos.core.report._input import expected_value as expected_value
+from dokimos.core.report._jira import JiraCriterion as JiraCriterion
+from dokimos.core.report._jira import JiraTicketCriteria as JiraTicketCriteria
 from dokimos.core.report._journal import RecordResult as RecordResult
 from dokimos.core.report._journal import check_start as check_start
 from dokimos.core.report._journal import finish_run as finish_run
