@@ -326,6 +326,7 @@ def test_commands_questions_and_redactions_are_not_expectations(connection: Path
         ("Show total", "Hide total"),
         ('Show exact label "OK"', 'Show exact label "ok"'),
         ("Show total", "Do not show total"),
+        ("Save tax", "Don't save tax"),
         ("Display a balance", "Do not show the balance;"),
         ("Show the basket summary", "Hide basket summary!"),
         ("Total must be visible", "Total must not be visible"),
@@ -558,7 +559,9 @@ def test_multiple_formal_sections_never_supply_prose_or_approve_a_conflicting_fi
         ("Show tax", "Hide tax..."),
         ("Show tax", "Hide tax…"),
         ("Hide tax", "Don't hide tax."),
+        ("Save tax", "Don’t save tax"),
         ('Show exact label "OK"', 'Display exact label "ok"'),
+        ('Show exact label "Don’t"', 'Show exact label "Do not"'),
     ],
 )
 def test_disputed_prose_stays_unconfirmed(connection: Path, first: str, second: str) -> None:
@@ -591,6 +594,25 @@ def test_struck_text_stays_visible_but_only_intact_lines_supply_prose(connection
     text = ticket.description if source == "description" else ticket.cited_comments
     assert "~~Display tax~~\nShow ~~total~~\nKeep the route" in text
     assert ticket.prose() == {"Keep the route": f"{SITE} {ISSUE} {source} line 3"}
+
+
+@pytest.mark.parametrize("source", [FIELD, SECTION])
+def test_a_struck_criterion_leaves_its_neighbor_eligible(connection: Path, source: str) -> None:
+    from dokimos.core.config import load_config
+    from dokimos.jira.client import read_ticket
+
+    grant(source)
+    retired = dict(type="text", text="Display tax", marks=[dict(type="strike")])
+    blocks = [dict(type="paragraph", content=[retired]), block("paragraph", "Hide tax")]
+    if source == SECTION:
+        blocks.insert(0, block("heading", "Requirements"))
+    doc = dict(type="doc", content=blocks)
+    connection.write_text(json.dumps(response(doc, "") if source == FIELD else response("", doc)))
+    ticket = read_ticket(ISSUE, load_config().jira)
+    assert [(c.status, c.expected) for c in ticket.claims] == [
+        ("Lead", "~~Display tax~~"),
+        ("Approved", "Hide tax"),
+    ]
 
 
 def test_strike_marks_cannot_unmask_a_split_secret(connection: Path) -> None:

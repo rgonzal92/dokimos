@@ -57,7 +57,10 @@ class RunEvidence(msgspec.Struct, frozen=True):
         for claim in latest.values():
             item = self.assessed(claim.batch)
             if claim.finding and any(missing_image(o, self._grading.image_bytes) for o in item.proof):
-                raise SettingsError("Cannot verify the Finding. A linked screenshot is unavailable.")
+                raise SettingsError(
+                    "Cannot verify the Finding. A linked screenshot is unavailable. "
+                    "Run dokimos report <run> to find the affected case."
+                )
             yield item
 
 

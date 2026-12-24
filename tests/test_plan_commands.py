@@ -360,27 +360,34 @@ def test_a_passed_case_runs_again_once_its_meaning_changes(
         assert ('"selected":["C1","C2"]' in shown) == again, shown
 
 
-def test_a_linked_case_must_cover_the_claims_new_page(capsys: pytest.CaptureFixture[str]) -> None:
+PAGE_MOVES = [("/checkout", "/basket"), ("/step/1", "/step/2"), ("/step/:id", "/step/:id?")]
+
+
+@pytest.mark.parametrize(("old", "new"), PAGE_MOVES)
+def test_a_linked_case_must_cover_the_claims_new_page(
+    capsys: pytest.CaptureFixture[str], old: str, new: str
+) -> None:
     plans(capsys, "seed", "/checkout", "--name", "pay")
-    checkout = CLAIM | {"page": "/checkout"}
-    save(capsys, obligations=[checkout], cases=[case("C1", "R1")], rest=REST, final=True)
-    moved = [CLAIM | {"page": "/basket"}]
+    first = CLAIM | {"page": old}
+    save(capsys, obligations=[first], cases=[case("C1", "R1", pages=[old])], rest=REST, final=True)
+    moved = [CLAIM | {"page": new}]
     error = save(capsys, obligations=moved, code=1)
     assert "C1" in error and "R1" in error and "Page" in error
     shown = plans(capsys, "start", "pay", "--emit-only")
-    assert json.loads(shown.splitlines()[1])["pages"] == ["/checkout"]
-    updated = case("C1", "R1", pages=["/basket"], steps="Read the basket")
+    assert json.loads(shown.splitlines()[1])["pages"] == [old]
+    updated = case("C1", "R1", pages=[new], steps="Read the new Page")
     assert "covered 1" in save(capsys, obligations=moved, cases=[updated])
 
 
 @pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize(("old", "new"), PAGE_MOVES)
 def test_resume_rechecks_only_the_claim_that_moved_between_pages(
-    capsys: pytest.CaptureFixture[str], manual: bool
+    capsys: pytest.CaptureFixture[str], manual: bool, old: str, new: str
 ) -> None:
     plans(capsys, "seed", "/checkout", "--name", "pay")
-    first = CLAIM | {"page": "/checkout"}
-    second = first | {"id": "R2", "text": "Claim 2"}
-    cases = [case("C1", "R1", pages=["/checkout", "/basket"]), case("C2", "R2")]
+    first = CLAIM | {"page": old}
+    second = first | {"id": "R2", "text": "Claim 2", "page": "/orders/:id"}
+    cases = [case("C1", "R1", pages=[old, new]), case("C2", "R2", pages=["/orders/:id"])]
     save(capsys, obligations=[first, second], cases=cases, rest=REST, final=True)
     if manual:
         start = plans(capsys, "start", "pay", "--emit-only").splitlines()[1]
@@ -389,7 +396,7 @@ def test_resume_rechecks_only_the_claim_that_moved_between_pages(
         plans(capsys, "start", "pay", "--run", "one")
     finish("one", "C1")
     finish("one", "C2", first=2)
-    save(capsys, obligations=[first | {"page": "/basket"}, second | {"page": "/checkout/"}])
+    save(capsys, obligations=[first | {"page": new}, second | {"page": "/orders/:order/"}])
     source = ("--prior-runs", "one") if manual else ("--next-batch",)
     shown = plans(capsys, "start", "pay", "--emit-only", *source)
     assert json.loads(shown.splitlines()[1])["selected"] == ["C1"]
@@ -610,8 +617,12 @@ def test_a_run_named_like_a_real_batch_resumes_only_its_own_cases(capsys: pytest
     for source in (("--next-batch",), ("--prior-runs", batch)):
         shown = plans(capsys, "start", "other", "--emit-only", *source)
         assert json.loads(shown.splitlines()[1])["selected"] == ["C1", "C2"]
-    (DEFAULT_ENV.runs / batch / "report.jsonl").unlink()
-    assert "prior-runs" in plans(capsys, "start", "other", "--emit-only", "--prior-runs", batch, code=1)
+    folder = DEFAULT_ENV.runs / batch
+    prior = "start", "other", "--emit-only", "--prior-runs", batch
+    (folder / "report.jsonl").unlink()
+    assert "prior-runs" in plans(capsys, *prior, code=1)
+    folder.rename("moved")
+    assert "prior-runs" in plans(capsys, *prior, code=1)
 
 
 def test_a_run_that_cannot_be_read_counts_nothing_and_is_named(capsys: pytest.CaptureFixture[str]) -> None:

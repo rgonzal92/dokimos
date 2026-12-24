@@ -434,9 +434,12 @@ still blocks the action and must never be replayed.
 
 A file can still exist after losing part of its image. When grading a run,
 resuming a plan or linking a Finding, check each required PNG's header,
-chunk lengths, checksums, compressed stream and end marker. Read at most
-64 MiB per image and stop at 16,384 chunks or 256 MiB of expanded data.
-Keep the existing 64 MiB total limit when hashing a Finding's evidence.
+chunk lengths, checksums, compressed stream and end marker. Accept only
+non-interlaced grayscale or RGB browser screenshots, with or without an
+alpha channel. Require exactly the rows and bytes per row declared by
+the header and a valid filter byte for each row. Read at most 64 MiB per
+image and stop at 16,384 chunks or 256 MiB of expanded data. Keep the
+existing 64 MiB total limit when hashing a Finding's evidence.
 
 An unavailable or damaged screenshot leaves the Attempt BLOCKED. Keep the
 case eligible for the next batch without replaying any action. These checks
