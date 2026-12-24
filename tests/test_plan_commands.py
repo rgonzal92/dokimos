@@ -908,6 +908,10 @@ _UNRELATED = {
         "missing",
         "strict",
         "source",
+        "other page",
+        "same file",
+        "rerouted",
+        "refresh failed",
         "changed",
         "hide",
         "numeric",
@@ -920,7 +924,7 @@ def test_ticket_and_code_requires_both_current_sources(
     jira(monkeypatch)
     expected = "Choose at most 8 seats"
     code = {}
-    if variant in ("source", "changed", "hide", "numeric", "dotfile", *_UNRELATED):
+    if variant not in ("opposite", "unrelated", "stale", "missing", "strict"):
         expected = "Display the basket summary"
         code = {
             "code": {"file": "web:Checkout.tsx", "line": 10, "text": "return <main><h2>Basket summary</h2>"}
@@ -930,6 +934,12 @@ def test_ticket_and_code_requires_both_current_sources(
             Path("web/Checkout.tsx").write_text(
                 CHECKOUT.replace("return <main><h2>Basket summary</h2>", _UNRELATED[variant])
             )
+        elif variant == "same file":
+            Path("web/Checkout.tsx").write_text(
+                CHECKOUT.replace("Basket summary", "Total")
+                + "export function Receipt(){\n  return <main><h2>Basket summary</h2>\n  </main>\n}"
+            )
+            code["code"]["line"] = len(CHECKOUT.splitlines()) + 2
         elif variant == "hide":
             expected = "Hide the basket summary"
         elif variant == "numeric":
@@ -941,10 +951,11 @@ def test_ticket_and_code_requires_both_current_sources(
         expected = "Choose at least 8 seats"
     elif variant == "unrelated":
         expected = "Choose at most 8 coupons"
+    page = "/basket" if variant == "other page" else "/checkout"
     issue = {
         "key": "PROJ-7",
         "self": "https://jira.example.test/rest/api/3/issue/PROJ-7",
-        "fields": {"description": "Open /checkout\n" + expected},
+        "fields": {"description": f"Open {page}\n{expected}"},
     }
     Path("calls.json").write_text(json.dumps(issue))
     plans(capsys, "seed", "PROJ-7", "--name", "pay")
@@ -960,6 +971,8 @@ def test_ticket_and_code_requires_both_current_sources(
                 status="UNCONFIRMED",
                 expected=expected,
                 infer=True,
+                pages=[page],
+                steps=f"Open {page}",
                 source="Checked the form",
                 **code,
             )
@@ -972,6 +985,11 @@ def test_ticket_and_code_requires_both_current_sources(
         cfg.write_text(cfg.read_text().replace("[jira]", "[jira]\nstrict_confirmation=true"))
     if variant == "missing":
         Path("calls.json").write_text("{}")
+    if variant == "refresh failed":
+        Path("web/.git").mkdir()
+    if variant == "rerouted":
+        routes = Path("web/shop_routes.tsx")
+        routes.write_text(routes.read_text().replace("<Checkout/>", "<Basket/>"))
     if variant in ("stale", "changed"):
         Path("web/Checkout.tsx").write_text(CHECKOUT.replace("max(8)", "max(9)").replace("Basket", "Order"))
     plans(capsys, "start", "pay", "--run", "trial", "--command", "test")

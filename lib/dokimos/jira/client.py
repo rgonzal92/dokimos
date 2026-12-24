@@ -18,6 +18,7 @@ from ._criteria import (
     _HEADING,
     _UNCLEAR,
     Criterion,
+    _normalize,
     _subject,
     extract,
     flatten,
@@ -60,11 +61,11 @@ class Ticket(NamedTuple):
             for i, line in enumerate(text.splitlines(), 1)
             if line.strip()
         }
-        subjects = Counter(map(_subject, lines))
+        subjects = Counter(_subject(text) for text in set(map(_normalize, lines)))
         return {
             line: where
             for line, where in lines.items()
-            if subjects[_subject(line)] == 1 and not _UNCLEAR.search(line)
+            if subjects[_subject(_normalize(line))] == 1 and not _UNCLEAR.search(line)
         }
 
     def cited_criteria(self) -> str:

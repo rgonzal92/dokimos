@@ -70,7 +70,8 @@ Explain the agreement in `source`. Choose one way to corroborate it.
 - Link a second Obligation for the same Page's mapped rule. Use matching
   wording or a direct bound such as “Choose at most 8 seats” for “seats max 8”.
 - Or link just the claim for “Show” or “Display” followed by a literal
-  label. For “Display the basket summary” supply the exact frontend line,
+  label. Verify the label is inside the component the Source Map links to
+  the case’s single Page. For “Display the basket summary” supply the exact frontend line,
   e.g. `"code":{"file":"web:Checkout.tsx","line":10,"text":"return <main><h2>Basket summary</h2>"}`.
   Use one non-sensitive line with whitespace collapsed. Check the complete
   path and conditions yourself. Dokimos checks up to 20 eligible lines from

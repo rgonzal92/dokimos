@@ -6,7 +6,7 @@ from pathlib import Path
 
 import msgspec
 
-from dokimos.core.config import WorkspaceConfig, load_config
+from dokimos.core.config import SourceLine, WorkspaceConfig, load_config
 from dokimos.core.plan import BatchRequest, CoverageLedger, seed_ledger
 from dokimos.core.report import CITED_FILE_CAP, ExpectationAuthority, JiraCriterion, JiraTicketCriteria
 from dokimos.jira.client import Ticket, read_ticket
@@ -39,6 +39,17 @@ def _related(expected: str, code: str) -> bool:
     return bool(label and label[2].casefold() == claim[1].casefold())
 
 
+def _verified(code: SourceLine, component: str, cfg: WorkspaceConfig, reads: int) -> bool | None:
+    from dokimos.codemap.ts import owns_label
+
+    file, _, declaration = component.rpartition(":")
+    if file != code.file or not declaration.isdecimal():
+        return None
+    return reads < CITED_FILE_CAP and code.current(
+        cfg.repos, lambda source: owns_label(source, int(declaration), code.line)
+    )
+
+
 def _verify(
     ledger: CoverageLedger, fresh: CoverageLedger, lines: dict[str, str], cfg: WorkspaceConfig
 ) -> dict[str, tuple[str, str]]:
@@ -54,7 +65,8 @@ def _verify(
         if case.code:
             if len(rows) != 1 or not _related(case.expected, case.code.text):
                 continue
-            verified = reads < CITED_FILE_CAP and case.code.current(cfg.repos)
+            site = next((p.component for p in fresh.pages if case.pages == (p.route,)), "")
+            verified = _verified(case.code, site, cfg, reads)
             reads += verified is not None
             if not verified:
                 continue
@@ -76,8 +88,7 @@ def _verify(
             ):
                 continue
             citation = f"{now.source} · {now.text} ({now.digest})"
-        source = f"Ticket + Code · {lines[case.expected]} · {citation}"
-        found[case.id] = (case.expected, source)
+        found[case.id] = (case.expected, f"Ticket + Code · {lines[case.expected]} · {citation}")
     if reads > CITED_FILE_CAP:
         print(f"Gap: checked {CITED_FILE_CAP} source lines. Further source checks need confirmation.")
     return found
@@ -105,8 +116,7 @@ def evidence(
     claims = tuple(JiraCriterion(*c) for c in ticket.claims)
     inferred = {}
     if lines := ticket.prose():
-        fresh = _fresh(database, ticket, cfg) if any(not c.code for c in cases) else ledger
-        inferred = _verify(ledger, fresh, lines, cfg)
+        inferred = _verify(ledger, _fresh(database, ticket, cfg), lines, cfg)
     snapshot = JiraTicketCriteria(ticket.site, claims, inferred)
     return {key: pair[1] for key, pair in inferred.items()}, msgspec.structs.replace(
         lookup, jira_criteria=lambda _: snapshot
