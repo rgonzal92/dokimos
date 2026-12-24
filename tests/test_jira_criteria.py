@@ -557,6 +557,7 @@ def test_multiple_formal_sections_never_supply_prose_or_approve_a_conflicting_fi
         ("Show tax", "Hide tax!!"),
         ("Show tax", "Hide tax..."),
         ("Show tax", "Hide tax…"),
+        ("Hide tax", "Don't hide tax."),
         ('Show exact label "OK"', 'Display exact label "ok"'),
     ],
 )
@@ -570,18 +571,71 @@ def test_disputed_prose_stays_unconfirmed(connection: Path, first: str, second: 
     assert list(ticket.prose()) == ["Show total.", "Display total", "Hide tax details"]
 
 
+@pytest.mark.parametrize("source", ["description", "comment"])
+def test_struck_text_stays_visible_but_only_intact_lines_supply_prose(connection: Path, source: str) -> None:
+    from dokimos.core.config import load_config
+    from dokimos.jira.client import read_ticket
+
+    content = [
+        dict(type="text", text="Display tax", marks=[dict(type="strike")]),
+        dict(type="hardBreak"),
+        dict(type="text", text="Show "),
+        dict(type="text", text="total", marks=[dict(type="strong"), dict(type="strike")]),
+        dict(type="hardBreak"),
+        dict(type="text", text="Keep the route"),
+    ]
+    doc = dict(type="doc", content=[dict(type="paragraph", content=content)])
+    fields = {"summary": "Orders", source: doc if source == "description" else [dict(body=doc)]}
+    connection.write_text(json.dumps(response("", "") | dict(fields=fields)))
+    ticket = read_ticket(ISSUE, load_config().jira, full=True)
+    text = ticket.description if source == "description" else ticket.cited_comments
+    assert "~~Display tax~~\nShow ~~total~~\nKeep the route" in text
+    assert ticket.prose() == {"Keep the route": f"{SITE} {ISSUE} {source} line 3"}
+
+
+def test_strike_marks_cannot_unmask_a_split_secret(connection: Path) -> None:
+    content = [
+        dict(type="text", text="pass"),
+        dict(type="text", text="word", marks=[dict(type="strike")]),
+        dict(type="text", text="=hidden"),
+    ]
+    doc = dict(type="doc", content=[dict(type="paragraph", content=content), block("paragraph", "Show ETA")])
+    connection.write_text(json.dumps(response("", doc)))
+    text = command(connection.parent, "ticket", ISSUE)
+    assert "hidden" not in text and "[masked]" in text and "Show ETA" in text
+
+
+@pytest.mark.parametrize("second_heading", [False, True])
+def test_a_struck_heading_cannot_turn_formal_criteria_into_approved_or_inferred_rules(
+    connection: Path, second_heading: bool
+) -> None:
+    from dokimos.core.config import load_config
+    from dokimos.jira.client import read_ticket
+
+    grant(SECTION)
+    title = dict(type="text", text="Requirements", marks=[dict(type="strike")])
+    blocks = [dict(type="heading", content=[title]), block("paragraph", "Show tax")]
+    if second_heading:
+        blocks.extend([block("heading", "Expected Result"), block("paragraph", "Hide tax")])
+    connection.write_text(json.dumps(response("", dict(type="doc", content=blocks))))
+    ticket = read_ticket(ISSUE, load_config().jira)
+    assert "Show tax" in ticket.description + ticket.criteria
+    assert not ticket.prose() and not any(c.status == "Approved" for c in ticket.claims)
+
+
 @pytest.mark.parametrize("trusted", [False, True])
-def test_only_trusted_opposites_dispute_display_rules(connection: Path, trusted: bool) -> None:
+@pytest.mark.parametrize("opposite", ["Hide tax.", "Don't display tax", "Don’t show the tax!"])
+def test_only_trusted_opposites_dispute_display_rules(connection: Path, trusted: bool, opposite: str) -> None:
     from dokimos.core.config import load_config
     from dokimos.jira.client import read_ticket
 
     grant(*(FIELD, SECTION) if trusted else (FIELD,))
-    copy = response("Display tax\nShow total", "Requirements:\nHide tax.\nDisplay the total!")
+    copy = response("Display tax\nShow total", f"Requirements:\n{opposite}\nDisplay the total!")
     connection.write_text(json.dumps(copy))
     ticket = read_ticket(ISSUE, load_config().jira)
     assert [(c.status, c.expected) for c in ticket.claims] == [
         ("Conflict" if trusted else "Approved", "Display tax"),
         ("Approved", "Show total"),
-        ("Conflict" if trusted else "Lead", "Hide tax."),
+        ("Conflict" if trusted else "Lead", opposite),
         ("Approved" if trusted else "Lead", "Display the total!"),
     ]

@@ -54,7 +54,7 @@ class Ticket(NamedTuple):
         if self.failed or self.partial or not self.site or self.criteria:
             return {}
         comments = self.comments if self.inline_comments is None else self.inline_comments
-        if _HEADING.search(self.description) or _HEADING.search(comments):
+        if any(_HEADING.search(part.replace("~~", "")) for part in (self.description, comments)):
             return {}
         lines = {
             " ".join(line.split()): f"{self.site} {self.key} {part} line {i}"
