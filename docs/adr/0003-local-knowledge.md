@@ -163,6 +163,9 @@ surface, mode and outcome labels, with opaque keys for active runs. It holds
 no query text or run names. Writes use a nonblocking lock and a private
 regular file. Unavailable storage, unsafe files and lock contention leave
 the lookup result unchanged.
+
+Count each lookup once for the Workspace. Credit a run only when a complete
+scan finds exactly one valid active marker. Keep earlier counts unchanged.
 When the sidecar reaches its size cap, drop older run buckets before active
 ones so workspace counters keep updating. An unavailable run bucket reports
 `unrecorded`.

@@ -121,3 +121,29 @@ def test_full_usage_history_keeps_workspace_and_active_counters(tmp_path: Path) 
         "workspace": recorded["workspace"],
         "run": {"cli/trace/ok": recorded["workspace"]["cli/trace/ok"]},
     }
+
+
+@pytest.mark.parametrize("ambiguous", ["multiple", "partial"])
+def test_ambiguous_lookup_counts_only_for_workspace(tmp_path: Path, ambiguous: str) -> None:
+    workspace(tmp_path)
+    command(tmp_path, "map", "sync")
+    runs = tmp_path / ".dokimos/runs"
+    runs.mkdir(exist_ok=True)
+    if ambiguous == "partial":
+        for i in range(4095):
+            (runs / str(i)).touch()
+    (runs / ".active-first").touch(mode=0o600)
+    command(tmp_path, "find", "StatusBadge")
+    path = runs.parent / "usage.json"
+    before = read_usage(path, "first")
+    assert before and before["run"] != "unrecorded"
+    if ambiguous == "multiple":
+        (runs / ".active-second").touch(mode=0o600)
+    else:
+        (runs / "extra").touch()
+    command(tmp_path, "find", "StatusBadge")
+    after = read_usage(path, "first")
+    assert after and isinstance(totals := after["workspace"], dict)
+    assert totals["cli/find/ok"]["count"] == 2
+    assert after["run"] == before["run"]
+    assert read_usage(path, "second") == {"workspace": totals, "run": "unrecorded"}
