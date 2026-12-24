@@ -301,6 +301,33 @@ def test_a_passed_case_runs_again_once_its_meaning_changes(
         assert ('"selected":["C1","C2"]' in shown) == again, shown
 
 
+def test_external_runs_share_one_scan_until_all_links_are_found(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys, count=3)
+    for run, case_id in (("one", "C1"), ("two", "C2")):
+        plans(capsys, "start", "pay", "--run", run, "--cases", case_id)
+        finish(run, case_id)
+        assert main(argv=["report", run, "--finish"]) == 0
+    for name in ("other", "unused"):
+        path = PLANS / f"{name}.plan.json"
+        path.write_text(json.dumps(ledger() | {"run_ids": []}))
+        path.chmod(0o600)
+    probe = """import sys
+from dokimos.surface.cli import main
+reads = []
+def count(event, args):
+    if event == "open" and str(args[0]).endswith(".plan.json"):
+        reads.append(args[0])
+sys.addaudithook(count)
+status = main(argv=["plans", "start", "other", "--emit-only", "--prior-runs", "one", "two"])
+print(reads)
+sys.exit(status)
+"""
+    command = [sys.executable, "-c", probe]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30)  # noqa: S603 - this interpreter
+    assert result.returncode == 0 and '"selected":["C3"]' in result.stdout, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == "['other.plan.json', 'pay.plan.json']"
+
+
 def test_prior_runs_of_another_plan_count_only_the_same_case(capsys: pytest.CaptureFixture[str]) -> None:
     drafted(capsys)
     plans(capsys, "start", "pay", "--run", "one")

@@ -131,17 +131,25 @@ class PlanFolder:
                 unreadable += 1
         return ledgers, unreadable, partial or len(names) > 128
 
-    def linking(self, run: str) -> CoverageLedger | None:
-        """The plan that started this run, if a readable one here did."""
+    def linking(self, runs: set[str], current: CoverageLedger) -> dict[str, CoverageLedger]:
+        """The first readable plan for each run outside the current plan."""
+        pending = runs.difference(current.run_ids)
+        if not pending:
+            return {}
+        found: dict[str, CoverageLedger] = {}
         for name in sorted(os.listdir(self._fd)):
-            if name.endswith(_LEDGER):
-                try:
-                    ledger = self.load(name.removesuffix(_LEDGER))
-                except SettingsError:
-                    continue
-                if run in ledger.run_ids:
-                    return ledger
-        return None
+            if not name.endswith(_LEDGER) or name == current.plan_id + _LEDGER:
+                continue
+            try:
+                ledger = self.load(name.removesuffix(_LEDGER))
+            except SettingsError:
+                continue
+            for run in pending.intersection(ledger.run_ids):
+                found[run] = ledger
+                pending.remove(run)
+            if not pending:
+                break
+        return found
 
     def check_free(self, name: str) -> None:
         for path in (name + _LEDGER, name + ".md"):

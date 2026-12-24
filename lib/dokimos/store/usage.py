@@ -65,22 +65,23 @@ def read_usage(path: Path, run: str | None = None) -> dict[str, object] | None:
     return result
 
 
-def _active(folder: int) -> list[str]:
+def _active(folder: int) -> tuple[set[str], bool]:
     with suppress(OSError):
         runs = os.open("runs", _FLAGS | os.O_DIRECTORY, dir_fd=folder)
         try:
             with os.scandir(runs) as entries:
-                return [
+                active = {
                     _run_key(entry.name[8:])
                     for entry in islice(entries, 4096)
                     if entry.name.startswith(".active-")
                     and _RUN.fullmatch(entry.name[8:])
                     and safe_file(entry.stat(follow_symlinks=False))
                     and entry.is_file(follow_symlinks=False)
-                ]
+                }
+                return active, next(entries, None) is None
         finally:
             os.close(runs)
-    return []
+    return set(), False
 
 
 @contextmanager
@@ -160,8 +161,9 @@ def record_usage(database: Path, surface: str, mode: str, outcome: str, size: in
             fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with _read_existing(folder) as data:
                 _update(data.workspace, bucket, size, ms)
-                active = set(_active(folder))
-                for run in active:
+                active, complete = _active(folder)
+                if complete and len(active) == 1:
+                    (run,) = active
                     _update(data.runs.setdefault(run, {}), bucket, size, ms)
                 raw = _bounded_usage(data, active)
                 if len(raw) <= _MAX_BYTES:

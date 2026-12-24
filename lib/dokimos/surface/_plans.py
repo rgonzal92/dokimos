@@ -377,9 +377,10 @@ def _prior_runs(
                 raise SettingsError("Cannot read a run named in --prior-runs. Check its ID.") from exc
             unreadable.append(run)
             continue
-        plan = None if evidence.run in ledger.run_ids else folder.linking(evidence.run)
-        found.append(PriorRun(evidence.run, evidence.start, verdicts, plan))
-    return found, unreadable
+        found.append((evidence.run, evidence.start, verdicts))
+    links = folder.linking({name for name, _, _ in found}, ledger)
+    prior = [PriorRun(name, start, results, links.get(name)) for name, start, results in found]
+    return prior, unreadable
 
 
 def _handoff(run: str, picked: BatchSelection, revision: str, started_ms: int = 0) -> object:
