@@ -50,8 +50,13 @@ answer turns an UNCONFIRMED case PLANNED (ADR-0015).
 
 Ticket and agent text is untrusted. It is cleaned before it is saved and shown
 inside evidence tags. Both files are private to the user, replaced whole and
-written under a lock. The ledger is saved before the run journal, so a crash
-leaves at worst a linked run that ran nothing.
+written under a lock. Stage both files and recovery copies before replacing
+either file. If a save fails, restore the originals by renaming those copies,
+even when the disk is full. Keep them until a linked run starts. If recovery
+itself fails, warn the user and leave the remaining copies in place.
+
+A process crash can still leave the Markdown one save behind. The ledger is
+saved before the run journal, so a linked run may have run nothing.
 
 The Markdown is a copy. Dokimos keeps a hand-edited one under a new name and
 does not read it back. Plans saved before this decision have no ledger. They

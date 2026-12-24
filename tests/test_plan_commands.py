@@ -502,6 +502,64 @@ def test_two_writers_never_lose_a_save(capsys: pytest.CaptureFixture[str]) -> No
     assert PLAN.read_bytes() == before and not Path(".dokimos/runs").exists()
 
 
+def interrupted(action: str, target: str, *args: str) -> str:
+    fail = """import os, sys
+from dokimos.surface.cli import main
+targets = sys.argv[1].split(",")
+created = 0
+def interrupt(event, args):
+    global created
+    if targets == ["stage"]:
+        if event == "os.rename":
+            raise AssertionError("published before staging both files")
+        if event == "open" and args[2] & os.O_EXCL:
+            created += 1
+            if created == 2:
+                targets.pop()
+                raise OSError("disk full")
+    elif event == "os.rename" and targets and args[1] == targets[0]:
+        targets.pop(0)
+        raise OSError("disk full")
+sys.addaudithook(interrupt)
+status = main(argv=sys.argv[2:])
+sys.exit(2 if targets else status)
+"""
+    command = [sys.executable, "-c", fail, target, "plans", action, "pay", *args]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30)  # noqa: S603 - this interpreter
+    assert result.returncode == 1 and "Traceback" not in result.stderr, result.stdout + result.stderr
+    return result.stderr
+
+
+def test_a_failed_recovery_warns_and_keeps_the_previous_files(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    NOTE.write_text("My own line\n")
+    before = PLAN.read_bytes()
+    error = interrupted("save", "pay.md,pay.plan.json", "--record", '{"notes":["new"]}')
+    assert "could not restore" in error
+    assert NOTE.read_text() == "My own line\n"
+    assert any(path.read_bytes() == before for path in PLANS.iterdir())
+
+
+@pytest.mark.parametrize("target", ["stage", "pay.plan.json", "pay.md"])
+@pytest.mark.parametrize("action", ["save", "confirm", "start"])
+def test_a_failed_replacement_keeps_both_plan_files(
+    capsys: pytest.CaptureFixture[str], target: str, action: str
+) -> None:
+    drafted(capsys)
+    if action == "confirm":
+        save(capsys, cases=[case("C2", "R2", status="UNCONFIRMED", source="web:Checkout.tsx:9")])
+    args = {
+        "save": ["--record", '{"notes":["new"]}'],
+        "confirm": ["--record", '[{"id":"C2","source":"yes","expected":"An error is shown"}]'],
+        "start": ["--run", "one"],
+    }
+    NOTE.write_text("My own line\n")
+    before = {path: path.read_bytes() for path in PLANS.iterdir()}
+    interrupted(action, target, *args[action])
+    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
+    assert not Path(".dokimos/runs/one/report.jsonl").exists()
+
+
 @pytest.mark.parametrize("target", ["pay.plan.json", "pay.md"])
 def test_a_crash_while_saving_keeps_a_whole_plan(target: str, capsys: pytest.CaptureFixture[str]) -> None:
     drafted(capsys)

@@ -5,7 +5,7 @@ import os
 import re
 import secrets
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from hashlib import sha256
 from itertools import islice
@@ -169,47 +169,75 @@ class PlanFolder:
 
     def save(self, ledger: CoverageLedger, note: str) -> str:
         """Replace both files. Return where a note the user edited was kept, if there was one."""
-        name, kept = ledger.plan_id + ".md", ""
+        with self.saving(ledger, note) as kept:
+            return kept
+
+    @contextmanager
+    def saving(
+        self, ledger: CoverageLedger, note: str, *, committed: Callable[[BaseException], bool] | None = None
+    ) -> Iterator[str]:
+        """Keep recovery copies until the pair and any linked journal have been saved."""
+        plan, name = ledger.plan_id + _LEDGER, ledger.plan_id + ".md"
         data, body = msgspec.json.format(msgspec.json.encode(ledger), indent=1), _sealed(note)
         if max(len(data), len(body)) > _LIMIT:
             raise SettingsError("This plan is too large to save. Split it into several plans.")
-        if not _generated(self.read(name) or b""):
+        previous = {plan: self.read(plan, private=True), name: self.read(name)}
+        kept = ""
+        if not _generated(previous[name] or b""):
             kept = f"{ledger.plan_id}-edited-{secrets.token_hex(4)}.md"
-            os.rename(name, kept, src_dir_fd=self._fd, dst_dir_fd=self._fd)
-        self._replace(ledger.plan_id + _LEDGER, data)
-        self._replace(name, body)
-        return kept
-
-    def snapshot(self, name: str) -> dict[str, bytes | None]:
-        """Both files of a plan, and the name alone of each edited note already kept beside them."""
-        kept = {path: None for path in os.listdir(self._fd) if path.startswith(name + "-edited-")}
-        both = {path: self.read(path) for path in (name + _LEDGER, name + ".md")}
-        return kept | {path: data for path, data in both.items() if data is not None}
-
-    def restore(self, name: str, before: dict[str, bytes | None]) -> None:
-        """Put both files back, and drop the copy of an edited note that a failed save just made."""
-        for path, data in before.items():
-            if data is not None:
-                self._replace(path, data)
-        copy = re.compile(re.escape(name) + r"-edited-[0-9a-f]{8}\.md")
-        for path in os.listdir(self._fd):
-            if path not in before and copy.fullmatch(path) and self.read(path) == before.get(name + ".md"):
+        temps: set[str] = set()
+        backups: dict[str, str] = {}
+        published: dict[str, str] = {}
+        ready = False
+        try:
+            drafts = {plan: self._stage(plan, data, temps), name: self._stage(name, body, temps)}
+            for path, old in previous.items():
+                if old is not None:
+                    backups[path] = self._stage(path, old, temps, kept if path == name else "")
+            for path, draft in drafts.items():
+                os.rename(draft, path, src_dir_fd=self._fd, dst_dir_fd=self._fd)
+                published[path] = backups.get(path, "")
+                temps.remove(draft)
+            os.fsync(self._fd)
+            ready = True
+            yield kept
+        except BaseException as exc:
+            if ready and committed and committed(exc):
+                temps.discard(kept)
+            else:
+                self._restore(published, temps)
+            raise
+        else:
+            temps.discard(kept)
+        finally:
+            for path in temps:
                 os.unlink(path, dir_fd=self._fd)
 
-    def _replace(self, name: str, data: bytes) -> None:
-        """Write a whole new file beside the old one, then swap them."""
-        draft = f".{name}.{secrets.token_hex(4)}.tmp"
-        fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self._fd)
+    def _restore(self, published: dict[str, str], temps: set[str]) -> None:
+        temps.difference_update(published.values())
         try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(fd)
-            os.rename(draft, name, src_dir_fd=self._fd, dst_dir_fd=self._fd)
-        except BaseException:
-            os.unlink(draft, dir_fd=self._fd)
-            raise
-        os.fsync(self._fd)
+            for path, backup in published.items():
+                if backup:
+                    os.rename(backup, path, src_dir_fd=self._fd, dst_dir_fd=self._fd)
+                else:
+                    os.unlink(path, dir_fd=self._fd)
+            if published:
+                os.fsync(self._fd)
+        except OSError as exc:
+            raise SettingsError(
+                "Dokimos could not restore the previous plan. Check both files and any hidden recovery "
+                "copies in .dokimos/plans/ before retrying."
+            ) from exc
+
+    def _stage(self, name: str, data: bytes, temps: set[str], kept: str = "") -> str:
+        draft = kept or f".{name}.{secrets.token_hex(4)}.tmp"
+        fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self._fd)
+        temps.add(draft)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(fd)
+        return draft
 
 
 @contextmanager
