@@ -571,6 +571,7 @@ def test_safe_dokimos_launcher_commands_are_allowed(
         ('"{launcher}" "{data}" "{project}" --install deadbeef', ""),
         ('"{launcher}" "{data}" "{project}" init', ""),
         ('"{launcher}" "{data}" "{project}" auth login', ""),
+        ('"{launcher}" "{data}" "{project}" auth login --no-verify', ""),
         ('"{launcher}" "{data}" "{project}" browser release', ""),
         ('"{launcher}" "{data}" "{project}" knowledge list', ""),
         ('"{launcher}" "{data}" "{project}" pdf-check', ""),

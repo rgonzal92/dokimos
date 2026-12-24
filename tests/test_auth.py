@@ -463,3 +463,43 @@ def test_connection_question() -> None:
         lambda path: "Linux Microsoft WSL2" if path == "/proc/version" else "root=/dev/ice"
     )
     assert "Shared Browser" not in question and "default" in question
+
+
+@pytest.mark.parametrize(
+    ("verify", "landing", "expected", "launches"),
+    [
+        (True, "/", "EXPIRED", [False, True]),
+        (False, "/", "UNCHECKED", [False]),
+        (False, "/login", "Finish sign-in", [False]),
+    ],
+)
+def test_login_verifies_saved_sign_in_unless_deferred_to_mcp(
+    verify: bool, landing: str, expected: str, launches: list[bool]
+) -> None:
+    opened: list[bool] = []
+
+    @asynccontextmanager
+    async def launch(
+        _cfg: WorkspaceConfig, _path: Path | str, headless: bool
+    ) -> AsyncIterator[BrowserContext]:
+        opened.append(headless)
+        page = MagicMock(url="about:blank")
+        context = MagicMock(pages=[page])
+        page.context = context
+
+        async def navigate(*_args: object, **_kwargs: object) -> MagicMock:
+            page.url = APP.base_url + ("/login" if headless else landing)
+            if not headless:
+                context.pages.clear()
+            return MagicMock(ok=True)
+
+        page.goto = navigate
+        page.is_closed.return_value = not headless
+        page.close = AsyncMock()
+        context.new_page = AsyncMock()
+        yield context
+
+    driver = auth.BrowserDriver(open_context=launch, sleep=AsyncMock())
+    result = auth.control("login", CFG, verify=verify, driver=driver)
+    assert opened == launches and result.text.startswith(expected)
+    assert result.ok == (expected == "UNCHECKED")

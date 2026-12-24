@@ -74,7 +74,8 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
 
     def auth_commands() -> None:
         auth = group("auth", "Manage local browser sign-in")
-        auth.add_parser("login", help="Sign in personally. Close the login tab only in shared mode.")
+        login = auth.add_parser("login", help="Sign in personally. Close the login tab only in shared mode.")
+        _flag(login, "--no-verify", "In default mode, leave the saved sign-in check to MCP setup")
         status = auth.add_parser(
             "status", help="Check sign-in. LOCK_PRESENT means a browser may still use it."
         )
@@ -274,7 +275,13 @@ def _browser(args: argparse.Namespace, cfg: WorkspaceConfig | None) -> int:
     else:
         from dokimos.browser.auth import BrowserDriver, control
 
-        result = control(args.action, cfg, live=live, driver=BrowserDriver(on_notice=notice))
+        result = control(
+            args.action,
+            cfg,
+            live=live,
+            verify=not getattr(args, "no_verify", False),
+            driver=BrowserDriver(on_notice=notice),
+        )
     print(result.text)
     return int(not result.ok)
 

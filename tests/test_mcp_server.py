@@ -200,7 +200,8 @@ async def test_conversation(tmp_path: Path) -> None:
         assert "MISSING" in await client.tool("browser_reset", error=True)
         assert not descendants(client.proc.pid)
         check_usage(await client.tool("browser_reset", reload_auth=False))
-        assert check_usage(await client.tool("browser_snapshot", info_only=True)).endswith("\npage=blank")
+        assert check_usage(await client.tool("browser_snapshot", info_only=True)).endswith("\npage=none")
+        assert not descendants(client.proc.pid)
         steps = [
             {"op": "goto", "target": "/items/1"},
             {"op": "fill", "target": "css:#note", "value": "warm"},
@@ -613,6 +614,7 @@ async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             assert "Temporary" in temporary and "without saved sign-in" in temporary
             assert "before protected" in temporary
             assert saved.splitlines()[0] == temporary.splitlines()[0]
+            assert not descendants(client.proc.pid)
             await status("VALID")
             failed = msgspec.json.decode(await client.tool("browser_act", steps=protected, error=True))
             assert "auth_expired" not in failed and "Sign-in verified" in failed["error"]
@@ -621,11 +623,21 @@ async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         await client.tool("browser_reset")
         await client.tool("browser_act", steps=protected)
         assert "Protected" in await client.tool("browser_snapshot")
-        failure = await client.tool("browser_act", steps=[{"op": "goto", "target": "/login"}], error=True)
-        expired = msgspec.json.decode(failure)
-        assert expired["auth_expired"] and "auth status --live" in expired["error"]
-        await status("VALID")
-        await client.tool("browser_reset")
+        for target in ("/bounce", "/401", "/login"):
+            failure = await client.tool(
+                "browser_act",
+                steps=[{"op": "goto", "target": target}],
+                snapshot=True,
+                screenshot=True,
+                error=True,
+            )
+            expired = msgspec.json.decode(failure)
+            assert expired["auth_expired"] and "auth status --live" in expired["error"]
+            assert "snapshot" not in expired and "screenshot_path" not in expired
+            assert auth.offline_status(settings) == "UNCHECKED"
+            if target == "/login":
+                await status("VALID")
+            await client.tool("browser_reset")
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/"}])
         assert "Sample" in await client.tool("browser_snapshot")
         assert old.read_text() == "preserved"

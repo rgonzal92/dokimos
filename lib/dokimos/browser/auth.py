@@ -30,7 +30,7 @@ from dokimos.core.config import App, WorkspaceConfig
 from dokimos.core.files import personal_storage
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, CDPSession, Page
+    from playwright.async_api import BrowserContext, CDPSession, Page, Response
 
 type ContextOpener = Callable[
     [WorkspaceConfig, Path | str, bool], AbstractAsyncContextManager[BrowserContext]
@@ -322,8 +322,17 @@ async def browser_page(
         raise ValueError("Browser unavailable or timed out.") from exc
 
 
-def _eligible(url: str, app: App) -> bool:
-    return app.allowed(url, base_only=True) and not app.sign_in_url(url)
+def _eligible(url: str, app: App, *, base_only: bool = True) -> bool:
+    return app.allowed(url, base_only=base_only) and not app.sign_in_url(url)
+
+
+def unsafe_redirect(response: Response, app: App, *, base_only: bool) -> bool:
+    previous = response.request.redirected_from
+    while previous:
+        if not _eligible(previous.url, app, base_only=base_only):
+            return True
+        previous = previous.redirected_from
+    return False
 
 
 async def verify_page(page: Page, app: App) -> str:
@@ -338,18 +347,18 @@ async def verify_page(page: Page, app: App) -> str:
         if not response or not response.ok:
             status = f"HTTP {response.status}" if response else "no response"
             raise ValueError(f"Application returned {status}. Cannot verify sign-in.")
-        previous = response.request.redirected_from
-        while previous:
-            if not _eligible(previous.url, app):
-                return "EXPIRED"
-            previous = previous.redirected_from
-        return "VALID"
+        return "EXPIRED" if unsafe_redirect(response, app, base_only=True) else "VALID"
     finally:
         monitor.close()
 
 
 async def check_session(
-    cfg: WorkspaceConfig, path: Path, *, login: bool = False, driver: BrowserDriver = DEFAULT_DRIVER
+    cfg: WorkspaceConfig,
+    path: Path,
+    *,
+    login: bool = False,
+    verify: bool = True,
+    driver: BrowserDriver = DEFAULT_DRIVER,
 ) -> str:
     import asyncio
 
@@ -366,6 +375,8 @@ async def check_session(
                 await wait(0.25)
             if not _eligible(page.url, cfg.app):
                 raise ValueError("Finish sign-in before closing the browser.")
+        if not verify:
+            return "UNCHECKED"
     async with browser_page(cfg, path, True, driver=driver) as page:
         return await verify_page(page, cfg.app)
 
@@ -385,6 +396,7 @@ def control(
     cfg: WorkspaceConfig,
     *,
     live: bool = False,
+    verify: bool = True,
     driver: BrowserDriver = DEFAULT_DRIVER,
 ) -> ControlResult:
     login = action == "login"
@@ -396,9 +408,9 @@ def control(
                 driver.on_notice("Sign in personally and close the browser when ready. You have 10 minutes.")
             import asyncio
 
-            status = asyncio.run(check_session(cfg, path, login=login, driver=driver))
+            status = asyncio.run(check_session(cfg, path, login=login, verify=verify, driver=driver))
     except (ValueError, PermissionError) as exc:
         status = str(exc)
     except TimeoutError:
         status = "Login timed out."
-    return ControlResult(status, status == "VALID")
+    return ControlResult(status, status in ("VALID", "UNCHECKED"))
