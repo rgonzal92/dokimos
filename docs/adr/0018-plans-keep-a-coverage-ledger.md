@@ -50,13 +50,22 @@ answer turns an UNCONFIRMED case PLANNED (ADR-0015).
 
 Ticket and agent text is untrusted. It is cleaned before it is saved and shown
 inside evidence tags. Both files are private to the user, replaced whole and
-written under a lock. Stage both files and recovery copies before replacing
-either file. If a save fails, restore the originals by renaming those copies,
-even when the disk is full. Keep them until a linked run starts. If recovery
-itself fails, warn the user and leave the remaining copies in place.
+written under a lock. Stage both files, the previous ledger and a private
+record of the pending save. Move the old Markdown aside before replacing
+the ledger. This keeps both paths stable while allowing the Markdown to be
+briefly absent. Keep the originals until a linked run starts so a failed
+save can restore them by renaming, even when the disk is full.
 
-A process crash can still leave the Markdown one save behind. The ledger is
-saved before the run journal, so a linked run may have run nothing.
+After a hard stop, the next normal plan command takes the lock and checks
+the ledger against the pending save. If the ledger replacement took place,
+publish the exact staged Markdown, including the latest batch. Otherwise
+restore the original, including hand edits. Keep any edits made during
+recovery separately. Remove the pending record last so recovery can itself
+be interrupted. If the files cannot be verified, warn and leave them in
+place. Read-only checks report pending recovery without writing.
+
+The ledger is saved before the run journal, so a linked run may have run
+nothing. Restoring the Markdown does not start a run.
 
 The Markdown is a copy. Dokimos keeps a hand-edited one under a new name and
 does not read it back. Plans saved before this decision have no ledger. They

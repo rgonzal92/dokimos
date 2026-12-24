@@ -13,6 +13,7 @@ class PlanAudit(msgspec.Struct, frozen=True):
     dispositions: dict[Disposition, int] = {}
     unreadable: int = 0
     partial: bool = False
+    recovery_needed: bool = False
 
 
 def summarize_ledgers(

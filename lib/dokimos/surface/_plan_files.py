@@ -5,7 +5,7 @@ import os
 import re
 import secrets
 import stat
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from hashlib import sha256
 from itertools import islice
@@ -18,6 +18,8 @@ from dokimos.core.files import safe_file
 from dokimos.core.plan import CoverageLedger
 from dokimos.core.report import ID
 
+_PENDING = ".dokimos-save"
+_DAMAGED = "Cannot recover the interrupted plan save. Keep the files in .dokimos/plans/ for inspection."
 _LEDGER = ".plan.json"
 _LIMIT = 8 * 1024 * 1024
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
@@ -63,6 +65,57 @@ def _open_dir(parent_fd: int | None, name: str, *, create: bool = False) -> int:
     return fd
 
 
+class RecoveryNeeded(SettingsError):
+    """A read-only command found an unfinished save."""
+
+
+def _digest(data: bytes | None) -> str:
+    return sha256(data).hexdigest() if data else ""
+
+
+class _Save(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    name: str
+    token: str
+    before: str
+    after: str
+    body: str
+
+    def __post_init__(self) -> None:
+        for digest in (self.after, self.body, self.before or self.after):
+            if not re.fullmatch("[0-9a-f]{64}", digest):
+                raise ValueError(_DAMAGED)
+        if not ID.fullmatch(self.name) or not re.fullmatch("[a-f0-9]{16}", self.token):
+            raise ValueError(_DAMAGED)
+
+    @property
+    def plan(self) -> str:
+        return self.name + _LEDGER
+
+    @property
+    def note(self) -> str:
+        return self.name + ".md"
+
+    @property
+    def draft(self) -> str:
+        return f".{self.token}.ledger"
+
+    @property
+    def markdown(self) -> str:
+        return f".{self.token}.note"
+
+    @property
+    def backup(self) -> str:
+        return f".{self.token}.backup"
+
+    @property
+    def original(self) -> str:
+        return f".{self.token}.previous"
+
+    @property
+    def edited(self) -> str:
+        return f"{self.name}-edited-{self.token}.md"
+
+
 class PlanFolder:
     """`.dokimos/plans`, held open so no link can redirect a read or a write."""
 
@@ -85,18 +138,26 @@ class PlanFolder:
 
     def read(self, name: str, *, private: bool = False) -> bytes | None:
         """A bounded file that belongs to the user alone, or None when it does not exist."""
+        with self._open(name, private=private) as fd:
+            if fd is None:
+                return None
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                return stream.read(_LIMIT)
+
+    @contextmanager
+    def _open(self, name: str, *, private: bool) -> Iterator[int | None]:
         try:
             fd = os.open(name, _READ, dir_fd=self._fd)
         except FileNotFoundError:
-            return None
+            yield None
+            return
         except OSError as exc:
             raise SettingsError("Plan path is linked or unreadable.") from exc
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or not safe_file(info, private=private, limit=_LIMIT):
                 raise SettingsError("Expected an owner-only regular file under .dokimos/plans/ (chmod 600).")
-            with os.fdopen(fd, "rb", closefd=False) as stream:
-                return stream.read(_LIMIT)
+            yield fd
         finally:
             os.close(fd)
 
@@ -168,109 +229,171 @@ class PlanFolder:
                 continue
             raise SettingsError("That plan name is in use. Choose a fresh --name. Nothing was changed.")
 
-    def create(self, ledger: CoverageLedger, note: str) -> None:
-        """Claim both names before writing, so a plan that already exists is never replaced."""
-        claimed = []
-        try:
-            for path in (ledger.plan_id + _LEDGER, ledger.plan_id + ".md"):
-                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-                os.close(os.open(path, flags, 0o600, dir_fd=self._fd))
-                claimed.append(path)
-            self.save(ledger, note)
-        except BaseException as exc:
-            self._cleanup(claimed, failed=True)
-            if isinstance(exc, FileExistsError):
-                self.check_free(ledger.plan_id)
-            raise
-
-    def save(self, ledger: CoverageLedger, note: str) -> str:
+    def save(self, ledger: CoverageLedger, note: str, *, create: bool = False) -> str:
         """Replace both files. Return where a note the user edited was kept, if there was one."""
-        with self.saving(ledger, note) as kept:
+        with self.saving(ledger, note, create=create) as kept:
             return kept
 
     @contextmanager
     def saving(
-        self, ledger: CoverageLedger, note: str, *, committed: Callable[[BaseException], bool] | None = None
+        self,
+        ledger: CoverageLedger,
+        note: str,
+        *,
+        create: bool = False,
+        committed: Callable[[BaseException], bool] | None = None,
     ) -> Iterator[str]:
         """Keep recovery copies until the pair and any linked journal have been saved."""
-        plan, name = ledger.plan_id + _LEDGER, ledger.plan_id + ".md"
         data, body = msgspec.json.format(msgspec.json.encode(ledger), indent=1), _sealed(note)
         if max(len(data), len(body)) > _LIMIT:
             raise SettingsError("This plan is too large to save. Split it into several plans.")
-        previous = {plan: self.read(plan, private=True), name: self.read(name)}
-        kept = ""
-        if not _generated(previous[name] or b""):
-            kept = f"{ledger.plan_id}-edited-{secrets.token_hex(4)}.md"
-        temps: set[str] = set()
-        backups: dict[str, str] = {}
-        attempted: dict[str, str] = {}
+        name = ledger.plan_id
+        old = None if create else self.read(name + _LEDGER, private=True)
+        previous = None if create else self.read(name + ".md")
+        save = _Save(name, secrets.token_hex(8), _digest(old), _digest(data), _digest(body))
+        self._prepare(save, data, body, old)
         ready = False
-        failed = True
         try:
-            drafts = {plan: self._stage(plan, data, temps), name: self._stage(name, body, temps)}
-            for path, old in previous.items():
-                if old is not None:
-                    backups[path] = self._stage(path, old, temps, kept if path == name else "")
-            for path, draft in drafts.items():
-                attempted[path] = draft
-                os.rename(draft, path, src_dir_fd=self._fd, dst_dir_fd=self._fd)
-                temps.remove(draft)
+            if previous is not None or create:
+                self._rename(save.note, save.original)
+            os.fsync(self._fd)
+            self._rename(save.draft, save.plan)
+            self._publish(save, save.markdown)
             os.fsync(self._fd)
             ready = True
-            yield kept
+            yield save.edited if not _generated(previous or b"") else ""
         except BaseException as exc:
-            if ready and committed and committed(exc):
-                temps.discard(kept)
-            else:
-                self._restore(attempted, backups, temps)
+            if not (ready and committed and committed(exc)):
+                self._rollback(save)
+            self._finish(save)
             raise
-        else:
-            temps.discard(kept)
-            failed = False
-        finally:
-            self._cleanup(temps, failed=failed)
+        self._finish(save)
 
-    def _cleanup(self, paths: Iterable[str], *, failed: bool) -> None:
-        for path in paths:
-            try:
-                os.unlink(path, dir_fd=self._fd)
-            except OSError:
-                if not failed:
-                    raise
-
-    def _restore(self, attempted: dict[str, str], backups: dict[str, str], temps: set[str]) -> None:
-        temps.difference_update(backups.values())
+    def _prepare(self, save: _Save, data: bytes, body: bytes, old: bytes | None) -> None:
+        temps: set[str] = set()
         try:
-            for path, draft in attempted.items():
-                if draft in temps:
-                    try:
-                        os.stat(draft, dir_fd=self._fd, follow_symlinks=False)
-                    except FileNotFoundError:
-                        temps.remove(draft)
-                    else:
-                        continue
-                if backup := backups.pop(path, None):
-                    os.rename(backup, path, src_dir_fd=self._fd, dst_dir_fd=self._fd)
+            self._stage(save.draft, data, temps)
+            self._stage(save.markdown, body, temps)
+            if old is not None:
+                self._stage(save.backup, old, temps)
+            marker = f".{save.token}.pending"
+            self._stage(marker, msgspec.json.encode(save), temps)
+            self._rename(marker, _PENDING)
+            os.fsync(self._fd)
+            if old is None:
+                self._stage(save.plan, b"", temps)
+                self._stage(save.note, b"", temps)
+        except BaseException as exc:
+            for path in temps:
+                self._remove(path)
+            self._remove(_PENDING)
+            if isinstance(exc, FileExistsError):
+                self.check_free(save.name)
+            raise
+
+    def _rollback(self, save: _Save) -> None:
+        """Put the drafts back in a recoverable state before switching the ledger back."""
+        try:
+            if self.read(save.markdown, private=True) is None:
+                self._rename(save.note, save.markdown)
+            if self.read(save.draft, private=True) is None:
+                if save.before:
+                    self._rename(save.backup, save.plan)
                 else:
-                    os.unlink(path, dir_fd=self._fd)
-            if attempted:
-                os.fsync(self._fd)
-            temps.update(backups.values())
+                    self._remove(save.plan)
+            self._restore_original(save)
+            os.fsync(self._fd)
         except OSError as exc:
+            if not _generated(self.read(save.original) or b""):
+                self._rename(save.original, save.note)
             raise SettingsError(
                 "Dokimos could not restore the previous plan. Check both files and any hidden recovery "
                 "copies in .dokimos/plans/ before retrying."
             ) from exc
 
-    def _stage(self, name: str, data: bytes, temps: set[str], kept: str = "") -> str:
-        draft = kept or f".{name}.{secrets.token_hex(4)}.tmp"
+    def recover(self, *, write: bool) -> None:
+        """The ledger replacement decides which exact Markdown belongs beside it (ADR-0018)."""
+        marker = self.read(_PENDING, private=True)
+        if marker is None:
+            return
+        try:
+            save = msgspec.json.decode(marker, type=_Save)
+        except msgspec.MsgspecError:
+            raise SettingsError(_DAMAGED) from None
+        installed = self._installed(save)
+        draft = self.read(save.markdown, private=True)
+        if installed and draft is None:
+            note = self.read(save.note)
+            if note is None or _generated(note) and _digest(note) != save.body:
+                raise SettingsError(_DAMAGED)
+        elif not write:
+            raise RecoveryNeeded("Interrupted plan save. Run dokimos plans to recover it first.")
+        elif installed:
+            if _digest(draft) != save.body or not _generated(draft or b""):
+                raise SettingsError(_DAMAGED)
+            self._publish(save, save.markdown)
+        else:
+            self._restore_original(save)
+        if write:
+            self._finish(save)
+
+    def _restore_original(self, save: _Save) -> None:
+        if not save.before:
+            for path in (save.plan, save.note):
+                if self.read(path) == b"":
+                    self._remove(path)
+        elif self.read(save.original) is not None:
+            self._publish(save, save.original)
+
+    def _installed(self, save: _Save) -> bool:
+        current = _digest(self.read(save.plan, private=True))
+        draft = self.read(save.draft, private=True)
+        if current == save.after and draft is None:
+            return True
+        if current != save.before or draft is not None and _digest(draft) != save.after:
+            raise SettingsError(_DAMAGED)
+        return False
+
+    def _publish(self, save: _Save, source: str) -> None:
+        if self.read(save.note):
+            self._archive(save.note, f"{save.name}-edited-{secrets.token_hex(8)}.md")
+        self._rename(source, save.note)
+
+    def _archive(self, source: str, destination: str) -> None:
+        if self.read(destination) is not None:
+            raise SettingsError(_DAMAGED)
+        with self._open(source, private=False) as fd:
+            if fd is None:
+                raise SettingsError(_DAMAGED)
+            os.fchmod(fd, 0o600)
+            self._rename(source, destination)
+
+    def _finish(self, save: _Save) -> None:
+        if not _generated(self.read(save.original) or b""):
+            self._archive(save.original, save.edited)
+        os.fsync(self._fd)
+        for path in (save.original, save.backup, save.markdown, save.draft):
+            self._remove(path)
+        os.fsync(self._fd)
+        self._remove(_PENDING)
+        os.fsync(self._fd)
+
+    def _rename(self, source: str, dest: str) -> None:
+        os.rename(source, dest, src_dir_fd=self._fd, dst_dir_fd=self._fd)
+
+    def _remove(self, path: str) -> None:
+        try:
+            os.unlink(path, dir_fd=self._fd)
+        except FileNotFoundError:
+            pass
+
+    def _stage(self, draft: str, data: bytes, temps: set[str]) -> None:
         fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self._fd)
         temps.add(draft)
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
             os.fsync(fd)
-        return draft
 
 
 @contextmanager
@@ -282,11 +405,13 @@ def plan_folder(*, create: bool = False, write: bool = False) -> Iterator[PlanFo
     finally:
         os.close(dot_fd)
     try:
-        if write:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise SettingsError("Another command is saving a plan. Retry when it ends.") from None
-        yield PlanFolder(fd)
+        lock = fcntl.LOCK_EX if write else fcntl.LOCK_SH
+        try:
+            fcntl.flock(fd, lock | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SettingsError("Another command is saving a plan. Retry when it ends.") from None
+        folder = PlanFolder(fd)
+        folder.recover(write=write)
+        yield folder
     finally:
         os.close(fd)
