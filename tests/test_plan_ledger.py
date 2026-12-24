@@ -331,11 +331,12 @@ def test_equivalent_cases_merge_the_same_way_every_time() -> None:
         case("C3", SEATS.id, steps="Open the form", expected="total 8"),
         case("C4", SEATS.id, **same, status="UNCONFIRMED"),
         case("C5", SEATS.id, **same, prerequisites=["Admin"]),
+        case("C6", SEATS.id, **same, proof="Verify PDF"),
     ]
     merged, summary = save(ledger, cases=cases)
     assert summary.merged == {"C2": "C1"}
     first = merged.cases[0]
-    assert [c.id for c in merged.cases] == ["C1", "C3", "C4", "C5"]
+    assert [c.id for c in merged.cases] == ["C1", "C3", "C4", "C5", "C6"]
     assert set(first.obligation_ids) == {SEATS.id, STEP.id}
     assert (first.priority, first.source) == ("P0", "User this run + AC 2")
     assert save(ledger, cases=cases)[0] == merged
@@ -405,6 +406,17 @@ def test_an_incomplete_case_is_refused(change: dict[str, Any], problem: str) -> 
         save(seeded(STEP), cases=[case("C1", STEP.id) | change])
 
 
+def test_editing_a_final_case_keeps_the_users_explicit_goal_in_the_run() -> None:
+    ledger = msgspec.structs.replace(
+        seeded(STEP), default_goal=("REPRODUCE", "User command"), explicit_goal=True
+    )
+    row = case("C1", STEP.id)
+    final, _ = save(ledger, cases=[row], final=True)
+    edited, _ = save(final, cases=[row | {"steps": "Reopen the form"}])
+    recorded = picked(edited).start.cases[0]
+    assert (recorded.intent, recorded.intent_basis) == ("REPRODUCE", "User command")
+
+
 def test_only_the_users_answer_confirms_a_suggestion() -> None:
     ledger = planned()
     claim = {"id": "R2", "text": "Second", "origin": "ai"}
@@ -413,6 +425,8 @@ def test_only_the_users_answer_confirms_a_suggestion() -> None:
     with pytest.raises(SettingsError, match="waits for the user"):
         save(ledger, cases=[waiting | {"status": "PLANNED"}])
     goal = apply_confirm(ledger, (Confirmation("C2", "yes, a check", intent="CHECK BEHAVIOR"),))
+    assert goal.cases[1].intent_basis == "yes, a check"
+    assert goal.cases[1].source == waiting["source"]
     assert (goal.cases[1].status, goal.cases[1].expected) == ("UNCONFIRMED", "C2 is shown")
     both = apply_confirm(goal, (Confirmation("C2", "it shows 9", expected="9 is shown"),))
     repeated = Confirmation("C2", "it shows 9", expected="9 is shown", intent="CHECK BEHAVIOR")
@@ -442,6 +456,14 @@ def test_only_an_answer_that_changes_nothing_keeps_a_result(expected: str, done:
     assert completed(answered, [msgspec.structs.replace(run, verdicts={"C1": "BLOCKED"})]) == set()
     later = msgspec.structs.replace(answered, run_ids=("one", "two"))
     assert completed(later, [msgspec.structs.replace(run, run="two")]) == {"C1"}
+
+
+def test_a_screenshot_does_not_settle_a_later_pdf_check() -> None:
+    ledger = msgspec.structs.replace(planned(proof="Screenshot"), run_ids=("one",))
+    run = PriorRun("one", picked(ledger).start, {"C1": "PASS"})
+    assert completed(ledger, [run]) == {"C1"}
+    updated, _ = save(ledger, cases=[case("C1", "R1", pages=["/checkout"], proof="Verify PDF")])
+    assert completed(updated, [run]) == set()
 
 
 def test_a_result_ends_with_the_exact_rule_it_checked() -> None:
