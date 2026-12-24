@@ -18,6 +18,7 @@ from dokimos.core.plan._model import (
     settle,
 )
 from dokimos.core.report import Case, Start, check_start
+from dokimos.core.sanitize import fence
 
 type Mode = Literal["smoke", "regression", "comprehensive"]
 _SIZES: dict[Mode, int] = {"smoke": 7, "regression": 20, "comprehensive": 20}
@@ -72,15 +73,19 @@ def _ranked(ledger: CoverageLedger) -> list[PlannedCase]:
 
 
 def _named(ledger: CoverageLedger, request: BatchRequest) -> list[str]:
-    if request.next_batch or not set(request.cases) <= {case.id for case in ledger.cases}:
+    cases = {case.id: case for case in ledger.cases}
+    if request.next_batch or not set(request.cases) <= cases.keys():
         raise SettingsError("Name only cases from this plan in --cases, without --next-batch.")
     if len(set(request.cases)) != len(request.cases):
         raise SettingsError("Name each case once in --cases.")
+    for key in request.cases:
+        if reason := cases[key].blocker():
+            raise SettingsError("Omit blocked cases from --cases.\n" + fence(f"{key} is BLOCKED: {reason}"))
     return list(request.cases)
 
 
 def _next(ledger: CoverageLedger, request: BatchRequest, completed: frozenset[str]) -> list[str]:
-    ready = [case for case in _ranked(ledger) if case.status != "BLOCKED"]
+    ready = [case for case in _ranked(ledger) if not case.blocker()]
     if request.next_batch:
         ready = [case for case in ready if case.id not in completed]
     in_mode = [case for case in ready if case.priority <= _LOWEST[request.mode]]
@@ -143,20 +148,20 @@ def _leads(ledger: CoverageLedger, request: BatchRequest) -> dict[str, LedgerGap
     }
 
 
-def _gaps(
-    ledger: CoverageLedger, chosen: set[str], deferred: dict[str, str], *, ticket: bool
-) -> list[LedgerGap]:
+def _gaps(ledger: CoverageLedger, deferred: dict[str, str], leads: dict[str, LedgerGap]) -> list[LedgerGap]:
     grouped: dict[str, list[str]] = {}
     priority = {case.id: case.priority for case in ledger.cases}
     for key, reason in deferred.items():
         grouped.setdefault(reason, []).append(f"{key} {priority[key]}")
     blocked = (
-        case for case in ledger.cases if case.status == "BLOCKED" and (ticket or case.id not in chosen)
+        LedgerGap(f"{c.id} is BLOCKED: {reason}")
+        for c in ledger.cases
+        if c.id not in leads and (reason := c.blocker())
     )
     found = [
         *ledger.gaps,
         *(LedgerGap(f"Deferred, {reason}: {', '.join(names)}") for reason, names in grouped.items()),
-        *(LedgerGap(f"{case.id} is BLOCKED: {case.reason}") for case in blocked),
+        *blocked,
         *_open_rows(ledger),
     ]
     return list({gap.text: gap for gap in found}.values())
@@ -303,10 +308,10 @@ def select_batch(
     if leads and not chosen:
         raise SettingsError("Only Source Map leads remain. Link a ticket claim before verifying this ticket.")
     recorded = {*chosen, *completed, *leads}
-    waiting = (c for c in _ranked(ledger) if c.status != "BLOCKED" and c.id not in recorded)
+    waiting = (c for c in _ranked(ledger) if not c.blocker() and c.id not in recorded)
     deferred = {case.id: _left_out(case, request) for case in waiting}
     cases = tuple(msgspec.structs.replace(c, deferred=deferred.get(c.id, "")) for c in ledger.cases)
     ledger = settle(ledger, cases)
-    gaps = _gaps(ledger, set(chosen), deferred, ticket=request.command == "test")
+    gaps = _gaps(ledger, deferred, leads)
     start = _checked(_start(ledger, request, chosen, gaps, leads.values()))
     return BatchSelection(start, ledger, tuple(chosen), deferred)

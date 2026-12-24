@@ -105,6 +105,27 @@ class PlannedCase(Record, frozen=True):
     infer: bool = False
     code: SourceLine | None = None
 
+    def blocker(self) -> str:
+        if self.status == "BLOCKED":
+            return self.reason or "No reason recorded."
+        if not self.steps.strip():
+            return "Use plans save to add steps."
+        if not self.source or not self.expected:
+            return "Use plans save to supply source and expected."
+        return ""
+
+    def check_planned(self, label: str) -> None:
+        if reason := self.blocker():
+            raise SettingsError(f"{label} cannot be PLANNED. {reason}")
+
+    def for_run(self) -> "PlannedCase":
+        if reason := self.blocker():
+            return msgspec.structs.replace(self, status="BLOCKED", reason=reason)
+        return self
+
+    def can_infer(self) -> bool:
+        return self.infer and self.status == "UNCONFIRMED" and not self.blocker()
+
 
 class LedgerGap(Record, frozen=True):
     """A Gap. An `advisory` kind marks one that cannot affect the requested checks."""

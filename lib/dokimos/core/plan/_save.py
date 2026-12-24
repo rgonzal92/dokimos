@@ -121,8 +121,8 @@ def _check_case(case: PlannedCase, label: str) -> None:
         raise SettingsError(f"Omit deferred, after_runs and edited from {label}. Dokimos supplies them.")
     if case.status == "BLOCKED" and not case.reason:
         raise SettingsError(f"Say in {label}.reason what blocks this case.")
-    if case.status == "PLANNED" and not all((case.source, case.steps, case.expected)):
-        raise SettingsError(f"A PLANNED case needs source, steps and expected in {label}.")
+    if case.status == "PLANNED":
+        case.check_planned(label)
     if case.status == "UNCONFIRMED" and not all((case.source, case.expected)):
         raise SettingsError(
             f"An UNCONFIRMED case needs its suggested expected and basis (source) in {label}."

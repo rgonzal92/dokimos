@@ -636,8 +636,9 @@ def test_ticket_verification_can_report_when_every_case_is_blocked() -> None:
     ]
 
 
-def test_ticket_verification_keeps_unconfirmed_map_cases_as_leads() -> None:
-    note = case("C2", STEP.id, status="UNCONFIRMED", pages=["/lead"])
+@pytest.mark.parametrize("steps", ["Open the form", ""])
+def test_ticket_verification_keeps_unconfirmed_map_cases_as_leads(steps: str) -> None:
+    note = case("C2", STEP.id, status="UNCONFIRMED", pages=["/lead"], steps=steps)
     ticket = {"id": "AC1", "text": "Checkout is shown", "origin": "jira"}
     ledger, _ = save(
         seeded(STEP),
@@ -649,6 +650,7 @@ def test_ticket_verification_keeps_unconfirmed_map_cases_as_leads() -> None:
     assert batch.selected == ("C1",) and batch.start.pages == ["/checkout"]
     assert batch.start.questions == [] and not batch.deferred
     leads = [batch.start.gaps[int(key[1:]) - 1] for key in batch.start.advisories]
+    assert leads == batch.start.gaps
     assert any("C2" in lead and str(note["expected"]) in lead for lead in leads)
     assert "C2" in render_markdown(batch.ledger)
 
@@ -713,6 +715,21 @@ def test_an_exact_selection_keeps_its_ids_and_refuses_unknown_ones() -> None:
     for bad in (("C99",), ("C1", "C1")):
         with pytest.raises(SettingsError, match="--cases"):
             picked(ledger, cases=bad)
+
+
+@pytest.mark.parametrize("status", ["UNCONFIRMED", "PLANNED"])
+def test_missing_steps_block_only_the_incomplete_case_in_saved_plans(status: str) -> None:
+    ledger = planned(2)
+    old = msgspec.structs.replace(ledger.cases[0], status=status, steps="")
+    ledger = msgspec.structs.replace(ledger, cases=(old, ledger.cases[1]))
+    with pytest.raises(SettingsError, match="C1.*steps"):
+        picked(ledger, cases=("C1",))
+    batch = picked(ledger, next_batch=True, size=1)
+    assert batch.selected == ("C2",) and not batch.deferred
+    assert any("C1 is BLOCKED" in gap and "steps" in gap for gap in batch.start.gaps)
+    ticket = picked(ledger, command="test")
+    assert ticket.start.selected == ["C1", "C2"] and ticket.start.gaps == batch.start.gaps
+    assert ticket.ledger.cases[0] == old
 
 
 def test_automated_and_blocked_cases_are_never_treated_as_run() -> None:

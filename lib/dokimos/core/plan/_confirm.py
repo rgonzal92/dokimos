@@ -32,9 +32,11 @@ def _confirmed(case: PlannedCase, answer: Confirmation, label: str) -> PlannedCa
     if not answer.expected:
         return case
     source = f"User confirmed: {answer.source}"
-    return msgspec.structs.replace(
+    case = msgspec.structs.replace(
         case, expected=answer.expected, infer=False, source=source, status="PLANNED"
     )
+    case.check_planned(label)
+    return case
 
 
 def apply_confirm(ledger: CoverageLedger, confirmations: tuple[Confirmation, ...]) -> CoverageLedger:

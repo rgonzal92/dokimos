@@ -262,6 +262,34 @@ def test_a_plan_goes_from_the_map_to_a_recorded_run(capsys: pytest.CaptureFixtur
     assert plans(capsys).strip() == ".dokimos/plans/pay.md"
 
 
+def test_confirmation_requires_steps_and_leaves_both_files_unchanged_on_refusal(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    drafted(capsys)
+    cases = [case("C1", "R1", status="UNCONFIRMED"), case("C2", "R2", status="UNCONFIRMED", steps=" ")]
+    save(capsys, cases=cases)
+    before = PLAN.read_bytes(), NOTE.read_bytes()
+    answers = [{"id": c["id"], "source": "yes", "expected": c["expected"]} for c in cases]
+    error = plans(capsys, "confirm", "pay", "--record", json.dumps(answers), code=1)
+    assert "steps" in error and (PLAN.read_bytes(), NOTE.read_bytes()) == before
+    save(capsys, cases=[cases[1] | {"steps": "Open the form"}])
+    plans(capsys, "confirm", "pay", "--record", json.dumps(answers))
+    assert [c["status"] for c in ledger()["cases"]] == ["PLANNED", "PLANNED"]
+
+
+def test_explicit_blocked_case_refuses_the_request_without_starting_a_run(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    drafted(capsys)
+    save(capsys, cases=[case("C2", "R2", status="BLOCKED", reason="No admin account")])
+    before = PLAN.read_bytes(), NOTE.read_bytes()
+    error = plans(capsys, "start", "pay", "--run", "one", "--cases", "C1", "C2", code=1)
+    assert "C2 is BLOCKED: No admin account" in error
+    assert (PLAN.read_bytes(), NOTE.read_bytes()) == before and not Path(".dokimos/runs").exists()
+    available = plans(capsys, "start", "pay", "--emit-only", "--cases", "C1")
+    assert json.loads(available.splitlines()[1])["selected"] == ["C1"]
+
+
 def test_next_batch_skips_only_a_live_pass_or_fail_of_the_present_case(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -1368,6 +1396,7 @@ _UNRELATED = {
         "unrelated",
         "stale",
         "missing",
+        "missing steps",
         "strict",
         "source",
         "other page",
@@ -1447,7 +1476,7 @@ def test_ticket_and_code_requires_both_current_sources(
                 expected=expected,
                 infer=True,
                 pages=[page],
-                steps=f"Open {page}",
+                steps="" if variant == "missing steps" else f"Open {page}",
                 source="Checked the form",
                 **code,
             )
@@ -1467,8 +1496,12 @@ def test_ticket_and_code_requires_both_current_sources(
         routes.write_text(routes.read_text().replace("<Checkout/>", "<Basket/>"))
     if variant in ("stale", "changed"):
         Path("web/Checkout.tsx").write_text(CHECKOUT.replace("max(8)", "max(9)").replace("Basket", "Order"))
-    plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
+    output = plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
     start = load_run("trial").start
+    if variant == "missing steps":
+        row = json.loads(output.splitlines()[2])["cases"][0]
+        assert row["status"] == "BLOCKED" and "steps" in row["reason"]
+        assert ledger()["cases"][0]["status"] == "UNCONFIRMED"
     if variant == "partial comments":
         assert calls.read_text().splitlines() == ["read", "read"]
     assert bool(start.questions) == (variant != "source")
