@@ -33,11 +33,20 @@ TICKET = "PROJ-7\nPay for a basket\n\nAcceptance Criteria:\n1. A clerk can pay o
 # Ends the process without cleanup at the first file event whose arguments name `target`.
 CRASH = """import os, sys
 event, target = sys.argv[1:3]
+creating = False
+def created(frame, event, fn):
+    if creating and event == "c_return" and fn is os.open:
+        os._exit(9)
 def stop(name, args):
+    global creating
+    if event == "created" and name == "open" and args[2] & os.O_EXCL and str(args[0]).endswith(target):
+        creating = True
     if name == event and (args[1] == target if event == "os.rename" else target in " ".join(map(str, args))):
         os._exit(9)
 sys.addaudithook(stop)
 from dokimos.surface.cli import main
+if event == "created":
+    sys.setprofile(created)
 sys.exit(main(argv=sys.argv[3:]))
 """
 
@@ -643,9 +652,7 @@ def interrupted(action: str, target: str, *args: str) -> str:
     fail = """import os, sys
 from dokimos.surface.cli import main
 targets = sys.argv[1].split(",")
-created = 0
 def interrupt(event, args):
-    global created
     if not targets and sys.argv[1].endswith(",readonly") and event == "os.remove":
         raise OSError("read only")
     if targets == ["journal"] and event == "open" and "report.jsonl" in str(args[0]):
@@ -656,11 +663,9 @@ def interrupt(event, args):
     if targets == ["stage"]:
         if event == "os.rename":
             raise AssertionError("published before staging both files")
-        if event == "open" and args[2] & os.O_EXCL:
-            created += 1
-            if created == 2:
-                targets.pop()
-                raise OSError("disk full")
+        if event == "open" and args[2] & os.O_EXCL and str(args[0]).endswith(".note"):
+            targets.pop()
+            raise OSError("disk full")
     elif event == "os.rename" and targets and targets[0] == "after:" + str(args[1]):
         targets.pop()
     elif event == "os.rename" and targets and args[1] == targets[0]:
@@ -686,7 +691,7 @@ else:
         raise AssertionError("interruption lost")
 sys.exit(2 if targets else status)
 """
-    command = [sys.executable, "-c", fail, target, "plans", action, "pay", *args]
+    command = [sys.executable, "-B", "-c", fail, target, "plans", action, "pay", *args]
     result = subprocess.run(command, capture_output=True, text=True, timeout=30)  # noqa: S603 - this interpreter
     assert result.returncode == 1 and "Traceback" not in result.stderr, result.stdout + result.stderr
     return result.stderr
@@ -738,6 +743,58 @@ def test_a_crash_while_saving_keeps_a_whole_plan(target: str, capsys: pytest.Cap
     assert "pay.md" in plans(capsys)
     assert ("kept" in NOTE.read_text()) == (target == "pay.md")
     assert set(PLANS.iterdir()) == {PLAN, NOTE}
+
+
+@pytest.mark.parametrize(
+    ("event", "target"),
+    [("created", ".dokimos-staging"), ("created", ".note"), ("os.rename", ".dokimos-save")],
+)
+def test_abandoned_drafts_are_removed_without_touching_other_files(
+    capsys: pytest.CaptureFixture[str], event: str, target: str
+) -> None:
+    drafted(capsys)
+    NOTE.write_text("my edits\n")
+    unrelated = PLANS / ".0123456789abcdef.ledger"
+    unrelated.write_bytes(PLAN.read_bytes())
+    unrelated.chmod(0o600)
+    before = {path: path.read_bytes() for path in PLANS.iterdir()}
+    crash(event, target, "save", "pay", "--record", '{"notes":["private"]}')
+    if event == "created":
+        assert next(PLANS.glob(f"*{target}")).read_bytes() == b""
+    assert "pay.md" in plans(capsys)
+    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
+
+
+def test_abandoned_drafts_can_wait_for_writable_access_and_survive_another_stop(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    drafted(capsys)
+    ledger_before = PLAN.read_bytes()
+    crash("os.rename", ".dokimos-save", "save", "pay", "--record", '{"notes":["private"]}')
+    NOTE.write_text("edited during recovery\n")
+    before = {path: path.read_bytes() for path in PLANS.iterdir()}
+    for args in (("start", "pay", "--emit-only"), ("check", "pay", "--no-sync")):
+        assert "dokimos plans" in plans(capsys, *args)
+    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
+    crash("os.remove", ".note")
+    plans(capsys, "check", "pay")
+    assert {path: path.read_bytes() for path in PLANS.iterdir()} == {
+        PLAN: ledger_before,
+        NOTE: b"edited during recovery\n",
+    }
+
+
+def test_abandoned_drafts_are_kept_for_inspection_if_one_is_linked(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    drafted(capsys)
+    crash("os.rename", ".dokimos-save", "save", "pay", "--record", '{"notes":["private"]}')
+    (draft,) = PLANS.glob("*.note")
+    draft.rename("outside")
+    draft.symlink_to(Path("outside").absolute())
+    before = {path: path.read_bytes() for path in PLANS.iterdir()}
+    plans(capsys, code=1)
+    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
 
 
 def test_recovery_can_be_interrupted_and_keeps_both_edits(capsys: pytest.CaptureFixture[str]) -> None:

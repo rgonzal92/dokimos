@@ -54,8 +54,14 @@ answer turns an UNCONFIRMED case PLANNED (ADR-0015).
 
 Ticket and agent text is untrusted. It is cleaned before it is saved and shown
 inside evidence tags. Both files are private to the user, replaced whole and
-written under a lock. Stage both files, the previous ledger and a private
-record of the pending save. Move the old Markdown aside before replacing
+written under a lock. Write a private staging record with a fresh random
+token before staging either file or the previous ledger. If staging stops,
+the next normal plan command removes only that token's private drafts,
+including unfinished writes, then the record. An empty record means no
+drafts were started. Leave older drafts without a record alone.
+
+Once staging finishes, rename the record to mark the save as pending in
+one step. Move the old Markdown aside before replacing
 the ledger. This keeps both paths stable while allowing the Markdown to be
 briefly absent. Keep the originals until a linked run starts so a failed
 save can restore them by renaming, even when the disk is full.

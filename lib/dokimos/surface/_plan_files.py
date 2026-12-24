@@ -18,6 +18,7 @@ from dokimos.core.files import safe_file
 from dokimos.core.plan import CoverageLedger
 from dokimos.core.report import ID
 
+_STAGING = ".dokimos-staging"
 _PENDING = ".dokimos-save"
 _DAMAGED = "Cannot recover the interrupted plan save. Keep the files in .dokimos/plans/ for inspection."
 _LEDGER = ".plan.json"
@@ -283,21 +284,23 @@ class PlanFolder:
     def _prepare(self, save: _Save, data: bytes, body: bytes, old: bytes | None) -> None:
         temps: set[str] = set()
         try:
+            self._stage(_STAGING, msgspec.json.encode(save), temps)
+            os.fsync(self._fd)
             self._stage(save.draft, data, temps)
             self._stage(save.markdown, body, temps)
             if old is not None:
                 self._stage(save.backup, old, temps)
-            marker = f".{save.token}.pending"
-            self._stage(marker, msgspec.json.encode(save), temps)
-            self._rename(marker, _PENDING)
+            self._rename(_STAGING, _PENDING)
             os.fsync(self._fd)
             if old is None:
                 self._stage(save.plan, b"", temps)
                 self._stage(save.note, b"", temps)
         except BaseException as exc:
-            for path in temps:
+            for path in temps - {_STAGING}:
                 self._remove(path)
-            self._remove(_PENDING)
+            if _STAGING in temps:
+                self._remove(_STAGING)
+                self._remove(_PENDING)
             if isinstance(exc, FileExistsError):
                 self.check_free(save.name)
             raise
@@ -325,14 +328,37 @@ class PlanFolder:
     def recover(self, *, write: bool) -> None:
         """The ledger replacement decides which exact Markdown belongs beside it (ADR-0018)."""
         marker = self.read(_PENDING, private=True)
+        staging = marker is None
+        if staging:
+            marker = self.read(_STAGING, private=True)
         if marker is None:
+            return
+        if not write:
+            self.notice = "Interrupted plan save. Run dokimos plans to finish recovery."
+        if staging and not marker:
+            if write:
+                self._cleanup(_STAGING)
             return
         try:
             save = msgspec.json.decode(marker, type=_Save)
         except msgspec.MsgspecError:
             raise SettingsError(_DAMAGED) from None
-        if not write:
-            self.notice = "Interrupted plan save. Run dokimos plans to finish recovery."
+        if not staging:
+            self._recover_pair(save, write=write)
+        elif write:
+            self._discard_drafts(save)
+
+    def _discard_drafts(self, save: _Save) -> None:
+        drafts = []
+        for path in (save.draft, save.markdown, save.backup):
+            if path == save.backup and not save.before:
+                continue
+            with self._open(path, private=True) as fd:
+                if fd is not None:
+                    drafts.append(path)
+        self._cleanup(_STAGING, *drafts)
+
+    def _recover_pair(self, save: _Save, *, write: bool) -> None:
         installed = self._installed(save)
         draft = self.read(save.markdown, private=True)
         if installed and draft is None:
@@ -402,10 +428,13 @@ class PlanFolder:
         if not _generated(self.read(save.original) or b""):
             self._archive(save.original, save.edited())
         os.fsync(self._fd)
-        for path in (save.original, save.backup, save.markdown, save.draft):
+        self._cleanup(_PENDING, save.original, save.backup, save.markdown, save.draft)
+
+    def _cleanup(self, marker: str, *paths: str) -> None:
+        for path in paths:
             self._remove(path)
         os.fsync(self._fd)
-        self._remove(_PENDING)
+        self._remove(marker)
         os.fsync(self._fd)
 
     def _rename(self, source: str, dest: str) -> None:
