@@ -28,15 +28,22 @@ Save each plan as `<plan>.plan.json`, the Coverage Ledger, and derive
   which case checks which Obligation. Affected Views and covered rows follow
   from it.
 - **Separate planning from batching.** A plan has no case limit. A run takes a
-  batch, and every case left out is `deferred` and named in the start's Gaps.
+  batch and names deferred cases in the start's Gaps. A case needs steps
+  before confirmation can make it PLANNED. Treat missing steps in saved
+  plans as a blocker. Refuse an explicit selection that includes a blocked
+  case and give its ID and reason. Automatic batches continue with eligible
+  cases. Ticket verification keeps blocked cases in scope. Unconfirmed
+  suggestions linked only to mapped rules remain Advisory leads.
 - **Count, never rate.** Show the exact number for each Disposition. A
   percentage would suggest that the map knows every rule.
 - **`automated` needs a current citation** (ADR-0012) from a test
   of the Obligation's Page. It is never a live PASS, so the next batch still
   offers that case.
-- **Link runs exactly.** The ledger lists the runs started from it. The next
-  batch skips a case only when one of those journals gives it a live PASS or
-  FAIL (ADR-0016). `core/plan` decides that from the runs it is given.
+- **Link runs exactly.** The ledger lists the runs started from it. Read run
+  names literally, accepting an issued batch ID in `--prior-runs` only when
+  no run has that name. The next batch skips a case only when one of those
+  journals gives it a live PASS or FAIL (ADR-0016). `core/plan` decides that
+  from the runs it is given.
   Match the steps, data, expected result, required evidence, links and the
   text and digest of each linked Obligation. Apply the same comparison to
   another plan's run. Each start, including `--emit-only`, carries a digest

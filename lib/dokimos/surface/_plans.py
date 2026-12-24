@@ -397,7 +397,7 @@ def _handoff(run: str, picked: BatchSelection, revision: str, started_ms: int = 
         **({"started_ms": started_ms} if started_ms else {}),
         "plan": f".dokimos/plans/{ledger.plan_id}.md",
         "plan_build": ledger.dokimos_build,
-        "cases": [cases[key] for key in picked.selected],
+        "cases": [cases[key].for_run() for key in picked.selected],
         "deferred": picked.deferred,
         "gaps": start.gaps,
         **({"advisories": start.advisories} if start.advisories else {}),

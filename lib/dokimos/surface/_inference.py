@@ -57,7 +57,7 @@ def _verify(
     found = {}
     reads = 0
     for case in ledger.cases:
-        if not case.infer or case.protected or case.status != "UNCONFIRMED" or case.expected not in lines:
+        if not case.can_infer() or case.protected or case.expected not in lines:
             continue
         rows = [r for r in ledger.obligations if r.id in case.obligation_ids]
         if [r.text for r in rows if r.origin == "jira"] != [case.expected]:
@@ -106,8 +106,12 @@ def evidence(
     database: Path, ledger: CoverageLedger, request: BatchRequest
 ) -> tuple[dict[str, str], ExpectationAuthority]:
     lookup = authority(database)
-    cases = [c for c in ledger.cases if c.infer and c.status == "UNCONFIRMED"]
-    if request.command != "test" or ledger.pasted or not ledger.ticket or not cases:
+    if (
+        request.command != "test"
+        or ledger.pasted
+        or not ledger.ticket
+        or not any(c.can_infer() for c in ledger.cases)
+    ):
         return {}, lookup
     cfg = load_config()
     if cfg.jira.strict_confirmation:
