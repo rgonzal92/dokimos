@@ -29,8 +29,9 @@ closing the old tab in the same Saved Profile. This discards drafts, Snapshot
 Refs and tab storage while keeping session-only sign-in and the profile lock for
 the life of the connection. A fresh Info-only Check reports `page=blank` and
 `profile=owned` when this connection can continue without a reset or a competing
-live sign-in check. Another connection cannot claim that lock. An open page
-still needs permission before discarding drafts.
+live sign-in check. Another connection cannot claim that lock.
+Follow ADR-0005 for open tabs. Only default mode with `headless=true` can
+reset without asking permission to discard drafts.
 
 Expiry, a closed or crashed window, an approved reset after a popup stop,
 changed browser settings, a switch to temporary mode and MCP shutdown still

@@ -137,8 +137,16 @@ class Browser:
                 self._conn.close()
                 self._conn = None
 
+    def _refresh_temporary_settings(self) -> None:
+        if self._cfg and not self._live and not self._reload_auth:
+            cfg = self._load_cfg()
+            if cfg.browser.shared != self._cfg.browser.shared:
+                raise ValueError(RESET_FAILED)
+            self._cfg = cfg
+
     async def _prepare(self, command: Command) -> None:
         if not isinstance(command, Reset) and (self._cfg is not None or self._shared is not None):
+            self._refresh_temporary_settings()
             return
         cfg = self._load_cfg()
         if self._live:

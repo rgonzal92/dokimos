@@ -6484,3 +6484,21 @@ async def test_keep_raw_console_saves_full_errors_privately_when_opted_in(
             assert "boom-raw" in rows[1]["text"] and "grant" not in rows[1]
     finally:
         await app.page.context.unroute(re.compile(r"/noisy-raw|/raw\.js"))
+
+
+async def test_deferred_temporary_launch_uses_current_settings(app: Harness) -> None:
+    cfg = app.cfg
+    browser = Browser(app.browser.database, load_cfg=lambda: cfg, driver=app.driver)
+    try:
+        assert not (await browser.execute(Reset(False))).error
+        cfg = msgspec.structs.replace(
+            cfg, app=msgspec.structs.replace(cfg.app, base_url="https://example.test")
+        )
+        assert not (await browser.execute(Snapshot())).error
+        info = browser.info()
+        assert not info.changed and not info.owned
+        assert not (await browser.execute(Reset(False))).error
+        cfg = msgspec.structs.replace(cfg, browser=msgspec.structs.replace(cfg.browser, shared=True))
+        assert (await browser.execute(Snapshot())).error
+    finally:
+        await browser.close()
