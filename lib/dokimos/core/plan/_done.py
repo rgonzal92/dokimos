@@ -6,10 +6,8 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.plan._batch import start_case
-from dokimos.core.plan._model import CoverageLedger, PlannedCase
+from dokimos.core.plan._model import CoverageLedger, PlannedCase, case_digest
 from dokimos.core.report import Start
-
-_LABELS = frozenset("id obligation_ids priority category source deferred after_runs edited".split())
 
 
 class PriorRun(msgspec.Struct, frozen=True):
@@ -21,22 +19,6 @@ class PriorRun(msgspec.Struct, frozen=True):
     plan: CoverageLedger | None = None
 
 
-def wording(case: PlannedCase, *ignored: str) -> tuple[str, ...]:
-    """What the case does, without its labels. Letter case counts, because a check can depend on it."""
-    names = (n for n in PlannedCase.__struct_fields__ if n not in _LABELS and n not in ignored)
-    values = (getattr(case, name) for name in names)
-    return tuple(v.rstrip(" .") if isinstance(v, str) else repr(v) for v in values)
-
-
-def _meaning(ledger: CoverageLedger, case: PlannedCase) -> tuple[object, ...]:
-    """What a result for the case proves: its wording and everything it checks.
-
-    The text of a rule can withhold a value, so its digest counts too.
-    """
-    checks = {(r.id, r.origin, r.text, r.digest) for r in ledger.obligations if r.id in case.obligation_ids}
-    return wording(case, "status", "reason"), checks
-
-
 def restamped(before: CoverageLedger, after: CoverageLedger) -> CoverageLedger:
     """Mark each case that no longer means what it did, so earlier runs stop counting for it.
 
@@ -46,7 +28,7 @@ def restamped(before: CoverageLedger, after: CoverageLedger) -> CoverageLedger:
 
     def stamped(case: PlannedCase) -> PlannedCase:
         known = old.get(case.id)
-        if known and _meaning(before, known) == _meaning(after, case):
+        if known and case_digest(before, known) == case_digest(after, case):
             return msgspec.structs.replace(case, after_runs=known.after_runs, edited=known.edited)
         edited = before.final or known is not None and known.edited
         return msgspec.structs.replace(case, after_runs=len(before.run_ids), edited=edited)
@@ -57,11 +39,13 @@ def restamped(before: CoverageLedger, after: CoverageLedger) -> CoverageLedger:
 def _same(ledger: CoverageLedger, case: PlannedCase, run: PriorRun) -> bool:
     """Whether the run tested what the case now means.
 
-    The journal keeps no steps and no digest. Without a plan behind it, only a run that began after
-    this plan was seeded can match, and only for a case that was never edited.
+    A named run without a plan must still match an unedited case and its original digest.
+    A linked start also needs its own position after the last edit, even when retrying a run ID.
     """
     plan = ledger if run.run in ledger.run_ids else run.plan
     if not plan:
+        if run.start.plan_link and run.start.plan_link not in ledger.run_links:
+            return False
         later = run.start.started_ms >= ledger.created_ms
         return later and not case.edited and start_case(ledger, case) in run.start.cases
     tested = next((c for c in plan.cases if c.id == case.id), None)
@@ -70,8 +54,8 @@ def _same(ledger: CoverageLedger, case: PlannedCase, run: PriorRun) -> bool:
         tested
         and recorded
         and tuple(recorded.pages) == case.pages
-        and plan.run_ids.index(run.run) >= tested.after_runs
-        and _meaning(plan, tested) == _meaning(ledger, case)
+        and plan.owns(run.run, run.start.plan_link, tested.after_runs)
+        and recorded.plan_digest == case_digest(plan, tested) == case_digest(ledger, case)
     )
 
 

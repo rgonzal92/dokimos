@@ -202,9 +202,9 @@ class PlanFolder:
                 unreadable += 1
         return ledgers, unreadable, partial or len(names) > 128
 
-    def linking(self, runs: set[str], current: CoverageLedger) -> dict[str, CoverageLedger]:
-        """The first readable plan for each run outside the current plan."""
-        pending = runs.difference(current.run_ids)
+    def linking(self, runs: dict[str, str], current: CoverageLedger) -> dict[str, CoverageLedger]:
+        """Find each external run's matching start in one bounded scan."""
+        pending = runs.keys() - current.run_ids
         if not pending:
             return {}
         found: dict[str, CoverageLedger] = {}
@@ -217,6 +217,8 @@ class PlanFolder:
             except SettingsError:
                 continue
             for run in pending.intersection(ledger.run_ids):
+                if runs[run] and not ledger.owns(run, runs[run]):
+                    continue
                 found[run] = ledger
                 pending.remove(run)
             if not pending:

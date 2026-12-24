@@ -39,9 +39,13 @@ Save each plan as `<plan>.plan.json`, the Coverage Ledger, and derive
   FAIL (ADR-0016). `core/plan` decides that from the runs it is given.
   Match the steps, data, expected result, required evidence, links and the
   text and digest of each linked Obligation. Apply the same comparison to
-  another plan's run. A journal alone lacks steps and digests. Count a run
-  recorded by hand only if it began after seeding and nobody added or edited
-  the case since the plan was final.
+  another plan's run. Each start, including `--emit-only`, carries a digest
+  of those details for each case. This avoids copying lengthy steps and
+  proof requirements into the journal. Count a run recorded by hand only
+  if it carries the matching digest, began after seeding and nobody added
+  or edited the case since the plan was final. Earlier journals stay readable
+  and keep their verdicts. Without a digest they cannot settle a case
+  when resuming a plan.
 
 ## Consequences
 
@@ -65,7 +69,12 @@ be interrupted. If the files cannot be verified, warn and leave them in
 place. Read-only checks report pending recovery without writing.
 
 The ledger is saved before the run journal, so a linked run may have run
-nothing. Restoring the Markdown does not start a run.
+nothing. Restoring the Markdown does not start a run. A run name can
+already be taken or become available again after an interruption. For
+each `plans start --run`, save a fresh random link in both the ledger
+and the journal. Require that link to match before counting the run.
+A retry gets its own place in the ledger after any intervening edits.
+A manual `report --record` cannot supply this link.
 
 The Markdown is a copy. Dokimos keeps a hand-edited one under a new name and
 does not read it back. Plans saved before this decision have no ledger. They

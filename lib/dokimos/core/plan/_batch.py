@@ -8,7 +8,15 @@ from typing import Literal
 import msgspec
 
 from dokimos.core import SettingsError
-from dokimos.core.plan._model import CoverageLedger, LedgerGap, PlannedCase, Record, links, settle
+from dokimos.core.plan._model import (
+    CoverageLedger,
+    LedgerGap,
+    PlannedCase,
+    Record,
+    case_digest,
+    links,
+    settle,
+)
 from dokimos.core.report import Case, Start, check_start
 
 type Mode = Literal["smoke", "regression", "comprehensive"]
@@ -25,6 +33,7 @@ class BatchRequest(Record, frozen=True):
     next_batch: bool = False
     cases: tuple[str, ...] = ()
     command: Literal["run", "test"] = "run"
+    plan_link: str = ""
 
 
 class BatchSelection(msgspec.Struct, frozen=True):
@@ -52,6 +61,7 @@ def start_case(ledger: CoverageLedger, case: PlannedCase) -> Case:
         case.dependencies,
         case.fix_components,
         case.intent_basis,
+        case_digest(ledger, case),
     )
 
 
@@ -240,6 +250,7 @@ def _start(
         cases,
         chosen,
         gaps=[gap.text for gap in gaps],
+        plan_link=request.plan_link,
         questions=questions,
         exclusions=_settled(ledger, "excluded"),
         outside_browser=_settled(ledger, "outside_browser"),

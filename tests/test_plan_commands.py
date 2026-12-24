@@ -343,6 +343,107 @@ def test_prior_runs_of_another_plan_count_only_the_same_case(capsys: pytest.Capt
     assert '"selected":["C1","C3"]' in shown
 
 
+def proof_plan(capsys: pytest.CaptureFixture[str], name: str, **fields: str) -> None:
+    plans(capsys, "seed", "/checkout", "--name", name)
+    claims = [CLAIM, CLAIM | {"id": "R2", "text": "Claim 2"}]
+    cases = [case("C1", "R1", **fields), case("C2", "R2")]
+    update = {"obligations": claims, "cases": cases, "rest": REST, "final": True}
+    plans(capsys, "save", name, "--record", json.dumps(update))
+
+
+DIFFERENT_CASES = [{"proof": "Screenshot"}, {"proof": "Verify PDF", "steps": "Try refund"}]
+
+
+@pytest.mark.parametrize("taken", [False, True])
+@pytest.mark.parametrize("other", [*DIFFERENT_CASES, {"proof": "Verify PDF"}])
+def test_an_interrupted_start_never_counts_another_plans_run(
+    capsys: pytest.CaptureFixture[str], taken: bool, other: dict[str, str]
+) -> None:
+    proof_plan(capsys, "pay", proof="Verify PDF")
+    proof_plan(capsys, "other", **other)
+
+    def interrupt() -> None:
+        crash("os.rename", "pay.md", "start", "pay", "--run", "one")
+        plans(capsys)
+
+    if not taken:
+        interrupt()
+    plans(capsys, "start", "other", "--run", "one")
+    finish("one", "C1")
+    if taken:
+        interrupt()
+    for name, remaining in (("pay", ["C1", "C2"]), ("other", ["C2"])):
+        for source in (("--next-batch",), ("--prior-runs", "one")):
+            shown = plans(capsys, "start", name, "--emit-only", *source)
+            assert json.loads(shown.splitlines()[1])["selected"] == remaining
+
+
+def test_the_real_start_after_a_crash_counts_against_the_updated_plan(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    drafted(capsys)
+    crash("os.rename", "pay.md", "start", "pay", "--run", "one")
+    save(capsys, cases=[case("C1", "R1", proof="Verify PDF")])
+    plans(capsys, "start", "pay", "--run", "one")
+    finish("one", "C1")
+    shown = plans(capsys, "start", "pay", "--emit-only", "--next-batch")
+    assert json.loads(shown.splitlines()[1])["selected"] == ["C2"]
+
+
+def test_an_external_run_finds_its_plan_past_an_interrupted_start(capsys: pytest.CaptureFixture[str]) -> None:
+    proof_plan(capsys, "pay", proof="Verify PDF")
+    proof_plan(capsys, "shop", proof="Screenshot")
+    crash("os.rename", "pay.md", "start", "pay", "--run", "one")
+    plans(capsys, "start", "shop", "--run", "one")
+    finish("one", "C1")
+    proof_plan(capsys, "third", proof="Screenshot")
+    shown = plans(capsys, "start", "third", "--emit-only", "--prior-runs", "one")
+    assert json.loads(shown.splitlines()[1])["selected"] == ["C2"]
+
+
+@pytest.mark.parametrize("other", DIFFERENT_CASES)
+def test_a_manual_run_must_match_steps_and_required_proof(
+    capsys: pytest.CaptureFixture[str], other: dict[str, str]
+) -> None:
+    proof_plan(capsys, "pay", proof="Verify PDF")
+    proof_plan(capsys, "other", **other)
+    start = plans(capsys, "start", "other", "--emit-only").splitlines()[1]
+    assert main(argv=["report", "one", "--record", start]) == 0
+    finish("one", "C1")
+    for name, remaining in (("pay", ["C1", "C2"]), ("other", ["C2"])):
+        shown = plans(capsys, "start", name, "--emit-only", "--prior-runs", "one")
+        assert json.loads(shown.splitlines()[1])["selected"] == remaining
+
+
+def test_a_journal_without_case_digests_stays_readable_but_cannot_settle_a_case(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    proof_plan(capsys, "pay", proof="Verify PDF")
+    start = json.loads(plans(capsys, "start", "pay", "--emit-only").splitlines()[1])
+    for entry in start["cases"]:
+        del entry["plan_digest"]
+    assert main(argv=["report", "legacy", "--record", json.dumps(start)]) == 0
+    finish("legacy", "C1")
+    assert main(argv=["report", "legacy"]) == 0
+    assert "C1 PASS" in capsys.readouterr().out
+    shown = plans(capsys, "start", "pay", "--emit-only", "--prior-runs", "legacy")
+    assert json.loads(shown.splitlines()[1])["selected"] == ["C1", "C2"]
+
+
+@pytest.mark.parametrize("field", ["plan_link", "plan_digest"])
+def test_manual_runs_refuse_private_links_and_invalid_case_digests(
+    capsys: pytest.CaptureFixture[str], field: str
+) -> None:
+    drafted(capsys)
+    start = json.loads(plans(capsys, "start", "pay", "--emit-only").splitlines()[1])
+    if field == "plan_link":
+        start[field] = "a" * 32
+    else:
+        start["cases"][0][field] = "b" * 33
+    assert main(argv=["report", "one", "--record", json.dumps(start)]) == 1
+    assert field in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("overflow", [False, True])
 def test_a_run_recorded_by_hand_counts_until_its_case_is_edited(
     capsys: pytest.CaptureFixture[str], overflow: bool

@@ -142,9 +142,11 @@ and provides no evidence of execution.
 
 **Coverage Ledger**: The saved record behind a **Test Plan**. It holds every
 **Obligation** with its **Disposition**, every **Test Case** and every **Gap**,
-and links the runs started from it. Seeding prints the ID of each Obligation
-from the map. Its counts are exact and never a percentage. After an
-interrupted save, the ledger determines which Markdown copy to restore.
+and links each run started from it to the matching **Run Report**. Each
+start gets its own link, even when a retry uses the same run name. Seeding
+prints the ID of each Obligation from the map. Its counts are exact and never
+a percentage. After an interrupted save, the ledger determines which
+Markdown copy to restore.
 _Avoid_: coverage report, tracker
 
 **Obligation**: One rule, value, ticket claim or risk that a **Test Plan** must
@@ -165,8 +167,9 @@ ticket verdict must cover. Editing a **Test Plan** or selecting fewer
 **Test Cases** leaves that scope unchanged.
 
 **Test Case**: One planned check with an intent, source, steps, an expected
-result and a status of PLANNED, UNCONFIRMED or BLOCKED. A run ends it as PASS,
-FAIL (the verdict) or BLOCKED. _Avoid_: scenario, test (for a single row)
+result, required evidence and a status of PLANNED, UNCONFIRMED or BLOCKED.
+A run ends it as PASS, FAIL (the verdict) or BLOCKED. _Avoid_: scenario,
+test (for a single row)
 
 **Attempt**: One execution of a **Test Case** under recorded conditions.
 Several attempts can inform one case verdict without increasing the number

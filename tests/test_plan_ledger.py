@@ -447,20 +447,21 @@ def test_only_the_users_answer_confirms_a_suggestion() -> None:
 
 @pytest.mark.parametrize(("expected", "done"), [("C1 is shown", {"C1"}), ("Refused", set())])
 def test_only_an_answer_that_changes_nothing_keeps_a_result(expected: str, done: set[str]) -> None:
-    ledger = msgspec.structs.replace(planned(status="UNCONFIRMED"), run_ids=("one",))
-    start = picked(ledger).start
+    ledger = planned(status="UNCONFIRMED").linked("one", "first")
+    start = picked(ledger, plan_link="first").start
     run = PriorRun("one", start, {"C1": "PASS"})
     assert completed(ledger, [run]) == {"C1"}
     answered = apply_confirm(ledger, (Confirmation("C1", "yes", expected=expected),))
     assert completed(answered, [run]) == done
     assert completed(answered, [msgspec.structs.replace(run, verdicts={"C1": "BLOCKED"})]) == set()
-    later = msgspec.structs.replace(answered, run_ids=("one", "two"))
-    assert completed(later, [msgspec.structs.replace(run, run="two")]) == {"C1"}
+    later = answered.linked("two", "second")
+    second = PriorRun("two", picked(later, plan_link="second").start, {"C1": "PASS"})
+    assert completed(later, [second]) == {"C1"}
 
 
 def test_a_screenshot_does_not_settle_a_later_pdf_check() -> None:
-    ledger = msgspec.structs.replace(planned(proof="Screenshot"), run_ids=("one",))
-    run = PriorRun("one", picked(ledger).start, {"C1": "PASS"})
+    ledger = planned(proof="Screenshot").linked("one", "first")
+    run = PriorRun("one", picked(ledger, plan_link="first").start, {"C1": "PASS"})
     assert completed(ledger, [run]) == {"C1"}
     updated, _ = save(ledger, cases=[case("C1", "R1", pages=["/checkout"], proof="Verify PDF")])
     assert completed(updated, [run]) == set()
@@ -474,15 +475,15 @@ def test_a_result_ends_with_the_exact_rule_it_checked() -> None:
         rows = obligation("rule", PLACE, f"code must {value}", shown, subject="code must")
         return save(seeded(rows), cases=[case("C1", rows.id)], final=True)[0]
 
-    ledger, before = plan("beta"), msgspec.structs.replace(plan("alpha"), run_ids=("one",))
+    ledger, before = plan("beta"), plan("alpha").linked("one", "first")
     assert ledger.obligations[0].text == before.obligations[0].text
-    start = picked(ledger).start
+    start = picked(ledger, plan_link="first").start
     assert completed(ledger, [PriorRun("one", start, {"C1": "PASS"}, before)]) == set()
     same = msgspec.structs.replace(before, obligations=ledger.obligations)
     assert completed(ledger, [PriorRun("one", start, {"C1": "PASS"}, same)]) == {"C1"}
     seeded_later = msgspec.structs.replace(ledger, created_ms=2_000)
     for started, done in ((1_000, set()), (3_000, {"C1"})):
-        by_hand = msgspec.structs.replace(start, started_ms=started)
+        by_hand = msgspec.structs.replace(start, started_ms=started, plan_link="")
         assert completed(seeded_later, [PriorRun("hand", by_hand, {"C1": "PASS"})]) == done
 
 
