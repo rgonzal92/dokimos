@@ -406,6 +406,7 @@ class Batch(_Event, tag="batch"):
     grants: dict[str, str] = {}
     components: dict[str, str] = {}
     revision_source: Literal["observed", "history", "user", "declared", "unknown", "config"] | None = None
+    revision_unconfigured: bool = False
 
     def bound(self, live: Live) -> bool:
         return bool(

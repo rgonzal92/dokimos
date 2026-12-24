@@ -33,7 +33,7 @@ READ_RECOVERY = {
     "partial_check_failed",
 }
 RECOVERABLE = READ_RECOVERY | {"preflight"}
-BATCH_SUPPLIED = ("batch", "build", "environment", "components", "grants")
+BATCH_SUPPLIED = ("batch", "build", "environment", "components", "grants", "revision_unconfigured")
 _RUNS = Path(".dokimos/runs")
 
 

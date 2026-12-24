@@ -50,3 +50,21 @@ dependencies, every one must be explicitly recorded as unrecorded by the
 opening GitLab lookup to use this path. The existing unrecorded fallback
 without a configured revision is unchanged. See [ADR-0016](0016-derive-reports-from-case-evidence.md)
 for VERIFY FIX and rechecks.
+
+## 2026-12-24 amendment — Workspaces without a version source
+
+Without GitLab targets, an `[app].revision` or a visible build, ordinary
+checks blocked even though the same browser evidence could establish
+behavior after a failed GitLab lookup. Asking for a revision on each run
+did little to help users who had no way to see it.
+
+When no version source is configured and no deployment evidence applies,
+a `Current` CHECK BEHAVIOR or REPRODUCE check may grade PASS or FAIL with
+revision and source `unknown`. Dokimos marks these batches when issued so
+older journals keep their original verdicts. The Run Report shows
+**Application revision unrecorded** and a nonblocking Deployment Gap.
+
+A fix claim must identify the deployed build. Keep the revision and
+correction requirements for VERIFY FIX, superseding a FAIL and verifying
+a Finding. A failure without a known revision cannot serve as the baseline
+for verification. General QA build pinning and action approvals still apply.

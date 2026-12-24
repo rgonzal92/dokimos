@@ -304,34 +304,41 @@ def test_a_visible_version_can_use_the_fetched_link(env: ReportEnv) -> None:
     assert "## C1 PASS VERIFY FIX" in text(env)
 
 
+@pytest.mark.parametrize("history", [DOWN, DeploymentHistory()])
 @pytest.mark.parametrize("command", ["test", "bug-hunt"])
 @pytest.mark.parametrize("intent", ["CHECK BEHAVIOR", "REPRODUCE"])
 @pytest.mark.parametrize(("conclusion", "verdict"), [("match", "PASS"), ("contradiction", "FAIL")])
 @pytest.mark.parametrize("dependencies", [(), ("web", "api")])
-def test_an_ordinary_check_still_grades_when_gitlab_is_unreachable(
+def test_an_ordinary_check_grades_without_a_version(
     env: ReportEnv,
+    history: DeploymentHistory,
     command: str,
     intent: str,
     conclusion: str,
     verdict: str,
     dependencies: tuple[str, ...],
 ) -> None:
-    notice = begin(env, DOWN, intent, *dependencies, command=command)
-    assert "Application revision unrecorded for web. GitLab did not answer in time." in notice
+    notice = begin(env, history, intent, *dependencies, command=command)
+    if history == DOWN:
+        assert "Application revision unrecorded for web. GitLab did not answer in time." in notice
     decide(env)
     observe(env, "unknown", conclusion)
     report = text(env)
     assert f"## C1 {verdict} {intent} · Application revision unrecorded" in report
     head = report.split("PASS 1" if verdict == "PASS" else "FAIL 1")[0]
     assert "Application revision unrecorded" in head
-    assert '"Deployment Gaps":["Application revision unrecorded for web.' in report
+    reason = " for web." if history == DOWN else ". No version source configured."
+    assert '"Deployment Gaps":["Application revision unrecorded' + reason in report
     if verdict == "PASS":
         result = "Ticket verdict PASS" if command == "test" else "Hunt Result No confirmed defects found"
         assert result in report
 
 
-def test_an_allowed_unrecorded_revision_does_not_warn_that_it_blocks_grading(env: ReportEnv) -> None:
-    begin(env, DOWN)
+@pytest.mark.parametrize("history", [DOWN, DeploymentHistory()])
+def test_an_allowed_unrecorded_revision_does_not_warn_that_it_blocks_grading(
+    env: ReportEnv, history: DeploymentHistory
+) -> None:
+    begin(env, history)
     decide(env)
     issued = record_event("trial", Batch("C1", 1, "unknown", "item1"), env=env)
     assert issued.batch and not issued.revision_blocked
@@ -364,10 +371,13 @@ PINNED = GeneralQA(SITE, "Viewer", "unknown", ("Ready",))
 
 
 @pytest.mark.parametrize("general", [None, PINNED])
-def test_the_fallback_leaves_build_pinned_rules_alone(env: ReportEnv, general: GeneralQA | None) -> None:
+@pytest.mark.parametrize("history", [DOWN, DeploymentHistory()])
+def test_the_fallback_leaves_build_pinned_rules_alone(
+    env: ReportEnv, history: DeploymentHistory, general: GeneralQA | None
+) -> None:
     approved = ApprovedGeneralQA("grant", "Show tax", ("/orders",), PINNED)
     authority = ExpectationAuthority(lambda: [approved])
-    begin(env, DOWN)
+    begin(env, history)
     decide(env, authority, source="grant", general=general)
     batch = record_event("trial", Batch("C1", 1, "unknown", "item1"), authority=authority, env=env).batch
     run_check(batch, "C1", "/orders", env)
@@ -386,8 +396,11 @@ def test_a_confirmed_suggestion_still_needs_a_known_revision(env: ReportEnv) -> 
     assert "## C1 BLOCKED" in text(env)
 
 
-def test_a_failure_without_a_version_cannot_prove_a_later_fix(env: ReportEnv) -> None:
-    begin(env, DOWN)
+@pytest.mark.parametrize("history", [DOWN, DeploymentHistory()])
+def test_a_failure_without_a_version_cannot_prove_a_later_fix(
+    env: ReportEnv, history: DeploymentHistory
+) -> None:
+    begin(env, history)
     decide(env)
     failed = observe(env, "unknown", "contradiction")
     user = claim("user")
@@ -721,3 +734,26 @@ def test_partial_rollout_requires_a_new_decision_after_confirmation(env: ReportE
     decide(env, attempt=2, confirmed_intent="VERIFY FIX", deployment_fix="ABC-12")
     observe(env, "ui", attempt=2)
     assert "Ticket verdict PASS" in text(env)
+
+
+def test_replaying_an_older_unknown_revision_keeps_the_original_block(env: ReportEnv) -> None:
+    begin(env, DeploymentHistory())
+    decide(env)
+    observe(env, "unknown")
+    journal = env.runs / "trial" / "report.jsonl"
+    journal.write_bytes(journal.read_bytes().replace(b',"revision_unconfigured":true', b""))
+    report = text(env)
+    assert "## C1 BLOCKED" in report and "Application revision unknown for C1" in report
+
+
+@pytest.mark.parametrize("history", [BOTH, DeploymentHistory()])
+def test_unknown_cannot_bypass_a_configured_version(env: ReportEnv, history: DeploymentHistory) -> None:
+    if history != BOTH:
+        env = with_revision(env, "app-2.4.0")
+    begin(env, history)
+    decide(env)
+    batch = Batch("C1", 1, "unknown", "item1", revision_unconfigured=True)
+    with pytest.raises(SettingsError, match="Omit batch.revision_unconfigured"):
+        record_event("trial", batch, env=env)
+    observe(env, "unknown")
+    assert "## C1 BLOCKED" in text(env)

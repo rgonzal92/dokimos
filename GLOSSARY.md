@@ -171,7 +171,9 @@ versions as `history` from read-only GitLab deployments or releases. For
 VERIFY FIX, link each part of the correction to its running revision.
 An opt-in Workspace `[app].revision` can supply a single running revision at
 run start and permit VERIFY FIX without per-run fix-linking proof. Component
-Deployment Evidence takes precedence when it applies.
+Deployment Evidence takes precedence when it applies. **Application revision
+unrecorded** means the browser evidence can establish ordinary behavior
+without identifying the build. It cannot establish a verified fix.
 
 **Risk Priority**: The order for checking a risk, from P0 (critical) to P3
 (minor). It does not establish a rule or grant approval.

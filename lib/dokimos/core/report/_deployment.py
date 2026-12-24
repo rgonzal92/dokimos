@@ -91,9 +91,9 @@ def case_rollout(start: Start, case: Case, rollout: Rollout | None) -> Rollout |
 
 
 def unrecorded(start: Start, case: Case, d: Decision, batch: Batch) -> bool:
-    """Whether an ordinary check may be graded without a revision because GitLab supplied none."""
+    """Whether an ordinary check may be graded without a revision (ADR-0019)."""
     return bool(
-        start.unrecorded
+        (start.unrecorded or batch.revision_unconfigured)
         and batch.revision_source == "unknown"
         and d.rule == "Current"
         and not d.general
@@ -150,7 +150,12 @@ def _provenance(
 ) -> Batch:
     source = batch.revision_source
     if batch.revision.lower() in UNKNOWN_REVISIONS or source == "unknown":
-        return replace(batch, revision_source="unknown")
+        unconfigured = (
+            batch.revision == "unknown"
+            and not (start.configured_revision or start.versions or start.unrecorded or rollout)
+            and not active.deployment
+        )
+        return replace(batch, revision_source="unknown", revision_unconfigured=unconfigured)
     proof = active.deployment
     if rollout and case.dependencies:
         parts = rollout.components

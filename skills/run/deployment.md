@@ -32,6 +32,15 @@
    single revision only if the opening lookup lists every dependency as
    unrecorded and no component rollout applies.
 
+## No configured version source
+
+   With neither GitLab targets nor `[app].revision`, use a visible revision
+   when available. Otherwise follow the ordinary check rule in
+   `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`. Report **Application revision
+   unrecorded**. Keep General QA build pinning and action approvals in force.
+   A FAIL without a revision cannot prove a later fix. Establish a fresh
+   failure on a known revision before verifying a correction.
+
 ## Other evidence and deployment changes
 
    Without either configured revision path, for every VERIFY FIX Attempt, including a newly confirmed goal, first
