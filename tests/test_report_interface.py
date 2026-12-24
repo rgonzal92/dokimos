@@ -3,6 +3,7 @@
 import fcntl
 import json
 import resource
+import zlib
 from itertools import count
 from pathlib import Path
 
@@ -537,6 +538,14 @@ def test_a_batch_must_have_been_issued_by_the_run(env: ReportEnv) -> None:
         load_batch("b.000000000000.trial", env=env)
 
 
+def png_rows(rows: bytes, height: int = 1, layout: bytes = PNG[24:29]) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return len(data).to_bytes(4) + kind + data + zlib.crc32(kind + data).to_bytes(4)
+
+    header = PNG[16:20] + height.to_bytes(4) + layout
+    return PNG[:8] + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + PNG[-12:]
+
+
 @pytest.mark.parametrize(
     "damaged",
     [
@@ -547,6 +556,12 @@ def test_a_batch_must_have_been_issued_by_the_run(env: ReportEnv) -> None:
         pytest.param(PNG[:57] + PNG[-12:], id="missing-final-image-chunk"),
         pytest.param(PNG[:33] + PNG[57:], id="missing-first-image-chunk"),
         pytest.param(PNG + b"junk", id="after-end"),
+        pytest.param(png_rows(bytes(1)), id="missing-pixels"),
+        pytest.param(png_rows(bytes(4), height=2), id="missing-row"),
+        pytest.param(png_rows(bytes(5)), id="extra-pixel-data"),
+        pytest.param(png_rows(bytes(4) + bytes([5, 0, 0, 0]), height=2), id="bad-row-filter"),
+        pytest.param(png_rows(bytes(4), layout=bytes([8, 1, 0, 0, 0])), id="bad-color-type"),
+        pytest.param(png_rows(bytes(4), layout=bytes([8, 2, 1, 0, 0])), id="bad-compression"),
     ],
 )
 def test_damaged_screenshot_blocks_the_report_and_finding(env: ReportEnv, damaged: bytes) -> None:

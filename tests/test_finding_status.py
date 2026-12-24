@@ -245,13 +245,16 @@ def test_distinct_records_on_one_page_need_their_own_evidence(tmp_path: Path) ->
     assert image("two", "C4") in details and image("two", "C5") in details
 
 
-def test_interruption_rolls_back_all_evidence_and_concurrent_retries_record_once(tmp_path: Path) -> None:
+def test_interruption_rolls_back_all_evidence_and_concurrent_retries_record_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     key = original(tmp_path)
     attempt = correction(key, "interrupted")
     final = Path(image("interrupted", "C4"))
     original_image = final.read_bytes()
     final.write_bytes(b"incomplete capture")
     assert main(argv=attempt) == 1
+    assert "dokimos report" in capsys.readouterr().err
     detail = command(tmp_path, "finding", "show", key)
     assert "status: OPEN" in detail and "--page 2" not in detail
     final.write_bytes(original_image)

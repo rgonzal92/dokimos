@@ -67,11 +67,23 @@ def run_of(ref: str) -> str:
     return batch[1] if batch else ref
 
 
-def _png_blocks(data: bytes) -> Iterator[bytes]:
+def _png_layout(data: bytes) -> tuple[int, int]:
     if not data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
         raise ValueError
-    if not int.from_bytes(data[16:20]) or not int.from_bytes(data[20:24]):
+    width, height = int.from_bytes(data[16:20]), int.from_bytes(data[20:24])
+    depth, color, compression, filtering, interlace = data[24:29]
+    if not width or not height or compression or filtering or interlace:
         raise ValueError
+    channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
+    if not channels or depth not in ((1, 2, 4, 8, 16) if color == 0 else (8, 16)):
+        raise ValueError
+    row_size = 1 + (width * channels * depth + 7) // 8
+    if row_size * height > 256 * 1024 * 1024:
+        raise ValueError
+    return row_size, row_size * height
+
+
+def _png_blocks(data: bytes) -> Iterator[bytes]:
     view, offset = memoryview(data), 8
     block_size = 64 * 1024
     for _ in range(16_384):
@@ -98,14 +110,17 @@ def read_png(path: Path, *, private: bool, limit: int = IMAGE_LIMIT) -> bytes:
         if path.suffix != ".png":
             raise ValueError
         data = read_regular(path, limit=limit, private=private)
+        row_size, expected = _png_layout(data)
         stream, expanded = zlib.decompressobj(), 0
         for block in _png_blocks(data):
             while block:
-                expanded += len(stream.decompress(block, 1024 * 1024))
-                if expanded > 256 * 1024 * 1024 or stream.unused_data:
+                pixels = stream.decompress(block, 1024 * 1024)
+                filters = pixels[-expanded % row_size :: row_size]
+                expanded += len(pixels)
+                if expanded > expected or stream.unused_data or max(filters, default=0) > 4:
                     raise ValueError
                 block = stream.unconsumed_tail
-        if not expanded or not stream.eof:
+        if expanded != expected or not stream.eof:
             raise ValueError
     except (ValueError, zlib.error):
         raise ValueError("Invalid screenshot.") from None

@@ -112,7 +112,7 @@ def _valid(node: Any, root: bool = True) -> bool:
             and node["text"].isprintable()
             and isinstance(node.get("marks", []), list)
             and all(
-                isinstance(m, dict) and m.get("type") in ("strong", "em", "link", "code")
+                isinstance(m, dict) and m.get("type") in ("strong", "em", "link", "code", "strike")
                 for m in node.get("marks", [])
             )
         )
@@ -254,7 +254,8 @@ def _conflicts(lines: Iterable[str]) -> set[str]:
 
 
 def _subject(text: str) -> str:
-    text = re.sub(r"\b(?:do )?(?:not|never)\s+", "", text.casefold())
+    text = re.sub(r"\bdon['’]t\b", "do not", text.casefold())
+    text = re.sub(r"\b(?:do )?(?:not|never)\s+", "", text)
     text = re.sub(r"\b(?:show|hide)\b", "show", text)
     text = re.sub(r"\b(?:visible|hidden)\b", "visible", text)
     text = re.sub(r"\b(?:disable|enable)(d?)\b", r"enable\1", text)
