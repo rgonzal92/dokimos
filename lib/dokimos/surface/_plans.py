@@ -442,18 +442,16 @@ def _start(args: argparse.Namespace, database: Path) -> None:
         )
         picked = select_batch(ledger, request, completed=completed(ledger, prior), inferred=inferred)
         if not args.emit_only:
-            before = folder.snapshot(name)
             runs = tuple(dict.fromkeys((*ledger.run_ids, args.run)))
             linked = msgspec.structs.replace(picked.ledger, run_ids=runs)
-            try:
-                kept = folder.save(linked, render_markdown(linked, picked))
+
+            def committed(exc: BaseException) -> bool:
+                return not isinstance(exc, SettingsError) and _began(args.run, picked.start)
+
+            with folder.saving(linked, render_markdown(linked, picked), committed=committed) as kept:
                 recorded = record_event(args.run, picked.start, history=gitlab_history, authority=lookup)
                 notice, revision = recorded.notice, recorded.configured_revision
                 started_ms = recorded.started_ms
-            except BaseException as exc:
-                if isinstance(exc, SettingsError) or not _began(args.run, picked.start):
-                    folder.restore(name, before)
-                raise
             count = len(picked.selected)
             noun = "case" if count == 1 else "cases"
             print(f"Started {args.run} with {count} selected {noun} and linked it to plan {name}.")
