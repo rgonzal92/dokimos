@@ -310,7 +310,37 @@ def _signature(info: os.stat_result) -> tuple[int, ...]:
     return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_mode)
 
 
-def load_config(path: Path = Path(".dokimos/config.toml"), *, safe: bool = False) -> WorkspaceConfig:
+def _diagnose(settings: dict[str, object]) -> None:
+    hints = []
+    if settings.keys() - set(WorkspaceConfig.__struct_fields__):
+        hints.append("Check unknown sections or keys in .dokimos/config.toml.")
+    if "app" not in settings:
+        hints.append("Check settings in app in .dokimos/config.toml.")
+    dependencies = {"field_state": "app", "knowledge": "repos"}
+    valid: dict[str, object] = {} if "repos" in settings else {"repos": []}
+    for field in msgspec.structs.fields(WorkspaceConfig):
+        name = field.name
+        if name not in settings:
+            continue
+        dependency = dependencies.get(name)
+        try:
+            if dependency and dependency not in valid:
+                msgspec.convert(settings[name], type=field.type)
+                continue
+            section = {"app": {"base_url": "https://example.test"}, name: settings[name]}
+            if dependency in valid:
+                section[dependency] = valid[dependency]
+            msgspec.convert(section, type=WorkspaceConfig)
+            valid[name] = settings[name]
+        except ValueError as exc:
+            hints.append(f"{name}: {_setting_hint(exc)}")
+    if hints:
+        raise SettingsError("\n".join(hints))
+
+
+def load_config(
+    path: Path = Path(".dokimos/config.toml"), *, safe: bool = False, diagnose: bool = False
+) -> WorkspaceConfig:
     global _last_config
     with regular_file(path) as fd:
         info = os.fstat(fd)
@@ -326,9 +356,13 @@ def load_config(path: Path = Path(".dokimos/config.toml"), *, safe: bool = False
                     or len(data := stream.read(_MAX_SETTINGS + 1)) > _MAX_SETTINGS
                 ):
                     raise SettingsError("Settings file too large. Keep .dokimos/config.toml within 1 MiB.")
+                settings: dict[str, object] = {}
                 try:
-                    cfg = msgspec.convert(tomllib.loads(data.decode()), type=WorkspaceConfig)
+                    settings = tomllib.loads(data.decode())
+                    cfg = msgspec.convert(settings, type=WorkspaceConfig)
                 except ValueError as exc:
+                    if diagnose and isinstance(exc, msgspec.ValidationError):
+                        _diagnose(settings)
                     hint = _setting_hint(exc)
                     error = InvalidApplicationRevision if hint.startswith(_APP_REVISION) else SettingsError
                     raise error(hint) from None
