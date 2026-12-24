@@ -9,8 +9,9 @@ class JiraCriterion(msgspec.Struct, frozen=True):
     expected: str
 
 
-class JiraTicketCriteria(msgspec.Struct, frozen=True):
+class JiraTicketCriteria(msgspec.Struct, frozen=True, omit_defaults=True):
     """One live read of a ticket. Leave `site` empty unless the read proved the site and issue key."""
 
     site: str = ""
     claims: tuple[JiraCriterion, ...] = ()
+    inferred: dict[str, tuple[str, str]] = {}

@@ -398,6 +398,7 @@ def _handoff(run: str, picked: BatchSelection, revision: str, started_ms: int = 
         "gaps": start.gaps,
         **({"advisories": start.advisories} if start.advisories else {}),
         "questions": start.questions,
+        **({"inferred": ledger.inferred} if ledger.inferred else {}),
         **({"configured_revision": revision} if revision else {}),
         "notes": ledger.notes,
         "outside_browser": [
@@ -425,6 +426,7 @@ def _start(args: argparse.Namespace, database: Path) -> None:
     from dokimos.core.plan import BatchRequest, completed, render_markdown, select_batch
     from dokimos.core.report import record_event
     from dokimos.core.sanitize import fence, fence_json
+    from dokimos.surface._inference import evidence
     from dokimos.surface._plan_files import plan_folder, plan_name
     from dokimos.surface._report import authority, gitlab_history
 
@@ -435,16 +437,17 @@ def _start(args: argparse.Namespace, database: Path) -> None:
     with plan_folder(write=not args.emit_only) as folder:
         ledger = folder.load(name)
         prior, unreadable = _prior_runs(folder, ledger, args.prior_runs)
-        picked = select_batch(ledger, request, completed=completed(ledger, prior))
+        inferred, lookup = (
+            ({}, authority(database)) if args.emit_only else evidence(database, ledger, request)
+        )
+        picked = select_batch(ledger, request, completed=completed(ledger, prior), inferred=inferred)
         if not args.emit_only:
             before = folder.snapshot(name)
             runs = tuple(dict.fromkeys((*ledger.run_ids, args.run)))
             linked = msgspec.structs.replace(picked.ledger, run_ids=runs)
             try:
                 kept = folder.save(linked, render_markdown(linked, picked))
-                recorded = record_event(
-                    args.run, picked.start, history=gitlab_history, authority=authority(database)
-                )
+                recorded = record_event(args.run, picked.start, history=gitlab_history, authority=lookup)
                 notice, revision = recorded.notice, recorded.configured_revision
                 started_ms = recorded.started_ms
             except BaseException as exc:

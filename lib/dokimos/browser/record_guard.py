@@ -311,20 +311,21 @@ class RecordGuard:
         self._entered = self._entered or _enters(step)
         return step
 
-    async def dispatch(self, target: Locator, step: MacroStep) -> None:
+    async def dispatch(self, target: Locator, step: MacroStep, path: str | None = None) -> None:
         """Check the move locally and send to that same element before a picker can reopen.
 
         A click must stay one gesture, so it can still reach a record that moves as it leaves a field
         (test_a_click_that_leaves_a_field_can_reach_a_moved_record).
         """
+        pinned = await _navigation(target, step, path) if path is not None else None
         if step.op in ("hover", "select"):
-            await self._port.send(step, target)
+            await self._port.send(step, pinned or target)
             return
-        element = None if step.op == "click" else await target.element_handle()
+        element = None if step.op == "click" else pinned or await target.element_handle()
         if element and self._recheck and step.op == "press" and not await _ask(element, _FOCUSED):
             if not _tabs(step) or not await _ask(element, "el => el.matches('select')"):
                 raise Refused(_ELSEWHERE)
-        await self._port.send(step, element if element and self._recheck else target)
+        await self._port.send(step, element if element and self._recheck else pinned or target)
         if element or not await self._held():
             self.forget_focus()
         if element and not _tabs(step):
@@ -407,3 +408,25 @@ class RecordGuard:
             raise ValueError(MOVED)
         if not step.target and step.op == "press" and not await self._held():
             raise ValueError(_ELSEWHERE)
+
+
+async def _navigation(target: Locator, step: MacroStep, path: str) -> ElementHandle:
+    element = await target.element_handle(timeout=1000)
+    valid = await _ask(
+        element,
+        """(el, [path, op]) => {
+        if (location.pathname !== path || el.form || el.closest("form,a,[contenteditable]") ||
+            el.querySelector("button,a,input,select,textarea,[contenteditable]") ||
+            [...el.attributes].some(a => a.name.startsWith("on"))) return false;
+        const tab = el.matches('button[type=button][role=tab]');
+        const search = el.matches('input[type=search]');
+        if (op === "click") return tab || el.matches('button[type=button][aria-haspopup=dialog]');
+        if (op === "press") return tab || search;
+        if (op === "fill") return search;
+        return op === "select" && el.matches("select") && !!el.closest("search,[role=search]");
+    }""",
+        [path, step.op],
+    )
+    if not valid:
+        raise Refused("Navigation requires the reviewed tab, dialog opener or search filter.")
+    return element

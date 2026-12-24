@@ -7,6 +7,7 @@ from typing import Literal, get_args
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.config import SourceLine
 from dokimos.core.obligations import Kind, PageObligations
 from dokimos.core.report import Intent
 from dokimos.core.sanitize import each_text, evidence_text
@@ -99,6 +100,8 @@ class PlannedCase(Record, frozen=True):
     deferred: str = ""
     after_runs: int = 0
     edited: bool = False
+    infer: bool = False
+    code: SourceLine | None = None
 
 
 class LedgerGap(Record, frozen=True):
@@ -126,6 +129,7 @@ class CoverageLedger(Record, frozen=True, tag_field="schema_version", tag=1):
     run_ids: tuple[str, ...] = ()
     default_goal: tuple[Intent, str] | None = None
     explicit_goal: bool = False
+    inferred: dict[str, str] = {}
 
     def counts(self) -> dict[Disposition, int]:
         found = Counter(row.disposition for row in self.obligations)

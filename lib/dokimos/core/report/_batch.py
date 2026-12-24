@@ -268,6 +268,8 @@ class _Execution(msgspec.Struct, frozen=True):
     def _request(self, cmd: Act, batch: Batch, d: Decision) -> AttemptRequest:
         if not self.admit and (reason := self.validate(cmd)):
             raise SettingsError(reason)
+        if batch.navigation:
+            batch.navigation.check(cmd, self.env.settings())
         request, live = self._bound(msgspec.structs.replace(cmd, run_id=self.session.run), batch, d)
         verify = partial(self.session.authorize_preparation, batch, live) if live else _unapproved
         return AttemptRequest(request, batch, live, bool(d.intermittent), verify)

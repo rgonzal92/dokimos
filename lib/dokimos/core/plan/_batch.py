@@ -123,7 +123,7 @@ def _open_rows(ledger: CoverageLedger) -> Iterator[LedgerGap]:
 
 def _leads(ledger: CoverageLedger, request: BatchRequest) -> dict[str, LedgerGap]:
     """Keep optional Source Map guesses visible beside the ticket cases with established rules."""
-    if request.command != "test" or not any(case.status == "PLANNED" for case in ledger.cases):
+    if request.command != "test":
         return {}
     mapped = {row.id for row in ledger.obligations if row.origin == "map"}
     return {
@@ -186,11 +186,11 @@ def _suggestion(case: PlannedCase) -> str:
     return f"{text} (basis: {' / '.join(unique.values())})" if unique else text
 
 
-def _questions(cases: Iterable[PlannedCase]) -> Iterator[str]:
+def _questions(cases: Iterable[PlannedCase], inferred: dict[str, str]) -> Iterator[str]:
     for case in cases:
         if case.intent == "UNCONFIRMED":
             yield f"{case.id}: What is the goal of this case? CHECK BEHAVIOR, REPRODUCE, or VERIFY FIX."
-        if case.status == "UNCONFIRMED":
+        if case.status == "UNCONFIRMED" and case.id not in inferred:
             yield f"{case.id}: Is this the expected result? {_suggestion(case)}"
 
 
@@ -223,7 +223,7 @@ def _start(
     ]
     criteria = [row.text for row in claims] + [text for case in cases for text in case.criteria]
     pages = [row.page for row in claims if row.page] + [page for case in cases for page in case.pages]
-    questions = list(_questions(shown[: len(chosen)]))
+    questions = list(_questions(shown[: len(chosen)], ledger.inferred))
     reserved = criteria + pages + questions + [gap.text for gap in gaps]
     reserved.extend(item for case in cases for item in case.prerequisites)
     seen = {tuple(text.casefold().split()) for text in reserved}
@@ -276,14 +276,21 @@ def _checked(start: Start) -> Start:
 
 
 def select_batch(
-    ledger: CoverageLedger, request: BatchRequest, *, completed: frozenset[str] = frozenset()
+    ledger: CoverageLedger,
+    request: BatchRequest,
+    *,
+    completed: frozenset[str] = frozenset(),
+    inferred: dict[str, str] | None = None,
 ) -> BatchSelection:
     """Pick the cases to run now. `completed` holds those with a live PASS or FAIL.
 
     The start grants no approval. Each case that waits is deferred in the returned ledger and named in a Gap.
     """
+    ledger = msgspec.structs.replace(ledger, inferred=inferred or {})
     leads = _leads(ledger, request)
     chosen = _chosen(ledger, request, completed, leads)
+    if leads and not chosen:
+        raise SettingsError("Only Source Map leads remain. Link a ticket claim before verifying this ticket.")
     recorded = {*chosen, *completed, *leads}
     waiting = (c for c in _ranked(ledger) if c.status != "BLOCKED" and c.id not in recorded)
     deferred = {case.id: _left_out(case, request) for case in waiting}

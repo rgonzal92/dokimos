@@ -100,7 +100,8 @@ def _header(ledger: CoverageLedger) -> list[str]:
 
 def _batch(selection: BatchSelection) -> list[str]:
     deferred = [f"- {key} deferred, {reason}" for key, reason in selection.deferred.items()]
-    return ["## Latest batch", f"- Selected: {', '.join(selection.selected)}", *deferred, ""]
+    inferred = [f"- {key} · {_cell(source)}" for key, source in selection.ledger.inferred.items()]
+    return ["## Latest batch", f"- Selected: {', '.join(selection.selected)}", *inferred, *deferred, ""]
 
 
 def render_markdown(ledger: CoverageLedger, selection: BatchSelection | None = None) -> str:

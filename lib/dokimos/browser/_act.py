@@ -1,16 +1,20 @@
 """Validate the shape of browser actions before any step runs."""
 
 import re
-from typing import get_args, get_type_hints
+from typing import TYPE_CHECKING, get_args, get_type_hints
 from urllib.parse import parse_qsl, urlsplit
 
 import msgspec
 from playwright.async_api import Page
+from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import REF_TOKEN, Act, MacroStep, StepResult, opt_str
 from dokimos.core.report import AttemptFailure, AttemptOutcome
 from dokimos.core.sanitize import mask, private
+
+if TYPE_CHECKING:
+    from dokimos.browser.snapshot import Snapshot
 
 _ROLES = get_args(get_type_hints(Page.get_by_role)["role"])
 _SAFE_CSS = re.compile(
@@ -158,3 +162,19 @@ def rejection(
     """Refuse a call before any of its steps start."""
     result = StepResult(False, 0, "", auth_expired=expired, error=reason, evidence=counts)
     return AttemptOutcome(result, failure)
+
+
+def timeout_hint(view: "Snapshot", step: MacroStep, root: str | None = None) -> str:
+    if step.op in ("goto", "eval"):
+        return f"{step.op} timed out. Check readiness."
+    root = root or view.describe_root(opt_str(step.scope), step.target)
+    return f"Locator timed out in {root}. Check frame, readiness, visibility and active filters."
+
+
+def step_error(view: "Snapshot", exc: Exception, step: MacroStep) -> tuple[str, type[Exception] | None]:
+    if isinstance(exc, ValueError):
+        return str(exc), type(exc)
+    if isinstance(exc, (BrowserTimeout, TimeoutError)):
+        return timeout_hint(view, step), None
+    invalid = "selector" in str(exc).lower()
+    return "Invalid selector." if invalid else "Browser step failed. Take a new snapshot.", None

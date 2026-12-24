@@ -58,8 +58,9 @@ but only the Submit rule. The ticket also mentions Cancel.
   In a Coverage Ledger case, put the proposed result in `expected` and
   its basis only in `source`.
   A suggestion is never a rule.
-  The case gets no PASS or FAIL until the user confirms it. The user is then its
-  source and it becomes PLANNED.
+  Only a user answer makes it PLANNED. Ticket + Code in
+  `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` can establish an expectation
+  for one ticket run while keeping the saved suggestion.
   Unsourced cases with no reasonable suggestion stay BLOCKED.
 
 4. **Outside browser.** Give each Outside-Browser Check a reason and one tag.
@@ -87,7 +88,7 @@ A plan grants no approval. It proves nothing about the live site. `/dokimos:run`
 rechecks every case.
 A Standing Approval covers only the save, create and edit it allows when listed
 under Steps & Data. The run
-asks once at the end about every other Live Effect and every UNCONFIRMED case,
+asks once at the end about every other Live Effect and each remaining UNCONFIRMED case,
 and needs a screenshot and passive error counts for each PASS or FAIL.
 
 ## Before saving

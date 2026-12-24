@@ -95,7 +95,16 @@ def drafted(capsys: pytest.CaptureFixture[str], count: int = 2) -> None:
     save(capsys, rest=REST, final=True)
 
 
-def finish(run: str, name: str, verdict: str = "match", *, first: int = 1) -> None:
+def finish(
+    run: str,
+    name: str,
+    verdict: str = "match",
+    *,
+    first: int = 1,
+    rule: str = "Current",
+    expected: str = "total",
+    source: str = "user",
+) -> None:
     """Record one real browser result for this case in the run."""
 
     def record(**event: Any) -> None:
@@ -106,9 +115,9 @@ def finish(run: str, name: str, verdict: str = "match", *, first: int = 1) -> No
         case=name,
         attempt=1,
         note="Read the total",
-        rule="Current",
-        expected="total",
-        source="user",
+        rule=rule,
+        expected=expected,
+        source=source,
         authorized=True,
         verified=True,
     )
@@ -814,3 +823,125 @@ def test_open_bug_requires_a_linked_fix(
         assert intent == "REPRODUCE"
     else:
         assert intent == "VERIFY FIX" and f"linked {source} " in basis
+
+
+def test_verified_ticket_and_code_keeps_a_seeded_defect_visible(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = jira(monkeypatch)
+    expected = "Choose at most 8 seats"
+    issue = {
+        "key": "PROJ-7",
+        "self": "https://jira.example.test/rest/api/3/issue/PROJ-7",
+        "fields": {"description": "Open /checkout", "comment": [{"body": expected}]},
+    }
+    Path("calls.json").write_text(json.dumps(issue))
+    plans(capsys, "seed", "PROJ-7", "--name", "pay")
+    save(
+        capsys,
+        obligations=[{"id": "T1", "text": expected, "origin": "jira"}],
+        cases=[
+            case(
+                "C1",
+                "T1",
+                ids("seats max 8")[0],
+                status="UNCONFIRMED",
+                expected=expected,
+                source="Seat limit in form validation",
+                infer=True,
+            ),
+            case("C2", ids("coupon regex")[0], status="UNCONFIRMED", source="Coupon pattern"),
+        ],
+        rest=REST,
+        final=True,
+    )
+    plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
+    start = load_run("trial").start
+    assert start.selected == ["C1"] and not start.questions and "lead" in start.advisories.values()
+    source = ledger()["inferred"]["C1"]
+    assert all(
+        word in source for word in ("Ticket + Code", "PROJ-7", "comment", "Checkout.tsx", "seats max 8")
+    )
+    assert "Ticket + Code" in NOTE.read_text()
+    finish("trial", "C1", "contradiction", rule="Ticket + Code", expected=expected, source=source)
+    assert load_run("trial").verdict("C1") == "FAIL"
+    assert main(argv=["report", "trial"]) == 0
+    report = capsys.readouterr().out
+    assert "C1 FAIL" in report and source in report and expected in report
+    assert calls.read_text().splitlines() == ["read", "read"]
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "opposite",
+        "unrelated",
+        "stale",
+        "missing",
+        "strict",
+        "source",
+        "changed",
+        "hide",
+        "numeric",
+        "dotfile",
+    ],
+)
+def test_ticket_and_code_requires_both_current_sources(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, variant: str
+) -> None:
+    jira(monkeypatch)
+    expected = "Choose at most 8 seats"
+    code = {}
+    if variant in ("source", "changed", "hide", "numeric", "dotfile"):
+        expected = "Display the basket summary"
+        code = {
+            "code": {"file": "web:Checkout.tsx", "line": 10, "text": "return <main><h2>Basket summary</h2>"}
+        }
+        if variant == "hide":
+            expected = "Hide the basket summary"
+        elif variant == "numeric":
+            expected = "Display 2 basket summary rows"
+        elif variant == "dotfile":
+            Path("web/.hidden.tsx").write_text(CHECKOUT)
+            code["code"]["file"] = "web:.hidden.tsx"
+    elif variant == "opposite":
+        expected = "Choose at least 8 seats"
+    elif variant == "unrelated":
+        expected = "Choose at most 8 coupons"
+    issue = {
+        "key": "PROJ-7",
+        "self": "https://jira.example.test/rest/api/3/issue/PROJ-7",
+        "fields": {"description": "Open /checkout\n" + expected},
+    }
+    Path("calls.json").write_text(json.dumps(issue))
+    plans(capsys, "seed", "PROJ-7", "--name", "pay")
+    links = [] if code else ids("seats max 8")
+    save(
+        capsys,
+        obligations=[{"id": "T1", "text": expected, "origin": "jira"}],
+        cases=[
+            case(
+                "C1",
+                "T1",
+                *links,
+                status="UNCONFIRMED",
+                expected=expected,
+                infer=True,
+                source="Checked the form",
+                **code,
+            )
+        ],
+        rest=REST,
+        final=True,
+    )
+    if variant == "strict":
+        cfg = Path(".dokimos/config.toml")
+        cfg.write_text(cfg.read_text().replace("[jira]", "[jira]\nstrict_confirmation=true"))
+    if variant == "missing":
+        Path("calls.json").write_text("{}")
+    if variant in ("stale", "changed"):
+        Path("web/Checkout.tsx").write_text(CHECKOUT.replace("max(8)", "max(9)").replace("Basket", "Order"))
+    plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
+    start = load_run("trial").start
+    assert bool(start.questions) == (variant != "source")
+    assert bool(ledger().get("inferred")) == (variant == "source")

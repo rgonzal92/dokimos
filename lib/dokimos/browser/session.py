@@ -14,7 +14,7 @@ from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import _navigation, _prerequisites, locators
-from dokimos.browser._act import query_keys, rejection, validate_act
+from dokimos.browser._act import query_keys, rejection, step_error, timeout_hint, validate_act
 from dokimos.browser._checkpoint import Checkpoint
 from dokimos.browser._health import SAVED_EXPIRY, TAB_STOP, PageHealth
 from dokimos.browser.field_state import FieldTracker
@@ -240,7 +240,7 @@ class LivePage:
             return "Identity lost at capture. Stop."
 
     async def _control(
-        self, step: MacroStep, route: str | None, page_id: int, *, proof: bool
+        self, step: MacroStep, route: str | None, page_id: int, *, proof: bool, path: str | None = None
     ) -> tuple[str | None, str | None]:
         if step.op == "check":
             checkpoint = self._checkpoint if proof else None
@@ -253,7 +253,9 @@ class LivePage:
             if proof:
                 await self._checkpoint.reveal(self._view, target.element, step)
         else:
-            await self._guard.dispatch(target.element, step)
+            if path is not None and not self.cfg.app.allowed(self.page.url, base_only=True):
+                raise _prerequisites.Refused("Navigation requires the configured application.")
+            await self._guard.dispatch(target.element, step, path)
         return nav.commit_locator(self.conn, target.anchor, target.cached, target.frame)
 
     async def _observe(self, step: MacroStep) -> AttemptOutcome:
@@ -283,12 +285,6 @@ class LivePage:
         ):
             await self._settle_page()
 
-    def _timeout_hint(self, step: MacroStep, root: str | None = None) -> str:
-        if step.op in ("goto", "eval"):
-            return f"{step.op} timed out. Check readiness."
-        root = root or self._view.describe_root(opt_str(step.scope), step.target)
-        return f"Locator timed out in {root}. Check frame, readiness, visibility and active filters."
-
     async def _screenshot(self, *, failed: bool, required: bool) -> ScreenshotCapture:
         png = b""
         with suppress(Error, OSError, ValueError):
@@ -296,14 +292,6 @@ class LivePage:
             if self._health.usable(check_tab=False):
                 png = image
         return ScreenshotCapture(png, failed, required or not png)
-
-    def _step_error(self, exc: Exception, step: MacroStep) -> tuple[str, type[Exception] | None]:
-        if isinstance(exc, ValueError):
-            return str(exc), type(exc)
-        if isinstance(exc, (BrowserTimeout, TimeoutError)):
-            return self._timeout_hint(step), None
-        invalid = "selector" in str(exc).lower()
-        return "Invalid selector." if invalid else "Browser step failed. Take a new snapshot.", None
 
     async def _wait(
         self, step: MacroStep, route: str | None, page_id: int, *, proof: bool
@@ -315,7 +303,7 @@ class LivePage:
             async with asyncio.timeout(self._wait_seconds):
                 return await self._control(step, route, page_id, proof=proof)
         except (BrowserTimeout, TimeoutError) as exc:
-            cause, reason = exc, self._timeout_hint(step, root)
+            cause, reason = exc, timeout_hint(self._view, step, root)
         except Error as exc:
             if "strict mode violation" not in str(exc):
                 raise
@@ -323,13 +311,21 @@ class LivePage:
         raise _prerequisites.WaitTimeout(reason, step) from cause
 
     async def _run_step(
-        self, step: MacroStep, route: str | None, page_id: int, values: list[str], proof: bool, visit: bool
+        self,
+        step: MacroStep,
+        route: str | None,
+        page_id: int,
+        values: list[str],
+        proof: bool,
+        batch: Batch | None,
     ) -> tuple[str | None, str | None]:
         val, scope = opt_str(step.value), opt_str(step.scope)
         if step.op == "scroll":
             await self._view.scroll_region(scope)
         elif step.op == "goto":
-            await _navigation.goto(self.page, self.cfg, step.target, visit, self._monitor.expire)
+            await _navigation.goto(
+                self.page, self.cfg, step.target, bool(batch and batch.visit), self._monitor.expire
+            )
         elif step.op in ("back", "reload"):
             await _navigation.history(self.page, self.cfg, step.op, self._check_page)
         elif step.op == "eval":
@@ -344,7 +340,8 @@ class LivePage:
         elif step.op == "wait":
             return await self._wait(step, route, page_id, proof=proof)
         else:
-            return await self._control(step, route, page_id, proof=proof)
+            path = batch.navigation.path if batch and batch.navigation else None
+            return await self._control(step, route, page_id, proof=proof, path=path)
         return None, None
 
     async def _batch_snapshot(
@@ -406,7 +403,7 @@ class LivePage:
                     proof = requested and position == len(cmd.steps)
                     page_id = 0 if live and not visit else page_id
                     async with self._guard.step(cmd.steps[completed:], page_id, first=not completed) as step:
-                        outcome, intent = await self._run_step(step, route, page_id, values, proof, visit)
+                        outcome, intent = await self._run_step(step, route, page_id, values, proof, batch)
                     if outcome and intent:
                         cache.append((position, outcome, mask(intent)))
                     if not cmd.burst:
@@ -417,7 +414,7 @@ class LivePage:
                     if self._monitor.stopped:
                         raise ValueError(TAB_STOP)
                 except (ValueError, Error, TimeoutError, TypeError) as exc:
-                    error, failure = self._step_error(exc, step)
+                    error, failure = step_error(self._view, exc, step)
                     if isinstance(exc, _prerequisites.WaitTimeout) and exc.step is not None:
                         wait = exc.step, page_id
                     if failure is locators.CheckFailed and not cmd.burst:

@@ -110,7 +110,12 @@ Plan checks. These save a private Test Plan in `.dokimos/plans/` that you can
 read. Ask Dokimos for changes, so its counts and links stay right. Text you
 edit yourself in the `.md` is kept as a separate copy. Where a ticket lacks a rule, the plan suggests an expected result
 marked `UNCONFIRMED`. After saving, the command asks you once to confirm or
-correct every suggestion. A run never passes or fails an unconfirmed case.
+correct every suggestion. For ticket tests without formal criteria,
+Dokimos can grade a clear ticket statement supported by verified source.
+Look for **Ticket + Code** and both citations in the plan and report.
+Set `strict_confirmation = true` under `[jira]` in `.dokimos/config.toml`
+before a run to require manual confirmation instead. Code alone stays a lead.
+Neither source grants permission to make changes.
 
 - `/dokimos:generate-smoke PROJ-123` plans the core browser checks (P0–P1).
 - `/dokimos:generate-regression PROJ-123` ranks checks from P0 to P3. It keeps

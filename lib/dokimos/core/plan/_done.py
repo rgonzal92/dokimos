@@ -51,7 +51,7 @@ def restamped(before: CoverageLedger, after: CoverageLedger) -> CoverageLedger:
         edited = before.final or known is not None and known.edited
         return msgspec.structs.replace(case, after_runs=len(before.run_ids), edited=edited)
 
-    return msgspec.structs.replace(after, cases=tuple(map(stamped, after.cases)))
+    return msgspec.structs.replace(after, inferred={}, cases=tuple(map(stamped, after.cases)))
 
 
 def _same(ledger: CoverageLedger, case: PlannedCase, run: PriorRun) -> bool:

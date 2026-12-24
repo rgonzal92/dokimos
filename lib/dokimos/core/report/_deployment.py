@@ -95,7 +95,7 @@ def unrecorded(start: Start, case: Case, d: Decision, batch: Batch) -> bool:
     return bool(
         (start.unrecorded or batch.revision_unconfigured)
         and batch.revision_source == "unknown"
-        and d.rule == "Current"
+        and d.rule in ("Current", "Ticket + Code")
         and not d.general
         and not d.requires_deployment(start, case)
     )
@@ -194,7 +194,7 @@ def check(state: RunState, batch: Batch, active: Decision, env: ReportEnv, *, is
         batch = bind(batch, case, None, env, issued=issued)
     if active.rule == "Prerequisite":
         return bind(batch, case, None, env, issued=issued) if batch.revision_source == "config" else batch
-    if batch.checks or rollout or _single_binding(active, batch):
+    if batch.navigation or batch.checks or rollout or _single_binding(active, batch):
         batch = bind(batch, case, rollout, env, issued=issued)
     if refusal := _refusal(state.start, case, active, batch, env.now_ms(), rollout):
         raise SettingsError(refusal)
@@ -243,7 +243,9 @@ def _missing_revisions(start: Start, case: Case, batch: Batch, rollout: Rollout)
 
 def _config_applies(start: Start, case: Case, d: Decision) -> bool:
     return not case.dependencies or (
-        d.rule == "Current" and not d.general and all(name in start.unrecorded for name in case.dependencies)
+        d.rule in ("Current", "Ticket + Code")
+        and not d.general
+        and all(name in start.unrecorded for name in case.dependencies)
     )
 
 

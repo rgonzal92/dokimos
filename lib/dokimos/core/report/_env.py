@@ -42,8 +42,8 @@ class ReadOnlyAttempt(ValueError):
 
     def __init__(self) -> None:
         super().__init__(
-            "Write refused in a read-only Attempt (recovery, Suggestion or Prerequisite). Nothing ran. "
-            "Use this batch only for goto, wait, check, scroll or field_state."
+            "Write refused in a read-only Attempt. Nothing ran. "
+            "Use goto, wait, check, scroll or field_state. For a navigation batch, verify the bound control."
         )
 
 

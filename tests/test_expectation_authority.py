@@ -478,3 +478,39 @@ def test_interrupted_jira_read_leaves_the_run_id_available(env: ReportEnv) -> No
     with pytest.raises(asyncio.CancelledError):
         record_event("trial", opening, env=env, authority=ExpectationAuthority(jira_criteria=interrupted))
     assert record_event("trial", opening, env=env, authority=APPROVED["jira"]).entry == 1
+
+
+def test_inferred_rules_require_the_recorded_pair_and_never_authorize_a_write(env: ReportEnv) -> None:
+    source = "Ticket + Code · INV-1 description line 3 · web:Panel.tsx:10"
+    expected = "Show basket summary"
+    case = Case("C1", "CHECK BEHAVIOR", [expected], ["/orders"], [])
+    snapshot = JiraTicketCriteria(JIRA, inferred={"C1": (expected, source)})
+    lookup = ExpectationAuthority(jira_criteria=lambda _: snapshot)
+    start = Start("test", "INV-1", case.criteria, case.pages, [case], ["C1"])
+    record_event("trial", start, env=env, authority=lookup)
+    rule = decision("jira", rule="Ticket + Code", source=source, expected=expected)
+    visit = arrival().visit
+    assert visit
+    for wrong in (
+        dict(rule="Current"),
+        dict(expected="Hide basket summary"),
+        dict(source=source + "!"),
+        dict(live=visit.live),
+    ):
+        with pytest.raises(SettingsError, match="Ticket \\+ Code"):
+            record_group("trial", (msgspec.structs.replace(rule, **wrong), batch()), env=env)
+    issued = record_group("trial", (rule, batch(revision="unknown")), env=env)
+    assert not issued.revision_blocked
+
+    async def attempt(_: AttemptRequest) -> AttemptOutcome:
+        pytest.fail("A write was dispatched")
+
+    for step in (
+        MacroStep("click", "role:button:Send"),
+        MacroStep("press", "role:tab:Orders", "Enter"),
+        MacroStep("fill", "role:textbox:Item", "Changed"),
+    ):
+        act = Act([step], issued.batch)
+        with pytest.raises(ValueError, match="read-only Attempt"):
+            asyncio.run(execute_batch(act, attempt, validate=lambda _: None, env=env))
+    assert not load_run("trial", env=env).observations("C1")

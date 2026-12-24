@@ -340,8 +340,10 @@ def case_evidence(
     images.extend(image_bytes(o.last_clean[1]) for o in checked if o.last_clean)
     cost = f"{sum(o.duration_ms for o in checked)} ms · {len(images)} captures · {sum(images)} bytes"
     build = revision_label(checked[-1].began.binding, start) if checked else "unrecorded"
+    inferred = any(isinstance(e, Decision) and e.rule == "Ticket + Code" for e in related)
+    badge = " · Ticket + Code" if inferred else ""
     lines = [
-        f"## {case.id} {status} {case.intent} · Application {build}",
+        f"## {case.id} {status} {case.intent}{badge} · Application {build}",
         f"Case Evidence · {cost}",
         display(case),
     ]

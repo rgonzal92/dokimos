@@ -104,6 +104,18 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
     def _source_gap(
         self, state: RunState, case: Case, rule: Decision, event: Decision | Batch | Assessment | Review
     ) -> str:
+        if rule.rule == "Ticket + Code" or rule.source.startswith("Ticket + Code"):
+            if (
+                rule.rule == "Ticket + Code"
+                and not rule.general
+                and not rule.live
+                and not case.protected
+                and state.jira
+                and case.criteria == [rule.expected]
+                and state.jira.inferred.get(case.id) == (rule.expected, rule.source)
+            ):
+                return ""
+            return "Ticket + Code requires matching ticket and map evidence from plans start."
         if _cites_jira(rule):
             return self._jira_gap(state, case, rule)
         if (
@@ -174,7 +186,12 @@ def _cites_jira(rule: Decision) -> bool:
 
 
 def _needs_source(rule: Decision) -> bool:
-    return bool(rule.general) or _cites_jira(rule)
+    return (
+        bool(rule.general)
+        or _cites_jira(rule)
+        or rule.rule == "Ticket + Code"
+        or rule.source.startswith("Ticket + Code")
+    )
 
 
 def _claim_gap(ticket: JiraTicketCriteria, rule: Decision) -> str:

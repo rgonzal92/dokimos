@@ -3,6 +3,7 @@
 import re
 import shutil
 import subprocess
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -13,7 +14,7 @@ from dokimos.core.config import JIRA_FIELD, JIRA_SITE, Jira
 from dokimos.core.files import read_regular
 from dokimos.core.sanitize import evidence_text, fence, mask
 
-from ._criteria import Criterion, _subject, extract, flatten, has_grant, jira_allowlist, origin
+from ._criteria import _UNCLEAR, Criterion, _subject, extract, flatten, has_grant, jira_allowlist, origin
 
 type Runner = Callable[[list[str], int], subprocess.CompletedProcess[str]]
 TICKET_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[0-9]+")
@@ -36,6 +37,23 @@ class Ticket(NamedTuple):
     issuetype: str = ""
     status: str = ""
     resolution: str = ""
+
+    def prose(self) -> dict[str, str]:
+        """Clear individual ticket lines outside formal criteria, with their location."""
+        if self.failed or self.partial or not self.site or self.criteria:
+            return {}
+        lines = {
+            " ".join(line.split()): f"{self.site} {self.key} {part} line {i}"
+            for part, text in (("description", self.description), ("comment", self.comments))
+            for i, line in enumerate(text.splitlines(), 1)
+            if line.strip()
+        }
+        subjects = Counter(map(_subject, lines))
+        return {
+            line: where
+            for line, where in lines.items()
+            if subjects[_subject(line)] == 1 and not _UNCLEAR.search(line)
+        }
 
     def cited_criteria(self) -> str:
         if not self.claims:
