@@ -1263,3 +1263,26 @@ async def test_bound_requests_fit_existing_local_and_shared_contract(tmp_path: P
         sent = browser.execute.await_args.args[0]
         assert sent == act
         assert msgspec.json.decode(msgspec.json.encode(Request.tool(sent)), type=Request).act == act
+
+
+@pytest.mark.parametrize("output", ["", "READY\n", "READY\n{}\n"])
+async def test_stalled_worker_is_reaped(output: str) -> None:
+    import sys
+
+    from dokimos.surface.standby import handoff
+
+    reader = asyncio.StreamReader()
+    reader.feed_eof()
+    script = f"import time; print({output!r}, end='', flush=True); time.sleep(10)"
+    command = [sys.executable, "-IS", "-c", script]
+    workers = []
+
+    async def spawn(*args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        worker = await asyncio.create_subprocess_exec(*args, **kwargs)
+        workers.append(worker)
+        return worker
+
+    async with asyncio.timeout(3):
+        with pytest.raises(SystemExit, match="timed out"):
+            await handoff(reader, command, (b"init\n", b""), b"call\n", spawn=spawn, grace_seconds=0.2)
+    assert workers[0].returncode == -signal.SIGKILL
