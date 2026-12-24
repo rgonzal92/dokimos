@@ -179,6 +179,26 @@ def launch(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def command_reads(suffix: str, *args: str) -> tuple[str, list[str]]:
+    """Count file opens in a child process so the audit hook ends with the command."""
+    probe = """import json, sys
+from dokimos.surface.cli import main
+reads = []
+def count(event, args):
+    if event == "open" and str(args[0]).endswith(sys.argv[1]):
+        reads.append(str(args[0]))
+sys.addaudithook(count)
+status = main(argv=sys.argv[2:])
+print(json.dumps(reads))
+sys.exit(status)
+"""
+    cmd = [sys.executable, "-c", probe, suffix, *args]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)  # noqa: S603 - this interpreter
+    assert result.returncode == 0, result.stdout + result.stderr
+    output, _, reads = result.stdout.rstrip().rpartition("\n")
+    return output, json.loads(reads)
+
+
 def command(root: Path, *args: str) -> str:
     """Run a non-interactive CLI command in this process with a still clock."""
     if threading.current_thread() is not threading.main_thread():

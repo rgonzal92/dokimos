@@ -27,7 +27,7 @@ from dokimos.store import db, findings
 from dokimos.store.db import now_ms
 from dokimos.surface.cli import main
 from recorded_checks import OTHER_PNG, clock, run_check
-from sample_code import command
+from sample_code import command, command_reads
 from test_finding_history import ROUTES, failure
 from test_finding_history import setup as setup
 
@@ -114,6 +114,25 @@ def correction(
 
 def image(run: str, case: str) -> str:
     return str(load_run(run).observations(case)[-1].screenshot)
+
+
+def test_finding_page_reads_one_journal_for_five_independent_corrections(tmp_path: Path) -> None:
+    key = original(tmp_path)
+    assert "VERIFIED FIXED" in command(tmp_path, *correction(key, "fixed"))
+    show = ("finding", "show", key, "--page", "2")
+    journal = Path(".dokimos/runs/fixed/report.jsonl")
+    detail, reads = command_reads("report.jsonl", *show)
+    assert all(f"{route} Correction · C{i} Attempt 1" in detail for i, route in enumerate(ROUTES))
+    assert reads == [str(journal)]
+    assert command(tmp_path, *show).strip() == detail
+    journal.write_text(journal.read_text().replace("Tax visible", "Changed", 1))
+    changed = command(tmp_path, *show)
+    assert (
+        "/orders Correction · Evidence unavailable" in changed and changed.count("Observed Tax visible") == 4
+    )
+    journal.chmod(0o644)
+    unavailable, reads = command_reads("report.jsonl", *show)
+    assert unavailable.count("Evidence unavailable") == 5 and reads == [str(journal)]
 
 
 def test_verifying_a_missing_run_cannot_use_an_issued_batch_as_the_run(tmp_path: Path) -> None:

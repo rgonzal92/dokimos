@@ -209,9 +209,13 @@ class PlanFolder:
         pending = runs.keys() - current.run_ids
         if not pending:
             return {}
+        manual = {run for run in pending if not runs[run]}
+        pending -= manual
         found: dict[str, CoverageLedger] = {}
         names, partial = self._ledger_names()
         for name in names:
+            if not pending:
+                break
             if name == current.plan_id + _LEDGER:
                 continue
             try:
@@ -223,9 +227,7 @@ class PlanFolder:
                     continue
                 found[run] = ledger
                 pending.remove(run)
-            if not pending:
-                break
-        if pending and partial:
+        if partial and (manual or pending):
             raise SettingsError(
                 "Could not verify all prior runs within 4096 entries. "
                 "Move unrelated files out of .dokimos/plans/ and retry."

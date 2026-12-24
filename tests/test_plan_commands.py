@@ -23,7 +23,7 @@ from dokimos.store import db
 from dokimos.store.codemap_store import read_inventory
 from dokimos.surface.cli import main
 from recorded_checks import clock, run_check
-from sample_code import fixture_git
+from sample_code import command_reads, fixture_git
 from test_inventory import CHECKOUT, shop
 
 PLANS = Path(".dokimos/plans")
@@ -405,21 +405,29 @@ def test_external_runs_share_one_scan_until_all_links_are_found(capsys: pytest.C
         path = PLANS / f"{name}.plan.json"
         path.write_text(json.dumps(ledger() | {"run_ids": []}))
         path.chmod(0o600)
-    probe = """import sys
-from dokimos.surface.cli import main
-reads = []
-def count(event, args):
-    if event == "open" and str(args[0]).endswith(".plan.json"):
-        reads.append(args[0])
-sys.addaudithook(count)
-status = main(argv=["plans", "start", "other", "--emit-only", "--prior-runs", "one", "two"])
-print(reads)
-sys.exit(status)
-"""
-    command = [sys.executable, "-c", probe]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=30)  # noqa: S603 - this interpreter
-    assert result.returncode == 0 and '"selected":["C3"]' in result.stdout, result.stdout + result.stderr
-    assert result.stdout.splitlines()[-1] == "['other.plan.json', 'pay.plan.json']"
+    shown, reads = command_reads(
+        ".plan.json", "plans", "start", "other", "--emit-only", "--prior-runs", "one", "two"
+    )
+    assert '"selected":["C3"]' in shown
+    assert reads == ["other.plan.json", "pay.plan.json"]
+
+
+def test_manual_runs_resume_without_reading_unrelated_plans(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    start = plans(capsys, "start", "pay", "--emit-only").splitlines()[1]
+    runs = [f"manual{i}" for i in range(10)]
+    for run in runs:
+        assert main(argv=["report", run, "--record", start]) == 0
+        finish(run, "C1")
+        assert main(argv=["report", run, "--finish"]) == 0
+    data = PLAN.read_bytes()
+    for i in range(99):
+        path = PLANS / f"unused{i}.plan.json"
+        path.write_bytes(data)
+        path.chmod(0o600)
+    shown, reads = command_reads(".plan.json", "plans", "start", "pay", "--emit-only", "--prior-runs", *runs)
+    assert '"selected":["C2"]' in shown
+    assert reads == ["pay.plan.json"]
 
 
 def test_prior_runs_of_another_plan_count_only_the_same_case(capsys: pytest.CaptureFixture[str]) -> None:
