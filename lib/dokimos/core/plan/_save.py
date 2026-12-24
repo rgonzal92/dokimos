@@ -7,7 +7,6 @@ from typing import Literal
 import msgspec
 
 from dokimos.core import SettingsError
-from dokimos.core.endpoints import normalize_route
 from dokimos.core.obligations import Kind
 from dokimos.core.plan._batch import start_case
 from dokimos.core.plan._done import restamped
@@ -22,6 +21,7 @@ from dokimos.core.plan._model import (
     cleaned,
     from_cases,
     links,
+    page_route,
     settle,
     wording,
 )
@@ -108,7 +108,12 @@ def _claims(ledger: CoverageLedger, claims: tuple[Claim, ...]) -> CoverageLedger
         if old and old.origin == "map":
             raise SettingsError(f"obligations[{i}].id belongs to a mapped rule. Use dispositions for it.")
         row = LedgerObligation(claim.id, claim.text, claim.origin, page=claim.page, source=claim.source)
-        if old and (old.text, old.origin) == (claim.text, claim.origin):
+        if (
+            old
+            and old.text == claim.text
+            and old.origin == claim.origin
+            and page_route(old.page) == page_route(claim.page)
+        ):
             row = _replace(old, page=claim.page, source=claim.source)
         rows[claim.id] = row
     return _replace(ledger, obligations=tuple(rows.values()))
@@ -169,9 +174,15 @@ def _cases(ledger: CoverageLedger, new: tuple[PlannedCase, ...]) -> tuple[Covera
             if case.intent == old.intent and not case.intent_basis:
                 case = _replace(case, intent_basis=old.intent_basis)
         kept[case.id] = _replace(case, deferred=old.deferred if old else "")
+    claims = {r.id: page_route(r.page) for r in ledger.obligations if r.origin != "map" and r.page}
     distinct: dict[tuple[str, ...], str] = {}
     merged = {}
     for case in list(kept.values()):
+        for claim_id in case.obligation_ids:
+            if claim_id in claims and claims[claim_id] not in map(page_route, case.pages):
+                raise SettingsError(
+                    f"Add the Page of {shown(claim_id)} to case {shown(case.id)} or remove that link."
+                )
         key = tuple(value.rstrip(" .") for value in wording(case))
         first = distinct.setdefault(key, case.id)
         if first != case.id:
@@ -213,13 +224,8 @@ def _ruled(row: LedgerObligation, rule: Ruling, linked: list[PlannedCase], label
 
 def _elsewhere(row: LedgerObligation, citation: Citation) -> bool:
     """Whether the cited test opens a Page that this row is not on. A row without a Page fits any test."""
-    pages = {_route(page) for page in (row.page, *row.also) if page}
-    return bool(pages) and _route(citation.page) not in pages
-
-
-def _route(page: str) -> str:
-    """The Page without the application a citation names first, as in `web:/checkout`."""
-    return normalize_route(page if page.startswith("/") else page.partition(":")[2])
+    pages = {page_route(page) for page in (row.page, *row.also) if page}
+    return bool(pages) and page_route(citation.page) not in pages
 
 
 def _rulings(
