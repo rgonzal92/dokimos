@@ -29,6 +29,7 @@ from ._criteria import (
 
 type Runner = Callable[[list[str], int], subprocess.CompletedProcess[str]]
 TICKET_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[0-9]+")
+_COMMENT_PREVIEW = 3
 
 
 class Ticket(NamedTuple):
@@ -48,16 +49,18 @@ class Ticket(NamedTuple):
     issuetype: str = ""
     status: str = ""
     resolution: str = ""
+    inline_comments: str | None = None
 
     def prose(self) -> dict[str, str]:
         """Clear individual ticket lines outside formal criteria, with their location."""
         if self.failed or self.partial or not self.site or self.criteria:
             return {}
-        if _HEADING.search(self.description) or _HEADING.search(self.comments):
+        comments = self.comments if self.inline_comments is None else self.inline_comments
+        if _HEADING.search(self.description) or _HEADING.search(comments):
             return {}
         lines = {
             " ".join(line.split()): f"{self.site} {self.key} {part} line {i}"
-            for part, text in (("description", self.description), ("comment", self.comments))
+            for part, text in (("description", self.description), ("comment", comments))
             for i, line in enumerate(text.splitlines(), 1)
             if line.strip()
         }
@@ -130,15 +133,14 @@ class _Comments(NamedTuple):
         return _Comments(self.rows + extra, total)
 
 
-def _comments(data: object, full: bool) -> _Comments:
+def _comments(data: object) -> _Comments:
     total = data.get("total") if isinstance(data, dict) else None
     rows = data.get("comments") if isinstance(data, dict) else data
     if not isinstance(rows, list):
         return _Comments([], 1)
-    kept = rows if full else rows[-3:]
     items = [
         (str(c.get("id", "")), flatten(c.get("body", c))) if isinstance(c, dict) else ("", flatten(c))
-        for c in kept
+        for c in rows
     ]
     expected = max(total, len(rows)) if isinstance(total, int) and not isinstance(total, bool) else len(rows)
     return _Comments(items, expected)
@@ -150,6 +152,13 @@ def _name(value: object) -> str:
     if not isinstance(value, str) or len(value) > 80 or not value.isprintable():
         return ""
     return evidence_text(value.strip())
+
+
+def _pasted(text: str) -> dict[str, str]:
+    summary, _, description = text.partition("\n")
+    if _HEADING.match(summary.rstrip("\r")):
+        return dict(description=text)
+    return dict(summary=summary, description=description)
 
 
 def _parse(raw: str, jira: Jira, *, key: str = "", full: bool = False) -> tuple[Ticket, _Comments]:
@@ -164,26 +173,25 @@ def _parse(raw: str, jira: Jira, *, key: str = "", full: bool = False) -> tuple[
         fields = doc.get("fields", doc)
         if not isinstance(fields, dict):
             raise ValueError("Missing ticket fields")
-        comments = _comments(fields.get("comment") or fields.get("comments") or [], full)
+        comments = _comments(fields.get("comment") or fields.get("comments") or [])
         links = _links(fields.get("issuelinks")) if full else {}
     else:
-        summary, _, description = raw.strip().partition("\n")
-        if re.match(r"(?i)^[ #*]*acceptance criteria\b", summary):
-            summary, description = "", raw.strip()
-        fields = dict(summary=summary, description=description)
+        fields = _pasted(raw.strip())
     summary = flatten(fields.get("summary"))
     description, criteria, rules, grant_note = extract(fields, jira, site, key)
     if not (summary + flatten(fields.get("description")) + criteria).strip() and not fields.get("attachment"):
         raise ValueError("Invalid response")
+    preview = not full and len(comments.rows) > _COMMENT_PREVIEW
     ticket = Ticket(
         mask(summary).strip(),
         mask(description).strip(),
         criteria,
-        comments.text(),
+        comments._replace(rows=comments.rows[-_COMMENT_PREVIEW:]).text() if preview else comments.text(),
         links="\n".join(links.values()),
         related=tuple(links),
         cited_comments=comments.cited() if full else "",
         partial=comments.partial(),
+        inline_comments=comments.text() if preview else None,
         site=site,
         key=key if site else "",
         claims=rules,
@@ -319,7 +327,7 @@ def _complete_comments(
     raw, _ = _call(cmd, jira.ticket_timeout_seconds, run)
     if raw:
         try:
-            comments = _comments(msgspec.json.decode(raw), True)
+            comments = _comments(msgspec.json.decode(raw))
         except ValueError:
             return ticket
         if comments.rows:

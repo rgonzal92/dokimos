@@ -392,6 +392,18 @@ def test_unreadable_jira_output() -> None:
     assert auth_status(True, 5, run=invalid) == "WARN  Jira status invalid response"
 
 
+@pytest.mark.parametrize(
+    "heading",
+    ["Acceptance Criteria", "Expected Behavior", "Expected Result", "Requirements", "Definition of Done"],
+)
+def test_offline_leading_criteria_are_untrusted(tmp_path: Path, heading: str) -> None:
+    copy = tmp_path / "copy"
+    copy.write_text(f"## {heading}\nShow ETA")
+    ticket = read_ticket("PROJ-1", Jira(), str(copy))
+    assert ticket.summary == "" and ticket.criteria == "Show ETA"
+    assert not ticket.claims and not ticket.prose()
+
+
 def test_boolean_total_does_not_imply_missing_comments(tmp_path: Path) -> None:
     copy = tmp_path / "copy"
     copy.write_text('{"summary":"Parcel","comment":{"total":true,"comments":[]}}')
@@ -2060,14 +2072,20 @@ def test_ticket_keeps_record_route_canonical_and_unresolved_route_visible(tmp_pa
         "export function Refund(){return <div/>}\n"
         'const routes=<Route path="/orders/:orderId" element={<Refund/>}/>'
     )
+    (web / "admin.tsx").write_text(
+        "export function Admin(){return <div/>}\n"
+        'const routes=<><Route path="/admin" element={<Admin/>}/>'
+        '<Route path="/devices/:id" element={<Admin/>}/></>'
+    )
     history(web)
     (tmp_path / "copy").write_text(
-        "Check /orders/123 and /orders/456 then /unknown and /users/jane.doe. "
+        "On /admin: check /devices/:id. Check /orders/123 and /orders/456 then /unknown and /users/jane.doe. "
         "See /api/v1/orders, /src/Refund.tsx:9 and /data/orders.csv."
     )
     output = command(tmp_path, "context", "PROJ-123", "--paste", "@copy")
     pages = _section(output, "Impacted Pages")
     assert pages.count("/orders/:id ") == 1 and "/orders/:id ticket name" in pages
+    assert "/admin ticket name" in pages and "/devices/:id ticket name" in pages
     assert "/orders ticket name" not in pages
     assert "Gap: 2 ticket routes unresolved" in output
 
