@@ -202,7 +202,10 @@ def test_attachment_gap_leaves_independent_case_runnable(
     assert issue(capsys, case="C1").endswith(".trial")
     report = command(connection, "report", "trial")
     assert "metadata only" in report and ASK in report and "## C0 BLOCKED" in report
-    criteria = "jira workitem view PROJ-1 --json --fields summary,description,comment,customfield_10000"
+    criteria = (
+        "jira workitem view PROJ-1 --json --fields "
+        "summary,description,comment,issuetype,status,resolution,customfield_10000"
+    )
     assert (connection / "calls").read_text().splitlines() == [VIEW, LIST, criteria]
 
 

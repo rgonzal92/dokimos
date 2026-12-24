@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from dokimos.core.report import Start
     from dokimos.jira.client import Ticket
     from dokimos.surface._plan_files import PlanFolder
+    from dokimos.surface.context_packet import Briefing
 
 ACTIONS = ("seed", "save", "confirm", "check", "start")
 _LINES = 400
@@ -174,7 +175,7 @@ def _create(
     args: argparse.Namespace,
     cfg: WorkspaceConfig,
     name: str,
-    found: ObligationInventory,
+    found: ObligationInventory | Briefing,
     clock: Callable[[], int],
     build: Callable[[], str],
 ) -> None:
@@ -184,17 +185,23 @@ def _create(
     from dokimos import __version__
     from dokimos.core.plan import render_markdown, seed_ledger
     from dokimos.jira.client import ticket_key
+    from dokimos.surface._intent import ticket_goal
     from dokimos.surface._plan_files import plan_folder
+    from dokimos.surface.context_packet import Briefing
 
     target, base = (args.target or "").strip(), (args.diff or "").strip()
     ledger = seed_ledger(
-        found,
+        found.obligations if isinstance(found, Briefing) else found,
         plan_id=name,
         ticket="" if base else ticket_key(target, cfg.jira),
         target=target or f"changes since {base}",
         dokimos_build=f"{__version__} build={build()}",
     )
     ledger = msgspec.structs.replace(ledger, base=base, pasted=args.paste is not None, created_ms=clock())
+    if isinstance(found, Briefing) and args.goal:
+        goal = ticket_goal(found.ticket, ledger.ticket, cfg, args.goal, found.fix)
+        ledger = msgspec.structs.replace(ledger, default_goal=goal, explicit_goal=args.goal != "auto")
+        _show(["Case Intent: " + " · ".join(goal)])
     with plan_folder(write=True) as folder:
         folder.create(ledger, render_markdown(ledger))
     print(f"Seeded .dokimos/plans/{name}.plan.json with {name}.md beside it.")
@@ -246,9 +253,9 @@ def seed_context(
     with nullcontext(database) if args.no_sync else closing(db.connect(database)) as source:
         found = briefing(source, cfg, request)
     print(found.text)
-    if found.ticket_failed:
+    if found.ticket.failed:
         raise SettingsError("No plan was seeded, because the ticket could not be read. Retry or use --paste.")
-    _create(args, cfg, name, found.obligations, clock, build)
+    _create(args, cfg, name, found, clock, build)
     return 0
 
 

@@ -137,6 +137,9 @@ def _placed(ledger: CoverageLedger, case: PlannedCase, label: str) -> PlannedCas
     pages = case.pages or tuple(dict.fromkeys(rows[key].page for key in ids if rows[key].page))
     if not pages and case.status != "BLOCKED":
         raise SettingsError(f"Name the Page this case opens in {label}.pages.")
+    if ledger.default_goal and not ledger.final and (not case.intent_basis or ledger.explicit_goal):
+        intent, basis = ledger.default_goal
+        case = _replace(case, intent=intent, intent_basis=basis)
     case = _replace(case, pages=pages)
     start_case(ledger, case)
     return case

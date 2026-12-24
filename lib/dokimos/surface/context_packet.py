@@ -22,6 +22,7 @@ from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.navigation import TEST_PREVIEW
 from dokimos.surface import CAPABILITIES, browser_settings
+from dokimos.surface._intent import ticket_history
 from dokimos.surface._packet_pages import (
     FILE_SUFFIXES,
     FINDINGS_BUDGET,
@@ -106,21 +107,17 @@ def _candidate_rules(warning: str, impact: store.Impact, size: int, query: str) 
     return _fit_rules(selected, size, render)
 
 
-def _git_paths(repo: Repo, key: str, base: str | None, git_fn: GitRunner) -> tuple[set[str], str]:
-    """Return verified paths and the reason for any incomplete coverage."""
-    root = Path(repo.root).expanduser()
+def _git_paths(repo: Repo, key: str, base: str | None, git_fn: GitRunner) -> tuple[set[str], str, str]:
+    """Return verified paths, any coverage problem and a linked fix if found."""
     if base is None:
-        grep = f"--grep=(^|[^[:alnum:]]){key}([^[:alnum:]]|$)"
-        log = git_fn(root, "log", "--extended-regexp", grep, "--format=", "--name-only", "-z", "--relative")
-        if log is None:
-            return set(), "ticket history unavailable"
-        return {f"{repo.id}:{p}" for p in log.split("\0") if p}, ""
+        return ticket_history(repo, key, git_fn)
+    root = Path(repo.root).expanduser()
     commit = git_fn(root, "rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}")
     if not commit or not commit.strip().isalnum():
-        return set(), "base unavailable"
+        return set(), "base unavailable", ""
     fork = git_fn(root, "merge-base", commit.strip(), "HEAD")
     if not fork or not fork.strip().isalnum():
-        return set(), "merge base unavailable"
+        return set(), "merge base unavailable", ""
     diff = git_fn(root, "diff", "--name-only", "-z", "--relative", fork.strip())
     raw = git_fn(root, "ls-files", "-z", "--others", "--exclude-standard", "--", ".")
     changed = {f"{repo.id}:{p}" for p in (diff or "").split("\0") if p}
@@ -131,7 +128,7 @@ def _git_paths(repo: Repo, key: str, base: str | None, git_fn: GitRunner) -> tup
         problems.append("could not list untracked sources")
     else:
         changed.update(f"{repo.id}:{path}" for path in untracked_sources(root, repo.role, raw))
-    return changed, ", ".join(problems)
+    return changed, ", ".join(problems), ""
 
 
 def _git_gaps(gaps: list[tuple[str, str]], size: int = SECTIONS[1][1]) -> list[str]:
@@ -259,6 +256,7 @@ class _Inputs(msgspec.Struct, frozen=True):
     wording: bool = False
     touched: list[str] | None = None
     gaps: list[tuple[str, str]] = []
+    fix: str = ""
 
     def lookup(self) -> tuple[list[str], TicketTerms]:
         """What to look up: the touched files or the target, and the ticket's own words."""
@@ -293,15 +291,16 @@ def _gather(
         history = [fut.result() for fut in git_futs]
     finally:
         pool.shutdown(cancel_futures=True)
-    gaps = [(shown(repo.id), gap) for repo, (_, gap) in zip(repos, history, strict=True) if gap]
+    gaps = [(shown(repo.id), gap) for repo, (_, gap, _) in zip(repos, history, strict=True) if gap]
     if base is not None and len(gaps) == len(repos):
         raise SettingsError(
             "No complete --diff comparison. Fetch the base or check repository access and retry. "
             + " ".join(_git_gaps(gaps))
         )
-    touched = sorted({path for paths, _ in history for path in paths})
+    touched = sorted({path for paths, _, _ in history for path in paths})
     known = touched if need_ticket or base is not None else None
-    return _Inputs(ticket, target, state, key, base is None and need_ticket, known, gaps)
+    fix = next((fix for _, _, fix in history if fix), "")
+    return _Inputs(ticket, target, state, key, base is None and need_ticket, known, gaps, fix)
 
 
 class _Ports(TypedDict, total=False):
@@ -364,7 +363,8 @@ def obligations(
 class Briefing(msgspec.Struct, frozen=True):
     text: str
     obligations: ObligationInventory
-    ticket_failed: bool
+    ticket: Ticket
+    fix: str
 
 
 def briefing(
@@ -376,7 +376,7 @@ def briefing(
     """The Context Packet and the Obligations behind it, from one ticket read and one view of the map."""
     with _open_packet(source, config, request, seconds=2.0, **ports) as (conn, inputs):
         text, found = _render(conn, config, inputs), _inventory(conn, config, inputs)
-        return Briefing(text, found, inputs.ticket.failed)
+        return Briefing(text, found, inputs.ticket, inputs.fix)
 
 
 def _inventory(

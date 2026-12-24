@@ -173,7 +173,10 @@ of cases tested.
 
 **Case Intent**: The goal for one Test Case. REPRODUCE checks a symptom, VERIFY
 FIX checks a deployed correction and CHECK BEHAVIOR checks a rule. UNCONFIRMED
-means the goal needs clarification independently of the rule.
+means the goal needs clarification independently of the rule. On
+`/dokimos:test` the user's command or `--goal` takes priority. Otherwise
+Dokimos infers the goal from Jira type, status, resolution, linked fixes
+and available version sources. The plan and report record its basis.
 
 **Deployment Evidence**: Confirmation of which application revisions are
 running in the target environment. A Run Report can record several component

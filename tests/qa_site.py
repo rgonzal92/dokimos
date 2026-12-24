@@ -57,8 +57,8 @@ def reader(base: Path, key: str, ticket: str) -> Path:
         "#!/usr/bin/python3\nimport sys\n"
         f"key={key!r}\n"
         "if not key or sys.argv[1:6]!=['jira','workitem','view',key,'--json']: sys.exit(1)\n"
-        "if sys.argv[6:] not in ([],['--fields','summary,description,comment'],"
-        "['--fields','summary,description,comment,issuelinks']): sys.exit(1)\n"
+        "if sys.argv[6:] not in ([],['--fields','summary,description,comment,issuetype,status,resolution'],"
+        "['--fields','summary,description,comment,issuetype,status,resolution,issuelinks']): sys.exit(1)\n"
         f"print({response!r})\n"
     )
     adapter.chmod(0o700)
