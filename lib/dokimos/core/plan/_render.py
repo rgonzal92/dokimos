@@ -87,7 +87,7 @@ def _uncovered(ledger: CoverageLedger) -> Iterator[str]:
 
 def _header(ledger: CoverageLedger) -> list[str]:
     created = datetime.fromtimestamp(ledger.created_ms / 1000, UTC).isoformat(timespec="seconds")
-    runs = _cell(", ".join(ledger.run_ids)) or "none"
+    runs = _cell(", ".join(dict.fromkeys(ledger.run_ids))) or "none"
     return [
         f"- Input: {_cell(ledger.target)}" + (f" · Ticket {_cell(ledger.ticket)}" if ledger.ticket else ""),
         f"- Created {created} · Source Map {_cell(ledger.generation) or 'unknown'}",

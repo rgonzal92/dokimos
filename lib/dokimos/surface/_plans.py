@@ -371,7 +371,7 @@ def _prior_runs(
     from dokimos.core.report import load_run
 
     found, unreadable = [], []
-    for run in named or ledger.run_ids:
+    for run in dict.fromkeys(named or ledger.run_ids):
         try:
             evidence = load_run(run)
             verdicts = {key: evidence.verdict(key) for key in evidence.start.selected}
@@ -381,7 +381,7 @@ def _prior_runs(
             unreadable.append(run)
             continue
         found.append((evidence.run, evidence.start, verdicts))
-    links = folder.linking({name for name, _, _ in found}, ledger)
+    links = folder.linking({name: start.plan_link for name, start, _ in found}, ledger)
     prior = [PriorRun(name, start, results, links.get(name)) for name, start, results in found]
     return prior, unreadable
 
@@ -420,13 +420,11 @@ def _began(run: str, start: Start) -> bool:
         saved = load_run(run).start
     except (OSError, ValueError):
         return False
-    return (saved.cases, saved.selected, saved.gaps) == (start.cases, start.selected, start.gaps)
+    return saved.plan_link == start.plan_link
 
 
 def _start(args: argparse.Namespace, database: Path) -> None:
     """Link the run to its plan before the journal exists, so a crash cannot hide a run that began."""
-    import msgspec
-
     from dokimos.core.plan import BatchRequest, completed, render_markdown, select_batch
     from dokimos.core.report import record_event
     from dokimos.core.sanitize import fence, fence_json
@@ -437,7 +435,8 @@ def _start(args: argparse.Namespace, database: Path) -> None:
     notice = kept = revision = ""
     started_ms = 0
     name, resume = plan_name(args.plan), args.next_batch or bool(args.prior_runs) and not args.cases
-    request = BatchRequest(args.mode, args.batch_size, resume, tuple(args.cases), args.report)
+    link = "" if args.emit_only else secrets.token_hex(16)
+    request = BatchRequest(args.mode, args.batch_size, resume, tuple(args.cases), args.report, link)
     with plan_folder(write=not args.emit_only) as folder:
         if folder.notice:
             print(folder.notice, file=sys.stderr)
@@ -448,8 +447,7 @@ def _start(args: argparse.Namespace, database: Path) -> None:
         )
         picked = select_batch(ledger, request, completed=completed(ledger, prior), inferred=inferred)
         if not args.emit_only:
-            runs = tuple(dict.fromkeys((*ledger.run_ids, args.run)))
-            linked = msgspec.structs.replace(picked.ledger, run_ids=runs)
+            linked = picked.ledger.linked(args.run, link)
 
             def committed(exc: BaseException) -> bool:
                 return not isinstance(exc, SettingsError) and _began(args.run, picked.start)

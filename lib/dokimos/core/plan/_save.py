@@ -10,7 +10,7 @@ from dokimos.core import SettingsError
 from dokimos.core.endpoints import normalize_route
 from dokimos.core.obligations import Kind
 from dokimos.core.plan._batch import start_case
-from dokimos.core.plan._done import restamped, wording
+from dokimos.core.plan._done import restamped
 from dokimos.core.plan._model import (
     Citation,
     CoverageLedger,
@@ -23,6 +23,7 @@ from dokimos.core.plan._model import (
     from_cases,
     links,
     settle,
+    wording,
 )
 from dokimos.core.report import ID
 from dokimos.core.sanitize import shown

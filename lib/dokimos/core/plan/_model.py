@@ -2,6 +2,7 @@
 
 from collections import Counter
 from collections.abc import Iterable
+from hashlib import sha256
 from typing import Literal, get_args
 
 import msgspec
@@ -27,6 +28,7 @@ type Disposition = Literal[
 DISPOSITIONS: tuple[Disposition, ...] = get_args(Disposition.__value__)
 type Advisory = Literal["", "mapping", "automation", "lead"]
 TEXT_LIMIT = 2_000
+_LABELS = frozenset("id obligation_ids priority category source deferred after_runs edited".split())
 
 
 class Record(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
@@ -127,9 +129,17 @@ class CoverageLedger(Record, frozen=True, tag_field="schema_version", tag=1):
     gaps: tuple[LedgerGap, ...] = ()
     notes: tuple[str, ...] = ()
     run_ids: tuple[str, ...] = ()
+    run_links: tuple[str, ...] = ()
     default_goal: tuple[Intent, str] | None = None
     explicit_goal: bool = False
     inferred: dict[str, str] = {}
+
+    def linked(self, run: str, link: str) -> "CoverageLedger":
+        links = self.run_links if len(self.run_links) == len(self.run_ids) else ("",) * len(self.run_ids)
+        return msgspec.structs.replace(self, run_ids=(*self.run_ids, run), run_links=(*links, link))
+
+    def owns(self, run: str, link: str, after: int = 0) -> bool:
+        return bool(link) and (run, link) in zip(self.run_ids[after:], self.run_links[after:], strict=False)
 
     def counts(self) -> dict[Disposition, int]:
         found = Counter(row.disposition for row in self.obligations)
@@ -138,6 +148,25 @@ class CoverageLedger(Record, frozen=True, tag_field="schema_version", tag=1):
     def tally(self) -> str:
         counts = " · ".join(f"{name} {count}" for name, count in self.counts().items())
         return f"{len(self.obligations)} Obligations: {counts}"
+
+
+def wording(case: PlannedCase, *ignored: str) -> tuple[str, ...]:
+    """What the case does, without its labels. Letter case counts, because a check can depend on it."""
+    names = (n for n in PlannedCase.__struct_fields__ if n not in _LABELS and n not in ignored)
+    values = (getattr(case, name) for name in names)
+    return tuple(v.rstrip(" .") if isinstance(v, str) else repr(v) for v in values)
+
+
+def case_digest(ledger: CoverageLedger, case: PlannedCase) -> str:
+    """What a result for the case proves: its wording and everything it checks.
+
+    The text of a rule can withhold a value, so its digest counts too.
+    """
+    checks = sorted(
+        (r.id, r.origin, r.text, r.digest) for r in ledger.obligations if r.id in case.obligation_ids
+    )
+    meaning = wording(case, "status", "reason"), checks
+    return sha256(msgspec.json.encode(meaning)).hexdigest()[:32]
 
 
 def one_line(text: str) -> str:

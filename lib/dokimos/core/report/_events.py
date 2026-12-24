@@ -33,8 +33,11 @@ class Case(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
     dependencies: tuple[str, ...] = ()
     fix_components: tuple[str, ...] = ()
     intent_basis: str = ""
+    plan_digest: str = ""
 
     def __post_init__(self) -> None:
+        if self.plan_digest and not re.fullmatch("[0-9a-f]{32}", self.plan_digest):
+            raise SettingsError("Copy cases[].plan_digest from plans start --emit-only.")
         if any(not ID.fullmatch(alias) or private(alias) for alias in self.shared):
             raise SettingsError("Use non-sensitive IDs for cases[].shared.")
         deps, fixes = set(self.dependencies), set(self.fix_components)
@@ -70,6 +73,7 @@ class Start(_Event, tag="start"):
     configured_revision: str = ""
     outside_browser: list[str] = []
     jira: JiraTicketCriteria | None = None
+    plan_link: str = ""
 
     def scope(self) -> dict[str, dict[str, list[str]]]:
         """Link claims and Pages to the selected checks, including unassigned ticket work."""

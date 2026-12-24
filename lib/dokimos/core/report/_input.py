@@ -37,7 +37,7 @@ _SUPPLIED: dict[object, tuple[str, ...]] = {
     Deployment: ("links",),
     Rollout: ("environment", "build", "since", "at", "unrecorded"),
     RefreshJira: ("jira",),
-    Start: ("jira", "started_ms", "scoped", "versions", "unrecorded"),
+    Start: ("jira", "started_ms", "scoped", "versions", "unrecorded", "plan_link"),
     Visit: ("generation",),
 }
 
@@ -189,6 +189,8 @@ def _event(data: object) -> Input | Plan:
         event: Input | Plan | Checks = msgspec.convert(data, type=Input | Plan | Checks)
     except msgspec.ValidationError as exc:
         raise _invalid(data, exc) from None
+    if isinstance(event, Start) and event.plan_link:
+        raise SettingsError("Omit start.plan_link. Dokimos links the run when starting a plan.")
     if isinstance(event, Checks):
         return event.bind()
     if isinstance(event, Batch) and event.checks:
