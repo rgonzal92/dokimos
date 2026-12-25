@@ -327,6 +327,8 @@ _NEGATIVE_PAIRS = [
     ("Users can save", "Users can’t save"),
     ("The button will appear", "The button won’t appear"),
     ("The button does work", "The button doesn’t work"),
+    ("The button works", "The button doesn't work"),
+    ("The button saves", "The button doesn't save"),
     ("The form has changed", "The form hasn't changed"),
 ]
 
@@ -718,3 +720,39 @@ def test_inline_content_never_leaves_a_partial_rule(connection: Path, source: st
     assert "DO NOT Display the basket summary" in text and "Never Save tax" in text
     eligible = [c.expected for c in ticket.claims if c.status == "Approved"] + list(ticket.prose())
     assert eligible == ["Keep the route"]
+
+
+@pytest.mark.parametrize(
+    ("short", "long"),
+    [
+        ("The button isn't enabled", "The button is not enabled."),
+        ("Users can’t save", "Users cannot save"),
+        ("The button won’t appear", "The button will not appear"),
+        ("Don't save", "Do not save"),
+    ],
+)
+def test_equivalent_negatives_keep_their_citations(connection: Path, short: str, long: str) -> None:
+    from dokimos.core.config import load_config
+    from dokimos.jira.client import read_ticket
+
+    connection.write_text(json.dumps(response("", f"{short}\n{long}")))
+    ticket = read_ticket(ISSUE, load_config().jira)
+    assert ticket.prose() == {
+        short: f"{SITE} {ISSUE} description line 1",
+        long: f"{SITE} {ISSUE} description line 2",
+    }
+
+
+@pytest.mark.parametrize("kind", ["task", "decision"])
+def test_list_item_keeps_its_badge_and_leaves_neighbors_eligible(connection: Path, kind: str) -> None:
+    from dokimos.core.config import load_config
+    from dokimos.jira.client import read_ticket
+
+    badge = dict(type="status", attrs=dict(text="DO NOT"))
+    text = dict(type="text", text=" Display the basket summary")
+    items = [dict(type=kind + "Item", content=[badge, text]), block(kind + "Item", "Keep the route")]
+    doc = dict(type="doc", content=[dict(type=kind + "List", content=items)])
+    connection.write_text(json.dumps(response("", doc)))
+    ticket = read_ticket(ISSUE, load_config().jira)
+    assert "DO NOT Display the basket summary" in ticket.description
+    assert list(ticket.prose()) == ["Keep the route"]
