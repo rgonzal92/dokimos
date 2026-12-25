@@ -69,6 +69,7 @@ class AttemptOutcome(msgspec.Struct, frozen=True):
     raw_console: tuple[RawConsoleEntry, ...] = ()
     api: ApiResult | None = None
     scan: ScanResult | None = None
+    cancelled: bool = False
 
 
 type AttemptRunner = Callable[[AttemptRequest], Awaitable[AttemptOutcome]]
@@ -355,6 +356,8 @@ class _Execution(msgspec.Struct, frozen=True):
             if isinstance(attempted, StepResult):
                 return attempted, None
             result, obs, done = await _finish(self._record(d, attempted, previous))
+            if attempted.outcome.cancelled:
+                raise asyncio.CancelledError
             if done:
                 return result, obs
             spare = attempted.outcome.capture

@@ -137,6 +137,7 @@ async def observe(
         return await action(request)
     traffic = _Traffic(page, app, request.api)
     result = ApiResult(gap="unavailable")
+    cancelled = False
     session = None
     context = 0
     try:
@@ -155,14 +156,22 @@ async def observe(
         page.remove_listener("requestfinished", traffic.end)
         if session:
             try:
-                if context:
-                    with suppress(Error, TimeoutError):
-                        query = dict(expression=f"finish({json.dumps(traffic.path)})", contextId=context)
-                        async with asyncio.timeout(2):
-                            answer = await session.send("Runtime.evaluate", query)
-                        result = traffic.result(answer["result"].get("value") is True)
-            finally:
-                with suppress(Error, TimeoutError):
-                    async with asyncio.timeout(2):
-                        await session.detach()
-    return msgspec.structs.replace(outcome, api=result)
+                result = await _finish(session, context, traffic)
+            except asyncio.CancelledError:
+                cancelled = True
+    return msgspec.structs.replace(outcome, api=result, cancelled=cancelled)
+
+
+async def _finish(session: CDPSession, context: int, traffic: _Traffic) -> ApiResult:
+    try:
+        if context:
+            with suppress(Error, TimeoutError):
+                query = dict(expression=f"finish({json.dumps(traffic.path)})", contextId=context)
+                async with asyncio.timeout(2):
+                    answer = await session.send("Runtime.evaluate", query)
+                return traffic.result(answer["result"].get("value") is True)
+        return ApiResult(gap="unavailable")
+    finally:
+        with suppress(Error, TimeoutError):
+            async with asyncio.timeout(2):
+                await session.detach()

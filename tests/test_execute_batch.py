@@ -929,3 +929,15 @@ async def test_raw_console_save_handles_bounds_unsafe_stops_symlinks_and_cancell
     expired = msgspec.structs.replace(reply("Signed out", expired=True), raw_console=(entry,))
     await work.act(Act([CHECK], unsafe_token), expired)
     assert not raw_path.exists() and load_run(RUN, env=work.env).observations("C0")[-1].raw_console is False
+
+
+async def test_cancel_during_api_cleanup_records_the_safety_stop(work: Workspace) -> None:
+    work.start(api=dict(method="PATCH", path="/orders", status=200))
+    work.decide(live=LIVE, expected="API PATCH /orders 200")
+    token = work.issue(snapshot_id="s1", verify_api=True)
+    unsafe = reply("Unsafe", done=1, failure=AttemptFailure.SAFETY)
+    with pytest.raises(asyncio.CancelledError):
+        await work.act(Act([Step("click", "s1:e1")], token), msgspec.structs.replace(unsafe, cancelled=True))
+    assert work.errors() == ["safety"]
+    with pytest.raises(SettingsError, match="requires a stop"):
+        work.issue(record="item2")
