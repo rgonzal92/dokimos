@@ -2,12 +2,14 @@ import asyncio
 from pathlib import Path
 from typing import cast
 
+import msgspec
 import pytest
 from playwright.async_api import Route
 
 from browser_harness import Harness
 from browser_harness import browser as browser
 from dokimos.core.models import MacroStep as Step
+from dokimos.core.report import Live
 from dokimos.surface.cli import main
 from report_helpers import record, start
 from test_preparation import BATCH, CHANGE, DECISION, LIVE, STANDING, approve, binding, orders
@@ -68,11 +70,12 @@ class Display:
 
 
 def decision(
-    restore: str = "", *, setting: str = "Compact rows", protected: bool = True
+    restore: str = "", *, setting: str = "Compact rows", protected: bool = True, version: str = ""
 ) -> dict[str, object]:
-    old, new, version, receipt, op = (
+    old, new, default_version, receipt, op = (
         ("On", "Off", "v8", "apply", "undo") if restore else ("Off", "On", "v7", "initial", "apply")
     )
+    version = version or default_version
     shared = dict(
         protection="staging-display-cas",
         version=["#version", version],
@@ -96,6 +99,16 @@ def decision(
         "note": "Staging display",
         "expected": new,
     }
+
+
+@pytest.mark.parametrize(("restore", "last"), [("", 99997), ("apply", 99998)])
+async def test_shared_version_reserves_room_for_cleanup(restore: str, last: int) -> None:
+    def at(version: int) -> Live:
+        return msgspec.convert(decision(restore, version=f"v{version}")["live"], type=Live)
+
+    assert ("#version", f"v{last + 1}") in at(last).row(result=True)
+    with pytest.raises(msgspec.ValidationError, match="Verify live.prepare.shared"):
+        at(last + 1)
 
 
 async def permit(
