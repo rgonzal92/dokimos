@@ -1,0 +1,56 @@
+# 20. Verify API status without reading response bodies
+
+Status: Accepted
+
+## Decision
+
+Limit passive API checks to response metadata. Bind one expected first-party
+fetch or XHR to the selected action, Page, record and attempt. Require a
+unique request matching the approved origin, method and route. Track the
+request from its start through completion. Treat duplicate, redirected,
+failed, pre-existing, late and interrupted requests as gaps. Close observation
+on cancellation and reset. Never retry the action or refetch a response.
+
+Timing alone cannot distinguish an identical background poll from a request
+caused by the action. Where that distinction matters, require independent
+evidence of attribution or record a gap. Do not infer persistence from a
+successful status. Store only bounded redacted metadata with the run.
+
+## Evidence
+
+Run `uv run --no-sync python -m pytest -q -s tests/benchmark_api.py` from a
+synced checkout with system Chromium. This optional trial uses a disposable
+loopback order service, the local host and the in-process Shared Browser
+owner. It alternates ordinary clicks with clicks observed by a temporary
+request listener. It measures the listener, excluding journal writes.
+The existing Passive Monitor remains active throughout.
+
+On 2026-12-25 at the 0.1.118 baseline, each mode sent exactly 20 requests
+for 20 clicks. The table gives the incremental encoded status payload and
+nearest-rank click times in milliseconds. These samples impose no timing gate.
+
+| Host | Listener | Bytes per click | Median | p95 |
+| --- | --- | ---: | ---: | ---: |
+| Local | Off | 0 | 133.3 | 133.8 |
+| Local | On | 14 | 133.4 | 134.3 |
+| Shared | Off | 0 | 133.3 | 134.1 |
+| Shared | On | 14 | 133.6 | 134.0 |
+
+A gzip response smaller than 4 KiB expanded to 1,048,578 bytes. A chunked
+response of the same decoded size gave no upfront length. Malformed JSON
+also returned HTTP 200. Only the synthetic application consumed the bodies.
+The installed Playwright response readers return the complete body and offer
+no decoded-byte ceiling. A check after loading the body would come too late.
+
+## Consequences
+
+Report unsupported value checks explicitly. Keep existing GraphQL diagnostics
+separate from operation-specific proof. Before enabling body checks or
+independent readback, demonstrate a hard decoded-byte limit before buffering,
+as well as authorization, identity and freshness for any additional read.
+The trial establishes none of those independent read guarantees.
+
+Estimate 300–500 production lines for passive status matching and explicit
+body limitations, excluding common plan and report integration. The trial
+adds no production code. Revisit this estimate if a bounded reader becomes
+available.
