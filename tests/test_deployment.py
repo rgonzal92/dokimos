@@ -52,14 +52,14 @@ def scope(dependencies: dict[str, list[str]], **fields: object) -> dict[str, obj
             id=case,
             intent="CHECK BEHAVIOR",
             criteria=["AC1"],
-            pages=["/items"],
+            pages=["/shell"],
             prerequisites=["Viewer"],
             dependencies=parts,
         )
         | fields
         for case, parts in dependencies.items()
     ]
-    return start() | dict(cases=cases, selected=list(dependencies))
+    return start(page="/shell") | dict(cases=cases, selected=list(dependencies))
 
 
 def release(browser: Harness, component: str, revision: str, **fields: object) -> dict[str, object]:

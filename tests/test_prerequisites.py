@@ -45,7 +45,7 @@ async def test_existing_record_in_required_agency(
 ) -> None:
     run = f"scope-{agency}"
     decision = DECISION | dict(live=LIVE)
-    assert record(start("run"), run) == 0
+    assert record(start("run", "/items/:id"), run) == 0
     assert record(decision, run) == 0
     await browser.reset(reload_auth=False)
     assert (await browser.act([Step("goto", "/items/1")])).ok

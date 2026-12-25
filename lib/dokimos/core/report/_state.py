@@ -45,6 +45,12 @@ def case_id(e: Event) -> str | None:
     return e.began.binding.case if isinstance(e, Observation) else e.case
 
 
+def case_blocked(start: Start, case: Case) -> bool:
+    """Older plan starts recorded case blockers only in the opening Gaps."""
+    prefix = f"{case.id} is BLOCKED: "
+    return case.blocked or bool(case.plan_digest) and any(gap.startswith(prefix) for gap in start.gaps)
+
+
 def needs_review(kind: str) -> bool:
     return kind in ("console", "page") or kind.startswith("unassigned_")
 

@@ -62,7 +62,7 @@ class Display:
             show(7, 'On', 'apply')
             </script>
         """)
-        scope = start("test")
+        scope = start("test", "/items/:id")
         cast(list[dict[str, object]], scope["cases"])[1]["shared"] = ["compact"]
         assert record(scope, run) == 0
 

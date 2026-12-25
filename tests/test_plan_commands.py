@@ -119,6 +119,7 @@ def finish(
     rule: str = "Current",
     expected: str = "total",
     source: str = "user",
+    route: str = "/checkout",
 ) -> str:
     """Record one real browser result for this case in the run."""
 
@@ -140,7 +141,7 @@ def finish(
     line = Path(f".dokimos/runs/{run}/report.jsonl").read_text().splitlines()[-1]
     batch: str = json.loads(line)[1]["batch"]
     env = msgspec.structs.replace(clock(db.now_ms(), first), build=DEFAULT_ENV.build)
-    run_check(batch, name, "/checkout", env, error=None if verdict == "match" else "check_failed")
+    run_check(batch, name, route, env, error=None if verdict == "match" else "check_failed")
     record(
         kind="assessment",
         case=name,
@@ -413,8 +414,8 @@ def test_resume_rechecks_only_the_claim_that_moved_between_pages(
         assert main(argv=["report", "one", "--record", start]) == 0
     else:
         plans(capsys, "start", "pay", "--run", "one")
-    finish("one", "C1")
-    finish("one", "C2", first=2)
+    finish("one", "C1", route=old)
+    finish("one", "C2", first=2, route="/orders/:id")
     save(capsys, obligations=[first | {"page": new}, second | {"page": "/orders/:order/"}])
     source = ("--prior-runs", "one") if manual else ("--next-batch",)
     shown = plans(capsys, "start", "pay", "--emit-only", *source)
@@ -1416,9 +1417,9 @@ def test_open_bug_requires_a_linked_fix(
         assert intent == "VERIFY FIX" and f"linked {source} " in basis
 
 
-@pytest.mark.parametrize("abandoned", [False, True])
+@pytest.mark.parametrize("abandoned,route", [(False, "/checkout"), (True, "/checkout"), (False, "/basket")])
 def test_verified_ticket_and_code_keeps_a_seeded_defect_visible(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, abandoned: bool
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, abandoned: bool, route: str
 ) -> None:
     calls = jira(monkeypatch)
     expected = "Choose at most 8 seats"
@@ -1470,7 +1471,18 @@ def test_verified_ticket_and_code_keeps_a_seeded_defect_visible(
         assert main(argv=["report", "trial", "--record", json.dumps(decision)]) == 0
         finish("trial", "C1", "contradiction", attempt=2, expected=expected)
     else:
-        finish("trial", "C1", "contradiction", rule="Ticket + Code", expected=expected, source=source)
+        finish(
+            "trial",
+            "C1",
+            "contradiction",
+            rule="Ticket + Code",
+            expected=expected,
+            source=source,
+            route=route,
+        )
+    if route == "/basket":
+        assert load_run("trial").verdict("C1") == "BLOCKED"
+        return
     assert load_run("trial").verdict("C1") == "FAIL"
     assert main(argv=["report", "trial"]) == 0
     report = capsys.readouterr().out
@@ -1660,3 +1672,34 @@ def test_only_eligible_source_lines_count_towards_reported_limit(
     output = plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
     assert set(ledger()["inferred"]) == {f"C{i}" for i in range(3, 23)}
     assert "Gap" in output and "20 source lines" in output
+
+
+@pytest.mark.parametrize(
+    "changes", [dict(status="BLOCKED", reason="No admin account"), dict(status="UNCONFIRMED", steps="")]
+)
+def test_ticket_keeps_blocked_cases_but_refuses_their_batches(
+    capsys: pytest.CaptureFixture[str], changes: dict[str, str]
+) -> None:
+    plans(capsys, "seed", "PROJ-7", "--paste", "@ticket.md", "--name", "pay")
+    claims = [dict(id="R1", text="Total", origin="jira"), dict(id="R2", text="Details", origin="jira")]
+    save(
+        capsys,
+        obligations=claims,
+        cases=[case("C1", "R1"), case("C2", "R2", **changes)],
+        rest=REST,
+        final=True,
+    )
+    started = plans(capsys, "start", "pay", "--run", "whole", "--command", "test")
+    assert "C2 is BLOCKED" in started and load_run("whole").start.selected == ["C1", "C2"]
+    finish("whole", "C1")
+    key = dict(case="C2", attempt=1)
+    decision = dict(kind="decision", **key, note="Read", rule="Current", expected="AC", source="User")
+    pair = [
+        decision | dict(authorized=True, verified=True),
+        dict(kind="batch", **key, record="row", revision="r1"),
+    ]
+    assert main(argv=["report", "whole", "--record", json.dumps(pair)]) == 1
+    assert "BLOCKED" in capsys.readouterr().err
+    assert main(argv=["report", "whole"]) == 0
+    report = capsys.readouterr().out
+    assert "C1 PASS" in report and "C2 BLOCKED" in report

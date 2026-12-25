@@ -7,7 +7,7 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.plan._batch import start_case
 from dokimos.core.plan._model import CoverageLedger, PlannedCase, case_digest
-from dokimos.core.report import Start
+from dokimos.core.report import Start, case_blocked
 
 
 class PriorRun(msgspec.Struct, frozen=True):
@@ -43,17 +43,18 @@ def _same(ledger: CoverageLedger, case: PlannedCase, run: PriorRun) -> bool:
     unedited case by its original digest, just like a manual start.
     A linked start also needs its own position after the last edit, even when retrying a run ID.
     """
+    recorded = next((c for c in run.start.cases if c.id == case.id), None)
+    if not recorded or case_blocked(run.start, recorded) or case.blocker():
+        return False
     plan = ledger if run.run in ledger.run_ids else run.plan
     if not plan:
         if run.start.plan_link and run.start.plan_link not in ledger.run_links[len(ledger.run_ids) :]:
             return False
         later = run.start.started_ms >= ledger.created_ms
-        return later and not case.edited and start_case(ledger, case) in run.start.cases
+        return later and not case.edited and start_case(ledger, case) == recorded
     tested = next((c for c in plan.cases if c.id == case.id), None)
-    recorded = next((c for c in run.start.cases if c.id == case.id), None)
     return bool(
         tested
-        and recorded
         and tuple(recorded.pages) == case.pages
         and plan.owns(run.run, run.start.plan_link, tested.after_runs)
         and recorded.plan_digest == case_digest(plan, tested) == case_digest(ledger, case)

@@ -450,3 +450,16 @@ required screenshot is damaged or missing. A successful retry cannot earn
 PASS while that proof is unavailable. With no other confirmed failure on
 the current revision, the case stays BLOCKED. Restoring the image restores
 the original failure and the usual rules for verifying a correction.
+
+## 2026-12-25 amendment — Match the decisive Page
+
+For a Test Case naming one Page, the final observation that supports PASS
+or FAIL must show that Page. A screenshot of the basket cannot prove the
+checkout total. Compare the recorded route using the plan's Page names,
+including application prefixes and named ID parameters. Missing or
+mismatched routes leave the case BLOCKED, including Ticket + Code checks.
+
+Earlier observations may show other Pages. Transitions still need both
+screenshots. Cases declaring multiple Pages keep their existing evidence
+rules, as do the stricter General QA checks. Reading a journal applies the
+same checks without changing its saved entries.

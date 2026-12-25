@@ -19,16 +19,16 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     Path(".dokimos/config.toml").touch()
 
 
-def start(command: str = "test") -> dict[str, object]:
+def start(command: str = "test", page: str = "/items") -> dict[str, object]:
     ids = [f"C{i}" for i in range(20)]
     return dict(
         kind="start",
         command=command,
         ticket="TEST-1",
         criteria=["AC1"],
-        pages=["/items"],
+        pages=[page],
         cases=[
-            dict(id=i, intent="CHECK BEHAVIOR", criteria=["AC1"], pages=["/items"], prerequisites=["Viewer"])
+            dict(id=i, intent="CHECK BEHAVIOR", criteria=["AC1"], pages=[page], prerequisites=["Viewer"])
             for i in ids
         ],
         selected=ids if command == "test" else ids[:2],
@@ -517,7 +517,7 @@ async def recovered_transition(
         id="C0",
         intent="CHECK BEHAVIOR",
         criteria=["AC1"],
-        pages=["/items"],
+        pages=["/items/:id"],
         prerequisites=["Viewer"],
         transition=True,
     )
@@ -531,7 +531,7 @@ async def recovered_transition(
     setup = [MacroStep("goto", "/items/1"), MacroStep("eval", value=fixture), MacroStep("fill", search, "24")]
     ready = (await execute(Act(setup, run_id=run, snapshot=True))).result
     assert ready and ready.ok
-    assert record(start("run") | dict(cases=[case], selected=["C0"]), run) == 0
+    assert record(start("run", "/items/:id") | dict(cases=[case], selected=["C0"]), run) == 0
     expected = "Filter and Order 24 remain on return"
 
     def batch() -> str:
@@ -1245,3 +1245,44 @@ def test_ungraded_prerequisite_does_not_revise_completed_work(capsys: pytest.Cap
     journal.write_text(re.sub(r',"started_ms":\d+', "", journal.read_text()))
     assert main(argv=["report", "trial"]) == 0
     assert "PASS 0 · FAIL 0 · BLOCKED 2" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "pages,routes,transition,verdict",
+    [
+        (["/checkout"], ["/basket"], False, "BLOCKED"),
+        (["/checkout"], ["/checkout", "/basket"], False, "BLOCKED"),
+        (["/checkout"], ["/basket", "/checkout"], True, "PASS"),
+        (["web:/orders/:orderId"], ["/orders/:id"], False, "PASS"),
+        (["/basket", "/checkout"], ["/basket", "/checkout"], False, "PASS"),
+    ],
+)
+def test_decisive_observation_matches_the_case_page(
+    capsys: pytest.CaptureFixture[str], pages: list[str], routes: list[str], transition: bool, verdict: str
+) -> None:
+    case = dict(id="C0", intent="CHECK BEHAVIOR", criteria=["AC1"], pages=pages, prerequisites=[])
+    assert (
+        record(start() | dict(pages=pages, cases=[case | dict(transition=transition)], selected=["C0"])) == 0
+    )
+    batch = issue(capsys)
+    for i, route in enumerate(routes):
+        if i:
+            assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")) == 0
+            batch = capsys.readouterr().out.strip()
+        run_check(batch, "C0", route, DEFAULT_ENV)
+    assert (
+        record(
+            dict(
+                kind="assessment",
+                case="C0",
+                attempt=1,
+                batch=batch,
+                actual="Visible",
+                conclusion="match",
+                decisive=True,
+            )
+        )
+        == 0
+    )
+    assert main(argv=["report", "trial"]) == 0
+    assert f"## C0 {verdict}" in capsys.readouterr().out

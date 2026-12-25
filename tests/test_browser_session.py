@@ -985,7 +985,7 @@ async def test_oversized_comparison_needs_two_read_only_checkpoints(
     trigger = Step("click", "text:Compare")
     if not mixed:
         assert (await app.act([trigger])).ok
-    assert record(start(), run) == 0
+    assert record(start(page="/items/:id"), run) == 0
     token = issue(capsys, run=run, expected=expected)
     steps = [Step("check", "css:main", "visible")]
     whole = await app.act([trigger, *steps] if mixed else steps, run_id=token, screenshot=True)
@@ -1533,7 +1533,7 @@ async def test_child_startup_stays_with_navigation(
     from test_report import issue, record, start
 
     run = "child-start-" + hold
-    assert record(start(), run) == 0
+    assert record(start(page="/items/:id"), run) == 0
     assert (await app.act([HOME], run_id=issue(capsys, run=run))).ok
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -2088,7 +2088,7 @@ async def test_required_graphql_cannot_borrow_later_traffic(
     from test_report import issue, record, start
 
     run = "graphql-" + request_path
-    assert record(start(), run) == 0
+    assert record(start(page="/items/:id"), run) == 0
     assert (await app.act([HOME], run_id=issue(capsys, run=run))).ok
     await app.page.route("**/graphql/data", lambda route: route.fulfill(json={"data": {"open": True}}))
     await app.page.route("**/graphql/missing", lambda route: route.fulfill(json={"data": None}))
@@ -2190,7 +2190,7 @@ async def test_review_clears_only_explained_activity(
 
     run = "activity"
     ready = "Open control visibility unknown"
-    assert record(start("run") | dict(gaps=[ready], observations={"g1": "C1"}), run) == 0
+    assert record(start("run", "/items/:id") | dict(gaps=[ready], observations={"g1": "C1"}), run) == 0
     assert (await app.act([HOME])).ok
     await app.page.route("**/graphql/boot", lambda route: route.fulfill(json={"data": {"ready": True}}))
     await app.page.evaluate("fetch('/graphql/boot').then(r => r.status)")
@@ -2348,7 +2348,7 @@ async def test_later_attempt_cannot_hide_prerequisite_activity(
     from test_report import issue, record, start
 
     run = "prereq-timeout" if timeout else "prereq-activity"
-    assert record(start("run") | dict(selected=["C0"]), run) == 0
+    assert record(start("run", "/items/:id") | dict(selected=["C0"]), run) == 0
     key = dict(case="C0", attempt=1)
     decision = dict(
         kind="decision",
@@ -5056,7 +5056,7 @@ async def test_repeated_check_keeps_both_endpoints(
     repeat = scenario == "repeated"
     last = 29 if repeat else 2
     assert (await app.act([HOME])).ok
-    assert record(start("run") | dict(selected=["C0"]), run) == 0
+    assert record(start("run", "/items/:id") | dict(selected=["C0"]), run) == 0
     checkpoints = {}
     token = issue(capsys, run=run)
     for i in range(last + 1):
@@ -5125,7 +5125,7 @@ async def test_transition_needs_its_own_start(
     from dokimos.surface.cli import main
     from test_report import issue, record, start
 
-    scope = start("run")
+    scope = start("run", "/items/:id")
     cases = scope["cases"]
     assert isinstance(cases, list)
     cases[1]["transition"] = True
@@ -5305,7 +5305,7 @@ async def test_fresh_scoped_wait_after_wrong_frame_timeout(
     from test_report import issue, record, start
 
     run = "wrong-frame"
-    assert record(start(), run) == 0
+    assert record(start(page="/items/:id"), run) == 0
     token = issue(capsys, run=run)
     app.page.set_default_timeout(750)
     failed = await app.act([HOME, Step("wait", "testid:v1")], run_id=token)
@@ -5661,7 +5661,7 @@ async def test_partial_table_check_needs_new_read_only_proof(
     from test_report import issue, record, start
 
     run = "partial-table"
-    assert record(start(), run) == 0
+    assert record(start(page="/items/:id"), run) == 0
     assert (await app.act([HOME])).ok
     await app.page.set_content("<table><tr><td>North</td><td>11</td></tr></table>")
     row = Step("check", "css:tr", "visible")
@@ -5781,7 +5781,7 @@ async def test_quartz_retry(app: Harness, capsys: pytest.CaptureFixture[str], ki
     from dokimos.surface.cli import main
     from test_report import issue, record, start
 
-    assert record(start("run") | dict(selected=["C0"]), "quartz") == 0
+    assert record(start("run", "/items/:id") | dict(selected=["C0"]), "quartz") == 0
     assert (await app.act([HOME])).ok
     await app.page.set_content(f"<button onclick=\"{action}('Selection failed')\">Flint</button>")
     note = None

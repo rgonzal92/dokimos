@@ -57,3 +57,4 @@ from dokimos.core.report._journal import record_group as record_group
 from dokimos.core.report._plan import CITED_FILE_CAP as CITED_FILE_CAP
 from dokimos.core.report._plan import Plan as Plan
 from dokimos.core.report._plan import preview_plan as preview_plan
+from dokimos.core.report._state import case_blocked as case_blocked

@@ -21,6 +21,11 @@ def declared_page_route(route: str) -> str:
     return _page_path(route, _NAMED)
 
 
+def page_route(page: str) -> str:
+    """The Page without the application a citation names first, as in `web:/checkout`."""
+    return page and declared_page_route(page if page.startswith("/") else page.partition(":")[2] or page)
+
+
 def normalize_route(value: str) -> str:
     url = urlsplit(value)
     return _page_path(url.path, _ID) + (f"#{url.fragment}" if url.fragment else "")
