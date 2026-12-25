@@ -66,7 +66,13 @@ Use one expectation per line. An explicit section ends at the next
 heading. Ambiguous headings cannot establish a rule. Combine equivalent
 list formatting while retaining both approved sources. Flag simple
 numeric disagreements, negations and opposite states. Compare “don't”
-and “don’t” like “do not” while keeping the original wording. Show
+and “don’t” like “do not” and “isn’t” like “is not”. Ignore trailing
+sentence punctuation when comparing instructions. Retain punctuation
+inside quoted labels and the original wording in citations.
+
+Show status badge text and flag unsupported inline content. A missing
+badge can reverse an instruction. Withhold the affected line from
+approval and Ticket + Code while keeping intact neighbors eligible. Show
 crossed-out text for review. Exclude the whole affected line from
 approval and Ticket + Code, even if only one word is crossed out.
 Review intact lines independently. A crossed-out heading still counts

@@ -1508,6 +1508,7 @@ _UNRELATED = {
         "display conflict",
         "contracted conflict",
         "struck",
+        "status badge",
         "opposite",
         "unrelated",
         "stale",
@@ -1605,11 +1606,13 @@ def test_ticket_and_code_requires_both_current_sources(
     if variant == "strict":
         cfg = Path(".dokimos/config.toml")
         cfg.write_text(cfg.read_text().replace("[jira]", "[jira]\nstrict_confirmation=true"))
-    if variant == "struck":
-        retired = dict(type="text", text=expected, marks=[dict(type="strike")])
+    if variant in ("struck", "status badge"):
+        content: list[object] = [dict(type="text", text=expected, marks=[dict(type="strike")])]
+        if variant == "status badge":
+            content = [dict(type="status", attrs=dict(text="DO NOT")), dict(type="text", text=" " + expected)]
         issue["fields"]["description"] = "Open /checkout"
         issue["fields"]["comment"] = [
-            dict(body=dict(type="doc", content=[dict(type="paragraph", content=[retired])]))
+            dict(body=dict(type="doc", content=[dict(type="paragraph", content=content)]))
         ]
         Path("calls.json").write_text(json.dumps(issue))
     if variant == "missing":
