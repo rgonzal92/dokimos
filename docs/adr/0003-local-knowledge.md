@@ -126,7 +126,9 @@ need separate IDs even when they share a fingerprint.
 
 The original private journal owns the reproduction steps, conditions and
 observations. Bind each link to a digest of that evidence and the original
-images. Resolve only the requested page of links. A missing file or changed
+images. Resolve only the requested page of links. Reuse validated image
+sizes and fingerprints only within that page request. Count every image
+reference toward the digest size limit. A missing file or changed
 digest leaves a visible evidence gap. A list operation never needs to open
 the journals. Keep reports, lookups and Jira read-only.
 

@@ -5,7 +5,7 @@ from hashlib import sha256
 import msgspec
 
 from dokimos.core.report._deployment import configured_revision
-from dokimos.core.report._env import DEFAULT_ENV, IMAGE_LIMIT, ReportEnv, read_png, run_of
+from dokimos.core.report._env import DEFAULT_ENV, IMAGE_LIMIT, ReportEnv, run_of
 from dokimos.core.report._events import (
     Assessment,
     Case,
@@ -71,9 +71,9 @@ class CaseEvidence(msgspec.Struct, frozen=True):
                 path = env.image(filename)
                 if path.parent != env.runs / self.run:
                     raise ValueError
-                data = read_png(path, limit=remaining, private=env.private)
-                remaining -= len(data)
-                images.append(sha256(data).hexdigest())
+                size, fingerprint = env.image_info(path, remaining)
+                remaining -= size
+                images.append(fingerprint)
         return sha256(msgspec.json.encode((self, images))).hexdigest()
 
     def identity(self) -> tuple[object, ...]:

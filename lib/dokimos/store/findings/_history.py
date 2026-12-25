@@ -179,9 +179,9 @@ def record_failure(
     return RecordedFailure(key, possible if possible != key else "")
 
 
-def _proof(link: Link, page: dict[str, RunEvidence | None]) -> Proof | None:
+def _proof(link: Link, env: ReportEnv, page: dict[str, RunEvidence | None]) -> Proof | None:
     try:
-        saved = link.evidence(DEFAULT_ENV, page)
+        saved = link.evidence(env, page)
     except (OSError, ValueError):
         return None
     d, a, last = saved.decision, saved.assessment, saved.proof[-1]
@@ -209,5 +209,6 @@ def finding_detail(conn: sqlite3.Connection, key: str, limit: int, offset: int =
     links = history(conn, key, limit + 1, offset)
     states = [state for _, state in statuses(conn, key)]
     page: dict[str, RunEvidence | None] = {}
-    seen = [(link, _proof(link, page)) for link in links[:limit]]
+    env = DEFAULT_ENV.history_page()
+    seen = [(link, _proof(link, env, page)) for link in links[:limit]]
     return FindingDetail(fields, states, seen, len(links) > limit)
