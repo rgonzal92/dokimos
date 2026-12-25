@@ -70,9 +70,10 @@ Never infer a required check from Ticket + Code.
 - `"api":{"method":"PATCH","path":"/orders/:id","status":200}` requires a
   single same-origin response to a click. Use POST, PUT, PATCH or DELETE
   and a public path with at most one `:id`. Omit queries and private data.
-  If the requirement depends on JSON or a GraphQL outcome, include
-  `"requires":"json"` or `"requires":"graphql"` inside `api`. Mark the case
-  BLOCKED with a reason and list the independent evidence still needed.
+  Set `requires` inside `api` to `json` for a response value, `graphql` for
+  an operation outcome or `readback` for an independent read after saving.
+  These three requirements are unsupported. Mark the case BLOCKED with a
+  reason and list the independent evidence still needed.
 - `"accessibility":{}` requests advisory checks. For scope, required rules
   and manual checks, follow `${CLAUDE_PLUGIN_ROOT}/skills/test/accessibility.md`.
 

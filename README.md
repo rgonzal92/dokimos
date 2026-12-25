@@ -143,8 +143,9 @@ alternatives and text contrast. Keyboard and screen reader testing still
 need human review. Both checks are off by default. Confirm required checks
 for the run and approve changes to staging separately.
 
-Checks that require a unit test, an API test or manual work appear under
-Outside browser.
+Dokimos leaves response values, GraphQL operation outcomes and independent
+reads after saving unverified. Checks that require a unit test, a separate
+API test or manual work appear under Outside browser.
 
 Run checks on staging. These use the browser and save evidence.
 
