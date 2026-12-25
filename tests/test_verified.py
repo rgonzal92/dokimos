@@ -6,12 +6,12 @@ from pathlib import Path
 import pytest
 from playwright.async_api import Route
 
+from browser_harness import Harness
+from browser_harness import browser as browser
 from dokimos.core.models import MacroStep as Step
 from dokimos.store import db, navigation
 from dokimos.surface.cli import main
 from report_helpers import record, start
-from test_browser_session import Harness
-from test_browser_session import browser as browser
 from test_prerequisites import BATCH, DECISION, HEADER, LIVE
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")

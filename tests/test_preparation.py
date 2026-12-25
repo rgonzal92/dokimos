@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from browser_harness import Harness, ref
+from browser_harness import browser as browser
 from dokimos.browser.shared import Client, Request
 from dokimos.core.files import personal_storage
 from dokimos.core.models import Act
@@ -12,8 +14,6 @@ from dokimos.surface import build_info
 from dokimos.surface.cli import main
 from report_helpers import record, start
 from synthetic_app import snapshot_id_of
-from test_browser_session import Harness, ref
-from test_browser_session import browser as browser
 from test_shared_browser import _NO_START, attached_owner
 from test_shared_browser import _close_shared_browser as _close_shared_browser
 
