@@ -1706,3 +1706,56 @@ def test_ticket_keeps_blocked_cases_but_refuses_their_batches(
     assert main(argv=["report", "whole"]) == 0
     report = capsys.readouterr().out
     assert "C1 PASS" in report and "C2 BLOCKED" in report
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_named_run_keeps_other_cases_visible_without_requiring_them(
+    capsys: pytest.CaptureFixture[str], required: bool
+) -> None:
+    drafted(capsys, 3)
+    gaps = [{"text": row["text"], "advisory": "mapping"} for row in ledger()["gaps"]]
+    if required:
+        gaps.append({"text": "No verified role"})
+    save(capsys, cases=[case("C3", "R3", status="BLOCKED", reason="No admin")], gaps=gaps)
+    plans(capsys, "start", "pay", "--run", "one", "--cases", "C1")
+    finish("one", "C1")
+    capsys.readouterr()
+    assert main(argv=["report", "one"]) == 0
+    report = capsys.readouterr().out
+    assert "not in the requested cases: C2" in report and "C3 is BLOCKED: No admin" in report
+    assert ("Execution Scope BLOCKED" if required else "Execution Scope PASS") in report, report
+
+
+def test_check_flags_only_the_page_that_lost_a_shared_rule(capsys: pytest.CaptureFixture[str]) -> None:
+    plans(capsys, "seed", "web:Panel.tsx", "--name", "pay")
+    owner = ids("Panel displays owner")[0]
+    cases = [case("C1", owner), case("C2", owner, pages=["/basket"])]
+    save(capsys, cases=cases, rest=REST, final=True)
+    Path("web/Checkout.tsx").write_text(CHECKOUT.split("\n", 1)[1].replace("<Panel/>", "null"))
+    shown = plans(capsys, "check", "pay")
+    assert "Stale Case C1" in shown and "Stale Case C2" not in shown, shown
+
+
+def test_ticket_report_matches_the_saved_claim_by_page(capsys: pytest.CaptureFixture[str]) -> None:
+    plans(capsys, "seed", "PROJ-7", "--paste", "@ticket.md", "--name", "pay")
+    save(
+        capsys,
+        obligations=[CLAIM | {"page": "/orders/:order/"}],
+        cases=[case("C1", "R1", pages=["/orders/:id"])],
+        rest=REST,
+        gaps=[{"text": row["text"], "advisory": "mapping"} for row in ledger()["gaps"]],
+        final=True,
+    )
+    plans(capsys, "start", "pay", "--run", "whole", "--command", "test")
+    finish("whole", "C1", route="/orders/:id")
+    capsys.readouterr()
+    assert main(argv=["report", "whole"]) == 0
+    report = capsys.readouterr().out
+    assert "Ticket verdict PASS" in report, report
+
+
+def test_affected_views_shows_only_the_cases_on_each_page(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys, 1)
+    save(capsys, cases=[case("C2", "R1", pages=["/basket"])])
+    views = [line for line in NOTE.read_text().splitlines() if line.startswith("| Claim 1 |")]
+    assert views == ["| Claim 1 | /checkout |  | C1 |", "| Claim 1 | /basket |  | C2 |"]

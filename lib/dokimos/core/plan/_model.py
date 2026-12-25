@@ -65,6 +65,9 @@ class LedgerObligation(Record, frozen=True):
     outside: Literal["", "unit", "API", "manual"] = ""
     kept_for_confirmation: bool = False
 
+    def routes(self) -> set[str]:
+        return {page_route(page) for page in (self.page, *self.also) if page}
+
     def reset(self) -> "LedgerObligation":
         """Forget every decision about this row."""
         start: Disposition = "needs_confirmation" if self.parent else "unknown"
@@ -105,6 +108,9 @@ class PlannedCase(Record, frozen=True):
     edited: bool = False
     infer: bool = False
     code: SourceLine | None = None
+
+    def routes(self) -> set[str]:
+        return set(map(page_route, self.pages))
 
     def blocker(self) -> str:
         if self.status == "BLOCKED":

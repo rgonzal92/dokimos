@@ -1254,6 +1254,7 @@ def test_ungraded_prerequisite_does_not_revise_completed_work(capsys: pytest.Cap
         (["/checkout"], ["/checkout", "/basket"], False, "BLOCKED"),
         (["/checkout"], ["/basket", "/checkout"], True, "PASS"),
         (["web:/orders/:orderId"], ["/orders/:id"], False, "PASS"),
+        (["/orders/:id", "/orders/:order/"], ["/basket"], False, "BLOCKED"),
         (["/basket", "/checkout"], ["/basket", "/checkout"], False, "PASS"),
     ],
 )

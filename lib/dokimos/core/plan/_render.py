@@ -4,6 +4,7 @@ import re
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 
+from dokimos.core.endpoints import page_route
 from dokimos.core.plan._batch import BatchSelection
 from dokimos.core.plan._model import CoverageLedger, LedgerObligation, PlannedCase, links
 
@@ -59,10 +60,12 @@ def _views(ledger: CoverageLedger) -> Iterator[tuple[str, ...]]:
         if not cases or row.parent and row.parent in linked:
             continue
         for page in dict.fromkeys((row.page, *row.also) if row.page else sum((c.pages for c in cases), ())):
-            seen.add(page)
-            yield row.text, page, row.source, ", ".join(case.id for case in cases)
+            route = page_route(page)
+            matching = [c.id for c in cases if route in c.routes()]
+            seen.add(route)
+            yield row.text, page, row.source, ", ".join(matching) or "None"
     for shown in ledger.pages:
-        if shown.route not in seen:
+        if page_route(shown.route) not in seen:
             yield "No checked rule", shown.route, shown.component, "None"
 
 

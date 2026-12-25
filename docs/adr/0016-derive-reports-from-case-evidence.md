@@ -466,3 +466,8 @@ Earlier observations may show other Pages. Transitions still need both
 screenshots. Cases declaring multiple Pages keep their existing evidence
 rules, as do the stricter General QA checks. Reading a journal applies the
 same checks without changing its saved entries.
+
+Count distinct Pages in report scope and when checking decisive evidence.
+For example, `/orders/:order/` and `/orders/:id` name one Page. Listing both
+cannot excuse evidence from a different Page. Literal path segments and
+optional parameters remain distinct. Keep the original names in the journal.
