@@ -17,6 +17,7 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
 2. Trace each feature to its source rule.
    Review Existing Tests and Findings in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md` to avoid duplicating automated checks. Use a related test title on another Page as a lead for a cross-screen regression. Verify the link in cited application source before proposing a case. Record uncertain coverage under Gaps.
    Write Prerequisites from the context's Rules and Prerequisites first. Read source only for Gaps. Define terms, cite requirements and source separately, and label assumptions and conflicts.
+   For the affected screens and changed actions, propose passive API status or accessibility checks only for a relevant requirement or request. Follow Optional evidence in the ledger guide.
    Record missing links, stale sources, staging Agency, role, sign-in, flags, safe data, route, effects and a unique ready marker.
    For every plan, follow `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md` now.
    For each suggested case state the harm, cited application evidence and a safe check. Verify the actual Page of shared controls. Consider recovery when it adds coverage. Use the ticket and cited handler or control to check a risky boundary even when the code has no explicit guard.

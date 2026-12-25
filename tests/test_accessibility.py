@@ -182,6 +182,11 @@ async def check_scan(
         assert f"{rule} violation" in report, report
     assert "label passed" in report
     assert "private-canary" not in report + Path(".dokimos/runs/trial/report.jsonl").read_text()
+    import json
+
+    assert main(argv=["audit", "--detail", "--run", "trial"]) == 0
+    checks = json.loads(capsys.readouterr().out)["latest_run"]["checks"]
+    assert checks["ui/ok"] == 1 and checks["accessibility/violation"] == 4
     again = await execute(Act(steps))
     assert again.result and again.result.ok
 

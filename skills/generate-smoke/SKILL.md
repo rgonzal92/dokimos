@@ -16,6 +16,7 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
 2. Trace each feature to its source rule.
    Review Existing Tests and Findings in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md` to avoid duplicating automated checks. Record uncertain coverage under Gaps.
    Write Prerequisites from the context's Rules and Prerequisites first. Read source only for Gaps. Define terms, cite requirements and source separately, and label assumptions and conflicts.
+   For the core journey, propose passive API status or accessibility checks only for a relevant requirement or request. Follow Optional evidence in the ledger guide.
    Record missing links, stale sources, staging Agency, role, sign-in, flags, safe data, route, effects and a unique ready marker.
    Follow the lookup limits and smoke guidance in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.
    Apply Risk selection without expansion and the Risk Priority and category checklist in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`.

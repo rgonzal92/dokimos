@@ -36,6 +36,13 @@ def _table(names: Iterable[str], rows: Iterable[Iterable[str]]) -> list[str]:
 
 def _case(case: PlannedCase) -> tuple[str, ...]:
     status = f"{case.status}: {case.reason}" if case.reason else case.status
+    proof = [case.proof or "Screenshot, passive errors"]
+    if case.api:
+        proof.append(case.api.label() + " · " + (case.api.gap() or "one response to the click"))
+    if case.accessibility:
+        proof.append(case.accessibility.label() + " · scan at a UI Check")
+    if case.required_checks():
+        proof.append("Confirm required checks for this run. Approve live effects separately.")
     steps = case.steps + (" Compare before and after." if case.transition else "")
     return (
         case.id,
@@ -46,7 +53,7 @@ def _case(case: PlannedCase) -> tuple[str, ...]:
         "; ".join(case.prerequisites),
         " ".join(filter(None, (", ".join(case.pages), steps))),
         case.expected,
-        case.proof or "Screenshot, passive errors",
+        " · ".join(proof),
         status + (f" (deferred, {case.deferred})" if case.deferred else ""),
     )
 

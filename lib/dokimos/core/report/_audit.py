@@ -68,6 +68,7 @@ class RunAudit(msgspec.Struct, frozen=True):
     reviews: int = 0
     assessments: dict[str, int] = {}
     rollouts: int = 0
+    checks: dict[str, int] = {}
 
 
 def _journal_time(folder: Path, env: ReportEnv) -> int:
@@ -125,6 +126,27 @@ def _passive(observations: list[Observation]) -> dict[str, int]:
     return dict(counts)
 
 
+def _checks(state: RunState, observed: list[Observation]) -> dict[str, int]:
+    counts: Counter[str] = Counter()
+    for event in observed:
+        batch = event.began.binding
+        if "check" in event.began.ops:
+            outcome = event.error or "ok"
+            counts["ui/" + (outcome if outcome in _ERRORS else "other")] += 1
+        if batch.verify_api:
+            expected = state.cases[batch.case].api
+            outcome = "gap"
+            if expected and event.api and not event.api.gap:
+                outcome = "matched" if event.api.status == expected.status else "mismatched"
+            counts["api/" + outcome] += 1
+        if batch.scan:
+            if not event.scan or event.scan.gap:
+                counts["accessibility/gap"] += 1
+            if event.scan:
+                counts.update("accessibility/" + rule.outcome for rule in event.scan.rules)
+    return dict(counts)
+
+
 def _verdicts(state: RunState, interrupted: bool, env: ReportEnv) -> dict[str, int]:
     grading = Grading(state, env)
     verdicts: Counter[str] = Counter()
@@ -155,6 +177,9 @@ def _summarize(state: RunState, interrupted: bool, env: ReportEnv) -> RunAudit:
         steps_completed=sum(event.completed for event in observed),
         steps_sent=sum(began.values()),
         counts=_passive(observed),
+        checks=_checks(state, observed)
+        if any(c.api or c.accessibility for c in state.cases.values())
+        else {},
         diagnostics=dict(Counter(_diagnostic(row) for event in observed for row in event.diagnostics)),
         diagnostics_dropped=sum(max(0, event.dropped) for event in observed),
         faults=dict(Counter(event.category for event in events if isinstance(event, Fault))),

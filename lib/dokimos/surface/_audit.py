@@ -178,6 +178,8 @@ def render_detail(snapshot: AuditSnapshot) -> str:
         diagnostics_dropped=report.diagnostics_dropped,
         steps_sent=report.steps_sent,
     )
+    if not report.checks:
+        del data["latest_run"]["checks"]
     data["workspace"].update(
         repo_roles=cfg.repo_roles,
         gitlab_components=cfg.gitlab_components,

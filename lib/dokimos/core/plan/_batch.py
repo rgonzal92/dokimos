@@ -64,6 +64,8 @@ def start_case(ledger: CoverageLedger, case: PlannedCase) -> Case:
         case.intent_basis,
         case_digest(ledger, case),
         blocked=bool(case.blocker()),
+        api=case.api,
+        accessibility=case.accessibility,
     )
 
 
@@ -207,6 +209,8 @@ def _questions(cases: Iterable[PlannedCase], inferred: dict[str, str]) -> Iterat
             yield f"{case.id}: What is the goal of this case? CHECK BEHAVIOR, REPRODUCE, or VERIFY FIX."
         if case.status == "UNCONFIRMED" and case.id not in inferred:
             yield f"{case.id}: Is this the expected result? {_suggestion(case)}"
+        if checks := case.required_checks():
+            yield f"{case.id}: Confirm {', '.join(checks)} for this run. Approve Live Effects separately."
 
 
 def _settled(ledger: CoverageLedger, disposition: Literal["excluded", "outside_browser"]) -> list[str]:

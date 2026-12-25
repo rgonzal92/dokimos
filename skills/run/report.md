@@ -240,6 +240,18 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    intended operation independently. A count alone cannot identify it.
    The subset `graphql_during_load` cannot prove the required operation.
    Keep `frame_load_incomplete` blocked even if a later read succeeds.
+   For a case with `api` or `accessibility`, keep the plan fields in start.
+   Confirm required checks for this run separately from any Live Effect.
+   For required checks use a Current decision from User or User this run.
+   Include the UI expectation and each confirmed label on its own line
+   in `expected`, e.g. `API PATCH /orders/:id 200`. Record the user's
+   answers to opening questions. Only the browser supplies results.
+   Use one case per batch. For the API action add `"verify_api":true` and
+   the current `snapshot_id` to the batch. Send one top-level Ref click
+   with its batch token. For a scan use a separate UI Check batch within
+   that Attempt. Follow `${CLAUDE_PLUGIN_ROOT}/skills/test/accessibility.md`.
+   Report UI, HTTP status and accessibility separately. Keep a failed UI
+   check visible even if the status matches. Apply normal Finding review.
    A passive API check verifies HTTP status only. HTTP 200 cannot establish
    JSON values, GraphQL success or persistence. For a required body check
    record the Gap with `cases[].api.requires` set to `json` or `graphql`.
