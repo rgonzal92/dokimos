@@ -925,3 +925,23 @@ def test_unblocking_a_case_does_not_credit_an_earlier_ticket_result() -> None:
     assert not completed(updated, [PriorRun("one", start, {"C1": "PASS"})])
     legacy = msgspec.structs.replace(start, cases=[msgspec.structs.replace(start.cases[0], blocked=False)])
     assert not completed(updated, [PriorRun("one", legacy, {"C1": "FAIL"})])
+
+
+def test_ticket_and_code_requires_the_current_rule_and_exact_ticket_line() -> None:
+    from dokimos.core.plan import match_evidence
+
+    seats = rule("seats", "max", "8")
+    current = seeded(seats)
+    text = "Choose at most 8 seats"
+    ledger, _ = save(
+        current,
+        obligations=[{"id": "T1", "text": text, "origin": "jira"}],
+        cases=[
+            case("C1", "T1", seats.id, status="UNCONFIRMED", pages=["/checkout"], expected=text, infer=True)
+        ],
+    )
+    lines = {text: "FLEET-1 comment line 1"}
+    citation = f"Ticket + Code · FLEET-1 comment line 1 · web:Checkout.tsx:1 · seats max 8 ({seats.digest})"
+    assert match_evidence(ledger, current, lines, lambda *_: False) == {"C1": (text, citation)}
+    assert not match_evidence(ledger, current, {}, lambda *_: False)
+    assert not match_evidence(ledger, seeded(rule("seats", "max", "9")), lines, lambda *_: False)
