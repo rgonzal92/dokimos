@@ -230,7 +230,6 @@ def test_write_errors_preserve_run(capsys: pytest.CaptureFixture[str]) -> None:
         ({"kind": "start", "cases": [{"pages": [12]}]}, "start.cases[0].pages[0]", "string"),
         ({"kind": "review", "counts": {"private-frost": "x"}}, "review.counts", "integer"),
         ({"kind": "review", "private-frost": 9}, "review", "unknown field #2"),
-        ({"kind": "start", "private-frost` - at `$.cases[12345].id": 9}, "from start.", "unknown field #2"),
         ({"kind": "fault", "category": "private-frost - at `$.cause`"}, "fault.category", "safety"),
         ({"kind": "decision", "live": {"private-frost": 1}}, "decision.live", "unknown field #1"),
         ({"kind": "decision", "live": {"agency": 1}}, "decision.live.agency", "array"),
@@ -238,6 +237,7 @@ def test_write_errors_preserve_run(capsys: pytest.CaptureFixture[str]) -> None:
         ({"kind": "deployment", "checked": {"private-frost": {}}}, "checked[...].source", "required"),
         ({"kind": "checks", "items": [{}]}, "checks.items[0].case", "required"),
         ({"kind": "plan", "cases": [{"priority": "private-frost"}]}, "plan.cases[0].priority", "P0"),
+        ({"kind": "start", "private-frost` - at `$.cases[12345].id": 9}, "from start.", "unknown field #2"),
     ],
 )
 def test_record_schema_error(
