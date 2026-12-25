@@ -15,7 +15,7 @@ class ApiCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_def
     method: Literal["POST", "PUT", "PATCH", "DELETE"]
     path: str
     status: int
-    requires: Literal["status", "json", "graphql"] = "status"
+    requires: Literal["status", "json", "graphql", "readback"] = "status"
 
     def __post_init__(self) -> None:
         if (
@@ -36,6 +36,8 @@ class ApiCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_def
     def gap(self) -> str:
         if self.requires == "status":
             return ""
+        if self.requires == "readback":
+            return "Independent API reads are disabled. The saved value remains unverified."
         target = "JSON values" if self.requires == "json" else "GraphQL outcomes"
         return f"{target} require a separate check. Only HTTP status can be verified here."
 
