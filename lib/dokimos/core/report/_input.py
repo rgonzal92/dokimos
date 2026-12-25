@@ -1,17 +1,15 @@
 """Explain invalid report input using schema names, never arbitrary keys or values."""
 
 import json
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
-from functools import cache
-from types import NoneType, UnionType
-from typing import Literal, TypeAliasType, Union, get_args, get_origin
+from typing import get_args, get_origin
 
 import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.config import WorkspaceConfig
+from dokimos.core.record_errors import details, expected, field_type, schema_fields
 from dokimos.core.report._checks import Checks
 from dokimos.core.report._env import BATCH_SUPPLIED, LIMIT, printable
 from dokimos.core.report._events import (
@@ -53,40 +51,6 @@ def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def _choices(annotation: object) -> list[str]:
-    parts = get_args(annotation) if get_origin(annotation) in (Union, UnionType) else (annotation,)
-    return [str(v) for part in parts if get_origin(part) is Literal for v in get_args(part) if v]
-
-
-def _expected(annotation: object) -> str:
-    if isinstance(annotation, TypeAliasType):
-        annotation = annotation.__value__
-    origin = get_origin(annotation)
-    if choices := _choices(annotation):
-        return "one of " + ", ".join(choices)
-    if origin in (list, tuple):
-        size = len(get_args(annotation))
-        if origin is tuple and Ellipsis not in get_args(annotation):
-            return f"an array of length {size}"
-        return "an array"
-    names: dict[object, str] = {int: "an integer", str: "a string", bool: "true or false"}
-    return names.get(annotation, "an object")
-
-
-def expected_value(model: object, path: str) -> str:
-    """Say what belongs at the position of a msgspec error, without repeating the input."""
-    return _expected(_location(model, None, path)[1])
-
-
-def _field(model: object, name: str) -> object:
-    if isinstance(model, type) and issubclass(model, msgspec.Struct):
-        for field in _fields(model):
-            if field.name == name:
-                optional = NoneType in get_args(field.type)
-                return get_args(field.type)[0] if optional else field.type
-    return None
-
-
 def _children(annotation: object, suffix: str = "") -> Iterator[tuple[str, type[msgspec.Struct]]]:
     if isinstance(annotation, type) and issubclass(annotation, msgspec.Struct):
         yield suffix, annotation
@@ -95,11 +59,8 @@ def _children(annotation: object, suffix: str = "") -> Iterator[tuple[str, type[
         yield from _children(part, inner)
 
 
-_fields = cache(msgspec.structs.fields)
-
-
 def _names(model: type[msgspec.Struct], prefix: str) -> Iterator[str]:
-    for field in _fields(model):
+    for field in schema_fields(model):
         if prefix:
             yield f"{prefix}.{field.name}"
         for suffix, child in _children(field.type):
@@ -118,36 +79,15 @@ def _field_names() -> frozenset[str]:
 REPORT_FIELDS = _field_names()
 
 
-def _location(model: object, data: object, path: str) -> tuple[str, object, object]:
-    label = ""
-    for part in re.findall(r"\.\w+|\[[0-9]{1,5}\]|\[\.\.\.\]", path):
-        if part.startswith("."):
-            model = _field(model, part[1:])
-            if model is None:
-                break
-            data = data.get(part[1:]) if isinstance(data, dict) else None
-        elif part == "[...]" and get_origin(model) is dict:
-            model = get_args(model)[1]
-            data = None
-        elif get_origin(model) in (list, tuple) and part != "[...]":
-            index = int(part[1:-1])
-            model = get_args(model)[0]
-            data = data[index] if isinstance(data, list) else None
-        else:
-            break
-        label += part
-    return label, model, data
-
-
 def _unknown(label: str, model: object, obj: object, *, root: bool) -> SettingsError:
     """Give the unknown field's position and the fields a caller may supply. Never repeat its name."""
     names = ["kind"] if root else []
     if isinstance(model, type) and issubclass(model, msgspec.Struct):
-        names += [f.name for f in _fields(model) if f.name not in _SUPPLIED.get(model, ())]
+        names += [f.name for f in schema_fields(model) if f.name not in _SUPPLIED.get(model, ())]
     use = f"Use only {', '.join(names) or 'documented fields'}."
     if isinstance(obj, dict):
         for index, key in enumerate(obj, 1):
-            if (not root or key != "kind") and _field(model, key) is None:
+            if (not root or key != "kind") and field_type(model, key) is None:
                 return SettingsError(f"Remove unknown field #{index} from {label}. {use}")
     return SettingsError(f"Remove the unknown field from {label}. {use}")
 
@@ -160,17 +100,13 @@ def _invalid(data: object, error: msgspec.ValidationError) -> SettingsError:
     kind = data.get("kind")
     if not isinstance(kind, str) or kind not in _RECORDS:
         return SettingsError("Invalid kind. Use one of " + ", ".join(_RECORDS) + ".")
-    message, sep, path = str(error).rpartition(" - at `$")
-    if not sep:
-        message, path = path, ""
-    suffix, model, obj = _location(_RECORDS[kind], data, path)
+    suffix, model, obj, unknown, missing = details(error, _RECORDS[kind], data)
     label = kind + suffix
-    if message.startswith("Object contains unknown field"):
+    if unknown:
         return _unknown(label, model, obj, root=not suffix)
-    missing = re.fullmatch(r"Object missing required field `(\w+)`", message)
-    if missing and (field := _field(model, missing[1])) is not None:
-        return SettingsError(f"{label}.{missing[1]} is required. Supply {_expected(field)}.")
-    return SettingsError(f"Invalid {label}. Supply {_expected(model)}.")
+    if missing and (field := field_type(model, missing)) is not None:
+        return SettingsError(f"{label}.{missing} is required. Supply {expected(field)}.")
+    return SettingsError(f"Invalid {label}. Supply {expected(model)}.")
 
 
 def _load(record: str) -> object:
