@@ -11,9 +11,9 @@ from typing import Literal, NamedTuple, TypedDict, Unpack
 import msgspec
 
 from dokimos.codemap import map_metadata
-from dokimos.codemap.sync import GitListingError, GitRunner, MapChanged, git, sync_repos, untracked_sources
+from dokimos.codemap.sync import GitListingError, GitRunner, MapChanged, git, sync_repos
 from dokimos.core import SettingsError
-from dokimos.core.config import Repo, WorkspaceConfig
+from dokimos.core.config import WorkspaceConfig
 from dokimos.core.obligations import ObligationInventory, TicketTerms
 from dokimos.core.sanitize import cap_lines, evidence_text, fence, mask, shown
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
@@ -21,7 +21,7 @@ from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.navigation import TEST_PREVIEW
 from dokimos.surface import CAPABILITIES, browser_settings
-from dokimos.surface._intent import ticket_history
+from dokimos.surface._git_evidence import git_paths
 from dokimos.surface._packet_pages import (
     FINDINGS_BUDGET,
     PAGE_BUDGET,
@@ -103,30 +103,6 @@ def _candidate_rules(warning: str, impact: store.Impact, size: int, query: str) 
         return out
 
     return _fit_rules(selected, size, render)
-
-
-def _git_paths(repo: Repo, key: str, base: str | None, git_fn: GitRunner) -> tuple[set[str], str, str]:
-    """Return verified paths, any coverage problem and a linked fix if found."""
-    if base is None:
-        return ticket_history(repo, key, git_fn)
-    root = Path(repo.root).expanduser()
-    commit = git_fn(root, "rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}")
-    if not commit or not commit.strip().isalnum():
-        return set(), "base unavailable", ""
-    fork = git_fn(root, "merge-base", commit.strip(), "HEAD")
-    if not fork or not fork.strip().isalnum():
-        return set(), "merge base unavailable", ""
-    diff = git_fn(root, "diff", "--name-only", "-z", "--relative", fork.strip())
-    raw = git_fn(root, "ls-files", "-z", "--others", "--exclude-standard", "--", ".")
-    changed = {f"{repo.id}:{p}" for p in (diff or "").split("\0") if p}
-    problems = []
-    if diff is None:
-        problems.append("could not compare tracked files")
-    if raw is None:
-        problems.append("could not list untracked sources")
-    else:
-        changed.update(f"{repo.id}:{path}" for path in untracked_sources(root, repo.role, raw))
-    return changed, ", ".join(problems), ""
 
 
 def _git_gaps(gaps: list[tuple[str, str]], size: int = SECTIONS[1][1]) -> list[str]:
@@ -263,7 +239,7 @@ def _gather(
     pool = ThreadPoolExecutor(max_workers=8)
     try:
         ticket_fut = pool.submit(fetch_ticket, key, config.jira, request.paste) if need_ticket else None
-        git_futs = [pool.submit(_git_paths, repo, key, base, git_fn) for repo in repos]
+        git_futs = [pool.submit(git_paths, repo, key, base, git_fn) for repo in repos]
         # SQLite connection stays strictly on the main thread while I/O overlaps in workers.
         state = refresh()
         ticket = ticket_fut.result() if ticket_fut else Ticket(target, "", "", "")
