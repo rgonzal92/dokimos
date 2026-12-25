@@ -1,4 +1,4 @@
-"""Partition the browser module only for explicit parallel worker invocations."""
+"""Partition the browser modules only for explicit parallel worker invocations."""
 
 import os
 import re
@@ -121,12 +121,13 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if len(selected) != 1 or f"{OPTION}={selected[0]}" not in config.invocation_params.args:
         raise pytest.UsageError(f"Pass {OPTION} directly once, never through pytest defaults")
 
-    from run_parallel import BROWSER, BROWSER_GROUPS, ROOT
+    from run_parallel import BROWSER_FILES, BROWSER_GROUPS, ROOT
 
+    files = {ROOT / file for file in BROWSER_FILES}
     names = []
     for item in items:
-        if not isinstance(item, pytest.Function) or item.path != ROOT / BROWSER:
-            raise pytest.UsageError(f"{OPTION} requires only {BROWSER}")
+        if not isinstance(item, pytest.Function) or item.path not in files:
+            raise pytest.UsageError(f"{OPTION} requires only browser session tests")
         names.append(item.originalname)
     members = _members(BROWSER_GROUPS, selected[0], names)
     kept: list[pytest.Item] = []

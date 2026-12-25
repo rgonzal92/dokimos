@@ -28,7 +28,15 @@ from xml.etree import ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 PYTEST = Path(sys.executable).with_name("pytest")
 Args = tuple[str, ...]
-BROWSER = "tests/test_browser_session.py"
+BROWSER_FILES = (
+    "tests/test_browser_lifecycle.py",
+    "tests/test_browser_monitoring.py",
+    "tests/test_browser_snapshots.py",
+    "tests/test_browser_locators.py",
+    "tests/test_browser_field_state.py",
+    "tests/test_browser_record_protection.py",
+    "tests/test_browser_batches.py",
+)
 BROWSER_GROUPS = ("A1", "A2", "A3", "A4", "A5")
 MCP = "tests/test_mcp_server.py"
 TIMED: Args = (
@@ -96,7 +104,7 @@ def selections(
     ):
         raise ValueError("Expected nonempty worker groups")
     extra = tuple(path for files in groups.values() for path in files)
-    files = (BROWSER, MCP, *timed, *extra)
+    files = (*BROWSER_FILES, MCP, *timed, *extra)
     if len(set(files)) != len(files):
         raise ValueError("Expected disjoint, nonempty file lists")
     tests = root / "tests"
@@ -114,7 +122,7 @@ def selections(
         for p in tests.rglob(pattern)
     ):
         raise ValueError("No files left for U")
-    browsers = {name: (BROWSER, f"--dokimos-browser-group={name}") for name in BROWSER_GROUPS}
+    browsers = {name: (*BROWSER_FILES, f"--dokimos-browser-group={name}") for name in BROWSER_GROUPS}
     unlisted = {"U": tuple(f"--ignore={name}" for name in files)}
     last = {"C": timed}
     if hosted:

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from itertools import cycle
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -40,10 +41,12 @@ def test_hosted_workers_cover_the_local_suite_once() -> None:
     assert sorted(item for batch in hosted for item in batch.items()) == sorted((parallel | serial).items())
     assert all(1 <= len(batch) <= 2 for batch in hosted)
     assert "A1" in browser[0] and "A3" in browser[1]
+    for group in runner.BROWSER_GROUPS:
+        assert parallel[group] == (*runner.BROWSER_FILES, f"--dokimos-browser-group={group}")
     assert mcp[-1] == {"M": (runner.MCP,)}
     assert remaining[-1] == serial == {"C": runner.TIMED}
     with pytest.raises(ValueError, match="disjoint"):
-        runner.selections(runner.ROOT, {"B": (runner.BROWSER,)})
+        runner.selections(runner.ROOT, {"B": (runner.BROWSER_FILES[-1],)})
 
 
 def test_browser_groups_partition_whole_functions() -> None:
@@ -51,7 +54,8 @@ def test_browser_groups_partition_whole_functions() -> None:
 
     names = [*conftest.COST, "test_new", "test_new", "test_new_again"]
     items: list[pytest.Item] = [
-        Mock(spec=pytest.Function, path=runner.ROOT / runner.BROWSER, originalname=name) for name in names
+        Mock(spec=pytest.Function, path=runner.ROOT / path, originalname=name)
+        for name, path in zip(names, cycle(runner.BROWSER_FILES), strict=False)
     ]
     config = Mock(spec=pytest.Config, invocation_params=Mock(), hook=Mock())
     config.getoption.return_value = None
@@ -70,6 +74,9 @@ def test_browser_groups_partition_whole_functions() -> None:
     assert Counter(item for group in assigned.values() for item in group) == Counter(items)
     assert any(items[-3] in group and items[-2] in group for group in assigned.values())
     assert items[names.index("test_reset_verified_first")] in assigned["A3"]
+    other = Mock(spec=pytest.Function, path=runner.ROOT / runner.MCP)
+    with pytest.raises(pytest.UsageError, match="requires only"):
+        conftest.pytest_collection_modifyitems(config, [*items, other])
 
 
 PARALLEL = (*runner.BROWSER_GROUPS, "M", *runner.GROUPS, "U")
@@ -109,7 +116,8 @@ if name == "C":
     assert "tests/test_auth.py" in sys.argv
     sys.exit(0)
 if name == "U":
-    assert "--ignore=tests/test_browser_session.py" in sys.argv
+    for file in root.glob("tests/test_browser_*.py"):
+        assert "--ignore=" + str(file.relative_to(root)) in sys.argv
     assert "--ignore=tests/test_auth.py" in sys.argv
 for other in workers:
     ready(other)
@@ -181,7 +189,7 @@ RESULTS = """<testsuites><testsuite>
 
 def exercise(root: Path, mode: str) -> str:
     extra = tuple(path for files in runner.GROUPS.values() for path in files)
-    for name in (runner.BROWSER, runner.MCP, *runner.TIMED, *extra, "tests/test_new.py"):
+    for name in (*runner.BROWSER_FILES, runner.MCP, *runner.TIMED, *extra, "tests/test_new.py"):
         file = root / name
         file.parent.mkdir(exist_ok=True)
         file.touch()
