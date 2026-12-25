@@ -1220,3 +1220,17 @@ def test_api_body_is_a_gap_before_dispatch(
     report = capsys.readouterr().out
     assert "API POST /orders 200 · Gap" in report and label in report
     assert "## C0 PASS" not in report
+
+
+@pytest.mark.parametrize("path", ["/login", "/api/sign-out/:id"])
+def test_api_expectation_excludes_authentication(path: str, capsys: pytest.CaptureFixture[str]) -> None:
+    case = dict(
+        id="C0",
+        intent="CHECK BEHAVIOR",
+        criteria=["AC1"],
+        pages=["/items/:id"],
+        prerequisites=["Viewer"],
+        api=dict(method="POST", path=path, status=200),
+    )
+    assert record(start("run", "/items/:id") | dict(cases=[case], selected=["C0"])) != 0
+    assert "public API path" in capsys.readouterr().err

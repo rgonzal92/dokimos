@@ -6,6 +6,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.config import SIGN_IN_PATH
 from dokimos.core.models import Act, qualify
 from dokimos.core.sanitize import private
 
@@ -23,6 +24,7 @@ class ApiCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_def
             )
             or self.path.count(":id") > 1
             or private(self.path)
+            or SIGN_IN_PATH.search(self.path)
             or not 200 <= self.status <= 599
             or 300 <= self.status < 400
         ):
