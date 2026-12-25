@@ -1329,7 +1329,7 @@ async def test_visible_shared_browser_on_hosted_linux(monkeypatch: pytest.Monkey
 @pytest.mark.asyncio(loop_scope="module")
 async def test_shared_batch(capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     async with attached_owner() as session:
         client = Client(session.host.cfg, build_info(), host=_NO_START)
@@ -1379,7 +1379,7 @@ async def test_shared_batch(capsys: pytest.CaptureFixture[str]) -> None:
 
 @pytest.mark.asyncio(loop_scope="module")
 async def test_shared_recovered_transition(capsys: pytest.CaptureFixture[str]) -> None:
-    from test_report import recovered_transition
+    from report_helpers import recovered_transition
 
     async with attached_owner() as session:
         client = Client(session.host.cfg, build_info(), host=_NO_START)
@@ -1395,9 +1395,9 @@ async def test_shared_visit_and_independent_proof(capsys: pytest.CaptureFixture[
     from contextlib import closing
 
     from dokimos.store import db
+    from report_helpers import record
     from test_intermittent import events
     from test_invoices import INVOICE, RULES, dispatch, invoice
-    from test_report import record
     from test_verified import DETAIL, TOP, issue, mapped, scope, steps
 
     async with attached_owner() as session:

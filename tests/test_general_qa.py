@@ -9,8 +9,8 @@ from blake3 import blake3
 
 from dokimos.core.config import load_config
 from mcp_client import launch
+from report_helpers import record
 from sample_code import command, workspace
-from test_report import record
 
 
 def proposal(root: Path, target: str = "Render") -> Path:

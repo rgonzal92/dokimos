@@ -968,7 +968,7 @@ async def test_oversized_comparison_needs_two_read_only_checkpoints(
 ) -> None:
     from dokimos.core.build import running_build
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     mixed = scenario == "mixed"
     run = "crop-" + scenario
@@ -1158,7 +1158,7 @@ def capture_hook(app: Harness, monkeypatch: pytest.MonkeyPatch) -> Capture:
 async def test_errors_during_a_late_401_check_stay_with_their_batch(
     app: Harness, capture_hook: Capture, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert (await app.act([HOME])).ok
     page, (capture, screenshot) = app.page, capture_hook
@@ -1530,7 +1530,7 @@ async def test_child_startup_stays_with_navigation(
     app: Harness, hold: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     run = "child-start-" + hold
     assert record(start(page="/items/:id"), run) == 0
@@ -1836,7 +1836,7 @@ async def test_recorded_401_unlocks_reads_locks_writes_and_stops_on_unverified(
     app: Harness, capsys: pytest.CaptureFixture[str], run: str, mode: str, recorded: str
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert (await app.act([HOME])).ok
     assert record(start(), run) == 0
@@ -2085,7 +2085,7 @@ async def test_required_graphql_cannot_borrow_later_traffic(
     app: Harness, capsys: pytest.CaptureFixture[str], request_path: str
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     run = "graphql-" + request_path
     assert record(start(page="/items/:id"), run) == 0
@@ -2126,7 +2126,7 @@ async def test_required_graphql_cannot_borrow_later_traffic(
 async def test_error_details_keep_only_status_and_endpoint_identity(
     app: Harness, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert (await app.act([HOME])).ok
 
@@ -2186,7 +2186,7 @@ async def test_review_clears_only_explained_activity(
     app: Harness, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     run = "activity"
     ready = "Open control visibility unknown"
@@ -2345,7 +2345,7 @@ async def test_later_attempt_cannot_hide_prerequisite_activity(
     app: Harness, capsys: pytest.CaptureFixture[str], timeout: bool
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     run = "prereq-timeout" if timeout else "prereq-activity"
     assert record(start("run", "/items/:id") | dict(selected=["C0"]), run) == 0
@@ -2403,7 +2403,7 @@ async def test_later_attempt_cannot_hide_prerequisite_activity(
 
 async def test_requests_outlive_batch(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert (await app.act([HOME])).ok
     run = "delayed"
@@ -3201,7 +3201,7 @@ async def count_frame_scans(app: Harness) -> None:
 async def test_field_ref_survives_control_verification(
     numbers: Harness, capsys: pytest.CaptureFixture[str], checkpoint: bool
 ) -> None:
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     await numbers.page.set_content("""
         <button data-testid="open">Open</button>
@@ -3288,7 +3288,7 @@ async def test_report_cannot_capture_field_state(
     numbers: Harness, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start("run")) == 0
     first = issue(capsys)
@@ -3316,7 +3316,7 @@ async def test_report_cannot_capture_field_state(
 async def test_unlisted_field_or_frame_allows_fresh_read(
     numbers: Harness, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start("run")) == 0
     batch = issue(capsys)
@@ -3695,8 +3695,8 @@ async def test_document_and_frame_lifetime(app: Harness) -> None:
 
 async def test_source_heading_in_learned_frame(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.core.report import load_batch
-    from test_report import issue, start
-    from test_report import record as report
+    from report_helpers import issue, start
+    from report_helpers import record as report
 
     details = ref(await home_snapshot(app), "button Details")
     assert (await app.act([Step("wait", details)])).ok
@@ -4157,7 +4157,7 @@ STATUS_TABLES = """
 async def test_ambiguous_table_check_stops_before_the_first_step(
     app: Harness, capsys: pytest.CaptureFixture[str], position: int
 ) -> None:
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     await home_snapshot(app)
     await app.page.frames[-1].set_content(STATUS_TABLES)
@@ -4319,7 +4319,7 @@ async def test_a_cancelled_entry_keeps_the_record_locked(
     app: Harness, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The page stalls right after the fill, so the read that follows it is still waiting."""
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     run = "cancelled-entry"
     assert record(start(), run) == 0
@@ -4426,7 +4426,7 @@ async def test_a_field_that_changes_on_focus_receives_no_entry(app: Harness) -> 
 async def test_a_field_that_checks_each_input_needs_its_own_batch(
     app: Harness, capsys: pytest.CaptureFixture[str], handler: str
 ) -> None:
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     run = "validated"
     assert record(start(), run) == 0
@@ -5050,7 +5050,7 @@ async def test_repeated_check_keeps_both_endpoints(
     app: Harness, capsys: pytest.CaptureFixture[str], scenario: str
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     run = scenario
     repeat = scenario == "repeated"
@@ -5123,7 +5123,7 @@ async def test_transition_needs_its_own_start(
     app: Harness, capsys: pytest.CaptureFixture[str], before: str
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     scope = start("run", "/items/:id")
     cases = scope["cases"]
@@ -5166,7 +5166,7 @@ async def test_transition_needs_its_own_start(
 
 async def test_batch_recovery(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start()) == 0
     token = issue(capsys)
@@ -5225,7 +5225,7 @@ async def test_reconnect_starts_unverified_without_old_refs(app: Harness) -> Non
 async def test_cold_rejection_preserves_batch_without_launch(
     browser: Harness, shared: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     run = "cold-shared" if shared else "cold-local"
     cfg = msgspec.structs.replace(
@@ -5279,7 +5279,7 @@ async def test_rejected_read_can_reuse_its_batch(
     app: Harness, capsys: pytest.CaptureFixture[str], run: str, steps: list[Step], reason: str
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start(), run) == 0
     token = issue(capsys, run=run)
@@ -5302,7 +5302,7 @@ async def test_fresh_scoped_wait_after_wrong_frame_timeout(
     app: Harness, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     run = "wrong-frame"
     assert record(start(page="/items/:id"), run) == 0
@@ -5426,7 +5426,7 @@ async def test_opening_wait_recovery_uses_only_delivered_refs(
     app: Harness, capsys: pytest.CaptureFixture[str], snapshot: bool, target: str
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     run = "opening-wait"
     assert record(start(), run) == 0
@@ -5474,7 +5474,7 @@ async def test_wait_snapshot_is_withheld_when_evidence_outlives_the_document(
     app: Harness, capture_hook: Capture, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     run = "opening-replaced"
     assert record(start(), run) == 0
@@ -5519,7 +5519,7 @@ async def test_duplicate_match_on_a_wait_allows_a_corrected_read(
     app: Harness, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start(), "twice") == 0
     token = issue(capsys, run="twice")
@@ -5548,7 +5548,7 @@ async def test_duplicate_match_on_a_wait_allows_a_corrected_read(
 async def test_unsafe_batch_stays_locked(
     app: Harness, capsys: pytest.CaptureFixture[str], run: str, steps: list[Step]
 ) -> None:
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start(), run) == 0
     token = issue(capsys, run=run)
@@ -5587,7 +5587,7 @@ async def test_refused_write_allows_a_corrected_request(
     app: Harness, capsys: pytest.CaptureFixture[str], run: str, steps: list[Step], reason: str
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start(), run) == 0
     assert (await app.act([Step("goto", "/shell")])).ok
@@ -5658,7 +5658,7 @@ async def test_partial_table_check_needs_new_read_only_proof(
     app: Harness, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     run = "partial-table"
     assert record(start(page="/items/:id"), run) == 0
@@ -5688,7 +5688,7 @@ async def test_partial_table_check_needs_new_read_only_proof(
 
 async def test_interrupted_batch(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
-    from test_report import record, start
+    from report_helpers import record, start
 
     assert record(start(), "interrupt") == 0
     assert (
@@ -5729,7 +5729,7 @@ async def test_interrupted_batch(app: Harness, capsys: pytest.CaptureFixture[str
 
 
 async def test_recovered_transition(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
-    from test_report import recovered_transition
+    from report_helpers import recovered_transition
 
     await recovered_transition(app.browser.execute, capsys)
     assert await app.page.evaluate("window.visits") == 1
@@ -5779,7 +5779,7 @@ async def test_frame_starts_during_capture(app: Harness) -> None:
 @pytest.mark.parametrize("kind,action", [("console", "console.error"), ("dialog", "alert")])
 async def test_quartz_retry(app: Harness, capsys: pytest.CaptureFixture[str], kind: str, action: str) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start("run", "/items/:id") | dict(selected=["C0"]), "quartz") == 0
     assert (await app.act([HOME])).ok
@@ -5823,7 +5823,7 @@ async def test_quartz_retry(app: Harness, capsys: pytest.CaptureFixture[str], ki
 
 async def test_quartz_guard(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start("run")) == 0
     assert (await app.act([HOME])).ok
@@ -5844,7 +5844,7 @@ async def test_quartz_guard(app: Harness, capsys: pytest.CaptureFixture[str]) ->
 
 
 async def test_spool_scan(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start("run"), "spool") == 0
     assert (await app.act([HOME])).ok
@@ -5927,7 +5927,7 @@ async def test_dropped_and_replaced_diagnostics_free_space(app: Harness) -> None
 
 
 async def test_flint_private_diagnostics(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert (await app.act([HOME])).ok
     await app.page.route(
@@ -5961,7 +5961,7 @@ async def test_flint_private_diagnostics(app: Harness, capsys: pytest.CaptureFix
 
 async def test_frost_redirect(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start("run"), "frost") == 0
     token = issue(capsys, run="frost")
@@ -5975,7 +5975,7 @@ async def test_frost_redirect(app: Harness, capsys: pytest.CaptureFixture[str]) 
 @pytest.mark.parametrize("target", ["css:[", "unknown-intent"])
 async def test_ice_interrupted_read(app: Harness, capsys: pytest.CaptureFixture[str], target: str) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start("run")) == 0
     assert (await app.act([HOME])).ok
@@ -6049,7 +6049,7 @@ async def test_info_only_keeps_the_page_refs_and_cursor(app: Harness) -> None:
 
 async def test_frost_read_redirect(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     assert record(start("run")) == 0
     token = issue(capsys)
@@ -6229,7 +6229,7 @@ async def test_startup_notice_preview_withholds_unclassified_words(visit: Visit)
 @pytest_asyncio.fixture(loop_scope="module")
 async def visit(app: Harness, capsys: pytest.CaptureFixture[str]) -> AsyncIterator[Visit]:
     """Serve pages at /noisy that run this script, act in a recorded batch and return what was saved."""
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     served = {"script": ""}
     page = """<h1>Orders</h1><a href="/noisy/2">Next</a><script src="/main.js?v=1"></script>"""
@@ -6438,7 +6438,7 @@ async def test_keep_raw_console_saves_full_errors_privately_when_opted_in(
     app: Harness, capsys: pytest.CaptureFixture[str], enabled: bool
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     long_msg = "Structured failure {code: 500} ORDER_TOKEN_123 " + ("detail " * 40)
     assert len(long_msg) > 300

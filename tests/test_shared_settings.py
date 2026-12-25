@@ -7,10 +7,10 @@ from playwright.async_api import Route
 
 from dokimos.core.models import MacroStep as Step
 from dokimos.surface.cli import main
+from report_helpers import record, start
 from test_browser_session import Harness
 from test_browser_session import browser as browser
 from test_preparation import BATCH, CHANGE, DECISION, LIVE, STANDING, approve, binding, orders
-from test_report import record, start
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 MARKERS = LIVE | dict(ready=["h1", "Products / Staging"], identity=["#name", "Compact rows"])

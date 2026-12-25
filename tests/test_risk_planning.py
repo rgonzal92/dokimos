@@ -7,8 +7,8 @@ from blake3 import blake3
 from dokimos.codemap.sync import sync_repos
 from dokimos.core.config import load_config
 from dokimos.store import db
-from test_report import record
-from test_report import workspace as workspace
+from report_helpers import record
+from report_helpers import workspace as workspace
 
 pytestmark = pytest.mark.usefixtures("workspace")
 
@@ -188,7 +188,7 @@ def test_preview_never_amends_saved_selection_or_displays_evidence(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from dokimos.surface.cli import main
-    from test_report import start
+    from report_helpers import start
 
     assert record(start("run")) == 0
     capsys.readouterr()

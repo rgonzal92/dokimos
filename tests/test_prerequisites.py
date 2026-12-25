@@ -5,10 +5,10 @@ import pytest
 from dokimos.core.models import Act
 from dokimos.core.models import MacroStep as Step
 from dokimos.surface.cli import main
+from report_helpers import record, start
 from synthetic_app import snapshot_id_of
 from test_browser_session import Harness, frame_scopes, ref
 from test_browser_session import browser as browser
-from test_report import record, start
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 

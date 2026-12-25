@@ -5,9 +5,9 @@ import pytest
 from dokimos.core.models import MacroStep as Step
 from dokimos.store import db
 from dokimos.surface.cli import main
+from report_helpers import record, start
 from test_browser_session import Harness
 from test_browser_session import browser as browser
-from test_report import record, start
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 CONDITIONS = "Viewer in North, eligible row"

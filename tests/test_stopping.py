@@ -1,22 +1,8 @@
 import pytest
 
 from dokimos.surface.cli import main
-from test_report import record, start
-from test_report import workspace as workspace
-
-
-def decision(case: str, attempt: int = 1) -> dict[str, object]:
-    return dict(
-        kind="decision",
-        case=case,
-        attempt=attempt,
-        note="Read list",
-        rule="Current",
-        authorized=True,
-        verified=True,
-        source="AC1",
-        expected="Open visible",
-    )
+from report_helpers import decision, record, start
+from report_helpers import workspace as workspace
 
 
 def fault(case: str, category: str = "automation", attempt: int = 1) -> dict[str, object]:
