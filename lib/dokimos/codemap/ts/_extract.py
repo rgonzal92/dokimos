@@ -8,7 +8,7 @@ from typing import NamedTuple
 from ast_grep_py import SgNode
 
 from dokimos.codemap.ts import _behavior as behavior
-from dokimos.codemap.ts import _controls, _documents, _fields, _guards, _inputs, _values
+from dokimos.codemap.ts import _calls, _controls, _documents, _fields, _guards, _inputs, _values
 from dokimos.codemap.ts._modules import (
     LITERAL_IMPORT,
     Bindings,
@@ -319,7 +319,7 @@ class _Extractor:
         self._call_facts(node, ctx, called, line)
         if not ctx.has_owner and called not in _MODULE_CALLS and not called.startswith("axios."):
             return
-        fact = behavior.called(
+        fact = _calls.called(
             node, ctx.owner, self.bindings, self.declared, ctx.when, lambda name: self.scoped(name, ctx)
         )
         if not fact:
