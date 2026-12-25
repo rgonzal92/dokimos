@@ -5,8 +5,11 @@ import re
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, closing
+from itertools import count
 from pathlib import Path
+from typing import Any
 
+import msgspec
 import pytest
 import pytest_asyncio
 from playwright.async_api import (
@@ -21,6 +24,7 @@ from playwright.async_api import (
 from dokimos.browser import auth
 from dokimos.browser.connection import Browser
 from dokimos.browser.monitors import Monitor
+from dokimos.browser.session import LivePage
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.models import Act, Reset, Snapshot, StepResult
 from dokimos.core.models import MacroStep as Step
@@ -212,3 +216,22 @@ def ref(snapshot: str, label: str) -> str:
 
 def frame_scopes(tree: str) -> list[str]:
     return re.findall(r"(s\d+:f\d+) iframe", long_refs(tree))
+
+
+async def home_snapshot(app: Harness) -> str:
+    assert (await app.act([HOME])).ok
+    form = app.page.frame_locator("#form")
+    await form.frame_locator("iframe[name=details]").get_by_role("button", name="Details").wait_for()
+    return await app.snapshot()
+
+
+@asynccontextmanager
+async def limited(app: Harness, **limits: Any) -> AsyncIterator[LivePage]:
+    """Drive the open tab with other wait limits. Short ones keep the tests fast."""
+    cfg = msgspec.structs.replace(app.cfg, browser=msgspec.structs.replace(app.cfg.browser, **limits))
+    live = LivePage(cfg, app.conn, app.page, count(1))
+    try:
+        yield live
+    finally:
+        await live.close()
+        app.page.set_default_timeout(4000)
