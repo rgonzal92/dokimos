@@ -314,9 +314,12 @@ class Batch(_Event, tag="batch"):
     verify_api: bool = False
     scan: bool = False
 
+    def valid_snapshot(self) -> bool:
+        return re.fullmatch(r"s[0-9]{1,13}", self.snapshot_id) is not None
+
     def bound(self, live: Live) -> bool:
         return bool(
-            re.fullmatch(r"s[0-9]{1,13}", self.snapshot_id)
+            self.valid_snapshot()
             and bool(live.identity) == bool(self.row)
             and bool(live.frame_origin) == bool(self.frame)
             and (not self.frame or re.fullmatch(self.snapshot_id + r":f\d+", self.frame))

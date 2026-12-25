@@ -102,7 +102,7 @@ async def check_scan(
     await page.locator("#ready").focus()
     tree = (await execute(Snapshot())).text
     target = ref(tree, "button Open")
-    case = dict(
+    case: dict[str, object] = dict(
         id="C0",
         intent="CHECK BEHAVIOR",
         criteria=["AC1"],
@@ -110,6 +110,8 @@ async def check_scan(
         prerequisites=["Viewer"],
         accessibility=dict(required="button-name", **scope) if scope else {},
     )
+    if status == "FAIL" and scope.get("frames"):
+        case["api"] = dict(method="PATCH", path="/orders/:id", status=200)
     assert record(start(page="/items/:id") | dict(cases=[case], selected=["C0"])) == 0
     d = decision("C0")
     if scope:
@@ -152,6 +154,8 @@ async def check_scan(
     result = await execute(cmd)
     assert result.result and result.result.ok, result
     if status == "FAIL":
+        if not scope.get("frames"):
+            await page.locator("dialog").evaluate("el=>el.remove()")
         assert record(batch) == 0
         token = capsys.readouterr().out.strip()
         repeated = await execute(Act(steps, token, screenshot=True))
@@ -226,7 +230,7 @@ async def test_shared(capsys: pytest.CaptureFixture[str], scene: Scene) -> None:
 async def test_require_exact_user_confirmation(
     source: str, expected: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    case = dict(
+    case: dict[str, object] = dict(
         id="C0", intent="CHECK BEHAVIOR", criteria=["AC1"], pages=["/items"], prerequisites=["Viewer"]
     )
     check = dict(required="button-name")

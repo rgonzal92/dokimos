@@ -165,8 +165,10 @@ class LivePage:
 
     async def _attempt(self, request: AttemptRequest) -> AttemptOutcome:
         try:
-            outcome = await _api.observe(self.page, self.cfg.app, request, self._act)
-            outcome = await _accessibility.attach(self._view, self._health, request, outcome)
+            if request.accessibility:
+                outcome = await _accessibility.observe(self._view, self._health, request, self._act)
+            else:
+                outcome = await _api.observe(self.page, self.cfg.app, request, self._act)
         finally:
             await self._checkpoint.release()
             late = self._monitor.take_diagnostics()
@@ -276,9 +278,7 @@ class LivePage:
         else:
             reason = reason or "Field state unknown. Check the private rule and fresh ref."
             result = StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=counts)
-        return seen.attach(
-            AttemptOutcome(result, stop), safe=not self.expired and not self._health.unverified
-        )
+        return seen.attach(AttemptOutcome(result, stop), safe=not self.expired and stop is None)
 
     async def _settle(self, op: str, steps: list[MacroStep], *, last: bool) -> None:
         if op != "wait" and (

@@ -1380,3 +1380,21 @@ async def test_keep_raw_console_saves_full_errors_privately_when_opted_in(
             assert "boom-raw" in rows[1]["text"] and "grant" not in rows[1]
     finally:
         await app.page.context.unroute(re.compile(r"/noisy-raw|/raw\.js"))
+
+
+async def test_dialog_replaced_after_capture_cannot_earn_scan_credit(
+    app: Harness, capture_hook: Capture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from test_accessibility import check_scan
+
+    assert (await app.act([HOME])).ok
+    capture, screenshot = capture_hook
+
+    async def replace_dialog(**kwargs: Any) -> bytes:
+        image = await screenshot(**kwargs)
+        await app.page.locator("dialog").evaluate("el=>el.replaceWith(el.cloneNode(true))")
+        return image
+
+    capture.side_effect = replace_dialog
+    scene = ("<dialog open><button>Save</button></dialog>", dict(region="dialog"), "BLOCKED", "changed state")
+    await check_scan(app.page, app.browser.execute, capsys, scene, Reset(False))

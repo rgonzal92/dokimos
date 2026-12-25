@@ -86,7 +86,7 @@ class _Traffic:
         self.finished = self.duplicate = False
 
     def start(self, req: Request) -> None:
-        if req.method != self.check.method or req.resource_type not in ("fetch", "xhr"):
+        if req.resource_type not in ("fetch", "xhr"):
             return
         if self.app.allowed(req.url, base_only=True) and urlsplit(req.url).path == self.path:
             if self.first:
@@ -105,7 +105,7 @@ class _Traffic:
         req = self.first
         if self.duplicate:
             return ApiResult(gap="ambiguous")
-        if not req or not self.finished or not 200 <= self.status <= 599:
+        if not req or req.method != self.check.method or not self.finished or not 200 <= self.status <= 599:
             return ApiResult(gap="incomplete")
         if req.redirected_from or req.redirected_to or 300 <= self.status < 400:
             return ApiResult(gap="redirect")
