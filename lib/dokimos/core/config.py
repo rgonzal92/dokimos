@@ -15,7 +15,7 @@ from dokimos.core.files import read_regular, regular_file, safe_file
 from dokimos.core.revisions import safe_revision
 from dokimos.core.sanitize import evidence_text
 
-_SIGN_IN_PATH = re.compile(r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)(?:/|$)", re.I)
+SIGN_IN_PATH = re.compile(r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)(?:/|$)", re.I)
 _ROUTE_PATH = re.compile(r"/[^?#\s]*")
 _APP_REVISION = "Set app.revision to a known, non-sensitive application revision ID"
 _HOST_CONFLICT = "Keep auth_hosts separate from base_url and allowed_hosts"
@@ -99,7 +99,7 @@ class App(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         target = _target(url)
         return target is not None and (
             _matches(target, self.auth_hosts)
-            or bool(_SIGN_IN_PATH.search(target.path) and self._allowed(target, False))
+            or bool(SIGN_IN_PATH.search(target.path) and self._allowed(target, False))
         )
 
 
