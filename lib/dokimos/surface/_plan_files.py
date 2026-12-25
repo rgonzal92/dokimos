@@ -15,7 +15,7 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.files import safe_file
-from dokimos.core.plan import CoverageLedger
+from dokimos.core.plan import BatchSelection, CoverageLedger, render_markdown
 from dokimos.core.report import ID
 
 _STAGING = ".dokimos-staging"
@@ -242,22 +242,23 @@ class PlanFolder:
                 continue
             raise SettingsError("That plan name is in use. Choose a fresh --name. Nothing was changed.")
 
-    def save(self, ledger: CoverageLedger, note: str, *, create: bool = False) -> str:
+    def save(self, ledger: CoverageLedger, *, create: bool = False) -> str:
         """Replace both files. Return where a note the user edited was kept, if there was one."""
-        with self.saving(ledger, note, create=create) as kept:
+        with self.saving(ledger, create=create) as kept:
             return kept
 
     @contextmanager
     def saving(
         self,
         ledger: CoverageLedger,
-        note: str,
         *,
+        selection: BatchSelection | None = None,
         create: bool = False,
         committed: Callable[[BaseException], bool] | None = None,
     ) -> Iterator[str]:
         """Keep recovery copies until the pair and any linked journal have been saved."""
-        data, body = msgspec.json.format(msgspec.json.encode(ledger), indent=1), _sealed(note)
+        data = msgspec.json.format(msgspec.json.encode(ledger), indent=1)
+        body = _sealed(render_markdown(ledger, selection))
         if max(len(data), len(body)) > _LIMIT:
             raise SettingsError("This plan is too large to save. Split it into several plans.")
         name = ledger.plan_id

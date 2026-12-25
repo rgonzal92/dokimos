@@ -256,6 +256,8 @@ def test_a_plan_goes_from_the_map_to_a_recorded_run(capsys: pytest.CaptureFixtur
     finish("first", "C1")
     second = plans(capsys, "start", "pay", "--run", "second", "--next-batch")
     assert "Open /checkout for C1" not in second and ledger()["run_ids"] == ["first", "second"]
+    note = NOTE.read_text()
+    assert "Runs: first, second" in note and "## Latest batch\n- Selected: C2\n" in note
     for path in (PLAN, NOTE):
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(PLANS.stat().st_mode) == 0o700
