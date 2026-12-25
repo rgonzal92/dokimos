@@ -54,3 +54,25 @@ Estimate 300–500 production lines for passive status matching and explicit
 body limitations, excluding common plan and report integration. The trial
 adds no production code. Revisit this estimate if a bounded reader becomes
 available.
+
+## Release verification (#452)
+
+Run the combined workflow with
+`DOKIMOS_DRAFT_BENCHMARK=1 uv run --no-sync python -m pytest -qs tests/test_draft.py`.
+Record measurements on the tested revision in the release PR. Each host
+alternates ten ordinary journeys and ten with both checks enabled in one
+browser. Each journey sends one synthetic PATCH. A final missing-scanner
+journey runs separately. The application returns HTTP 200 with an incorrect
+draft value. The response status matches, the unnamed button fails the
+required rule, and a missing scanner blocks credit. Replay runs offline.
+
+Compare enabled and disabled median and nearest-rank p95 milliseconds by
+action. Unlike the exploratory trials here and in ADR 0021, these timings
+include screenshot capture and journal writes. Bytes measure only the
+encoded result object. Any extra request or local launch fails the check.
+
+Budget an estimated 450–750 production lines for approved templates,
+session and record binding, freshness checks and reporting if a suitable
+transport exists. This excludes building a new transport. The passive
+workflow provides no guarantee that a new read can be made exactly once
+under the right account. Keep that work disabled until both are proven.

@@ -1276,3 +1276,23 @@ async def test_api_redirect_keeps_the_case_blocked(app: Harness, capsys: pytest.
     await app.page.route("**/orders/1", redirect)
     text = await api_click(app.browser.execute, capsys, "send()")
     assert "## C0 BLOCKED" in text and "Gap · redirect" in text
+
+
+async def test_torn_api_observation_never_confirms_a_save(
+    app: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from report_helpers import api_click
+
+    assert "observed 200" in await api_click(app.browser.execute, capsys, "send()")
+    journal = Path(".dokimos/runs/trial/report.jsonl")
+    data = journal.read_bytes()
+    prefix, status, _ = data.partition(b'"api":{"status":200}')
+    assert status
+    torn = prefix + status
+    journal.write_bytes(torn)
+    assert main(argv=["report", "trial"]) == 1
+    report = capsys.readouterr().out
+    assert "Interrupted" in report and "Uncertain action" in report and "## C0 BLOCKED" in report
+    assert "observed 200" not in report
+    assert journal.read_bytes() == torn
