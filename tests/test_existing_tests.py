@@ -209,6 +209,7 @@ def test_late_parameterized_route_in_large_map(tmp_path: Path) -> None:
         for i in range(2001):
             page = nav.ensure_page(conn, f"/tabs/{i:04}/:id")
             conn.execute("INSERT INTO page_nodes VALUES (?,?)", (page, node))
+        conn.execute("PRAGMA query_only = ON")
         assert nav.mapped_route(conn, "/tabs/2000/slug") == "/tabs/2000/:id"
 
 
