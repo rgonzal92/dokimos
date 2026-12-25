@@ -10,7 +10,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-LINE_LIMIT = 30_000
+LINE_LIMIT = 34_000
 MANIFEST = ".claude-plugin/plugin.json"
 PROJECT = "pyproject.toml"
 LOCK = "uv.lock"

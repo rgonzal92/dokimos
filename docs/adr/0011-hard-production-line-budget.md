@@ -76,3 +76,10 @@ approved a 30,000-line limit for test-generation architecture work
 (obligation inventory, persistent Coverage Ledger, Playwright assertion
 indexing and targeted extraction). The individual module, function and
 tool definition limits remain unchanged.
+
+## Raise the production limit to 34,000 lines
+
+At 29,809 production lines, the previous cap left 191 lines. The user
+approved a 34,000-line limit for API verification and accessibility testing.
+The estimated 2,250–3,700 additional lines leave 491–1,941 lines of headroom.
+Individual module, function and tool definition limits stay unchanged.
