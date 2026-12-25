@@ -14,13 +14,15 @@ FETCH = """
 async path => {
   try {
     const reply = await fetch(path, {mode:'same-origin', credentials:'same-origin',
-      cache:'no-store', redirect:'error', signal:AbortSignal.timeout(3000)});
+      cache:'no-store', redirect:'error',
+      signal:path==='/cancel'?AbortSignal.abort():AbortSignal.timeout(3000)});
+    if (!reply.ok || reply.headers.has("Age") || reply.headers.has("Retry-After")) return "refused";
     const stream = reply.body.getReader({mode:'byob'});
     let size = 0, text = '';
     const decoder = new TextDecoder();
     while (true) {
       const {done, value} = await stream.read(new Uint8Array(4097-size));
-      if (done) return text === 'approved account' ? 'match' : 'wrong account';
+      if (done) return text === 'approved account' ? 'match' : 'refused';
       size += value.byteLength;
       if (size > 4096) {
         await stream.cancel();
@@ -54,6 +56,13 @@ async def test_isolated_get() -> None:
                 if path == "/":
                     header += b"Content-Type: text/html\r\n"
                     body = b"<link rel=icon href=data:,><p>approved account</p>"
+                elif path == "/expired":
+                    header = b"401 Unauthorized\r\n"
+                elif path == "/wrong":
+                    body = b"wrong record"
+                elif path in ("/stale", "/pending"):
+                    body = b"previous revision"
+                    header += b"Age: 300\r\n" if path == "/stale" else b"Retry-After: 1\r\n"
                 elif path == "/large":
                     header += b"Content-Encoding: gzip\r\n"
                     body = compressed
@@ -99,9 +108,12 @@ async def test_isolated_get() -> None:
             assert counts["/redirect"] == 1 and counts["/destination"] == 0
             assert await read("/large") == "overflow"
             assert counts["/large"] == 1
+            for path in ("/expired", "/wrong", "/stale", "/pending", "/cancel"):
+                assert await read(path) == "refused"
+                assert counts[path] == (0 if path == "/cancel" else 1)
             account = b"changed account"
             assert await page.locator("p").inner_text() == "approved account"
-            assert await read("/order") == "wrong account"
+            assert await read("/order") == "refused"
             assert counts["/order"] == 2
         finally:
             await browser.close()
