@@ -82,9 +82,12 @@ async def measure(page: Page, execute: Execute, capsys: pytest.CaptureFixture[st
         assert "canary" not in report
         assert ("observed 200" in report) == (run != "draft0")
     assert not page.is_closed()
+    if samples == 2:
+        return
     for key, values in times.items():
         ordered = sorted(values)
-        print(key, sizes[key], *(round(ordered[math.ceil(p * len(values)) - 1], 1) for p in (0.5, 0.95)))
+        with capsys.disabled():
+            print(key, sizes[key], *(round(ordered[math.ceil(p * len(values)) - 1], 1) for p in (0.5, 0.95)))
 
 
 async def draft(
