@@ -1,7 +1,7 @@
 from collections.abc import Awaitable, Callable
 from urllib.parse import urljoin
 
-from playwright.async_api import Frame, Page
+from playwright.async_api import Page
 
 from dokimos.browser import auth
 from dokimos.browser._prerequisites import UnsafeSession
@@ -41,21 +41,3 @@ async def history(page: Page, cfg: WorkspaceConfig, op: str, check: Callable[[],
         await page.go_back(wait_until="domcontentloaded")
     else:
         await page.reload(wait_until="domcontentloaded")
-
-
-def watch_blob(child: Page, seen: Callable[[], None]) -> None:
-    """Call `seen` once if this popup shows a blob, now or after a later navigation."""
-
-    def detach(_: Page) -> None:
-        child.remove_listener("framenavigated", observe)
-        child.remove_listener("close", detach)
-
-    def observe(frame: Frame) -> None:
-        if frame is child.main_frame and frame.url.startswith("blob:"):
-            detach(child)
-            seen()
-
-    # An immediate blob can already be loaded. A blank popup can navigate after the reply.
-    child.on("framenavigated", observe)
-    child.on("close", detach)
-    observe(child.main_frame)

@@ -4,7 +4,7 @@ import asyncio
 import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from fnmatch import fnmatchcase
 from typing import Any
 from urllib.parse import urlsplit
@@ -13,8 +13,8 @@ from weakref import WeakSet
 from playwright import async_api as pw
 
 from dokimos.browser import _diagnostics as diag
-from dokimos.browser._navigation import watch_blob
 from dokimos.browser._notices import StartupNotices
+from dokimos.browser._windows import Windows
 from dokimos.core.config import App
 from dokimos.core.sanitize import fence
 
@@ -36,7 +36,6 @@ class Monitor:
         self._phase, self._expiry, self._pending_401 = IDLE, "", ""
         self._verify_401 = testing
         self._clock, self._now, self._settle_seconds = clock, monotonic, settle_seconds
-        self.stopped = self._closed = self._popup_pending = False
         self._errors: deque[str] = deque(maxlen=30)
         self._pending, self._background, self._documents = (set[pw.Request]() for _ in range(3))
         self._owned: WeakSet[pw.Request] = WeakSet()
@@ -48,8 +47,7 @@ class Monitor:
         self._reasons, self._unassigned = Counter[str](), Counter[str]()
         self._executing, self._last = not testing, monotonic()
         self._changed = asyncio.Event()
-        self._watched_context: pw.BrowserContext | None = None
-        self._windows: pw.CDPSession | None = None
+        self._windows = Windows(page, testing, self._changed, self._report)
         self._notices = StartupNotices(page, app, self._approve_notice)
         self._listeners: list[tuple[Any, Any]] = [
             ("console", self._console),
@@ -61,10 +59,8 @@ class Monitor:
             ("response", self._response),
         ]
         if testing:
-            extra = [("popup", self._popup), ("download", lambda _: self._report("download"))]
+            extra = [("popup", self._windows.popup), ("download", lambda _: self._report("download"))]
             self._listeners.extend([*extra, ("framenavigated", self._navigation), *self._notices.listeners])
-            self._listen(page.context)
-            self.stopped = len(page.context.pages) > 1
         for event, handler in self._listeners:
             page.on(event, handler)
 
@@ -111,18 +107,12 @@ class Monitor:
         self._expiry = self._expiry or self._signal(signal)
         return self._expiry
 
+    @property
+    def stopped(self) -> bool:
+        return self._windows.stopped
+
     async def verification_tab(self) -> pw.Page:
-        context = self._page.context
-        opened: list[pw.Page] = []
-        with self.paused():
-            context.on("page", opened.append)
-            tab = None
-            try:
-                tab = await context.new_page()
-                return tab
-            finally:
-                context.remove_listener("page", opened.append)
-                self.stopped |= any(page != tab for page in opened)
+        return await self._windows.verification_tab()
 
     def _navigation(self, frame: pw.Frame) -> None:
         if frame == self._page.main_frame and self.app.sign_in_url(frame.url):
@@ -133,34 +123,14 @@ class Monitor:
         with suppress(pw.Error):
             await dialog.dismiss()
 
-    def _listen(self, context: pw.BrowserContext) -> None:
-        context.on("page", self._extra_page)
-        self._watched_context = context
-
     def close(self) -> None:
-        self._closed = True
-        targets: list[tuple[Any, Any, Any]] = [(self._page, e, h) for e, h in self._listeners]
-        if self._watched_context is not None:
-            targets.append((self._watched_context, "page", self._extra_page))
-            self._watched_context = None
-        if self._windows is not None:
-            targets.append((self._windows, "Page.windowOpen", self._window_open))
-            self._windows = None
-        for source, event, handler in targets:
+        self._windows.close()
+        for event, handler in self._listeners:
             with suppress(AttributeError, pw.Error):
-                source.remove_listener(event, handler)
+                self._page.remove_listener(event, handler)
 
-    @contextmanager
-    def paused(self) -> Iterator[None]:
-        context = self._watched_context
-        if context is not None:
-            context.remove_listener("page", self._extra_page)
-            self._watched_context = None
-        try:
-            yield
-        finally:
-            if context is not None and not self._closed:
-                self._listen(context)
+    def paused(self) -> AbstractContextManager[None]:
+        return self._windows.paused()
 
     async def run[T](self, action: Callable[[], Awaitable[T]]) -> tuple[T, diag.Drained]:
         self._executing = True
@@ -172,37 +142,17 @@ class Monitor:
         return result, drained
 
     async def watch_windows(self, page: pw.Page) -> None:
-        if self._windows is None:
-            # Chrome signals the request before Playwright can confirm the popup's first response.
-            windows = await page.context.new_cdp_session(page)
-            windows.on("Page.windowOpen", self._window_open)
-            await windows.send("Page.enable")
-            self._windows = windows
-
-    def _extra_page(self, _: object) -> None:
-        self.stopped = True
+        await self._windows.watch_windows(page)
 
     @property
     def busy(self) -> bool:
         return bool(
-            self._pending or self._reading or self._popup_pending or self._documents or self._loading_frames
+            self._pending or self._reading or self._windows.pending or self._documents or self._loading_frames
         )
 
     @property
     def activity(self) -> bool:
         return self.busy or bool(self._unassigned) or any(self._counts.values())
-
-    def _window_open(self, _: object) -> None:
-        self._popup_pending = True
-        self.stopped = True
-        self._changed.set()
-
-    def _popup(self, child: pw.Page) -> None:
-        self._popup_pending = False
-        self.stopped = True
-        self._changed.set()
-        self._report("popup")
-        watch_blob(child, lambda: self._report("popup_blob_seen"))
 
     def take_documents(self) -> dict[str, int]:
         keys = ("unassigned_popup", "unassigned_download", "unassigned_popup_blob_seen")
@@ -451,7 +401,7 @@ class Monitor:
                 continue
             if (
                 self._documents
-                or self._popup_pending
+                or self._windows.pending
                 or not self._owned.isdisjoint(self._pending | self._reading.keys())
             ):
                 timeout = remaining
