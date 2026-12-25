@@ -8,7 +8,6 @@ from typing import Any, NamedTuple
 
 from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
 
-from dokimos.browser._act import validate_find
 from dokimos.browser._discovery import Discovery, panel
 from dokimos.browser._refs import FIELDS, PASSIVE, Identities, ref_hint
 from dokimos.browser.field_state import FieldTracker
@@ -33,6 +32,11 @@ class _Token(NamedTuple):
     name: str
     frame: str
     label: str
+
+
+def _validate_find(find: str | None) -> None:
+    if find is not None and not 1 <= len(find.strip()) <= 80:
+        raise ValueError("Use 1 to 80 nonblank characters for find.")
 
 
 def _matches(query: str, label: str) -> bool:
@@ -217,7 +221,7 @@ class Snapshot:
 
     async def qualify(self, cmd: Act) -> Act:
         cmd = qualify(cmd)
-        validate_find(cmd.find)
+        _validate_find(cmd.find)
         await self.check_documents()
         await self.validate(cmd.steps, cmd.scope)
         return cmd
@@ -317,7 +321,7 @@ class Snapshot:
             scope = qualify_ref(scope, cmd.snapshot_id)
         if not 1 <= cmd.max_lines <= 200:
             raise ValueError("Use 1 to 200 snapshot lines.")
-        validate_find(find)
+        _validate_find(find)
         broaden = bool(cursor is None and not scope and find and self._discovery.dirty)
         if broaden:
             scope = find = None

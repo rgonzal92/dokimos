@@ -472,6 +472,7 @@ async def test_more(tmp_path: Path) -> None:
     async with launch(tmp_path) as client:
         await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/long"}])
+        assert "Choice 1" in await client.tool("browser_snapshot", find=" 1 ")
         tree = check_usage(await client.tool("browser_snapshot", max_lines=1))
         assert len(tree.splitlines()) == 4 and tree.startswith("snapshot=s")
         assert "main Choices" in tree and "pass scope=" not in tree
