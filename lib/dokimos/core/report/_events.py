@@ -4,6 +4,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.api import ApiCheck, ApiResult
 from dokimos.core.endpoints import page_route
 from dokimos.core.models import BoundCheck
 from dokimos.core.report._env import HEX16, printable
@@ -41,6 +42,7 @@ class Case(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
     intent_basis: str = ""
     plan_digest: str = ""
     blocked: bool = False
+    api: ApiCheck | None = None
 
     def __post_init__(self) -> None:
         if self.plan_digest and not re.fullmatch("[0-9a-f]{32}", self.plan_digest):
@@ -307,6 +309,7 @@ class Batch(_Event, tag="batch"):
     revision_source: Literal["observed", "history", "user", "declared", "unknown", "config"] | None = None
     revision_unconfigured: bool = False
     navigation: Navigation | None = None
+    verify_api: bool = False
 
     def bound(self, live: Live) -> bool:
         return bool(
@@ -341,6 +344,11 @@ class Observation(_Event, tag="observation"):
     diagnostics: tuple[dict[str, str | int], ...] = ()
     dropped: int = 0
     raw_console: bool = False
+    api: ApiResult | None = None
+
+    def __post_init__(self) -> None:
+        if self.api and not self.began.binding.verify_api:
+            raise ValueError("Unexpected API evidence.")
 
     def has_counts(self) -> bool:
         required = {"console", "page", "http", "graphql_checked", "graphql_errors", "graphql_incomplete"}

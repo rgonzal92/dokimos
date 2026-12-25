@@ -9,6 +9,7 @@ from functools import partial
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.api import ApiCheck, ApiResult
 from dokimos.core.models import REF_TOKEN, Act, CheckResult, MacroStep, Outcome, StepResult, opt_str, qualify
 from dokimos.core.report._artifacts import RawConsoleEntry, save_png, save_raw_console
 from dokimos.core.report._checks import fingerprint
@@ -53,6 +54,8 @@ class AttemptRequest(msgspec.Struct, frozen=True):
     live: Live | None = None
     sampling: bool = False
     verify_preparation: Callable[[], object] = _unapproved
+    api: ApiCheck | None = None
+    pages: tuple[str, ...] = ()
 
 
 class AttemptOutcome(msgspec.Struct, frozen=True):
@@ -62,6 +65,7 @@ class AttemptOutcome(msgspec.Struct, frozen=True):
     diagnostics: tuple[dict[str, str | int], ...] = ()
     dropped: int = 0
     raw_console: tuple[RawConsoleEntry, ...] = ()
+    api: ApiResult | None = None
 
 
 type AttemptRunner = Callable[[AttemptRequest], Awaitable[AttemptOutcome]]
@@ -155,6 +159,7 @@ def _observation(began: Began, d: Decision, outcome: AttemptOutcome, duration_ms
         generation=d.intermittent.number(d.offset) if checked and d.intermittent else 0,
         diagnostics=outcome.diagnostics,
         dropped=outcome.dropped,
+        api=outcome.api,
     )
     if (
         error == "check_failed"
@@ -271,7 +276,11 @@ class _Execution(msgspec.Struct, frozen=True):
             batch.navigation.check(cmd, self.env.settings())
         request, live = self._bound(msgspec.structs.replace(cmd, run_id=self.session.run), batch, d)
         verify = partial(self.session.authorize_preparation, batch, live) if live else _unapproved
-        return AttemptRequest(request, batch, live, bool(d.intermittent), verify)
+        case = self.session.state.cases[batch.case]
+        api = case.api if batch.verify_api else None
+        if api:
+            api.check_click(cmd, batch.snapshot_id)
+        return AttemptRequest(request, batch, live, bool(d.intermittent), verify, api, tuple(case.pages))
 
     def _next(self, d: Decision, batch: Batch) -> tuple[Decision, Batch]:
         batch = msgspec.structs.replace(

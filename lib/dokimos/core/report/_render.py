@@ -352,6 +352,13 @@ def case_evidence(
     ]
     if status == "BLOCKED":
         lines.append(block_reason(related, image_bytes))
+    if case.api:
+        selected = [o for o in checked if o.began.binding.verify_api]
+        if not selected:
+            lines.append(f"{case.api.label()} · Gap · no selected action")
+        for obs in selected:
+            result = obs.api.summary() if obs.api else "Gap · no evidence"
+            lines.append(f"{case.api.label()} · {result} · batch {obs.began.binding.batch}")
     lines.extend(display(e) for e in related if not isinstance(e, Batch))
     lines.extend(
         f"Uncertain action on {x.binding.record}. Never replay. Batch {x.binding.batch}. Verify effects."

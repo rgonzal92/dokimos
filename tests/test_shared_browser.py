@@ -1435,3 +1435,16 @@ async def test_shared_visit_and_independent_proof(capsys: pytest.CaptureFixture[
             assert len(events("shared", "observation")) == 3
         finally:
             client.close()
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_shared_api_status(capsys: pytest.CaptureFixture[str]) -> None:
+    from report_helpers import api_click
+
+    async with attached_owner() as session:
+        client = Client(session.host.cfg, build_info(), host=_NO_START)
+        try:
+            text = await api_click(lambda cmd: client.call(Request.tool(cmd)), capsys, "send()")
+            assert "## C0 PASS" in text and "API PATCH /orders/:id 200 · observed 200" in text
+        finally:
+            client.close()
