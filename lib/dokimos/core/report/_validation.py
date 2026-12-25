@@ -82,6 +82,18 @@ def check_decision(state: RunState, event: Batch) -> None:
 
 def validate_batch(state: RunState, event: Batch) -> None:
     check_decision(state, event)
+    if event.scan and (
+        event.verify_api
+        or state.cases[event.case].accessibility is None
+        or not event.snapshot_id
+        or event.checks
+        or event.visit
+        or event.navigation
+        or not state.active
+        or state.active.intermittent
+        or state.active.rule in ("Preparation", "Prerequisite")
+    ):
+        raise SettingsError("Use scan with one declared accessibility case and a current Snapshot ID.")
     if event.navigation and (
         not state.active
         or state.active.rule not in ("Ticket + Code", "Suggestion")
@@ -195,9 +207,17 @@ def validate_fault(state: RunState, event: Fault) -> None:
         raise SettingsError("Fault already classified. Follow the stop rule.")
 
 
+def _validate_scan(event: Began | Observation) -> None:
+    if isinstance(event, Observation) and event.scan and not event.began.binding.scan:
+        raise ValueError
+    if isinstance(event, Began) and event.binding.scan and event.ops != ["check"]:
+        raise SettingsError("Use scan with a single UI Check.")
+
+
 def validate_browser(state: RunState, event: Began | Observation) -> None:
     if not state.events or state.last != (event.binding if isinstance(event, Began) else event.began):
         raise ValueError
+    _validate_scan(event)
     if isinstance(event, Observation) or not (decision := state.active):
         return
     if (decision.rule == "Preparation" or event.binding.verify_api) and event.ops != ["click"]:

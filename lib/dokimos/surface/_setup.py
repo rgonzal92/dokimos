@@ -136,9 +136,9 @@ def _workspace_checks(config: WorkspaceConfig, checks: dict[str, bool]) -> None:
         )
 
 
-def doctor(live: bool = False) -> int:
-    print(build_info())
-    jira = None
+def _installation() -> dict[str, bool]:
+    from dokimos.core.accessibility import scanner
+
     checks = {
         "Python 3.12+": sys.version_info >= (3, 12),
         "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1": os.environ.get("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD") == "1",
@@ -146,13 +146,23 @@ def doctor(live: bool = False) -> int:
     # Loading the pure Python GraphQL parser dominates startup. The install test also imports it.
     checks["graphql package"] = find_spec("graphql") is not None
     checks["playwright"] = find_spec("playwright") is not None
+    try:
+        checks["axe-core"] = bool(scanner())
+    except (ValueError, OSError):
+        checks["axe-core"] = False
     for name in ("msgspec", "blake3", "ast_grep_py"):
         try:
             import_module(name)
             checks[name] = True
         except (ImportError, OSError):
             checks[name] = False
+    return checks
 
+
+def doctor(live: bool = False) -> int:
+    print(build_info())
+    jira = None
+    checks = _installation()
     try:
         from dokimos.browser.auth import offline_status
         from dokimos.core.config import load_config

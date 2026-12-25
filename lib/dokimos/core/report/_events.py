@@ -4,6 +4,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.accessibility import AccessibilityCheck, ScanResult
 from dokimos.core.api import ApiCheck, ApiResult
 from dokimos.core.endpoints import page_route
 from dokimos.core.models import BoundCheck
@@ -43,6 +44,7 @@ class Case(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
     plan_digest: str = ""
     blocked: bool = False
     api: ApiCheck | None = None
+    accessibility: AccessibilityCheck | None = None
 
     def __post_init__(self) -> None:
         if self.plan_digest and not re.fullmatch("[0-9a-f]{32}", self.plan_digest):
@@ -310,6 +312,7 @@ class Batch(_Event, tag="batch"):
     revision_unconfigured: bool = False
     navigation: Navigation | None = None
     verify_api: bool = False
+    scan: bool = False
 
     def bound(self, live: Live) -> bool:
         return bool(
@@ -344,6 +347,7 @@ class Observation(_Event, tag="observation"):
     diagnostics: tuple[dict[str, str | int], ...] = ()
     dropped: int = 0
     raw_console: bool = False
+    scan: ScanResult | None = None
     api: ApiResult | None = None
 
     def __post_init__(self) -> None:

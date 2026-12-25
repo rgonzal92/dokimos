@@ -263,7 +263,7 @@ def test_record_schema_error(
             {"kind": "batch", "private-frost": 1},
             "batch",
             "kind, case, attempt, revision, record, graphql_required, visit, snapshot_id, row, frame, "
-            "revision_source, navigation, verify_api",
+            "revision_source, navigation, verify_api, scan",
         ),
         (
             {"kind": "deployment", "checked": {"private-frost": {"private-frost": 1}}},
