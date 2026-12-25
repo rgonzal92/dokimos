@@ -61,10 +61,12 @@ Run the combined workflow with
 `DOKIMOS_DRAFT_BENCHMARK=1 uv run --no-sync python -m pytest -qs tests/test_draft.py`.
 Record measurements on the tested revision in the release PR. Each host
 alternates ten ordinary journeys and ten with both checks enabled in one
-browser. Each journey sends one synthetic PATCH. A final missing-scanner
+browser. Each journey sends one synthetic PATCH. A final missing-dialog
 journey runs separately. The application returns HTTP 200 with an incorrect
 draft value. The response status matches, the unnamed button fails the
-required rule, and a missing scanner blocks credit. Replay runs offline.
+required rule, and a missing dialog blocks credit. Replay runs offline.
+The installation tests remove each scanner asset in a temporary copy
+and verify that Dokimos refuses to load the incomplete scanner.
 
 Compare enabled and disabled median and nearest-rank p95 milliseconds by
 action. Unlike the exploratory trials here and in ADR 0021, these timings
