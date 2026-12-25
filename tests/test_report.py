@@ -1196,8 +1196,15 @@ def test_api_batch_requires_confirmation_and_snapshot(
     assert "API expectation" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(("requires", "label"), [("json", "JSON values"), ("graphql", "GraphQL outcomes")])
-def test_api_body_is_a_gap_before_dispatch(
+@pytest.mark.parametrize(
+    ("requires", "label"),
+    [
+        ("json", "JSON values"),
+        ("graphql", "GraphQL outcomes"),
+        ("readback", "Independent API reads are disabled"),
+    ],
+)
+def test_unsupported_api_check_is_a_gap_before_dispatch(
     requires: str, label: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     case = dict(
