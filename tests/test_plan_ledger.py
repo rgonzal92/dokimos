@@ -906,3 +906,12 @@ def test_sweeping_a_parent_keeps_only_linked_or_individually_decided_values(disp
         "needs_confirmation",
         "needs_confirmation",
     )
+
+
+def test_unblocking_a_case_does_not_credit_an_earlier_ticket_result() -> None:
+    ledger = planned(status="BLOCKED", reason="No admin account").linked("one", "first")
+    start = picked(ledger, command="test", plan_link="first").start
+    updated, _ = save(ledger, cases=[case("C1", "R1", pages=["/checkout"], status="UNCONFIRMED")])
+    assert not completed(updated, [PriorRun("one", start, {"C1": "PASS"})])
+    legacy = msgspec.structs.replace(start, cases=[msgspec.structs.replace(start.cases[0], blocked=False)])
+    assert not completed(updated, [PriorRun("one", legacy, {"C1": "FAIL"})])

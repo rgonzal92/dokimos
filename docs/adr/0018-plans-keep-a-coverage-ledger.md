@@ -119,3 +119,15 @@ identifies which Page each claim checks. Earlier reports remain readable.
   that can be rebuilt.
 - **Parsing the edited Markdown:** a changed table cannot be told from a damaged
   one.
+
+## 2026-12-25 amendment — Keep blockers in the run
+
+A ticket run keeps every required blocked case selected and shows its
+reason in the opening Gaps. Record `blocked: true` on the case as well.
+Omit the field on eligible cases. Older plan starts identify the blocker
+by the case ID and the original “is BLOCKED” Gap.
+
+Allow read-only Prerequisite checks, but refuse ordinary batches and
+withhold PASS and FAIL for those cases. Resolving a Gap or editing the
+saved plan cannot give the earlier run credit. Once the blocker is
+resolved, start a new run to collect the case's evidence.

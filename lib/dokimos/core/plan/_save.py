@@ -7,6 +7,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.endpoints import page_route
 from dokimos.core.obligations import Kind
 from dokimos.core.plan._batch import start_case
 from dokimos.core.plan._done import restamped
@@ -21,7 +22,6 @@ from dokimos.core.plan._model import (
     cleaned,
     from_cases,
     links,
-    page_route,
     settle,
     wording,
 )

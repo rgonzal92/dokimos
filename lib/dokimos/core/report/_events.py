@@ -4,6 +4,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.endpoints import page_route
 from dokimos.core.models import BoundCheck
 from dokimos.core.report._env import HEX16, printable, short_label
 from dokimos.core.report._jira import JiraTicketCriteria
@@ -34,6 +35,7 @@ class Case(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
     fix_components: tuple[str, ...] = ()
     intent_basis: str = ""
     plan_digest: str = ""
+    blocked: bool = False
 
     def __post_init__(self) -> None:
         if self.plan_digest and not re.fullmatch("[0-9a-f]{32}", self.plan_digest):
@@ -356,7 +358,7 @@ class Assessment(_AttemptEvent, tag="assessment", frozen=True):
         if not self.actual.strip() or not self.decisive or self.conclusion == "uncertain":
             return False
         if not decision.general:
-            return True
+            return len(case.pages) != 1 or page_route(case.pages[0]) == page_route(proof[-1].route or "")
         if self.general != decision.general or any(o.error or [o.route] != case.pages for o in proof):
             return False
         contradiction = self.conclusion == "contradiction"

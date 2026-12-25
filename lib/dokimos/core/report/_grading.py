@@ -21,7 +21,7 @@ from dokimos.core.report._events import (
     Start,
 )
 from dokimos.core.report._preparation import settings_current
-from dokimos.core.report._state import SETUP, AssessedRecord, Attempt, RunState, needs_review
+from dokimos.core.report._state import SETUP, AssessedRecord, Attempt, RunState, case_blocked, needs_review
 
 
 def revision_label(batch: Batch, start: Start) -> str:
@@ -61,6 +61,7 @@ def grade(start: Start, case: Case, record: AssessedRecord, rollout: Rollout | N
     d, proof, a = record.decision, record.proof, record.assessment
     if (
         d.rule in SETUP
+        or case_blocked(start, case)
         or (case.intent == "UNCONFIRMED" and not d.confirmed_intent)
         or (case.protected and not d.live)
         or not a.supports(case, d, proof)

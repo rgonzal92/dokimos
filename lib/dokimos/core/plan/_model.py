@@ -9,7 +9,7 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.config import SourceLine
-from dokimos.core.endpoints import declared_page_route
+from dokimos.core.endpoints import page_route
 from dokimos.core.obligations import Kind, PageObligations
 from dokimos.core.report import Intent
 from dokimos.core.sanitize import each_text, evidence_text
@@ -177,11 +177,6 @@ def wording(case: PlannedCase, *ignored: str) -> tuple[str, ...]:
     names = (n for n in PlannedCase.__struct_fields__ if n not in _LABELS and n not in ignored)
     values = (getattr(case, name) for name in names)
     return tuple(v if isinstance(v, str) else repr(v) for v in values)
-
-
-def page_route(page: str) -> str:
-    """The Page without the application a citation names first, as in `web:/checkout`."""
-    return page and declared_page_route(page if page.startswith("/") else page.partition(":")[2] or page)
 
 
 def case_digest(ledger: CoverageLedger, case: PlannedCase) -> str:

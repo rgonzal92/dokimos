@@ -41,7 +41,7 @@ from dokimos.core.report._events import (
 from dokimos.core.report._input import numbered
 from dokimos.core.report._preparation import authorize, check_history, settings_current
 from dokimos.core.report._render import render
-from dokimos.core.report._state import RunState, attempt_of
+from dokimos.core.report._state import RunState, attempt_of, case_blocked
 from dokimos.core.report._validation import RunReducer, Transition, check_id
 from dokimos.core.sanitize import mask
 
@@ -192,14 +192,7 @@ def _check_proof(fault: Fault) -> None:
         raise SettingsError("Provide separate fault.independent_evidence or use category unknown.")
 
 
-def _admit_batch(state: RunState, batch: Batch, env: ReportEnv, *, issued: bool = False) -> Batch:
-    """Bind a batch to what is approved and deployed now. An issued one must still match."""
-    if not issued and batch.batch in state.issued_ids:
-        raise SettingsError("Fresh batch ID unavailable. Request a new batch.")
-    _resolutions.reassess(state, batch)
-    if not (active := state.active):
-        raise ValueError
-    case = state.cases[batch.case]
+def _check_record(state: RunState, batch: Batch, issued: bool) -> None:
     if (
         state.start.scoped
         and not issued
@@ -211,6 +204,19 @@ def _admit_batch(state: RunState, batch: Batch, env: ReportEnv, *, issued: bool 
         raise SettingsError(
             "Record alias changed within the attempt. Keep one record or separate prerequisite work."
         )
+
+
+def _admit_batch(state: RunState, batch: Batch, env: ReportEnv, *, issued: bool = False) -> Batch:
+    """Bind a batch to what is approved and deployed now. An issued one must still match."""
+    if not issued and batch.batch in state.issued_ids:
+        raise SettingsError("Fresh batch ID unavailable. Request a new batch.")
+    _resolutions.reassess(state, batch)
+    if not (active := state.active):
+        raise ValueError
+    case = state.cases[batch.case]
+    if case_blocked(state.start, case) and active.rule != "Prerequisite":
+        raise SettingsError(f"{case.id} is BLOCKED. Resolve the plan blocker and start a new run.")
+    _check_record(state, batch, issued)
     if not settings_current(state, case, batch, active.live, dispatch=env):
         raise SettingsError("Recheck the shared setting and its version before dependent work.")
     if live := active.live:

@@ -63,6 +63,7 @@ def start_case(ledger: CoverageLedger, case: PlannedCase) -> Case:
         case.fix_components,
         case.intent_basis,
         case_digest(ledger, case),
+        blocked=bool(case.blocker()),
     )
 
 
