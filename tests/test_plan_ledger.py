@@ -593,6 +593,14 @@ def test_a_renumbered_rule_is_judged_by_its_meaning(
     assert set(report.stale) == stale and len(report.added) == added
 
 
+def test_shared_rule_on_an_omitted_page_needs_review_only_there() -> None:
+    shared = msgspec.structs.replace(STEP, also=("/basket",))
+    cases = [case("C1", STEP.id), case("C2", STEP.id, pages=["/basket"])]
+    ledger, _ = save(seeded(shared), cases=cases)
+    report = check_stale(ledger, inventory(STEP, omitted_routes=("/basket",)))
+    assert (report.stale, report.review) == ({}, ("C2",))
+
+
 def test_a_row_behind_a_limit_is_unchecked_and_never_current_or_removed() -> None:
     ledger, _ = save(seeded(SEATS, STEP), cases=[case("C1", SEATS.id), case("C2", STEP.id)])
     capped = check_stale(ledger, inventory(SEATS, omitted=OmittedCounts(obligations={"condition": 3})))

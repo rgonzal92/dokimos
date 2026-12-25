@@ -179,7 +179,7 @@ def _cases(ledger: CoverageLedger, new: tuple[PlannedCase, ...]) -> tuple[Covera
     merged = {}
     for case in list(kept.values()):
         for claim_id in case.obligation_ids:
-            if claim_id in claims and claims[claim_id] not in map(page_route, case.pages):
+            if claim_id in claims and claims[claim_id] not in case.routes():
                 raise SettingsError(
                     f"Add the Page of {shown(claim_id)} to case {shown(case.id)} or remove that link."
                 )
@@ -224,7 +224,7 @@ def _ruled(row: LedgerObligation, rule: Ruling, linked: list[PlannedCase], label
 
 def _elsewhere(row: LedgerObligation, citation: Citation) -> bool:
     """Whether the cited test opens a Page that this row is not on. A row without a Page fits any test."""
-    pages = {page_route(page) for page in (row.page, *row.also) if page}
+    pages = row.routes()
     return bool(pages) and page_route(citation.page) not in pages
 
 

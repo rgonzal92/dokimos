@@ -5,6 +5,7 @@ from collections.abc import Iterable
 
 import msgspec
 
+from dokimos.core.endpoints import page_route
 from dokimos.core.obligations import ObligationInventory, numbered
 from dokimos.core.plan._model import CoverageLedger, LedgerObligation, links
 from dokimos.core.plan._seed import inventory_rows
@@ -82,16 +83,14 @@ def _values(
     return now, tuple(today.values())
 
 
-def _hidden(row: LedgerObligation, inventory: ObligationInventory) -> bool:
-    """Whether a limit or a missing map, not an edit, can explain why the row was not found."""
-    routes = inventory.omitted_routes
+def _hidden(row: LedgerObligation, inventory: ObligationInventory, omitted: set[str]) -> bool:
+    """Whether a limit or a missing map can explain why the row was not found."""
     return bool(
         not inventory.generation
         or row.kind
         and inventory.omitted.obligations.get(row.kind)
-        or row.page in routes
-        or not row.page
-        and routes
+        or omitted
+        and (not row.page or row.routes() & omitted)
     )
 
 
@@ -103,20 +102,30 @@ def check_stale(ledger: CoverageLedger, fresh_inventory: ObligationInventory) ->
     values, new_values = _values(rules, [r for r in saved if r.parent], [r for r in fresh if r.parent])
     now = rules.now | values
     changed, unchecked = [], []
-    for row in saved:
-        if found := now.get(row.id):
-            if found.digest != row.digest:
-                changed.append(Change(row, found.text))
-        elif _hidden(row, fresh_inventory):
-            unchecked.append(row)
-        else:
-            changed.append(Change(row))
     linked = links(ledger.cases)
     stale: dict[str, list[str]] = defaultdict(list)
-    for change in changed:
-        for case in linked.get(change.row.id, ()):
-            stale[case.id].append(change.row.id)
-    review = dict.fromkeys(case.id for row in unchecked for case in linked.get(row.id, ()))
+    review: dict[str, None] = {}
+    omitted = set(map(page_route, fresh_inventory.omitted_routes))
+    for row in saved:
+        cases = linked.get(row.id, ())
+        if (found := now.get(row.id)) and found.digest == row.digest:
+            lost = row.routes() - found.routes()
+            if hidden := lost & omitted:
+                unchecked.append(row)
+                review.update(dict.fromkeys(c.id for c in cases if hidden & c.routes()))
+            lost -= hidden
+            if not lost:
+                continue
+            changed.append(Change(row, "no longer on " + ", ".join(sorted(lost))))
+            cases = [c for c in cases if lost & c.routes()]
+        elif not found and _hidden(row, fresh_inventory, omitted):
+            unchecked.append(row)
+            review.update(dict.fromkeys(c.id for c in cases))
+            continue
+        else:
+            changed.append(Change(row, found.text if found else ""))
+        for case in cases:
+            stale[case.id].append(row.id)
     return StaleReport(
         fresh_inventory.generation,
         fresh_inventory.generation == ledger.generation,

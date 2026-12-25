@@ -26,13 +26,17 @@ Save each plan as `<plan>.plan.json`, the Coverage Ledger, and derive
   Disposition and reason. Case links and individual value decisions take precedence.
 - **A Test Case owns its links.** `obligation_ids` is the only place that says
   which case checks which Obligation. Affected Views and covered rows follow
-  from it.
+  from it. Each Page in Affected Views lists only linked cases that name
+  that Page. When a shared rule disappears from one Page, flag the cases
+  that checked it there. A Page omitted by a lookup limit needs review.
 - **Separate planning from batching.** A plan has no case limit. A run takes a
   batch and names deferred cases in the start's Gaps. A case needs steps
   before confirmation can make it PLANNED. Treat missing steps in saved
   plans as a blocker. Refuse an explicit selection that includes a blocked
   case and give its ID and reason. Automatic batches continue with eligible
-  cases. Ticket verification keeps blocked cases in scope. Unconfirmed
+  cases. With explicit `--cases`, notices about other deferred or blocked
+  cases stay visible as Advisories. Required Gaps still block the run.
+  Ticket verification keeps blocked cases in scope. Unconfirmed
   suggestions linked only to mapped rules remain Advisory leads.
 - **Count, never rate.** Show the exact number for each Disposition. A
   percentage would suggest that the map knows every rule.

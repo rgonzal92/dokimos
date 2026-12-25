@@ -227,11 +227,11 @@ It grants no approval. A Workspace can require manual confirmation instead.
 **Stale Case**: A saved **Test Case** whose expected result no
 longer matches the applicable rule. A change in wording alone leaves the
 case valid if the rule still applies and its authority remains current.
-`dokimos plans check` finds those whose mapped rule changed.
+`dokimos plans check` flags a changed rule or a Page that lost the rule.
 
 **Affected Views**: The table in a regression plan linking each changed rule,
-through its code path, to every view that shows it and the Test Case that checks
-it.
+through its code path, to every **Page** that shows it and the **Test Cases**
+that check it on that Page.
 
 **Run Report**: The private file under `.dokimos/runs/` that a run or bug hunt
 creates before any browser launch or page access (after an optional Info-only

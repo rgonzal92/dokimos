@@ -149,7 +149,9 @@ def _leads(ledger: CoverageLedger, request: BatchRequest) -> dict[str, LedgerGap
     }
 
 
-def _gaps(ledger: CoverageLedger, deferred: dict[str, str], leads: dict[str, LedgerGap]) -> list[LedgerGap]:
+def _notices(
+    ledger: CoverageLedger, deferred: dict[str, str], leads: dict[str, LedgerGap]
+) -> list[LedgerGap]:
     grouped: dict[str, list[str]] = {}
     priority = {case.id: case.priority for case in ledger.cases}
     for key, reason in deferred.items():
@@ -159,13 +161,10 @@ def _gaps(ledger: CoverageLedger, deferred: dict[str, str], leads: dict[str, Led
         for c in ledger.cases
         if c.id not in leads and (reason := c.blocker())
     )
-    found = [
-        *ledger.gaps,
+    return [
         *(LedgerGap(f"Deferred, {reason}: {', '.join(names)}") for reason, names in grouped.items()),
         *blocked,
-        *_open_rows(ledger),
     ]
-    return list({gap.text: gap for gap in found}.values())
 
 
 def _plain_basis(text: str) -> str:
@@ -313,6 +312,11 @@ def select_batch(
     deferred = {case.id: _left_out(case, request) for case in waiting}
     cases = tuple(msgspec.structs.replace(c, deferred=deferred.get(c.id, "")) for c in ledger.cases)
     ledger = settle(ledger, cases)
-    gaps = _gaps(ledger, deferred, leads)
-    start = _checked(_start(ledger, request, chosen, gaps, leads.values()))
+    notices = _notices(ledger, deferred, leads)
+    optional = list(leads.values())
+    if request.cases:
+        optional.extend(LedgerGap(gap.text, "lead") for gap in notices)
+        notices = []
+    gaps = {gap.text: gap for gap in (*ledger.gaps, *notices, *_open_rows(ledger))}
+    start = _checked(_start(ledger, request, chosen, list(gaps.values()), optional))
     return BatchSelection(start, ledger, tuple(chosen), deferred)

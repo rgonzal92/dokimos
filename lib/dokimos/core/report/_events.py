@@ -80,14 +80,13 @@ class Start(_Event, tag="start"):
     def scope(self) -> dict[str, dict[str, list[str]]]:
         """Link claims and Pages to the selected checks, including unassigned ticket work."""
         criteria = {item: list[str]() for item in self.criteria if self.command != "run"}
-        pages = {item: list[str]() for item in self.pages if self.command != "run"}
+        pages = {page_route(item): list[str]() for item in self.pages if self.command != "run"}
         selected = set(self.selected)
-        for case in self.cases:
-            if case.id in selected:
-                for item in case.criteria:
-                    criteria.setdefault(item, []).append(case.id)
-                for item in case.pages:
-                    pages.setdefault(item, []).append(case.id)
+        for case in (c for c in self.cases if c.id in selected):
+            for item in case.criteria:
+                criteria.setdefault(item, []).append(case.id)
+            for route in dict.fromkeys(map(page_route, case.pages)):
+                pages.setdefault(route, []).append(case.id)
         return {"Criteria": criteria, "Pages": pages}
 
 
@@ -358,7 +357,8 @@ class Assessment(_AttemptEvent, tag="assessment", frozen=True):
         if not self.actual.strip() or not self.decisive or self.conclusion == "uncertain":
             return False
         if not decision.general:
-            return len(case.pages) != 1 or page_route(case.pages[0]) == page_route(proof[-1].route or "")
+            routes = set(map(page_route, case.pages))
+            return len(routes) != 1 or page_route(proof[-1].route or "") in routes
         if self.general != decision.general or any(o.error or [o.route] != case.pages for o in proof):
             return False
         contradiction = self.conclusion == "contradiction"
