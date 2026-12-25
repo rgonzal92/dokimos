@@ -35,8 +35,10 @@ def check_id(value: str, field: str) -> None:
 
 
 def _check_api(state: RunState, active: Decision, event: Batch) -> None:
+    api = state.cases[event.case].api
+    if api and (gap := api.gap()):
+        raise SettingsError(f"API Gap · {gap}")
     if event.verify_api:
-        api = state.cases[event.case].api
         if (
             not api
             or active.rule != "Current"

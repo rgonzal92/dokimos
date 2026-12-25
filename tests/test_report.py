@@ -1194,3 +1194,29 @@ def test_api_batch_requires_confirmation_and_snapshot(
     batch = dict(kind="batch", **key, revision="abc", record="item1", verify_api=True, snapshot_id=snapshot)
     assert record(batch) == 1
     assert "API expectation" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("requires", "label"), [("json", "JSON values"), ("graphql", "GraphQL outcomes")])
+def test_api_body_is_a_gap_before_dispatch(
+    requires: str, label: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = dict(
+        id="C0",
+        intent="CHECK BEHAVIOR",
+        criteria=["AC1"],
+        pages=["/items"],
+        prerequisites=[],
+        api=dict(method="POST", path="/orders", status=200, requires=requires),
+    )
+    assert record(start("run") | dict(cases=[case], selected=["C0"])) == 0
+    key = dict(case="C0", attempt=1)
+    decision = dict(kind="decision", **key, note="Save", rule="Current", source="User")
+    assert record(decision | dict(authorized=True, verified=True, expected="API POST /orders 200")) == 0
+    for verify in (False, True):
+        batch = dict(kind="batch", **key, revision="abc", record="order", verify_api=verify, snapshot_id="s1")
+        assert record(batch) == 1
+        assert label in capsys.readouterr().err
+    assert main(argv=["report", "trial"]) == 0
+    report = capsys.readouterr().out
+    assert "API POST /orders 200 · Gap" in report and label in report
+    assert "## C0 PASS" not in report

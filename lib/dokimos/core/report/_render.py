@@ -355,7 +355,7 @@ def case_evidence(
     if case.api:
         selected = [o for o in checked if o.began.binding.verify_api]
         if not selected:
-            lines.append(f"{case.api.label()} · Gap · no selected action")
+            lines.append(f"{case.api.label()} · Gap · {case.api.gap() or 'no selected action'}")
         for obs in selected:
             result = obs.api.summary() if obs.api else "Gap · no evidence"
             lines.append(f"{case.api.label()} · {result} · batch {obs.began.binding.batch}")

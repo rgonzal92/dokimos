@@ -10,10 +10,11 @@ from dokimos.core.models import Act, qualify
 from dokimos.core.sanitize import private
 
 
-class ApiCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ApiCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
     method: Literal["POST", "PUT", "PATCH", "DELETE"]
     path: str
     status: int
+    requires: Literal["status", "json", "graphql"] = "status"
 
     def __post_init__(self) -> None:
         if (
@@ -29,6 +30,12 @@ class ApiCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
     def label(self) -> str:
         return f"API {self.method} {self.path} {self.status}"
+
+    def gap(self) -> str:
+        if self.requires == "status":
+            return ""
+        target = "JSON values" if self.requires == "json" else "GraphQL outcomes"
+        return f"{target} require a separate check. Only HTTP status can be verified here."
 
     def check_click(self, cmd: Act, snapshot: str) -> None:
         step = qualify(cmd).steps[0]

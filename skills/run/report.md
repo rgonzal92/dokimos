@@ -240,6 +240,12 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    intended operation independently. A count alone cannot identify it.
    The subset `graphql_during_load` cannot prove the required operation.
    Keep `frame_load_incomplete` blocked even if a later read succeeds.
+   A passive API check verifies HTTP status only. HTTP 200 cannot establish
+   JSON values, GraphQL success or persistence. For a required body check
+   record the Gap with `cases[].api.requires` set to `json` or `graphql`.
+   This blocks the case before dispatch. Keep the separate check outside
+   the browser. Never supply payloads, field values or scripts, refetch the
+   response or repeat the action to fill this Gap.
 
 ```json
 {"kind":"batch","case":"C1","attempt":1,"revision":"abc","revision_source":"user","record":"item1"}
