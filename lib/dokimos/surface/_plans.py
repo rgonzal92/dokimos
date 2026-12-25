@@ -119,12 +119,16 @@ def _decode[T](raw: str, kind: type[T]) -> T:
     try:
         return msgspec.json.decode(raw, type=kind)
     except msgspec.ValidationError as exc:
-        path, model, _, unknown, missing = details(exc, kind)
-        place = path.lstrip(".") or "the JSON"
-        if unknown:
+        try:
+            data = msgspec.json.decode(raw)
+        except msgspec.MsgspecError:
+            data = None
+        issue = details(exc, kind, data)
+        place = issue.path.lstrip(".") or "the JSON"
+        if issue.unknown:
             hint = "Use only the documented fields"
         else:
-            hint = f"Supply {missing or expected(model)}"
+            hint = f"Supply {issue.missing or expected(issue.model)}"
         raise SettingsError(f"Invalid --record at {place}. {hint}. See skills/run/ledger.md.") from None
     except msgspec.MsgspecError:
         raise SettingsError("Invalid --record. Supply one valid JSON value.") from None
