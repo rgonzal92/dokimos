@@ -5,7 +5,6 @@ import os
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from unittest.mock import patch
 
 import msgspec
 import pytest
@@ -72,8 +71,7 @@ async def measure(page: Page, execute: Execute, capsys: pytest.CaptureFixture[st
         for name, duration, size in data:
             times.setdefault((enabled, name), []).append(duration)
             sizes.setdefault((enabled, name), set()).add(size)
-    with patch("dokimos.browser._accessibility.scanner", side_effect=FileNotFoundError):
-        await draft("missing", True, execute, capsys, missing=True)
+    await draft("missing", True, execute, capsys, missing=True)
     assert requests == ["PATCH"] * (samples + 1)
     await page.context.set_offline(True)
     for run in ("draft0", "draft1", "missing"):
@@ -96,11 +94,12 @@ async def draft(
     if enabled:
         case.update(
             api=dict(method="PATCH", path="/orders/:id", status=200),
-            accessibility={"required": "button-name"},
+            accessibility={"required": "button-name", "region": "dialog" if missing else ""},
         )
     assert record(start("run", "/items/:id") | dict(cases=[case], selected=["C0"]), run) == 0
+    scope = "dialog" if missing else "document"
     expected = "Save draft visible" + (
-        "\nAPI PATCH /orders/:id 200\nAccessibility button-name in document" if enabled else ""
+        f"\nAPI PATCH /orders/:id 200\nAccessibility button-name in {scope}" if enabled else ""
     )
     assert record(decision("C0") | dict(source="User", expected=expected), run) == 0
     key = dict(case="C0", attempt=1)
