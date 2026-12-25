@@ -80,11 +80,6 @@ def check_value(step: MacroStep) -> str:
     return value
 
 
-def validate_find(find: str | None) -> None:
-    if find is not None and not 1 <= len(find.strip()) <= 80:
-        raise ValueError("Use 1 to 80 nonblank characters for find.")
-
-
 def validate_act(cmd: Act) -> str | None:
     if not 1 <= len(cmd.steps) <= 20 or not re.fullmatch(r"[a-zA-Z0-9][\w.-]{0,79}", cmd.run_id):
         raise ValueError("Use 1 to 20 steps and a simple run ID.")
