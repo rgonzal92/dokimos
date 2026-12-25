@@ -1246,6 +1246,8 @@ async def test_selected_api_status(app: Harness, capsys: pytest.CaptureFixture[s
     [
         ("send()", 201, "FAIL", "observed 200"),
         ("send(); send()", 200, "BLOCKED", "Gap · ambiguous"),
+        ("fetch('/orders/1'); setTimeout(send, 20)", 200, "BLOCKED", "Gap · ambiguous"),
+        ("send(); setTimeout(() => fetch('/orders/1'), 20)", 200, "BLOCKED", "Gap · ambiguous"),
         ("send('/orders/2')", 200, "BLOCKED", "Gap · incomplete"),
         ("setTimeout(send, 20)", 200, "BLOCKED", "Gap · unattributed"),
         ("fetch('/orders/1')", 200, "BLOCKED", "Gap · incomplete"),

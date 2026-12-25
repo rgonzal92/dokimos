@@ -1,6 +1,5 @@
 """Check each new or saved record against the entries before it."""
 
-import re
 from collections import Counter
 
 import msgspec
@@ -34,6 +33,16 @@ def check_id(value: str, field: str) -> None:
         )
 
 
+def _confirmed(active: Decision, event: Batch, label: str) -> bool:
+    return (
+        active.rule == "Current"
+        and active.source in ("User", "User this run")
+        and label in active.expected.splitlines()
+        and not active.general
+        and (not active.revision or active.revision == event.revision)
+    )
+
+
 def _check_api(state: RunState, active: Decision, event: Batch) -> None:
     api = state.cases[event.case].api
     if api and (gap := api.gap()):
@@ -41,17 +50,12 @@ def _check_api(state: RunState, active: Decision, event: Batch) -> None:
     if event.verify_api:
         if (
             not api
-            or active.rule != "Current"
-            or active.source not in ("User", "User this run")
-            or api.label() not in active.expected.splitlines()
+            or not _confirmed(active, event, api.label())
             or active.intermittent
-            or active.general
             or event.checks
             or event.visit
             or event.navigation
-            or not re.fullmatch(r"s[0-9]{1,13}", event.snapshot_id)
-            or active.revision
-            and active.revision != event.revision
+            or not event.valid_snapshot()
         ):
             raise SettingsError(
                 "Verify the current API expectation with the user and bind a single Snapshot."
@@ -60,19 +64,7 @@ def _check_api(state: RunState, active: Decision, event: Batch) -> None:
 
 def _check_accessibility(state: RunState, active: Decision, event: Batch) -> None:
     check = state.cases[event.case].accessibility
-    if (
-        event.scan
-        and check
-        and check.required
-        and (
-            active.rule != "Current"
-            or active.source not in ("User", "User this run")
-            or check.label() not in active.expected.splitlines()
-            or active.general
-            or active.revision
-            and active.revision != event.revision
-        )
-    ):
+    if event.scan and check and check.required and not _confirmed(active, event, check.label()):
         raise SettingsError("Confirm the exact required accessibility rule and scope with the user.")
 
 
@@ -106,7 +98,7 @@ def validate_batch(state: RunState, event: Batch) -> None:
     if event.scan and (
         event.verify_api
         or state.cases[event.case].accessibility is None
-        or not re.fullmatch(r"s[0-9]{1,13}", event.snapshot_id)
+        or not event.valid_snapshot()
         or event.checks
         or event.visit
         or event.navigation

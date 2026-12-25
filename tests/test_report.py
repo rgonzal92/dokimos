@@ -1241,3 +1241,40 @@ def test_api_expectation_excludes_authentication(path: str, capsys: pytest.Captu
     )
     assert record(start("run", "/items/:id") | dict(cases=[case], selected=["C0"])) != 0
     assert "public API path" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("conclusion", "verdict"), [("contradiction", "FAIL"), ("match", "BLOCKED")])
+def test_missing_checks_leave_gaps_without_hiding_ui_failure(
+    capsys: pytest.CaptureFixture[str], conclusion: str, verdict: str
+) -> None:
+    case = dict(
+        id="C0",
+        intent="CHECK BEHAVIOR",
+        criteria=["AC1"],
+        pages=["/items"],
+        prerequisites=[],
+        api=dict(method="PATCH", path="/orders", status=200),
+        accessibility=dict(required="label"),
+    )
+    assert record(start("run") | dict(cases=[case], selected=["C0"])) == 0
+    token = issue(capsys)
+    failed = conclusion == "contradiction"
+    run_check(token, "C0", "/items", DEFAULT_ENV, error="check_failed" if failed else None)
+    assert (
+        record(
+            dict(
+                kind="assessment",
+                case="C0",
+                attempt=1,
+                batch=token,
+                actual="Open missing" if failed else "Open visible",
+                conclusion=conclusion,
+                decisive=True,
+            )
+        )
+        == 0
+    )
+    assert main(argv=["report", "trial"]) == 0
+    report = capsys.readouterr().out
+    assert f"## C0 {verdict}" in report
+    assert "Accessibility label in document · Gap" in report

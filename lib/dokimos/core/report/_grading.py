@@ -99,32 +99,34 @@ def grade(start: Start, case: Case, record: AssessedRecord, rollout: Rollout | N
 
 
 def _verdict(case: Case, proof: list[Observation], a: Assessment) -> str:
-    if case.api:
-        selected = [o for o in proof if o.began.binding.verify_api]
-        if len(selected) != 1 or not (api := selected[0].api) or api.gap:
-            return "BLOCKED"
-        if page_route(selected[0].route or "") not in {page_route(page) for page in case.pages}:
-            return "BLOCKED"
-        if api.status != case.api.status:
-            return "FAIL"
     if a.conclusion == "contradiction":
         return "FAIL"
-    if case.accessibility and case.accessibility.required:
-        pages = {page_route(page) for page in case.pages}
-        scans = [o for o in proof if o.began.binding.scan]
-        if not scans or any(
-            not o.scan or o.scan.gap or not o.screenshot or page_route(o.route or "") not in pages
-            for o in scans
+    pages = set(map(page_route, case.pages))
+    blocked = False
+    if case.api:
+        selected = [o for o in proof if o.began.binding.verify_api]
+        if (
+            len(selected) != 1
+            or not (api := selected[0].api)
+            or api.gap
+            or page_route(selected[0].route or "") not in pages
         ):
-            return "BLOCKED"
-        outcomes = {
-            r.outcome for o in scans if o.scan for r in o.scan.rules if r.rule == case.accessibility.required
-        }
-        if "violation" in outcomes:
+            blocked = True
+        elif api.status != case.api.status:
             return "FAIL"
-        if outcomes != {"passed"}:
+    if case.accessibility and case.accessibility.required:
+        scans = [o for o in proof if o.began.binding.scan]
+        if not scans:
             return "BLOCKED"
-    return "PASS"
+        for o in scans:
+            if not o.scan or o.scan.gap or not o.screenshot or page_route(o.route or "") not in pages:
+                blocked = True
+                continue
+            outcomes = {r.outcome for r in o.scan.rules if r.rule == case.accessibility.required}
+            if "violation" in outcomes:
+                return "FAIL"
+            blocked = blocked or outcomes != {"passed"}
+    return "BLOCKED" if blocked else "PASS"
 
 
 def disposition(

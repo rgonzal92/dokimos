@@ -372,6 +372,8 @@ def _scans(case: Case, checked: list[Observation]) -> Iterator[str]:
     check = case.accessibility
     if not check:
         return
+    if check.required and not any(obs.began.binding.scan for obs in checked):
+        yield f"{check.label()} · Gap · no scan recorded"
     seen: set[tuple[object, ...]] = set()
     for obs in checked:
         batch = obs.began.binding
