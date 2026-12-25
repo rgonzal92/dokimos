@@ -1,8 +1,8 @@
 import pytest
 
 from dokimos.surface.cli import main
-from test_report import record, start
-from test_report import workspace as workspace
+from report_helpers import record, start
+from report_helpers import workspace as workspace
 
 pytestmark = pytest.mark.usefixtures("workspace")
 

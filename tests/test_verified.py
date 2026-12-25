@@ -9,10 +9,10 @@ from playwright.async_api import Route
 from dokimos.core.models import MacroStep as Step
 from dokimos.store import db, navigation
 from dokimos.surface.cli import main
+from report_helpers import record, start
 from test_browser_session import Harness
 from test_browser_session import browser as browser
 from test_prerequisites import BATCH, DECISION, HEADER, LIVE
-from test_report import record, start
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 

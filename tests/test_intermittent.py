@@ -7,12 +7,12 @@ import pytest
 
 from dokimos.core.models import MacroStep as Step
 from dokimos.surface.cli import main
+from report_helpers import record
 from synthetic_app import snapshot_id_of
 from test_browser_session import HOME, Harness
 from test_browser_session import browser as browser
 from test_deployment import DECISION, release, report, scope
 from test_prerequisites import HEADER, LIVE
-from test_report import record
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 CHECK = Step("check", "css:#status", "text=Ready")

@@ -193,7 +193,7 @@ def test_budget_or_denial_leaves_only_the_attachment_question_open(limited: str)
 def test_attachment_gap_leaves_independent_case_runnable(
     connection: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     monkeypatch.chdir(connection)
     grant("attachments")

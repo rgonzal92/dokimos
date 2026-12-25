@@ -10,10 +10,10 @@ from dokimos.core.models import Act
 from dokimos.core.models import MacroStep as Step
 from dokimos.surface import build_info
 from dokimos.surface.cli import main
+from report_helpers import record, start
 from synthetic_app import snapshot_id_of
 from test_browser_session import Harness, ref
 from test_browser_session import browser as browser
-from test_report import record, start
 from test_shared_browser import _NO_START, attached_owner
 from test_shared_browser import _close_shared_browser as _close_shared_browser
 

@@ -1,42 +1,14 @@
 import json
 import re
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
 
-from dokimos.browser.shared.protocol import Reply
-from dokimos.core.models import Act, MacroStep, Outcome, Snapshot
 from dokimos.core.report import DEFAULT_ENV, REPORT_FIELDS
 from dokimos.surface.cli import main
 from recorded_checks import run_check
-
-
-@pytest.fixture(autouse=True)
-def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    Path(".dokimos").mkdir(mode=0o700)
-    Path(".dokimos/config.toml").touch()
-
-
-def start(command: str = "test", page: str = "/items") -> dict[str, object]:
-    ids = [f"C{i}" for i in range(20)]
-    return dict(
-        kind="start",
-        command=command,
-        ticket="TEST-1",
-        criteria=["AC1"],
-        pages=[page],
-        cases=[
-            dict(id=i, intent="CHECK BEHAVIOR", criteria=["AC1"], pages=[page], prerequisites=["Viewer"])
-            for i in ids
-        ],
-        selected=ids if command == "test" else ids[:2],
-    )
-
-
-def record(event: object, run: str = "trial") -> int:
-    return main(argv=["report", run, "--record", json.dumps(event)])
+from report_helpers import issue, record, start
+from report_helpers import workspace as workspace
 
 
 def test_recording_confirms_each_saved_kind_and_warns_about_blocked_revision(
@@ -350,33 +322,6 @@ def test_legacy_reset_gaps_survive_render_and_append(capsys: pytest.CaptureFixtu
     assert capsys.readouterr().out.count("Unexplained reset activity") == 3
 
 
-def issue(
-    capsys: pytest.CaptureFixture[str],
-    case: str = "C0",
-    *,
-    attempt: int = 1,
-    run: str = "trial",
-    expected: str = "Open visible",
-    revision: str = "abc",
-    **changes: object,
-) -> str:
-    key = dict(case=case, attempt=attempt)
-    decision = dict(
-        kind="decision",
-        **key,
-        note="Viewer confirmed",
-        authorized=True,
-        verified=True,
-        source="User",
-        rule="Current",
-        expected=expected,
-    )
-    assert record(decision | changes, run) == 0
-    capsys.readouterr()
-    assert record(dict(kind="batch", **key, revision=revision, record="item1"), run) == 0
-    return capsys.readouterr().out.strip()
-
-
 def test_single_use(capsys: pytest.CaptureFixture[str]) -> None:
     assert record(start()) == 0
     assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")) == 1
@@ -505,73 +450,6 @@ def test_incomplete_suggestion(missing: str, capsys: pytest.CaptureFixture[str])
     assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")) == 1
     message = capsys.readouterr().err
     assert "Suggestion" in message and missing in message and "permissions" not in message
-
-
-async def recovered_transition(
-    execute: Callable[[Act | Snapshot], Awaitable[Outcome | Reply]], capsys: pytest.CaptureFixture[str]
-) -> None:
-    from synthetic_app import snapshot_id_of
-
-    run = "recover-trip"
-    case = dict(
-        id="C0",
-        intent="CHECK BEHAVIOR",
-        criteria=["AC1"],
-        pages=["/items/:id"],
-        prerequisites=["Viewer"],
-        transition=True,
-    )
-    fixture = """() => { window.visits=0; document.body.innerHTML = `
-        <section id="list"><input type="search" aria-label="Filter"><p>Order 24</p>
-        <button onclick="visits++;list.hidden=true;away.hidden=false;
-          history.pushState({},'', '/away')">Leave</button></section>
-        <button id="away" hidden onclick="list.hidden=false;away.hidden=true;history.back()">Return</button>
-          ` }"""
-    search = "role:searchbox:Filter"
-    setup = [MacroStep("goto", "/items/1"), MacroStep("eval", value=fixture), MacroStep("fill", search, "24")]
-    ready = (await execute(Act(setup, run_id=run, snapshot=True))).result
-    assert ready and ready.ok
-    assert record(start("run", "/items/:id") | dict(cases=[case], selected=["C0"]), run) == 0
-    expected = "Filter and Order 24 remain on return"
-
-    def batch() -> str:
-        assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 0
-        return capsys.readouterr().out.strip()
-
-    checks = [MacroStep("check", search, "retained"), MacroStep("check", "text:Order 24", "visible")]
-    first = issue(capsys, run=run, expected=expected)
-    before = (await execute(Act(checks, first, screenshot=True))).result
-    assert before and before.ok and before.screenshot_path, before and before.error
-
-    leave = batch()
-    journal = Path(f".dokimos/runs/{run}/report.jsonl")
-    written = journal.read_bytes()
-    tree = (await execute(Snapshot())).text
-    unlisted = MacroStep("click", f"{snapshot_id_of(tree)}:e999")
-    refused = (await execute(Act([unlisted], leave))).result
-    assert refused and not refused.ok and refused.steps_completed == 0
-    assert "Unlisted" in str(refused.error)
-    assert journal.read_bytes() == written
-    for label, token in (("Leave", leave), ("Return", None)):
-        moved = (await execute(Act([MacroStep("click", "text:" + label)], token or batch()))).result
-        assert moved and moved.ok, moved and moved.error
-    repeated = await execute(Act([MacroStep("click", "text:Leave")], leave))
-    assert not repeated.result and "already started" in str(repeated.error)
-    last = batch()
-    after = (await execute(Act(checks, last, screenshot=True))).result
-    assert after and after.ok and after.screenshot_path and after.screenshot_path != before.screenshot_path
-    claim = dict(kind="assessment", case="C0", attempt=1, batch=last, actual=expected)
-    assert record(claim | dict(attempt=2, conclusion="match", decisive=True), run) == 1
-    assert "assessment.attempt" in capsys.readouterr().err
-    assert record(claim | dict(batch=last[1:], conclusion="match", decisive=True), run) == 1
-    error = capsys.readouterr().err
-    assert "assessment.batch" in error and "copy" in error.lower() and last[1:] not in error
-    assert record(claim | dict(conclusion="match", decisive=True), run) == 0
-    assert record(claim | dict(conclusion="match", decisive=True), run) == 1
-    assert "already assessed" in capsys.readouterr().err
-    assert main(argv=["report", run]) == 0
-    report = capsys.readouterr().out
-    assert "## C0 PASS" in report and "2 captures" in report and "Uncertain action" not in report
 
 
 @pytest.mark.parametrize("command", ["test", "run"])
@@ -760,7 +638,7 @@ def test_advisory_cannot_displace_required_scope(capsys: pytest.CaptureFixture[s
 @pytest.mark.parametrize("source", ["observed", "history"])
 def test_floe_source_needs_a_matching_observation(source: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert record(start("run")) == 0
-    from test_stopping import decision
+    from report_helpers import decision
 
     assert record(decision("C0")) == 0
     batch = dict(kind="batch", case="C0", attempt=1, revision="ice5", record="shard")
@@ -1171,7 +1049,7 @@ def test_confirm_display_only(capsys: pytest.CaptureFixture[str]) -> None:
 )
 def test_frost_revision(capsys: pytest.CaptureFixture[str], revision: str, source: str, status: str) -> None:
     from dokimos.surface.context_packet import _fit_rules
-    from test_stopping import decision
+    from report_helpers import decision
 
     notice = _fit_rules([f"Frost guard {i}" for i in range(120)], 680)[-1]
     assert record(start("run") | dict(gaps=[notice] if notice.startswith("Gap:") else [])) == 0

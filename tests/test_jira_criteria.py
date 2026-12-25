@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from report_helpers import record
 from sample_code import command, workspace
-from test_report import record
 
 SITE = "https://jira.example.test"
 FIELD = "customfield_10000"
@@ -526,7 +526,7 @@ def test_one_live_read_covers_all_cases_and_report(connection: Path, trust: str)
 
 
 def test_start_without_grants_skips_jira_and_cannot_accept_a_forged_snapshot(connection: Path) -> None:
-    from test_report import start
+    from report_helpers import start
 
     opening = start() | dict(ticket=ISSUE)
     assert record(opening | dict(jira=dict(site=SITE))) == 1

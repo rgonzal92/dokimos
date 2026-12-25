@@ -9,12 +9,12 @@ import pytest
 from dokimos.browser.shared.protocol import Reply
 from dokimos.core.models import MacroStep as Step
 from dokimos.surface.cli import main
+from report_helpers import record
 from synthetic_app import snapshot_id_of
 from test_browser_session import Harness, frame_scopes, ref
 from test_browser_session import browser as browser
 from test_intermittent import events
 from test_prerequisites import BATCH, DECISION, LIVE
-from test_report import record
 from test_verified import TOP, scope
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")

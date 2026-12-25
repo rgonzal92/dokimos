@@ -462,7 +462,7 @@ async def test_report_examples_open_then_check_the_visible_frame(
 ) -> None:
 
     from dokimos.surface.cli import main
-    from test_report import record
+    from report_helpers import record
 
     guide = Path("skills/run/report.md").read_text()
     examples = [json.loads(raw) for raw in re.findall(r"```json\n(.*?)\n```", guide, re.S)]
@@ -516,7 +516,7 @@ async def test_framed_selection_after_read_only_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
 
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     guide = Path("skills/run/report.md").read_text()
     selection = re.search(r'`(\{[^\n`]+"op":"select"[^\n`]+\})`', guide)
@@ -568,7 +568,7 @@ async def test_report_example_checks_the_cell_and_filter_independently(
     other_table: str,
 ) -> None:
 
-    from test_report import issue, record, start
+    from report_helpers import issue, record, start
 
     guide = Path("skills/run/report.md").read_text()
     examples = [json.loads(s) for s in re.findall(r"`(\{[^\n`]+\})`", guide)]
@@ -638,8 +638,8 @@ def test_protected_guide_keeps_visit_markers_off_the_decision(
 
     from dokimos.core.models import MacroStep
     from dokimos.core.report import Batch, Decision
+    from report_helpers import record
     from test_prerequisites import DECISION, LIVE
-    from test_report import record
     from test_verified import scope
 
     guide = Path("skills/run/protected.md").read_text()
