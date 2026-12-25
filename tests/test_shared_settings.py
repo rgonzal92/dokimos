@@ -5,11 +5,11 @@ from typing import cast
 import pytest
 from playwright.async_api import Route
 
+from browser_harness import Harness
+from browser_harness import browser as browser
 from dokimos.core.models import MacroStep as Step
 from dokimos.surface.cli import main
 from report_helpers import record, start
-from test_browser_session import Harness
-from test_browser_session import browser as browser
 from test_preparation import BATCH, CHANGE, DECISION, LIVE, STANDING, approve, binding, orders
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")

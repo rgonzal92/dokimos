@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, closing, suppress
 from itertools import count
 from pathlib import Path
@@ -20,9 +20,6 @@ import msgspec
 import pytest
 import pytest_asyncio
 from playwright.async_api import (
-    Browser as PlaywrightBrowser,
-)
-from playwright.async_api import (
     BrowserContext,
     Error,
     Locator,
@@ -31,6 +28,10 @@ from playwright.async_api import (
     async_playwright,
 )
 
+from browser_harness import HOME, Harness, frame_scopes, long_refs, ref
+from browser_harness import app as app
+from browser_harness import browser as browser
+from browser_harness import empty_database as empty_database
 from diagnostics import record
 from dokimos.browser import auth, locators
 from dokimos.browser.auth import SAVED_WRITE_GRACE, SAVED_WRITE_QUIET
@@ -38,201 +39,16 @@ from dokimos.browser.connection import Browser
 from dokimos.browser.field_state import FieldTracker
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.session import LivePage, PageOptions
-from dokimos.core.config import App, CountedControl, WorkspaceConfig, load_config
+from dokimos.core.config import App, CountedControl, WorkspaceConfig
 from dokimos.core.files import personal_storage
 from dokimos.core.models import Act, Reset, Snapshot, StepResult
 from dokimos.core.models import Locator as SavedLocator
 from dokimos.core.models import MacroStep as Step
 from dokimos.store import db
 from dokimos.store import navigation as nav
-from synthetic_app import serve, snapshot_id_of, system_browser
+from synthetic_app import snapshot_id_of
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
-HOME = Step("goto", "/items/1")
-
-
-class Harness:
-    """Thin test driver over public Browser.execute(Act | Snapshot | Reset)."""
-
-    def __init__(
-        self,
-        database: Path,
-        cfg: WorkspaceConfig,
-        shared_browser: PlaywrightBrowser | None = None,
-    ) -> None:
-        self.cfg = cfg
-        self.context: BrowserContext | None = None
-        self._conn: sqlite3.Connection | None = None
-        self.on_launch: Callable[[Path | str], None] | None = None
-        self.sleep_hook: auth.Sleeper | None = None
-        self.settle_hook: Callable[[Monitor], Awaitable[None]] = Monitor.settle
-
-        @asynccontextmanager
-        async def open_context(
-            c: WorkspaceConfig, path: Path | str, headless: bool
-        ) -> AsyncIterator[BrowserContext]:
-            if self.on_launch:
-                self.on_launch(path)
-            opts = auth.launch_options(c, headless=headless)
-            if (
-                shared_browser is not None
-                and not path
-                and headless
-                and c.browser.executable_path == self.cfg.browser.executable_path
-                and c.browser.channel == self.cfg.browser.channel
-            ):
-                async with await shared_browser.new_context(viewport=opts["viewport"]) as ctx:
-                    self.context = ctx
-                    try:
-                        yield ctx
-                    finally:
-                        if self.context is ctx:
-                            self.context = None
-                return
-            async with async_playwright() as pw:
-                async with await pw.chromium.launch_persistent_context(path, **opts) as ctx:
-                    self.context = ctx
-                    try:
-                        yield ctx
-                    finally:
-                        if self.context is ctx:
-                            self.context = None
-
-        async def sleep(seconds: float) -> None:
-            if self.sleep_hook:
-                await self.sleep_hook(seconds)
-            else:
-                await asyncio.sleep(seconds)
-
-        self.driver = auth.BrowserDriver(open_context=open_context, sleep=sleep)
-
-        async def settle(monitor: Monitor) -> None:
-            await self.settle_hook(monitor)
-
-        self.browser = Browser(database, driver=self.driver, settle=settle)
-
-    @property
-    def is_open(self) -> bool:
-        return self.context is not None
-
-    @property
-    def page(self) -> Page:
-        assert self.context is not None and self.context.pages
-        return self.context.pages[0]
-
-    @property
-    def conn(self) -> sqlite3.Connection:
-        if self._conn is None:
-            self._conn = db.connect(self.browser.database)
-        return self._conn
-
-    async def reset(self, reload_auth: bool = True) -> str:
-        outcome = await self.browser.execute(Reset(reload_auth))
-        if outcome.error:
-            raise ValueError(outcome.error)
-        return outcome.text
-
-    async def snapshot(
-        self,
-        scope: str | None = None,
-        max_lines: int = 55,
-        cursor: str | None = None,
-        find: str | None = None,
-        snapshot_id: str | None = None,
-    ) -> str:
-        outcome = await self.browser.execute(Snapshot(scope, max_lines, cursor, find, snapshot_id))
-        if outcome.error:
-            raise ValueError(outcome.error)
-        return outcome.text
-
-    async def act(
-        self,
-        steps: list[Step],
-        run_id: str = "local",
-        screenshot: bool = False,
-        snapshot: bool = False,
-        snapshot_id: str | None = None,
-    ) -> StepResult:
-        outcome = await self.browser.execute(Act(steps, run_id, screenshot, snapshot, snapshot_id))
-        if outcome.error:
-            raise ValueError(outcome.error)
-        assert outcome.result is not None
-        return outcome.result
-
-    async def close(self) -> None:
-        try:
-            await self.browser.close()
-        finally:
-            if self._conn is not None:
-                self._conn.close()
-                self._conn = None
-
-
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def browser(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[Harness]:
-    workspace = tmp_path_factory.mktemp("browser")
-    async with serve() as address:
-        with pytest.MonkeyPatch.context() as mp:
-            mp.chdir(workspace)
-            mp.setenv("HOME", str(tmp_path_factory.mktemp("browser-home")))
-            Path(".dokimos").mkdir(mode=0o700)
-            Path(".dokimos/config.toml").write_text(
-                f'[app]\nbase_url="{address}"\n'
-                'allowed_hosts=["127.0.0.1"]\n'
-                'auth_hosts=["localhost"]\n'
-                'ignore_noise=["/ignored"]\n'
-                f'[browser]\nexecutable_path="{system_browser()}"\n'
-            )
-            cfg = load_config()
-            async with async_playwright() as pw:
-                chromium = await pw.chromium.launch(executable_path=system_browser(), headless=True)
-                try:
-                    harness = Harness(Path(".dokimos/state.db"), cfg, chromium)
-                    try:
-                        yield harness
-                    finally:
-                        await harness.close()
-                finally:
-                    await chromium.close()
-
-
-@pytest.fixture(scope="module")
-def empty_database(browser: Harness) -> Iterator[sqlite3.Connection]:
-    with closing(sqlite3.connect(":memory:")) as empty:
-        browser.conn.backup(empty)
-        yield empty
-
-
-@pytest_asyncio.fixture(loop_scope="module")
-async def app(browser: Harness, empty_database: sqlite3.Connection, tmp_path: Path) -> Harness:
-    runs = Path(".dokimos/runs")
-    if runs.exists():
-        runs.rename(tmp_path / "previous-runs")
-    await browser.reset(reload_auth=False)
-    empty_database.backup(browser.conn)
-    browser.settle_hook = Monitor.settle
-    await browser.snapshot()
-    return browser
-
-
-def long_refs(tree: str) -> str:
-    """Join each row's short refs to the snapshot ID on the first line, giving refs that work alone."""
-    sid = snapshot_id_of(tree)
-    return re.sub(
-        r"(?m)^( *)((?:f\d+)?e\d+)(?: (f\d+))?(?= )",
-        lambda m: f"{m[1]}{sid}:{m[2]}" + (f" {sid}:{m[3]}" if m[3] else ""),
-        tree,
-    )
-
-
-def ref(snapshot: str, label: str) -> str:
-    match = re.search(r"(s\d+:(?:f\d+)?e\d+) " + label, long_refs(snapshot))
-    assert match, snapshot
-    return match[1]
-
-
-def frame_scopes(tree: str) -> list[str]:
-    return re.findall(r"(s\d+:f\d+) iframe", long_refs(tree))
 
 
 @pytest_asyncio.fixture(loop_scope="module")
