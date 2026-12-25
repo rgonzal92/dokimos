@@ -599,6 +599,8 @@ def test_shared_rule_on_an_omitted_page_needs_review_only_there() -> None:
     ledger, _ = save(seeded(shared), cases=cases)
     report = check_stale(ledger, inventory(STEP, omitted_routes=("/basket",)))
     assert (report.stale, report.review) == ({}, ("C2",))
+    gone = check_stale(ledger, inventory(omitted_routes=("/basket",)))
+    assert (gone.stale, gone.review) == ({"C1": (STEP.id,)}, ("C2",))
 
 
 def test_a_row_behind_a_limit_is_unchecked_and_never_current_or_removed() -> None:

@@ -60,7 +60,9 @@ def _flatten(node: Any) -> str:
     kind = node.get("type")
     if not isinstance(kind, str):
         kind = ""
-    if kind in ("paragraph", "heading") and isinstance(children := node.get("content"), list):
+    if kind in ("paragraph", "heading", "taskItem", "decisionItem") and isinstance(
+        children := node.get("content"), list
+    ):
         prefix = "## " if kind == "heading" else ""
         return prefix + "".join(map(_inline, children)) + "\n"
     if kind == "text":
@@ -255,17 +257,19 @@ def _normalize(text: str) -> str:
 
 
 def _statement(line: str) -> str:
-    text = _normalize(line)
+    text = _normalize(line).rstrip(" .,:;!?…")
+    parts = re.split(r"""("[^"]*"|“[^”]*”|(?<!\w)['‘].*?['’](?!\w))""", text)
+    parts[::2] = map(_expand, parts[::2])
+    text = "".join(parts)
     verb = re.search(
         r"\b((?:do )?(?:not|never) |don['’]t )?(show|display|hide) (?:(?:the|an?) )?", text, re.I
     )
     if not verb:
-        return text.rstrip(" .,:;!?…")
+        return text
     hide = verb[2].casefold() == "hide"
     if verb[1]:
         hide = not hide
-    text = text[: verb.start()] + ("hide " if hide else "show ") + text[verb.end() :]
-    return text.rstrip(" .,:;!?…")
+    return text[: verb.start()] + ("hide " if hide else "show ") + text[verb.end() :]
 
 
 def _conflicts(lines: Iterable[str]) -> set[str]:
@@ -275,13 +279,21 @@ def _conflicts(lines: Iterable[str]) -> set[str]:
     return {line for line, text in statements.items() if counts[subjects[text]] > 1}
 
 
-def _subject(text: str) -> str:
-    text = re.sub(r"\bcan(?:not|['’]t)\b", "can not", text.casefold())
-    text = re.sub(r"\bwon['’]t\b", "will not", text)
-    text = re.sub(
-        r"\b(do|does|did|is|are|was|were|should|must|could|would|has|have|had)n['’]t\b", r"\1 not", text
+def _expand(text: str) -> str:
+    text = re.sub(r"\b(can)(?:not|['’]t)\b", r"\1 not", text, flags=re.I)
+    text = re.sub(r"\b(w)on['’]t\b", r"\1ill not", text, flags=re.I)
+    return re.sub(
+        r"\b(do|does|did|is|are|was|were|should|must|could|would|has|have|had)n['’]t\b",
+        r"\1 not",
+        text,
+        flags=re.I,
     )
+
+
+def _subject(text: str) -> str:
+    text = _expand(text.casefold())
     text = re.sub(r"\b(?:do )?(?:not|never)\s+", "", text)
+    text = re.sub(r"\bdoes ([a-z]+)\b", r"\1s", text)
     text = re.sub(r"\b(?:show|hide)\b", "show", text)
     text = re.sub(r"\b(?:visible|hidden)\b", "visible", text)
     text = re.sub(r"\b(?:disable|enable)(d?)\b", r"enable\1", text)

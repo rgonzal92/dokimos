@@ -90,7 +90,7 @@ def _hidden(row: LedgerObligation, inventory: ObligationInventory, omitted: set[
         or row.kind
         and inventory.omitted.obligations.get(row.kind)
         or omitted
-        and (not row.page or row.routes() & omitted)
+        and not row.page
     )
 
 
@@ -108,8 +108,12 @@ def check_stale(ledger: CoverageLedger, fresh_inventory: ObligationInventory) ->
     omitted = set(map(page_route, fresh_inventory.omitted_routes))
     for row in saved:
         cases = linked.get(row.id, ())
-        if (found := now.get(row.id)) and found.digest == row.digest:
-            lost = row.routes() - found.routes()
+        if not (found := now.get(row.id)) and _hidden(row, fresh_inventory, omitted):
+            unchecked.append(row)
+            review.update(dict.fromkeys(c.id for c in cases))
+            continue
+        if (found and found.digest == row.digest) or (not found and row.routes() & omitted):
+            lost = row.routes() - found.routes() if found else row.routes()
             if hidden := lost & omitted:
                 unchecked.append(row)
                 review.update(dict.fromkeys(c.id for c in cases if hidden & c.routes()))
@@ -118,10 +122,6 @@ def check_stale(ledger: CoverageLedger, fresh_inventory: ObligationInventory) ->
                 continue
             changed.append(Change(row, "no longer on " + ", ".join(sorted(lost))))
             cases = [c for c in cases if lost & c.routes()]
-        elif not found and _hidden(row, fresh_inventory, omitted):
-            unchecked.append(row)
-            review.update(dict.fromkeys(c.id for c in cases))
-            continue
         else:
             changed.append(Change(row, found.text if found else ""))
         for case in cases:
