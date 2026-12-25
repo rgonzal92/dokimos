@@ -142,3 +142,78 @@ def decision(case: str, attempt: int = 1) -> dict[str, object]:
         source="AC1",
         expected="Open visible",
     )
+
+
+async def api_click(
+    execute: Callable[[Act | Snapshot], Awaitable[Outcome | Reply]],
+    capsys: pytest.CaptureFixture[str],
+    action: str,
+    *,
+    status: int = 200,
+) -> str:
+    from browser_harness import ref
+    from synthetic_app import snapshot_id_of
+
+    case = dict(
+        id="C0",
+        intent="CHECK BEHAVIOR",
+        criteria=["AC1"],
+        pages=["/items/:id"],
+        prerequisites=["Viewer"],
+        api=dict(method="PATCH", path="/orders/:id", status=status),
+    )
+    fixture = (
+        """()=>{document.body.innerHTML = '<button>Save</button>';
+        document.querySelector('button').onclick = () => {
+            function send(path='/orders/1'){fetch(path,{method:'PATCH', body:'fixture-private'})}
+        """
+        + action
+        + "}}"
+    )
+    opened = (
+        await execute(Act([MacroStep("goto", "/items/1"), MacroStep("eval", value=fixture)], "trial"))
+    ).result
+    assert opened and opened.ok
+    tree = (await execute(Snapshot())).text
+    assert record(start("run", "/items/:id") | dict(cases=[case], selected=["C0"])) == 0
+    key = dict(case="C0", attempt=1)
+    assert (
+        record(
+            dict(
+                kind="decision",
+                **key,
+                note="Confirmed",
+                authorized=True,
+                verified=True,
+                source="User",
+                rule="Current",
+                expected=f"API PATCH /orders/:id {status}",
+            )
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (
+        record(
+            dict(
+                kind="batch",
+                **key,
+                revision="abc",
+                record="item1",
+                verify_api=True,
+                snapshot_id=snapshot_id_of(tree),
+            )
+        )
+        == 0
+    )
+    token = capsys.readouterr().out.strip()
+    outcome = await execute(Act([MacroStep("click", ref(tree, "button Save"))], token, screenshot=True))
+    assert outcome.result and outcome.result.ok, outcome
+    assert (
+        record(dict(kind="assessment", **key, batch=token, actual="Saved", decisive=True, conclusion="match"))
+        == 0
+    )
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert "fixture-private" not in text
+    return text

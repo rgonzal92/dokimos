@@ -1,0 +1,56 @@
+"""Confirmed response expectations and bounded passive evidence."""
+
+import re
+from typing import Literal
+
+import msgspec
+
+from dokimos.core import SettingsError
+from dokimos.core.models import Act, qualify
+from dokimos.core.sanitize import private
+
+
+class ApiCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    method: Literal["POST", "PUT", "PATCH", "DELETE"]
+    path: str
+    status: int
+
+    def __post_init__(self) -> None:
+        if (
+            not re.fullmatch(
+                r"/[a-zA-Z][a-zA-Z_-]{0,39}(?:/(?:[a-zA-Z][a-zA-Z_-]{0,39}|:id)){0,5}", self.path
+            )
+            or self.path.count(":id") > 1
+            or private(self.path)
+            or not 200 <= self.status <= 599
+            or 300 <= self.status < 400
+        ):
+            raise SettingsError("Use a public API path with at most one :id and a non-redirect HTTP status.")
+
+    def label(self) -> str:
+        return f"API {self.method} {self.path} {self.status}"
+
+    def check_click(self, cmd: Act, snapshot: str) -> None:
+        step = qualify(cmd).steps[0]
+        if (
+            len(cmd.steps) != 1
+            or step.op != "click"
+            or not re.fullmatch(re.escape(snapshot) + r":(?:f[0-9]+)?e[0-9]+", step.target or "")
+        ):
+            raise SettingsError("Use one top-level click with a Ref from the selected Snapshot.")
+
+
+class ApiResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
+    status: int | None = None
+    gap: Literal["", "unavailable", "incomplete", "ambiguous", "unattributed", "redirect"] = ""
+
+    def __post_init__(self) -> None:
+        if (
+            bool(self.gap) != (self.status is None)
+            or self.status is not None
+            and (not 200 <= self.status <= 599 or 300 <= self.status < 400)
+        ):
+            raise ValueError("Invalid API evidence.")
+
+    def summary(self) -> str:
+        return f"Gap · {self.gap}" if self.gap else f"observed {self.status}"

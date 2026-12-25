@@ -161,7 +161,14 @@ def _admit_batch(state: RunState, batch: Batch, env: ReportEnv, *, issued: bool 
         check_history(state.changes, batch, live, env)
         if live.prepare:
             batch = replace(batch, grants=authorize(batch, live, env, state.changes))
-    elif batch.row or batch.frame or batch.snapshot_id or case.protected and active.rule != "Prerequisite":
+    elif (
+        batch.row
+        or batch.frame
+        or batch.snapshot_id
+        and not batch.verify_api
+        or case.protected
+        and active.rule != "Prerequisite"
+    ):
         raise SettingsError("This case needs live Prerequisites.")
     if batch.checks:
         _checks.validate(state, active, batch)

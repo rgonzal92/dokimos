@@ -1226,3 +1226,47 @@ async def test_glacier_not_ready(app: Harness, state: str) -> None:
     assert "Canvas content not observable" in tree
     result = await app.act([Step("check", "text:Flake records ready", "visible")])
     assert not result.ok and result.check_failed
+
+
+async def test_selected_api_status(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from report_helpers import api_click
+
+    text = await api_click(app.browser.execute, capsys, "send()")
+    assert "## C0 PASS" in text and "API PATCH /orders/:id 200 · observed 200" in text
+
+
+@pytest.mark.parametrize(
+    ("action", "status", "verdict", "observation"),
+    [
+        ("send()", 201, "FAIL", "observed 200"),
+        ("send(); send()", 200, "BLOCKED", "Gap · ambiguous"),
+        ("send('/orders/2')", 200, "BLOCKED", "Gap · incomplete"),
+        ("setTimeout(send, 20)", 200, "BLOCKED", "Gap · unattributed"),
+        ("fetch('/orders/1')", 200, "BLOCKED", "Gap · incomplete"),
+        ("send('/orders/1?secret=fixture-private')", 200, "BLOCKED", "Gap · unattributed"),
+    ],
+)
+async def test_api_result_cannot_be_overruled_by_a_claim(
+    app: Harness,
+    capsys: pytest.CaptureFixture[str],
+    action: str,
+    status: int,
+    verdict: str,
+    observation: str,
+) -> None:
+    from report_helpers import api_click
+
+    text = await api_click(app.browser.execute, capsys, action, status=status)
+    assert f"## C0 {verdict}" in text and f"API PATCH /orders/:id {status} · {observation}" in text
+
+
+async def test_api_redirect_keeps_the_case_blocked(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from report_helpers import api_click
+
+    async def redirect(route: Route) -> None:
+        await route.fulfill(status=302, headers={"Location": "/other"})
+
+    await app.act([HOME])
+    await app.page.route("**/orders/1", redirect)
+    text = await api_click(app.browser.execute, capsys, "send()")
+    assert "## C0 BLOCKED" in text and "Gap · redirect" in text

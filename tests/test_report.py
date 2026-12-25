@@ -263,7 +263,7 @@ def test_record_schema_error(
             {"kind": "batch", "private-frost": 1},
             "batch",
             "kind, case, attempt, revision, record, graphql_required, visit, snapshot_id, row, frame, "
-            "revision_source, navigation",
+            "revision_source, navigation, verify_api",
         ),
         (
             {"kind": "deployment", "checked": {"private-frost": {"private-frost": 1}}},
@@ -1166,3 +1166,31 @@ def test_decisive_observation_matches_the_case_page(
     )
     assert main(argv=["report", "trial"]) == 0
     assert f"## C0 {verdict}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("source", "expected", "snapshot"),
+    [
+        ("Ticket", "API PATCH /orders 200", "s1"),
+        ("User", "API PATCH /orders 201", "s1"),
+        ("User", "API PATCH /orders 200", ""),
+    ],
+)
+def test_api_batch_requires_confirmation_and_snapshot(
+    source: str, expected: str, snapshot: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = dict(
+        id="C0",
+        intent="CHECK BEHAVIOR",
+        criteria=["AC1"],
+        pages=["/items"],
+        prerequisites=["Viewer"],
+        api=dict(method="PATCH", path="/orders", status=200),
+    )
+    assert record(start("run") | dict(cases=[case], selected=["C0"])) == 0
+    key = dict(case="C0", attempt=1)
+    decision = dict(kind="decision", **key, note="Read", rule="Current", source=source, expected=expected)
+    assert record(decision | dict(authorized=True, verified=True)) == 0
+    batch = dict(kind="batch", **key, revision="abc", record="item1", verify_api=True, snapshot_id=snapshot)
+    assert record(batch) == 1
+    assert "API expectation" in capsys.readouterr().err

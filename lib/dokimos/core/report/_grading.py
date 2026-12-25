@@ -6,6 +6,7 @@ from itertools import groupby
 
 import msgspec
 
+from dokimos.core.endpoints import page_route
 from dokimos.core.report import _intermittent
 from dokimos.core.report._correction import CaseEvidence, verifies_fix
 from dokimos.core.report._deployment import UNRECORDED, case_rollout, permits, retained, revision_blocks
@@ -94,6 +95,18 @@ def grade(start: Start, case: Case, record: AssessedRecord, rollout: Rollout | N
         return "BLOCKED"
     if a.relevance == "unknown" or (a.relevance == "unrelated" and a.conclusion == "contradiction"):
         return "BLOCKED"
+    return _verdict(case, proof, a)
+
+
+def _verdict(case: Case, proof: list[Observation], a: Assessment) -> str:
+    if case.api:
+        selected = [o for o in proof if o.began.binding.verify_api]
+        if len(selected) != 1 or not (api := selected[0].api) or api.gap:
+            return "BLOCKED"
+        if page_route(selected[0].route or "") not in {page_route(page) for page in case.pages}:
+            return "BLOCKED"
+        if api.status != case.api.status:
+            return "FAIL"
     return "FAIL" if a.conclusion == "contradiction" else "PASS"
 
 

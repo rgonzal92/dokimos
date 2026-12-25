@@ -1,5 +1,6 @@
 """Check each new or saved record against the entries before it."""
 
+import re
 from collections import Counter
 
 import msgspec
@@ -33,6 +34,28 @@ def check_id(value: str, field: str) -> None:
         )
 
 
+def _check_api(state: RunState, active: Decision, event: Batch) -> None:
+    if event.verify_api:
+        api = state.cases[event.case].api
+        if (
+            not api
+            or active.rule != "Current"
+            or active.source not in ("User", "User this run")
+            or api.label() not in active.expected.splitlines()
+            or active.intermittent
+            or active.general
+            or event.checks
+            or event.visit
+            or event.navigation
+            or not re.fullmatch(r"s[0-9]{1,13}", event.snapshot_id)
+            or active.revision
+            and active.revision != event.revision
+        ):
+            raise SettingsError(
+                "Verify the current API expectation with the user and bind a single Snapshot."
+            )
+
+
 def check_decision(state: RunState, event: Batch) -> None:
     active = state.active
     if state.moved or not active or active.case != event.case:
@@ -50,6 +73,7 @@ def check_decision(state: RunState, event: Batch) -> None:
     for field in ("source", "expected"):
         if not getattr(active, field).strip():
             raise SettingsError(f"Missing decision.{field}. Record the approved rule before acting.")
+    _check_api(state, active, event)
     if active.rule == "Suggestion" and not (
         active.revision == event.revision and active.conditions.strip() and active.checkpoint.strip()
     ):
@@ -176,7 +200,7 @@ def validate_browser(state: RunState, event: Began | Observation) -> None:
         raise ValueError
     if isinstance(event, Observation) or not (decision := state.active):
         return
-    if decision.rule == "Preparation" and event.ops != ["click"]:
+    if (decision.rule == "Preparation" or event.binding.verify_api) and event.ops != ["click"]:
         raise ValueError
     if decision.live and (
         not event.ops or set(event.ops[:-1]) - {"check"} or event.ops[-1] not in ("check", "click")
