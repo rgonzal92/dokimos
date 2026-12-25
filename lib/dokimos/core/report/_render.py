@@ -359,13 +359,30 @@ def case_evidence(
         for obs in selected:
             result = obs.api.summary() if obs.api else "Gap · no evidence"
             lines.append(f"{case.api.label()} · {result} · batch {obs.began.binding.batch}")
-    for obs in checked:
-        if obs.began.binding.scan:
-            detail = obs.scan.summary() if obs.scan else "Accessibility · Gap: unavailable"
-            lines.append(f"{obs.began.binding.batch} · {detail}")
+    lines.extend(_scans(case, checked))
     lines.extend(display(e) for e in related if not isinstance(e, Batch))
     lines.extend(
         f"Uncertain action on {x.binding.record}. Never replay. Batch {x.binding.batch}. Verify effects."
         for x in pending
     )
     return lines
+
+
+def _scans(case: Case, checked: list[Observation]) -> Iterator[str]:
+    check = case.accessibility
+    if not check:
+        return
+    seen: set[tuple[object, ...]] = set()
+    for obs in checked:
+        batch = obs.began.binding
+        if not batch.scan:
+            continue
+        state = (batch.revision, batch.record, batch.snapshot_id, obs.route)
+        prefix = f"{batch.batch} · {batch.snapshot_id} · {check.label()}"
+        if not obs.scan:
+            yield f"{prefix} · Gap: unavailable"
+            continue
+        rows = tuple(row for row in obs.scan.rules if (*state, row) not in seen)
+        if rows or obs.scan.gap:
+            yield f"{prefix} · {obs.scan.summary(rows, check.required)}"
+        seen.update((*state, row) for row in rows)

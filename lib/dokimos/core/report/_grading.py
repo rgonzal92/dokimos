@@ -107,7 +107,24 @@ def _verdict(case: Case, proof: list[Observation], a: Assessment) -> str:
             return "BLOCKED"
         if api.status != case.api.status:
             return "FAIL"
-    return "FAIL" if a.conclusion == "contradiction" else "PASS"
+    if a.conclusion == "contradiction":
+        return "FAIL"
+    if case.accessibility and case.accessibility.required:
+        pages = {page_route(page) for page in case.pages}
+        scans = [o for o in proof if o.began.binding.scan]
+        if not scans or any(
+            not o.scan or o.scan.gap or not o.screenshot or page_route(o.route or "") not in pages
+            for o in scans
+        ):
+            return "BLOCKED"
+        outcomes = {
+            r.outcome for o in scans if o.scan for r in o.scan.rules if r.rule == case.accessibility.required
+        }
+        if "violation" in outcomes:
+            return "FAIL"
+        if outcomes != {"passed"}:
+            return "BLOCKED"
+    return "PASS"
 
 
 def disposition(
