@@ -83,9 +83,8 @@ def _png_layout(data: bytes) -> tuple[int, int]:
     return row_size, row_size * height
 
 
-def _png_blocks(data: bytes) -> Iterator[bytes]:
+def _png_chunks(data: bytes) -> Iterator[tuple[bytes, int, int]]:
     view, offset = memoryview(data), 8
-    block_size = 64 * 1024
     for _ in range(16_384):
         size = int.from_bytes(data[offset : offset + 4])
         kind = data[offset + 4 : offset + 8]
@@ -94,15 +93,35 @@ def _png_blocks(data: bytes) -> Iterator[bytes]:
             raise ValueError
         if zlib.crc32(view[offset + 4 : end]) != int.from_bytes(data[end : end + 4]):
             raise ValueError
-        if kind == b"IDAT":
-            for start in range(offset + 8, end, block_size):
-                yield data[start : min(start + block_size, end)]
         if kind == b"IEND":
             if size or end + 4 != len(data):
                 raise ValueError
             return
+        yield kind, offset + 8, end
         offset = end + 4
     raise ValueError
+
+
+def _png_blocks(data: bytes) -> Iterator[bytes]:
+    block_size = 64 * 1024
+    palette_allowed = data[25] in (2, 6)
+    seen_pixels = False
+    previous = b""
+    for kind, begin, end in _png_chunks(data):
+        if kind == b"IDAT":
+            if seen_pixels and previous != b"IDAT":
+                raise ValueError
+            seen_pixels = True
+            for start in range(begin, end, block_size):
+                yield data[start : min(start + block_size, end)]
+        elif kind == b"PLTE":
+            size = end - begin
+            if not palette_allowed or seen_pixels or not 3 <= size <= 768 or size % 3:
+                raise ValueError
+            palette_allowed = False
+        elif kind != b"IHDR" and not (kind.isalpha() and kind[:1].islower()):
+            raise ValueError
+        previous = kind
 
 
 def read_png(path: Path, *, private: bool, limit: int = IMAGE_LIMIT) -> bytes:
