@@ -1435,8 +1435,8 @@ async def test_extra_page_does_not_wait_for_popup() -> None:
         async def send(self, *_: object) -> None:
             pass
 
-        def remove_listener(self, *_: object) -> None:
-            pass
+        def remove_listener(self, event: str, fn: Callable[..., Any]) -> None:
+            assert cdp_handlers.pop(event) == fn
 
     class Context:
         pages = [object()]
@@ -1444,8 +1444,8 @@ async def test_extra_page_does_not_wait_for_popup() -> None:
         def on(self, event: str, fn: Callable[..., Any]) -> None:
             ctx_handlers[event] = fn
 
-        def remove_listener(self, *_: object) -> None:
-            pass
+        def remove_listener(self, event: str, fn: Callable[..., Any]) -> None:
+            assert ctx_handlers.pop(event) == fn
 
         async def new_cdp_session(self, *_: object) -> FakeCdp:
             return FakeCdp()
@@ -1462,6 +1462,8 @@ async def test_extra_page_does_not_wait_for_popup() -> None:
     page = cast(Any, FakePage())
     monitor = Monitor(page, App("https://app.example.test"), testing=True)
     try:
+        with monitor.paused():
+            assert not ctx_handlers
         ctx_handlers["page"](None)
         assert monitor.stopped
         started = time.monotonic()
@@ -1477,6 +1479,7 @@ async def test_extra_page_does_not_wait_for_popup() -> None:
             await waiting
     finally:
         monitor.close()
+    assert not ctx_handlers and not cdp_handlers
 
 
 async def test_busy_route_memory_does_not_fail_action(app: Harness) -> None:
