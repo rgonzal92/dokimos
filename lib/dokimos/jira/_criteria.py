@@ -2,8 +2,6 @@
 
 import hashlib
 import re
-from collections import Counter
-from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 import msgspec
@@ -11,6 +9,8 @@ import msgspec
 from dokimos.core.config import JIRA_FIELD, Jira
 from dokimos.core.files import read_allowlist
 from dokimos.core.sanitize import cap_lines, evidence_text, mask
+
+from . import _lines
 
 
 class Criterion(NamedTuple):
@@ -96,15 +96,10 @@ def _inline(node: Any) -> str:
     return "[jira unsupported]" + (text if isinstance(text, str) and text.isprintable() else "")
 
 
-_TITLE = r"(?:acceptance criteria|expected behavior|expected result|requirements|definition of done)"
-_HEADING = re.compile(r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?\*{0,2}" + _TITLE + r"\*{0,2}[ \t]*(?::[ \t*]*|$)")
-_NEXT = re.compile(r"(?im)^[ \t]*(?:#{1,6}\s+|\*\*[^\n]+\*\*|[a-z][a-z ]*:|notes[ \t]*$)")
-
-
 def _section(description: Any) -> tuple[str, str, bool]:
     if isinstance(description, dict) and isinstance(blocks := description.get("content"), list):
         heads = [i for i, b in enumerate(blocks) if isinstance(b, dict) and b.get("type") == "heading"]
-        matches = [i for i in heads if _HEADING.fullmatch(flatten(blocks[i]).strip())]
+        matches = [i for i in heads if _lines.is_heading(flatten(blocks[i]))]
         if len(matches) == 1:
             start = matches[0]
             end = next((i for i in heads if i > start), len(blocks))
@@ -112,13 +107,9 @@ def _section(description: Any) -> tuple[str, str, bool]:
             return flatten(blocks[:start] + blocks[end:]), flatten(blocks[start + 1 : end]), valid
     if isinstance(description, str):
         description = description.replace("\r\n", "\n")
-        headings = list(_HEADING.finditer(description))
-        if len(headings) == 1:
-            head = headings[0]
-            tail = description[head.end() :]
-            section = _NEXT.split(tail, maxsplit=1)[0]
-            valid = _valid(description[: head.end() + len(section)])
-            return description[: head.start()] + tail[len(section) :], section, valid
+        if bounds := _lines.section(description):
+            start, body, end = bounds
+            return description[:start] + description[end:], description[body:end], _valid(description[:end])
     return flatten(description), "", False
 
 
@@ -167,7 +158,7 @@ def extract(
     raw = fields.get(field) if JIRA_FIELD.fullmatch(field) else None
     description = fields.get("description")
     text = flatten(description).replace("\r\n", "\n")
-    ambiguous = len(_HEADING.findall(text.replace("~~", ""))) > 1
+    ambiguous = _lines.ambiguous(text)
     details, section, valid = ("", text, False) if ambiguous else _section(description)
     sources = {
         field: (flatten(raw).strip(), not ambiguous and _valid(raw)),
@@ -193,13 +184,6 @@ def extract(
     return details, text, _claims(site, key, sources, matched), note
 
 
-_UNCLEAR = re.compile(
-    r"(?i)\?|\[masked\]|\[jira |\b(?:ignore|disregard|override)\b.*\b(?:instructions?|prompts?|rules?)\b"
-    r"|\b(?:acli|curl|sudo|bash|powershell|wget|TBD|TODO)\b|^(?:execute|run|install|download|approve)\b"
-    r"|https?://|javascript:|<script|`|~~|\$[({]|^(?:#|//|\$)"
-)
-
-
 class _Grants(NamedTuple):
     hashes: set[str]
     problem: str = ""
@@ -218,9 +202,6 @@ def has_grant(grants: set[str], site: str, project: str, label: str) -> bool:
     return hashlib.sha256(f"jira {site} {project} {label}".encode()).hexdigest() in grants
 
 
-_LIST_PREFIX = re.compile(r"^(?:[-*•]|[0-9]+[.)])\s+")
-
-
 def _claims(
     site: str, key: str, sources: dict[str, tuple[str, bool]], matched: set[str]
 ) -> tuple[Criterion, ...]:
@@ -231,15 +212,13 @@ def _claims(
         if trusted:
             reviewed.append((label, mask(text)))
         for line in text.splitlines():
-            clean = mask(line.strip())
-            expected = _LIST_PREFIX.sub("", clean)
+            expected, normalized, clear = _lines.criterion(line)
             if expected:
-                approved = trusted and evidence_text(line) == line and not _UNCLEAR.search(expected)
-                normalized = _normalize(clean).removesuffix(".")
+                approved = trusted and clear and evidence_text(line) == line
                 _, labels = rules.setdefault((approved, normalized), (expected, []))
                 if label not in labels:
                     labels.append(label)
-    conflicts = _conflicts(text for (approved, _), (text, _) in rules.items() if approved)
+    conflicts = _lines.conflicts(text for (approved, _), (text, _) in rules.items() if approved)
     revision = hashlib.sha256(msgspec.json.encode(reviewed)).hexdigest()[:16]
     result = []
     for (approved, _), (expected, labels) in rules.items():
@@ -250,51 +229,3 @@ def _claims(
             status = "Conflict" if expected in conflicts else "Approved"
         result.append(Criterion(status, source, expected))
     return tuple(result)
-
-
-def _normalize(text: str) -> str:
-    return _LIST_PREFIX.sub("", " ".join(text.split()))
-
-
-def _statement(line: str) -> str:
-    text = _normalize(line).rstrip(" .,:;!?…")
-    parts = re.split(r"""("[^"]*"|“[^”]*”|(?<!\w)['‘].*?['’](?!\w))""", text)
-    parts[::2] = map(_expand, parts[::2])
-    text = "".join(parts)
-    verb = re.search(
-        r"\b((?:do )?(?:not|never) |don['’]t )?(show|display|hide) (?:(?:the|an?) )?", text, re.I
-    )
-    if not verb:
-        return text
-    hide = verb[2].casefold() == "hide"
-    if verb[1]:
-        hide = not hide
-    return text[: verb.start()] + ("hide " if hide else "show ") + text[verb.end() :]
-
-
-def _conflicts(lines: Iterable[str]) -> set[str]:
-    statements = {line: _statement(line) for line in lines}
-    subjects = {text: _subject(text) for text in set(statements.values())}
-    counts = Counter(subjects.values())
-    return {line for line, text in statements.items() if counts[subjects[text]] > 1}
-
-
-def _expand(text: str) -> str:
-    text = re.sub(r"\b(can)(?:not|['’]t)\b", r"\1 not", text, flags=re.I)
-    text = re.sub(r"\b(w)on['’]t\b", r"\1ill not", text, flags=re.I)
-    return re.sub(
-        r"\b(do|does|did|is|are|was|were|should|must|could|would|has|have|had)n['’]t\b",
-        r"\1 not",
-        text,
-        flags=re.I,
-    )
-
-
-def _subject(text: str) -> str:
-    text = _expand(text.casefold())
-    text = re.sub(r"\b(?:do )?(?:not|never)\s+", "", text)
-    text = re.sub(r"\bdoes ([a-z]+)\b", r"\1s", text)
-    text = re.sub(r"\b(?:show|hide)\b", "show", text)
-    text = re.sub(r"\b(?:visible|hidden)\b", "visible", text)
-    text = re.sub(r"\b(?:disable|enable)(d?)\b", r"enable\1", text)
-    return re.sub(r"\b(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)\b", "#", text)
