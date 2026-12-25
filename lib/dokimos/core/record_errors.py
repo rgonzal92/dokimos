@@ -3,7 +3,7 @@
 import re
 from functools import cache
 from types import NoneType, UnionType
-from typing import Literal, TypeAliasType, Union, get_args, get_origin
+from typing import Literal, NamedTuple, TypeAliasType, Union, get_args, get_origin
 
 import msgspec
 
@@ -65,12 +65,23 @@ def _location(model: object, data: object, path: str) -> tuple[str, object, obje
     return label, model, data
 
 
-def details(
-    error: msgspec.ValidationError, model: object, data: object = None
-) -> tuple[str, object, object, bool, str]:
+class Details(NamedTuple):
+    path: str
+    model: object
+    value: object
+    unknown: bool
+    missing: str
+
+
+def details(error: msgspec.ValidationError, model: object, data: object) -> Details:
     message, sep, path = str(error).rpartition(" - at `$")
     if not sep:
         message, path = path, ""
     missing = re.fullmatch(r"Object missing required field `(\w+)`", message)
-    unknown = message.startswith("Object contains unknown field")
-    return (*_location(model, data, path), unknown, missing[1] if missing else "")
+    prefix = "Object contains unknown field `"
+    unknown = message.startswith(prefix)
+    if unknown and path:
+        key = str(error).removeprefix(prefix).removesuffix("`")
+        if data is None or (isinstance(data, dict) and key in data):
+            path = ""
+    return Details(*_location(model, data, path), unknown, missing[1] if missing else "")

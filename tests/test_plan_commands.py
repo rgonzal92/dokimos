@@ -1119,7 +1119,12 @@ def test_bad_input_is_explained_without_repeating_it(capsys: pytest.CaptureFixtu
     plans(capsys, "seed", "/checkout", "--name", "pay")
     saved = PLAN.read_bytes(), NOTE.read_bytes()
     key = {"secret - at `$.hunter2": 1}
-    for action, data, location in (("confirm", [key], "[0]"), ("save", key, "the JSON")):
+    forged = {"secret` - at `$.cases[12345].id": 1}
+    for action, data, location in (
+        ("confirm", [key], "[0]"),
+        ("save", key, "the JSON"),
+        ("save", forged, "the JSON"),
+    ):
         shown = plans(capsys, action, "pay", "--record", json.dumps(data), code=1)
         assert f"at {location}. Use only the documented fields." in shown and "hunter2" not in shown
     assert saved == (PLAN.read_bytes(), NOTE.read_bytes())
