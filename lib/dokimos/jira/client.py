@@ -13,11 +13,9 @@ from dokimos.core.config import JIRA_FIELD, JIRA_SITE, Jira
 from dokimos.core.files import read_regular
 from dokimos.core.sanitize import evidence_text, fence, mask
 
+from . import _lines
 from ._criteria import (
-    _HEADING,
-    _UNCLEAR,
     Criterion,
-    _conflicts,
     extract,
     flatten,
     has_grant,
@@ -54,20 +52,7 @@ class Ticket(NamedTuple):
         if self.failed or self.partial or not self.site or self.criteria:
             return {}
         comments = self.comments if self.inline_comments is None else self.inline_comments
-        if any(_HEADING.search(part.replace("~~", "")) for part in (self.description, comments)):
-            return {}
-        lines = {
-            " ".join(line.split()): f"{self.site} {self.key} {part} line {i}"
-            for part, text in (("description", self.description), ("comment", comments))
-            for i, line in enumerate(text.splitlines(), 1)
-            if line.strip()
-        }
-        conflicts = _conflicts(lines)
-        return {
-            line: where
-            for line, where in lines.items()
-            if line not in conflicts and not _UNCLEAR.search(line)
-        }
+        return _lines.prose(self.site, self.key, self.description, comments)
 
     def cited_criteria(self) -> str:
         if not self.claims:
@@ -104,7 +89,7 @@ class _Comments(NamedTuple):
         return mask("\n".join(body for _, body in self.rows)).strip()
 
     def cited(self) -> str:
-        conflict = _conflicts(line for _, body in self.rows for line in body.splitlines())
+        conflict = _lines.conflicts(line for _, body in self.rows for line in body.splitlines())
         rows = [
             f"Comment {ident if ident.isdecimal() else f'#{i}'} · Lead\n{body}"
             for i, (ident, body) in enumerate(self.rows, 1)
@@ -153,7 +138,7 @@ def _name(value: object) -> str:
 
 def _pasted(text: str) -> dict[str, str]:
     summary, _, description = text.partition("\n")
-    if _HEADING.match(summary.rstrip("\r")):
+    if _lines.starts_section(summary):
         return dict(description=text)
     return dict(summary=summary, description=description)
 
