@@ -8,6 +8,8 @@ from typing import Literal, get_args
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.accessibility import AccessibilityCheck
+from dokimos.core.api import ApiCheck
 from dokimos.core.config import SourceLine
 from dokimos.core.endpoints import page_route
 from dokimos.core.obligations import Kind, PageObligations
@@ -108,11 +110,23 @@ class PlannedCase(Record, frozen=True):
     edited: bool = False
     infer: bool = False
     code: SourceLine | None = None
+    api: ApiCheck | None = None
+    accessibility: AccessibilityCheck | None = None
+
+    def required_checks(self) -> list[str]:
+        if self.blocker():
+            return []
+        labels = [self.api.label()] if self.api else []
+        if self.accessibility and self.accessibility.required:
+            labels.append(self.accessibility.label())
+        return labels
 
     def routes(self) -> set[str]:
         return set(map(page_route, self.pages))
 
     def blocker(self) -> str:
+        if self.api and (gap := self.api.gap()):
+            return " ".join(filter(None, (self.reason, gap)))
         if self.status == "BLOCKED":
             return self.reason or "No reason recorded."
         if not self.steps.strip():
@@ -131,7 +145,9 @@ class PlannedCase(Record, frozen=True):
         return self
 
     def can_infer(self) -> bool:
-        return self.infer and self.status == "UNCONFIRMED" and not self.blocker()
+        return (
+            self.infer and self.status == "UNCONFIRMED" and not self.blocker() and not self.required_checks()
+        )
 
 
 class LedgerGap(Record, frozen=True):
@@ -181,7 +197,7 @@ class CoverageLedger(Record, frozen=True, tag_field="schema_version", tag=1):
 def wording(case: PlannedCase, *ignored: str) -> tuple[str, ...]:
     """What the case does, without its labels. Letter case counts, because a check can depend on it."""
     names = (n for n in PlannedCase.__struct_fields__ if n not in _LABELS and n not in ignored)
-    values = (getattr(case, name) for name in names)
+    values = (getattr(case, n) for n in names if n not in ("api", "accessibility") or getattr(case, n))
     return tuple(v if isinstance(v, str) else repr(v) for v in values)
 
 

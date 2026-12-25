@@ -945,3 +945,44 @@ def test_ticket_and_code_requires_the_current_rule_and_exact_ticket_line() -> No
     assert match_evidence(ledger, current, lines, lambda *_: False) == {"C1": (text, citation)}
     assert not match_evidence(ledger, current, {}, lambda *_: False)
     assert not match_evidence(ledger, seeded(rule("seats", "max", "9")), lines, lambda *_: False)
+
+
+def test_optional_evidence_survives_planning_without_reusing_a_ui_only_pass() -> None:
+    legacy = planned().linked("one", "first")
+    earlier = picked(legacy, plan_link="first").start
+    assert earlier.cases[0].plan_digest == "8d14687553676e50453df2c9e31ebb61"
+    assert b'"api"' not in msgspec.json.encode(legacy)
+    assert b'"accessibility"' not in msgspec.json.encode(legacy)
+    api = dict(method="PATCH", path="/orders/:id", status=200)
+    update = case("C1", "R1", pages=["/checkout"], api=api, accessibility={})
+    ledger, _ = save(legacy, cases=[update])
+    assert not completed(ledger, [PriorRun("one", earlier, {"C1": "PASS"})])
+    text = render_markdown(ledger)
+    assert "API PATCH /orders/:id 200" in text and "Accessibility advisory in document" in text
+    for mode in ("smoke", "regression"):
+        selected = picked(ledger, mode=mode).start
+        assert msgspec.to_builtins(selected.cases[0].api) == api
+        assert selected.cases[0].accessibility is not None
+        assert any("API PATCH /orders/:id 200" in question for question in selected.questions)
+
+
+def test_unsupported_api_requires_a_gap_instead_of_status_only_or_confirmation() -> None:
+    api = dict(method="PATCH", path="/orders/:id", status=200, requires="json")
+    with pytest.raises(SettingsError, match="JSON values"):
+        planned(api=api)
+    ledger = planned(status="BLOCKED", api=api, reason="Verify the amount separately")
+    start = picked(ledger, command="test").start
+    assert start.cases[0].blocked and "JSON values" in start.gaps[0]
+    assert not start.questions
+    assert "Verify the amount separately" in render_markdown(ledger)
+    with pytest.raises(SettingsError, match="JSON values"):
+        picked(ledger, cases=("C1",))
+
+
+def test_linked_run_cannot_drop_required_checks_and_keep_the_plan_stamp() -> None:
+    ledger = planned(accessibility={"required": "button-name", "region": "dialog"}).linked("one", "first")
+    start = picked(ledger, plan_link="first").start
+    assert any("Accessibility button-name in dialog" in q for q in start.questions)
+    stripped = msgspec.structs.replace(start.cases[0], accessibility=None)
+    changed = msgspec.structs.replace(start, cases=[stripped])
+    assert not completed(ledger, [PriorRun("one", changed, {"C1": "PASS"})])

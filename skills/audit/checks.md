@@ -33,6 +33,7 @@ give available storage totals and coverage gaps.
 11. Workflow and safety — Check prerequisites, predictions and Affected Views before browser work for tickets or cross-view claims. Check user invocation, identity, approval and write rules by build.
     Flag retroactive verdicts and overall PASS with an open question, unclassified Gap or required Gap. Ticketless observation without a rule stays blocked. A quiet guard proves nothing.
 12. Evidence — Check expected and actual results, decisive original browser screenshots per case and failure, passive counts and direct same-run field or document proof. Allow automatic failure captures. Flag comparison values cut off in the case’s screenshots, even if a Snapshot lists them.
+    In `latest_run.checks`, separate UI Check batches, API status matches, mismatches or Gaps and accessibility rule outcomes. Repeated scans can repeat outcomes. These counts cannot establish persistence, conformance or a Finding.
     Distinguish no GraphQL traffic, incomplete checks and zero errors. Never add incomplete_ reasons twice. Separate unassigned_ counts and popup or download signals from errors. A popup_blob_seen count cannot prove PDF delivery. Older builds may lack these fields. Never change application verdicts.
 
 ## Check stored evidence

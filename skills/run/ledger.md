@@ -58,6 +58,24 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
 - **gaps** need an `advisory` kind only under the advisory rules in
   `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`.
 
+## Optional evidence
+
+Omit both fields by default. For a requested save response or a changed
+user interface with an accessibility requirement, attach the relevant
+checks to the same Test Case. Keep the visible result in `expected`.
+Identify the Page, action, scope, proof and separate Live Effects before
+running. Keep proposals UNCONFIRMED until the user confirms the rule.
+Never infer a required check from Ticket + Code.
+
+- `"api":{"method":"PATCH","path":"/orders/:id","status":200}` requires a
+  single same-origin response to a click. Use POST, PUT, PATCH or DELETE
+  and a public path with at most one `:id`. Omit queries and private data.
+  If the requirement depends on JSON or a GraphQL outcome, include
+  `"requires":"json"` or `"requires":"graphql"` inside `api`. Mark the case
+  BLOCKED with a reason and list the independent evidence still needed.
+- `"accessibility":{}` requests advisory checks. For scope, required rules
+  and manual checks, follow `${CLAUDE_PLUGIN_ROOT}/skills/test/accessibility.md`.
+
 ## Ticket + Code
 
 For a live ticket without formal criteria, review the exact expectation,

@@ -135,6 +135,14 @@ and affected page to a check, a reason for exclusion with evidence, or a Gap.
 A shared component alone makes a page a lead. Running selected cases still
 grades only that selection.
 
+For a save, you can ask Dokimos to check the HTTP status of the request
+the browser already sends. A successful response alone cannot show that
+the right value was saved. You can also ask for a local accessibility scan
+of a specific screen or dialog. It checks button names, form labels, image
+alternatives and text contrast. Keyboard and screen reader testing still
+need human review. Both checks are off by default. Confirm required checks
+for the run and approve changes to staging separately.
+
 Checks that require a unit test, an API test or manual work appear under
 Outside browser.
 

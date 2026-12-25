@@ -1233,6 +1233,12 @@ async def test_selected_api_status(app: Harness, capsys: pytest.CaptureFixture[s
 
     text = await api_click(app.browser.execute, capsys, "send()")
     assert "## C0 PASS" in text and "API PATCH /orders/:id 200 · observed 200" in text
+    from dokimos.surface.cli import main
+
+    assert main(argv=["audit", "--detail", "--run", "trial"]) == 0
+    detail = capsys.readouterr().out
+    assert "/orders" not in detail
+    assert msgspec.json.decode(detail)["latest_run"]["checks"] == {"api/matched": 1}
 
 
 @pytest.mark.parametrize(
