@@ -57,9 +57,7 @@ def missing_image(o: Observation, size: Callable[[str], int]) -> bool:
     return bool((o.screenshot and not size(o.screenshot)) or (o.last_clean and not size(o.last_clean[1])))
 
 
-def grade(
-    start: Start, case: Case, record: AssessedRecord, rollout: Rollout | None, size: Callable[[str], int]
-) -> str:
+def grade(start: Start, case: Case, record: AssessedRecord, rollout: Rollout | None) -> str:
     d, proof, a = record.decision, record.proof, record.assessment
     if (
         d.rule in SETUP
@@ -90,7 +88,6 @@ def grade(
         or o.began.binding.build != last.began.binding.build
         or (d.live and (not o.live_checked or not o.began.binding.bound(d.live)))
         or not permits(start, case, d, o.began.binding, o.began.at, rollout)
-        or missing_image(o, size)
         for o in proof
     ):
         return "BLOCKED"
@@ -148,12 +145,18 @@ class Grading:
         return isinstance(other, Grading) and (self.state.events, self.env) == (other.state.events, other.env)
 
     def evidence(self, record: AssessedRecord) -> CaseEvidence:
+        return self._assess(record)[0]
+
+    def _assess(self, record: AssessedRecord) -> tuple[CaseEvidence, bool]:
         d, proof, claim = record.decision, record.proof, record.assessment
         start, case = self.state.start, self.state.cases[d.case]
         recorded = self.state.rollouts[record.epoch - 1] if record.epoch else None
         release = case_rollout(start, case, recorded)
-        verdict = grade(start, case, record, release, self.image_bytes)
-        return CaseEvidence(start, case, d, proof, claim, verdict, release)
+        verdict = grade(start, case, record, release)
+        contradiction = verdict == "FAIL"
+        if verdict != "BLOCKED" and any(missing_image(o, self.image_bytes) for o in proof):
+            verdict = "BLOCKED"
+        return CaseEvidence(start, case, d, proof, claim, verdict, release), contradiction
 
     def _conditions_met(self, case: Case, attempt: AssessedRecord) -> bool:
         if self.state.start.scoped and any(
@@ -180,20 +183,20 @@ class Grading:
             verdict = "BLOCKED"
             if not attempt:
                 continue
-            found = self.evidence(attempt)
+            found, contradiction = self._assess(attempt)
             verdict, release = found.verdict, found.deployment
             versions = release.revisions(case) if release else (attempt.proof[-1].began.binding.revision,)
-            if verdict == "FAIL":
+            if contradiction:
                 failures.append((versions, found))
             if verdict == "PASS" and (
                 not self._conditions_met(case, attempt)
-                or not all(verifies_fix(old, found) for _, old in failures)
+                or not all(old.verdict == "FAIL" and verifies_fix(old, found) for _, old in failures)
             ):
                 verdict = "BLOCKED"
             if state.start.started_ms and (failures or rollouts):
                 history.append(_history_line(found, versions, verdict))
         verdict, reason = disposition(state.start, case, attempts, rollouts, verdict, versions)
-        failure = next((old for key, old in failures if key == current), None)
+        failure = next((old for key, old in failures if key == current and old.verdict == "FAIL"), None)
         if status := _intermittent.progress(case, attempts[-1], "FAIL" if failure else verdict):
             history.append(status)
         if failure:

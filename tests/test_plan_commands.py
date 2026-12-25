@@ -320,6 +320,25 @@ def test_next_batch_skips_only_a_live_pass_or_fail_of_the_present_case(
     assert "prior-runs" in plans(capsys, "start", "pay", "--emit-only", "--prior-runs", "absent", code=1)
 
 
+def test_retry_cannot_erase_a_failure_when_its_screenshot_is_damaged(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    drafted(capsys)
+    plans(capsys, "start", "pay", "--run", "one")
+    finish("one", "C1", "contradiction")
+    (image,) = Path(".dokimos/runs/one").glob("*.png")
+    original = image.read_bytes()
+    finish("one", "C1", first=2, attempt=2)
+    assert main(argv=["report", "one", "--finish"]) == 0
+    assert load_run("one").verdict("C1") == "FAIL"
+    image.write_bytes(original[:-1])
+    assert main(argv=["report", "one"]) == 0
+    assert "## C1 BLOCKED" in capsys.readouterr().out
+    assert '"selected":["C1","C2"]' in plans(capsys, "start", "pay", "--emit-only", "--next-batch")
+    image.write_bytes(original)
+    assert load_run("one").verdict("C1") == "FAIL"
+
+
 def test_damaged_screenshot_returns_a_case_to_the_next_batch(capsys: pytest.CaptureFixture[str]) -> None:
     drafted(capsys)
     plans(capsys, "start", "pay", "--run", "one")

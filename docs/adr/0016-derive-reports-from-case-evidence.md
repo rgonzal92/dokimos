@@ -444,3 +444,9 @@ existing 64 MiB total limit when hashing a Finding's evidence.
 An unavailable or damaged screenshot leaves the Attempt BLOCKED. Keep the
 case eligible for the next batch without replaying any action. These checks
 cannot establish what the image shows. Reviewers still verify the claim.
+
+A contradiction that otherwise establishes FAIL remains unresolved if a
+required screenshot is damaged or missing. A successful retry cannot earn
+PASS while that proof is unavailable. With no other confirmed failure on
+the current revision, the case stays BLOCKED. Restoring the image restores
+the original failure and the usual rules for verifying a correction.
