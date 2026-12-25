@@ -183,7 +183,7 @@ def _create(
     import msgspec
 
     from dokimos import __version__
-    from dokimos.core.plan import render_markdown, seed_ledger
+    from dokimos.core.plan import seed_ledger
     from dokimos.jira.client import ticket_key
     from dokimos.surface._intent import ticket_goal
     from dokimos.surface._plan_files import plan_folder
@@ -203,7 +203,7 @@ def _create(
         ledger = msgspec.structs.replace(ledger, default_goal=goal, explicit_goal=args.goal != "auto")
         _show(["Case Intent: " + " · ".join(goal)])
     with plan_folder(write=True) as folder:
-        folder.save(ledger, render_markdown(ledger), create=True)
+        folder.save(ledger, create=True)
     print(f"Seeded .dokimos/plans/{name}.plan.json with {name}.md beside it.")
     _show([ledger.tally(), *(f"Gap: {gap.text}" for gap in ledger.gaps), *ledger.notes, *_rows(ledger)])
 
@@ -271,7 +271,7 @@ def _show_preserved(name: str, kept: str) -> None:
 
 def _save(args: argparse.Namespace, database: Path) -> None:
     from dokimos.codemap.pwtest import verify_citations
-    from dokimos.core.plan import PlanUpdate, apply_save, render_markdown
+    from dokimos.core.plan import PlanUpdate, apply_save
     from dokimos.core.report import CITED_FILE_CAP
     from dokimos.surface._plan_files import plan_folder, plan_name
 
@@ -279,7 +279,7 @@ def _save(args: argparse.Namespace, database: Path) -> None:
     with plan_folder(write=True) as folder:
         verified = verify_citations(database, update.citations())
         ledger, summary = apply_save(folder.load(name), update, verified=verified)
-        kept = folder.save(ledger, render_markdown(ledger))
+        kept = folder.save(ledger)
     _saved(name, ledger, kept)
     lines = [ledger.tally()]
     lines.append("Cases: " + (" · ".join(f"{k} {n}" for k, n in sorted(summary.cases.items())) or "none"))
@@ -293,14 +293,14 @@ def _save(args: argparse.Namespace, database: Path) -> None:
 
 
 def _confirm(args: argparse.Namespace) -> None:
-    from dokimos.core.plan import Confirmation, apply_confirm, render_markdown
+    from dokimos.core.plan import Confirmation, apply_confirm
     from dokimos.core.sanitize import shown
     from dokimos.surface._plan_files import plan_folder, plan_name
 
     name, answers = plan_name(args.plan), _decode(args.record, tuple[Confirmation, ...])
     with plan_folder(write=True) as folder:
         ledger = apply_confirm(folder.load(name), answers)
-        kept = folder.save(ledger, render_markdown(ledger))
+        kept = folder.save(ledger)
     count = len(answers)
     noun = "case" if count == 1 else "cases"
     ids = ", ".join(shown(answer.id.strip()) for answer in answers)
@@ -424,7 +424,7 @@ def _began(run: str, start: Start) -> bool:
 
 def _start(args: argparse.Namespace, database: Path) -> None:
     """Link the run to its plan before the journal exists, so a crash cannot hide a run that began."""
-    from dokimos.core.plan import BatchRequest, completed, render_markdown, select_batch
+    from dokimos.core.plan import BatchRequest, completed, select_batch
     from dokimos.core.report import record_event
     from dokimos.core.sanitize import fence, fence_json
     from dokimos.surface._inference import evidence
@@ -451,7 +451,7 @@ def _start(args: argparse.Namespace, database: Path) -> None:
             def committed(exc: BaseException) -> bool:
                 return not isinstance(exc, SettingsError) and _began(args.run, picked.start)
 
-            with folder.saving(linked, render_markdown(linked, picked), committed=committed) as kept:
+            with folder.saving(linked, selection=picked, committed=committed) as kept:
                 recorded = record_event(args.run, picked.start, history=gitlab_history, authority=lookup)
                 notice, revision = recorded.notice, recorded.configured_revision
                 started_ms = recorded.started_ms
