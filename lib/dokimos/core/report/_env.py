@@ -6,6 +6,7 @@ import time
 import zlib
 from collections.abc import Callable, Iterator
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 
 import msgspec
@@ -158,6 +159,10 @@ class ReportEnv(msgspec.Struct, frozen=True):
     monotonic_ns: Callable[[], int] = time.monotonic_ns
     effects: Callable[[], set[str]] = partial(read_allowlist, "effects.allow")
     token: Callable[[], str] = partial(secrets.token_hex, 6)
+    _images: dict[Path, tuple[int, str]] | None = None
+
+    def history_page(self) -> "ReportEnv":
+        return msgspec.structs.replace(self, _images={})
 
     @property
     def runs(self) -> Path:
@@ -190,9 +195,29 @@ class ReportEnv(msgspec.Struct, frozen=True):
             raise ValueError
         return self.runs / saved
 
+    def image_info(self, path: Path, limit: int) -> tuple[int, str]:
+        if self._images is not None and path in self._images:
+            size, digest = self._images[path]
+            if not size or size > limit:
+                raise ValueError("Invalid screenshot.")
+            return size, digest
+        try:
+            data = read_png(path, private=self.private, limit=limit)
+        except (OSError, ValueError):
+            if self._images is not None and limit == IMAGE_LIMIT:
+                self._images[path] = (0, "")
+            raise
+        info = len(data), sha256(data).hexdigest()
+        if self._images is not None:
+            self._images[path] = info
+        return info
+
     def image_bytes(self, filename: str) -> int:
         try:
-            return len(read_png(self.image(filename), private=self.private))
+            path = self.image(filename)
+            if self._images is None:
+                return len(read_png(path, private=self.private))
+            return self.image_info(path, IMAGE_LIMIT)[0]
         except (OSError, ValueError):
             return 0
 

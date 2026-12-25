@@ -124,12 +124,17 @@ def test_finding_page_reads_one_journal_for_five_independent_corrections(tmp_pat
     detail, reads = command_reads("report.jsonl", *show)
     assert all(f"{route} Correction · C{i} Attempt 1" in detail for i, route in enumerate(ROUTES))
     assert reads == [str(journal)]
+    repeated, images = command_reads(".png", *show)
+    assert repeated == detail
+    assert len(images) == len(set(images)) == 5
     assert command(tmp_path, *show).strip() == detail
     journal.write_text(journal.read_text().replace("Tax visible", "Changed", 1))
     changed = command(tmp_path, *show)
     assert (
         "/orders Correction · Evidence unavailable" in changed and changed.count("Observed Tax visible") == 4
     )
+    Path(image("fixed", "C2")).write_bytes(OTHER_PNG)
+    assert command(tmp_path, *show).count("Evidence unavailable") == 2
     journal.chmod(0o644)
     unavailable, reads = command_reads("report.jsonl", *show)
     assert unavailable.count("Evidence unavailable") == 5 and reads == [str(journal)]
