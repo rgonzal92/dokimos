@@ -61,7 +61,7 @@ def test_layer_boundaries() -> None:
         layer = path.relative_to(LIB).parts[0]
         for module in imports(path.read_text(), package):
             top, _, rest = module.partition(".")
-            if path == LIB / "store/navigation.py":
+            if path in (LIB / "store/navigation.py", LIB / "store/_page_lookup.py"):
                 assert not rest.startswith("store.codemap_store"), (path, module)
             if top == "dokimos":
                 target = rest.split(".")[0]
