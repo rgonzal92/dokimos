@@ -33,16 +33,19 @@ def origin(doc: dict[str, Any], key: str) -> str:
     return ""
 
 
+_INLINE_MARKERS = re.compile(r"~~|\[jira status\] |\[jira unsupported\]")
+
+
 def flatten(node: Any) -> str:
     text = _flatten(node)
-    if "~~" not in text:
+    if not _INLINE_MARKERS.search(text):
         return text
-    plain = text.replace("~~", "")
+    plain = _INLINE_MARKERS.sub("", text)
     safe = mask(plain)
     if safe.count("\n") != plain.count("\n"):
         return "~~[masked]~~"
     return "\n".join(
-        line if "~~" not in line or line.replace("~~", "") == clean else "~~[masked]~~"
+        line if not _INLINE_MARKERS.search(line) or _INLINE_MARKERS.sub("", line) == clean else "~~[masked]~~"
         for line, clean in zip(text.split("\n"), safe.split("\n"), strict=True)
     )
 
@@ -57,6 +60,9 @@ def _flatten(node: Any) -> str:
     kind = node.get("type")
     if not isinstance(kind, str):
         kind = ""
+    if kind in ("paragraph", "heading") and isinstance(children := node.get("content"), list):
+        prefix = "## " if kind == "heading" else ""
+        return prefix + "".join(map(_inline, children)) + "\n"
     if kind == "text":
         text = str(node.get("text", ""))
         marks = node.get("marks")
@@ -68,9 +74,24 @@ def _flatten(node: Any) -> str:
     body = _flatten(node.get("content"))
     if kind == "listItem":
         return "- " + body
-    if kind == "heading":
-        return "## " + body + "\n"
     return body + "\n" if kind in {"paragraph", "codeBlock", "tableRow"} else body
+
+
+def _inline(node: Any) -> str:
+    if isinstance(node, str):
+        return node
+    if not isinstance(node, dict):
+        return "[jira unsupported]"
+    kind = node.get("type")
+    if kind in ("text", "hardBreak") and _valid(node, False):
+        return _flatten(node)
+    attrs = node.get("attrs")
+    if kind == "status" and isinstance(attrs, dict):
+        label = attrs.get("text")
+        if isinstance(label, str) and label.isprintable():
+            return "[jira status] " + label
+    text = node.get("text")
+    return "[jira unsupported]" + (text if isinstance(text, str) and text.isprintable() else "")
 
 
 _TITLE = r"(?:acceptance criteria|expected behavior|expected result|requirements|definition of done)"
@@ -118,9 +139,10 @@ def _valid(node: Any, root: bool = True) -> bool:
         )
     elif kind == "hardBreak":
         return True
+    elif kind in ("paragraph", "heading"):
+        inline = node.get("content", [])
+        return isinstance(inline, list) and all(isinstance(item, dict) for item in inline)
     elif kind not in (
-        "paragraph",
-        "heading",
         "bulletList",
         "orderedList",
         "listItem",
@@ -238,7 +260,7 @@ def _statement(line: str) -> str:
         r"\b((?:do )?(?:not|never) |don['’]t )?(show|display|hide) (?:(?:the|an?) )?", text, re.I
     )
     if not verb:
-        return text.removesuffix(".")
+        return text.rstrip(" .,:;!?…")
     hide = verb[2].casefold() == "hide"
     if verb[1]:
         hide = not hide
@@ -254,7 +276,11 @@ def _conflicts(lines: Iterable[str]) -> set[str]:
 
 
 def _subject(text: str) -> str:
-    text = re.sub(r"\bdon['’]t\b", "do not", text.casefold())
+    text = re.sub(r"\bcan(?:not|['’]t)\b", "can not", text.casefold())
+    text = re.sub(r"\bwon['’]t\b", "will not", text)
+    text = re.sub(
+        r"\b(do|does|did|is|are|was|were|should|must|could|would|has|have|had)n['’]t\b", r"\1 not", text
+    )
     text = re.sub(r"\b(?:do )?(?:not|never)\s+", "", text)
     text = re.sub(r"\b(?:show|hide)\b", "show", text)
     text = re.sub(r"\b(?:visible|hidden)\b", "visible", text)

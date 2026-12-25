@@ -320,6 +320,17 @@ def test_commands_questions_and_redactions_are_not_expectations(connection: Path
     assert "hidden" not in result
 
 
+_NEGATIVE_PAIRS = [
+    ("Save tax", "Don’t save tax!"),
+    ("The button is enabled", "The button isn't enabled"),
+    ("The button is enabled", "The button isn’t enabled."),
+    ("Users can save", "Users can’t save"),
+    ("The button will appear", "The button won’t appear"),
+    ("The button does work", "The button doesn’t work"),
+    ("The form has changed", "The form hasn't changed"),
+]
+
+
 @pytest.mark.parametrize(
     ("first", "second"),
     [
@@ -327,6 +338,7 @@ def test_commands_questions_and_redactions_are_not_expectations(connection: Path
         ('Show exact label "OK"', 'Show exact label "ok"'),
         ("Show total", "Do not show total"),
         ("Save tax", "Don't save tax"),
+        *_NEGATIVE_PAIRS,
         ("Display a balance", "Do not show the balance;"),
         ("Show the basket summary", "Hide basket summary!"),
         ("Total must be visible", "Total must not be visible"),
@@ -560,6 +572,7 @@ def test_multiple_formal_sections_never_supply_prose_or_approve_a_conflicting_fi
         ("Show tax", "Hide tax…"),
         ("Hide tax", "Don't hide tax."),
         ("Save tax", "Don’t save tax"),
+        *_NEGATIVE_PAIRS,
         ('Show exact label "OK"', 'Display exact label "ok"'),
         ('Show exact label "Don’t"', 'Show exact label "Do not"'),
     ],
@@ -568,10 +581,18 @@ def test_disputed_prose_stays_unconfirmed(connection: Path, first: str, second: 
     from dokimos.core.config import load_config
     from dokimos.jira.client import read_ticket
 
-    description = f"{first}\n{second}\nShow total.\nDisplay  total\nHide tax details"
+    description = (
+        f'{first}\n{second}\nShow total.\nDisplay  total\nHide tax details\nSave "Tax!"\nDon’t save "Tax"'
+    )
     connection.write_text(json.dumps(response("", description)))
     ticket = read_ticket(ISSUE, load_config().jira)
-    assert list(ticket.prose()) == ["Show total.", "Display total", "Hide tax details"]
+    assert list(ticket.prose()) == [
+        "Show total.",
+        "Display total",
+        "Hide tax details",
+        'Save "Tax!"',
+        'Don’t save "Tax"',
+    ]
 
 
 @pytest.mark.parametrize("source", ["description", "comment"])
@@ -615,10 +636,13 @@ def test_a_struck_criterion_leaves_its_neighbor_eligible(connection: Path, sourc
     ]
 
 
-def test_strike_marks_cannot_unmask_a_split_secret(connection: Path) -> None:
+@pytest.mark.parametrize("badge", [False, True])
+def test_inline_content_cannot_unmask_a_split_secret(connection: Path, badge: bool) -> None:
     content = [
         dict(type="text", text="pass"),
-        dict(type="text", text="word", marks=[dict(type="strike")]),
+        dict(type="status", attrs=dict(text="word"))
+        if badge
+        else dict(type="text", text="word", marks=[dict(type="strike")]),
         dict(type="text", text="=hidden"),
     ]
     doc = dict(type="doc", content=[dict(type="paragraph", content=content), block("paragraph", "Show ETA")])
@@ -661,3 +685,36 @@ def test_only_trusted_opposites_dispute_display_rules(connection: Path, trusted:
         ("Conflict" if trusted else "Lead", opposite),
         ("Approved" if trusted else "Lead", "Display the total!"),
     ]
+
+
+@pytest.mark.parametrize("source", ["description", "comment", FIELD, SECTION])
+def test_inline_content_never_leaves_a_partial_rule(connection: Path, source: str) -> None:
+    from dokimos.core.config import load_config
+    from dokimos.jira.client import read_ticket
+
+    grant(FIELD, SECTION)
+    content = [
+        dict(type="status", attrs=dict(text="DO NOT")),
+        dict(type="text", text=" Display the basket summary"),
+        dict(type="hardBreak"),
+        dict(type="unknown"),
+        dict(type="text", text="Submit order"),
+        dict(type="hardBreak"),
+        dict(type="text", text="Never ", marks=[dict(type="unsupported")]),
+        dict(type="text", text="Save tax"),
+        dict(type="hardBreak"),
+        dict(type="text", text="Keep the route"),
+    ]
+    blocks: list[object] = [dict(type="paragraph", content=content)]
+    if source == SECTION:
+        blocks.insert(0, block("heading", "Requirements"))
+    doc = dict(type="doc", content=blocks)
+    fields: dict[str, object] = {"summary": "Orders", "description" if source == SECTION else source: doc}
+    if source == "comment":
+        fields[source] = [dict(body=doc)]
+    connection.write_text(json.dumps(response("", "") | dict(fields=fields)))
+    ticket = read_ticket(ISSUE, load_config().jira, full=True)
+    text = ticket.description + ticket.cited_comments + ticket.criteria
+    assert "DO NOT Display the basket summary" in text and "Never Save tax" in text
+    eligible = [c.expected for c in ticket.claims if c.status == "Approved"] + list(ticket.prose())
+    assert eligible == ["Keep the route"]
