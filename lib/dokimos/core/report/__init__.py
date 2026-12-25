@@ -1,5 +1,6 @@
 """Record Run Reports, run browser batches, read reports back and preview a Test Plan."""
 
+from dokimos.core.record_errors import expected_value as expected_value
 from dokimos.core.report._artifacts import RawConsoleEntry as RawConsoleEntry
 from dokimos.core.report._audit import RunAudit as RunAudit
 from dokimos.core.report._audit import newest_run as newest_run
@@ -45,7 +46,6 @@ from dokimos.core.report._evidence import load_run as load_run
 from dokimos.core.report._input import REPORT_FIELDS as REPORT_FIELDS
 from dokimos.core.report._input import decode_group as decode_group
 from dokimos.core.report._input import decode_record as decode_record
-from dokimos.core.report._input import expected_value as expected_value
 from dokimos.core.report._jira import JiraCriterion as JiraCriterion
 from dokimos.core.report._jira import JiraTicketCriteria as JiraTicketCriteria
 from dokimos.core.report._journal import RecordResult as RecordResult

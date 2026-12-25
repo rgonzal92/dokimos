@@ -1115,6 +1115,12 @@ def test_a_handoff_names_a_bounded_list_of_outside_checks(capsys: pytest.Capture
 
 def test_bad_input_is_explained_without_repeating_it(capsys: pytest.CaptureFixture[str]) -> None:
     plans(capsys, "seed", "/checkout", "--name", "pay")
+    saved = PLAN.read_bytes(), NOTE.read_bytes()
+    key = {"secret - at `$.hunter2": 1}
+    for action, data, location in (("confirm", [key], "[0]"), ("save", key, "the JSON")):
+        shown = plans(capsys, action, "pay", "--record", json.dumps(data), code=1)
+        assert f"at {location}. Use only the documented fields." in shown and "hunter2" not in shown
+    assert saved == (PLAN.read_bytes(), NOTE.read_bytes())
     for text in ('{"hunter2":1}', '{"cases":[{"id":"hunter2"}]}', '{"final":"hunter2"}', "hunter2", "[]"):
         shown = plans(capsys, "save", "pay", "--record", text, code=1)
         assert "hunter2" not in shown and "Invalid" in shown
