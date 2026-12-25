@@ -39,11 +39,11 @@ from dokimos.core.report._events import (
     Start,
 )
 from dokimos.core.report._input import numbered
+from dokimos.core.report._journal_format import encode, replay
 from dokimos.core.report._preparation import authorize, check_history, settings_current
 from dokimos.core.report._render import render
 from dokimos.core.report._state import RunState, attempt_of, case_blocked
 from dokimos.core.report._validation import RunReducer, Transition, check_id
-from dokimos.core.sanitize import mask
 
 
 class ReportView(msgspec.Struct, frozen=True):
@@ -107,81 +107,17 @@ def _opened(run: str, env: ReportEnv, *, create: bool = False, write: bool = Fal
         yield stream
 
 
-def _opening_group(events: Sequence[Event]) -> tuple[Start, Rollout] | None:
-    match events:
-        case [Start(versions=versions) as start, Rollout(reason="start") as deployment] if versions:
-            return start, deployment
-    return None
-
-
-def _step(run: str, reducer: RunReducer, raw: bytes) -> None:
-    """Saved text is masked when shown, so a mask that widens later does not lock an older journal."""
-    try:
-        _, saved = msgspec.json.decode(raw, type=tuple[str, Event | list[Event]])
-        if raw != msgspec.json.encode((run, saved)) + b"\n" or saved == []:
-            raise ValueError
-        events = saved if isinstance(saved, list) else [saved]
-        if (opening := _opening_group(events)) and not (opening[1].components or opening[1].unrecorded):
-            start, deployment = opening
-            events = [start, replace(deployment, components=start.versions, unrecorded=start.unrecorded)]
-        for event in events:
-            reducer.step(event)
-    except ValueError:
-        entry = len(reducer.state.events) + 1
-        raise SettingsError(
-            f"Invalid saved entry #{entry}. Keep the journal. Stop and never replay."
-        ) from None
-
-
-def _replay(
-    run: str, stream: BinaryIO, *, allow_empty: bool = False, write: bool = False
-) -> tuple[RunReducer, bool]:
-    """Read the valid entries. Only a reader may stop before an unfinished one, reported as true."""
-    reducer = RunReducer()
-    while raw := stream.readline(LIMIT + 2):
-        if not write and reducer.state.events and not raw.endswith(b"\n") and len(raw) <= LIMIT:
-            return reducer, True
-        _step(run, reducer, raw)
-    if not reducer.state.events and not allow_empty:
-        raise SettingsError("Empty report journal. Verify the run ID. Never replay uncertain actions.")
-    return reducer, False
-
-
 def read_run(run: str, env: ReportEnv) -> tuple[RunState, bool]:
     with _opened(run, env) as stream:
-        reducer, interrupted = _replay(run, stream)
+        reducer, interrupted = replay(run, stream)
     return reducer.state, interrupted
-
-
-def _encode(run: str, first: Event, *rest: Event) -> bytes:
-    """Entries recorded together share one line, so a torn write can never leave only some of them."""
-    events = (first, *rest)
-    grouped: Event | tuple[Event, ...] = events if rest else first
-    if opening := _opening_group(events):
-        start, deployment = opening
-        if (deployment.components, deployment.unrecorded) == (start.versions, start.unrecorded):
-            grouped = start, replace(deployment, components=(), unrecorded={})
-    data = msgspec.json.encode((run, grouped))
-    text = data.decode()
-    if len(data) > LIMIT:
-        raise SettingsError(f"Shorten the report record to fit {LIMIT} bytes including the run ID.")
-    if mask(text) != text:
-        private = (
-            f"{event.__struct_config__.tag}.{field.name}"
-            for event in events
-            for field in msgspec.structs.fields(event)
-            if mask(value := msgspec.json.encode(getattr(event, field.name)).decode()) != value
-        )
-        label = next(private, first.__struct_config__.tag)
-        raise SettingsError(f"Remove sensitive text or control characters from {label}.")
-    return data + b"\n"
 
 
 def check_start(start: Start) -> None:
     """Refuse a start that no journal could hold, whatever its run ID and start time."""
     start = replace(start, scoped=True, started_ms=10**13 - 1)
     RunReducer().prepare(start)
-    _encode("x" * 64, start)
+    encode("x" * 64, start)
 
 
 def _check_proof(fault: Fault) -> None:
@@ -326,7 +262,7 @@ class RunSession:
         return reducer.prepare(_admit(self.run, reducer.state, event, self._env))
 
     def _save(self, accepted: Sequence[Transition]) -> None:
-        data = _encode(self.run, *(entry.event for entry in accepted))
+        data = encode(self.run, *(entry.event for entry in accepted))
         reserve = LIMIT + 1 if isinstance(accepted[-1].event, Began) else 0
         if os.fstat(self._fd).st_size + len(data) + reserve > MAX_RUN:
             raise SettingsError("Run journal full. Stop and preserve existing evidence. Never replay.")
@@ -344,7 +280,7 @@ class RunSession:
 def journal(run: str, env: ReportEnv = DEFAULT_ENV, *, create: bool = False) -> Iterator[RunSession]:
     """Hold the run's write lock while the caller checks its entries and appends new ones."""
     with _opened(run, env, create=create, write=True) as stream:
-        reducer, _ = _replay(run, stream, allow_empty=create, write=True)
+        reducer, _ = replay(run, stream, allow_empty=create, write=True)
         yield RunSession(run, env, stream.fileno(), reducer)
 
 
@@ -389,7 +325,7 @@ def _supply_start(run: str, event: Start, env: ReportEnv) -> Start:
         raise SettingsError("Set an application revision in app.revision. It matches the Dokimos build.")
     event = replace(event, scoped=True, started_ms=env.now_ms(), configured_revision=revision)
     RunReducer().prepare(event)
-    _encode(run, event)
+    encode(run, event)
     return event
 
 
@@ -424,7 +360,7 @@ def record_event(
     event, notice = _supply(run, event, env), ""
     if isinstance(event, Start) and event.ticket and authority.jira_criteria:
         event = replace(event, jira=authority.snapshot(event))
-        _encode(run, event)
+        encode(run, event)
     if isinstance(event, (Start, Rollout)):
         fetched = history()
         event, notice = _deployment.fill(event, fetched), fetched.notice()
@@ -480,7 +416,7 @@ def read_report(run: str, *, env: ReportEnv = DEFAULT_ENV) -> ReportView:
 
 def finish_run(run: str, *, env: ReportEnv = DEFAULT_ENV) -> FinishResult:
     with _opened(run, env, write=True) as stream:
-        reducer, _ = _replay(run, stream, allow_empty=True, write=True)
+        reducer, _ = replay(run, stream, allow_empty=True, write=True)
         with run_lock(env) as folder:
             release_marker(folder / (ACTIVE_RUN_PREFIX + run))
     if not reducer.state.events:

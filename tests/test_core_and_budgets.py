@@ -112,7 +112,7 @@ def test_report_replay_reads_no_approval_and_rendering_stays_a_leaf() -> None:
     folder, package = LIB / "core/report", "dokimos.core.report"
     used = {path.stem: set(imports(path.read_text(), package)) for path in folder.glob("*.py")}
     assert {name for name, names in used.items() if any("._render" in n for n in names)} == {"_journal"}
-    for name in ("_state", "_validation"):
+    for name in ("_state", "_validation", "_journal_format"):
         text = (folder / f"{name}.py").read_text()
         assert "ReportEnv" not in text and "ExpectationAuthority" not in text, name
 
