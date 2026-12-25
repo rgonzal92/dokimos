@@ -434,7 +434,10 @@ still blocks the action and must never be replayed.
 
 A file can still exist after losing part of its image. When grading a run,
 resuming a plan or linking a Finding, check each required PNG's header,
-chunk lengths, checksums, compressed stream and end marker. Accept only
+chunk lengths, checksums, compressed stream and end marker. Reject unknown
+critical chunks and require consecutive image data chunks. Only RGB images
+with or without alpha may include a palette. Allow one before the image
+data with 1 to 256 complete RGB entries. Accept only
 non-interlaced grayscale or RGB browser screenshots, with or without an
 alpha channel. Require exactly the rows and bytes per row declared by
 the header and a valid filter byte for each row. Read at most 64 MiB per

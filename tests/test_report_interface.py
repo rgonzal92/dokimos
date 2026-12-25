@@ -538,17 +538,47 @@ def test_a_batch_must_have_been_issued_by_the_run(env: ReportEnv) -> None:
         load_batch("b.000000000000.trial", env=env)
 
 
-def png_rows(rows: bytes, height: int = 1, layout: bytes = PNG[24:29]) -> bytes:
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return len(data).to_bytes(4) + kind + data + zlib.crc32(kind + data).to_bytes(4)
+def png_chunk(kind: bytes, data: bytes) -> bytes:
+    return len(data).to_bytes(4) + kind + data + zlib.crc32(kind + data).to_bytes(4)
 
+
+@pytest.mark.parametrize(
+    "chunk", [png_chunk(b"ABCD", b""), png_chunk(b"PLTE", b"x")], ids=["unknown-critical", "partial-palette"]
+)
+def test_unreadable_png_cannot_pass(env: ReportEnv, chunk: bytes) -> None:
+    check(env, "trial", "match")
+    (image,) = (env.runs / "trial").glob("*.png")
+    image.write_bytes(PNG[:33] + chunk + PNG[33:])
+    assert "## C1 BLOCKED" in read_report("trial", env=env).text
+
+
+def png_rows(rows: bytes, height: int = 1, layout: bytes = PNG[24:29]) -> bytes:
     header = PNG[16:20] + height.to_bytes(4) + layout
-    return PNG[:8] + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + PNG[-12:]
+    return PNG[:8] + png_chunk(b"IHDR", header) + png_chunk(b"IDAT", zlib.compress(rows)) + PNG[-12:]
+
+
+def test_rgb_screenshot_with_palette_and_metadata_passes(env: ReportEnv) -> None:
+    check(env, "trial", "match")
+    (image,) = (env.runs / "trial").glob("*.png")
+    image.write_bytes(
+        PNG[:33] + png_chunk(b"PLTE", bytes(768)) + png_chunk(b"tEXt", b"key\0value") + PNG[33:]
+    )
+    assert "## C1 PASS" in read_report("trial", env=env).text
+
+
+PALETTE = png_chunk(b"PLTE", bytes(3))
+GRAY = png_rows(bytes(2), layout=bytes([8, 0, 0, 0, 0]))
 
 
 @pytest.mark.parametrize(
     "damaged",
     [
+        pytest.param(PNG[:33] + png_chunk(b"PLTE", b"") + PNG[33:], id="empty-palette"),
+        pytest.param(PNG[:33] + png_chunk(b"PLTE", bytes(771)) + PNG[33:], id="oversize-palette"),
+        pytest.param(PNG[:33] + PALETTE * 2 + PNG[33:], id="duplicate-palette"),
+        pytest.param(PNG[:-12] + PALETTE + PNG[-12:], id="late-palette"),
+        pytest.param(GRAY[:33] + PALETTE + GRAY[33:], id="grayscale-palette"),
+        pytest.param(PNG[:57] + png_chunk(b"tEXt", b"key\0value") + PNG[57:], id="interrupted-pixels"),
         pytest.param(PNG[:8], id="signature-only"),
         pytest.param(PNG[:-1], id="truncated-end"),
         pytest.param(PNG[:33] + PNG[-12:], id="no-pixels"),
