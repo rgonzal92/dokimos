@@ -5,12 +5,14 @@ from hashlib import sha256
 import msgspec
 
 from dokimos.core import SettingsError
-from dokimos.core.models import BoundCheck, MacroStep
+from dokimos.core.models import BoundCheck, CheckResult, MacroStep
+from dokimos.core.report._env import ReportEnv
 from dokimos.core.report._events import (
     UNKNOWN_REVISIONS,
     Batch,
     Decision,
     Fault,
+    Observation,
     Review,
     Rollout,
 )
@@ -115,3 +117,28 @@ def validate(state: RunState, d: Decision, batch: Batch) -> None:
         verify(state, d, batch)
     if not any((b.case, b.attempt, b.expected) == (d.case, d.attempt, d.expected) for b in batch.checks):
         raise SettingsError("Match checks.items case, attempt and expected to the active decision.")
+
+
+def check_result(obs: Observation, env: ReportEnv) -> CheckResult:
+    batch, error = obs.began.binding, obs.error
+    if error in (None, "check_failed"):
+        if (
+            not obs.live_checked
+            or not obs.has_counts()
+            or not obs.screenshot
+            or not env.image_bytes(obs.screenshot)
+        ):
+            error = "missing evidence"
+        elif obs.errors_observed or obs.activity():
+            error = "passive activity"
+    return CheckResult(
+        batch.case,
+        batch.attempt,
+        batch.batch,
+        obs.completed,
+        obs.screenshot,
+        obs.counts,
+        error,
+        obs.duration_ms,
+        obs.errors_observed,
+    )

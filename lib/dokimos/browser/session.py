@@ -13,7 +13,7 @@ import msgspec
 from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
-from dokimos.browser import _api, _navigation, _prerequisites, locators
+from dokimos.browser import _accessibility, _api, _navigation, _prerequisites, locators
 from dokimos.browser._act import query_keys, rejection, step_error, timeout_hint, validate_act
 from dokimos.browser._checkpoint import Checkpoint
 from dokimos.browser._health import SAVED_EXPIRY, TAB_STOP, PageHealth
@@ -166,6 +166,7 @@ class LivePage:
     async def _attempt(self, request: AttemptRequest) -> AttemptOutcome:
         try:
             outcome = await _api.observe(self.page, self.cfg.app, request, self._act)
+            outcome = await _accessibility.attach(self._view, self._health, request, outcome)
         finally:
             await self._checkpoint.release()
             late = self._monitor.take_diagnostics()

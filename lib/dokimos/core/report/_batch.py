@@ -9,10 +9,11 @@ from functools import partial
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.accessibility import AccessibilityCheck, ScanResult
 from dokimos.core.api import ApiCheck, ApiResult
 from dokimos.core.models import REF_TOKEN, Act, CheckResult, MacroStep, Outcome, StepResult, opt_str, qualify
 from dokimos.core.report._artifacts import RawConsoleEntry, save_png, save_raw_console
-from dokimos.core.report._checks import fingerprint
+from dokimos.core.report._checks import check_result, fingerprint
 from dokimos.core.report._env import BATCH_PREFIX, DEFAULT_ENV, READ_ONLY, ReadOnlyAttempt, ReportEnv, run_of
 from dokimos.core.report._events import Batch, Began, Decision, Fault, Live, Observation, Visit
 from dokimos.core.report._journal import RunSession, journal, unrecorded_action
@@ -55,6 +56,7 @@ class AttemptRequest(msgspec.Struct, frozen=True):
     sampling: bool = False
     verify_preparation: Callable[[], object] = _unapproved
     api: ApiCheck | None = None
+    accessibility: AccessibilityCheck | None = None
     pages: tuple[str, ...] = ()
 
 
@@ -66,6 +68,7 @@ class AttemptOutcome(msgspec.Struct, frozen=True):
     dropped: int = 0
     raw_console: tuple[RawConsoleEntry, ...] = ()
     api: ApiResult | None = None
+    scan: ScanResult | None = None
 
 
 type AttemptRunner = Callable[[AttemptRequest], Awaitable[AttemptOutcome]]
@@ -160,6 +163,7 @@ def _observation(began: Began, d: Decision, outcome: AttemptOutcome, duration_ms
         diagnostics=outcome.diagnostics,
         dropped=outcome.dropped,
         api=outcome.api,
+        scan=outcome.scan,
     )
     if (
         error == "check_failed"
@@ -174,31 +178,6 @@ def _observation(began: Began, d: Decision, outcome: AttemptOutcome, duration_ms
     ):
         return msgspec.structs.replace(obs, error="partial_check_failed")
     return obs
-
-
-def _check_result(obs: Observation, env: ReportEnv) -> CheckResult:
-    batch, error = obs.began.binding, obs.error
-    if error in (None, "check_failed"):
-        if (
-            not obs.live_checked
-            or not obs.has_counts()
-            or not obs.screenshot
-            or not env.image_bytes(obs.screenshot)
-        ):
-            error = "missing evidence"
-        elif obs.errors_observed or obs.activity():
-            error = "passive activity"
-    return CheckResult(
-        batch.case,
-        batch.attempt,
-        batch.batch,
-        obs.completed,
-        obs.screenshot,
-        obs.counts,
-        error,
-        obs.duration_ms,
-        obs.errors_observed,
-    )
 
 
 def _names_control(target: str) -> bool:
@@ -280,7 +259,10 @@ class _Execution(msgspec.Struct, frozen=True):
         api = case.api if batch.verify_api else None
         if api:
             api.check_click(cmd, batch.snapshot_id)
-        return AttemptRequest(request, batch, live, bool(d.intermittent), verify, api, tuple(case.pages))
+        scan = case.accessibility if batch.scan else None
+        return AttemptRequest(
+            request, batch, live, bool(d.intermittent), verify, api, scan, tuple(case.pages)
+        )
 
     def _next(self, d: Decision, batch: Batch) -> tuple[Decision, Batch]:
         batch = msgspec.structs.replace(
@@ -420,7 +402,7 @@ class _Execution(msgspec.Struct, frozen=True):
             last, obs = await self.attempts(single)
             if obs is None:
                 raise ValueError
-            item = _check_result(obs, self.env)
+            item = check_result(obs, self.env)
             results.append(item)
             if item.error:
                 error = error or last.error or item.error

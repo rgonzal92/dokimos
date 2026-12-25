@@ -655,6 +655,26 @@ SECRET = re.compile(
 )
 
 
+AXE_HOSTS = {
+    "lib/dokimos/axe/axe.min.js": {
+        "core-js.io",
+        "dequeuniversity.com",
+        "github.com",
+        "mozilla.org",
+        "www.w3.org",
+    },
+    "lib/dokimos/axe/LICENSE": {"mozilla.org"},
+    "lib/dokimos/axe/LICENSE-3RD-PARTY.txt": {
+        "colorjs.io",
+        "medikoo.com",
+        "aefxx.com",
+        "www.medikoo.com",
+        "mathiasbynens.be",
+    },
+    "lib/dokimos/axe/NOTICE.md": {"github.com"},
+}
+
+
 def test_public_files() -> None:
     git = shutil.which("git")
     assert git
@@ -669,6 +689,9 @@ def test_public_files() -> None:
         allowed = {"localhost", "127.0.0.1", "example.com", "example.net", "example.org"}
         if name in {"uv.lock", "tests/test_core_and_budgets.py"}:
             allowed |= {"pypi.org", "files.pythonhosted.org"}
+        allowed.update(AXE_HOSTS.get(name, ()))
+        if name == "tests/test_core_and_budgets.py":
+            allowed.update(*AXE_HOSTS.values())
         for host in HOST.findall(content.lower()) + DOMAIN.findall(content.lower()):
             if host not in allowed and not host.endswith((".test", ".example", ".invalid")):
                 pytest.fail(f"Review hostname in {name}", pytrace=False)

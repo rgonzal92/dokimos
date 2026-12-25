@@ -24,7 +24,7 @@ Other blocked environments must fail visibly.
 
 Use the official npm distribution. Keep the copyright header on axe.min.js,
 the MPL 2.0 LICENSE and LICENSE-3RD-PARTY.txt together. Reference the
-[corresponding source](https://github.com/dequelabs/axe-core/tree/v4.14.1).
+corresponding source in the bundled NOTICE.md.
 Include the scanner and notices in install checks and the build fingerprint
 (ADR 0010). The original inventory excluded JavaScript and plain text.
 Verify scanner bytes against the pin before execution, even after startup.
@@ -45,7 +45,7 @@ The final command can run offline with local Chromium and the unpacked package.
 trial=$(mktemp -d)
 (
   cd "$trial" || exit 1
-  npm pack --ignore-scripts --registry=https://registry.npmjs.org axe-core@4.14.1
+  npm pack --ignore-scripts axe-core@4.14.1
   digest=$(openssl dgst -sha512 -binary axe-core-4.14.1.tgz | openssl base64 -A)
   test "$digest" = 'FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==' || exit 1
   tar -xzf axe-core-4.14.1.tgz

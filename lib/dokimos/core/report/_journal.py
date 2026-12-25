@@ -164,8 +164,7 @@ def _admit_batch(state: RunState, batch: Batch, env: ReportEnv, *, issued: bool 
     elif (
         batch.row
         or batch.frame
-        or batch.snapshot_id
-        and not batch.verify_api
+        or (batch.snapshot_id and not (batch.verify_api or batch.scan))
         or case.protected
         and active.rule != "Prerequisite"
     ):

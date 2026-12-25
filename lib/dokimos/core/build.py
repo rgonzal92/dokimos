@@ -38,7 +38,7 @@ def build_hash(root: Path | None = None) -> str:
             files.extend(
                 f"{prefix}/{name}"
                 for name in names
-                if name.endswith((".py", ".json", ".toml", ".sql", ".md"))
+                if prefix == "lib/dokimos/axe" or name.endswith((".py", ".json", ".toml", ".sql", ".md"))
             )
     inventory = []
     for name in sorted(files):

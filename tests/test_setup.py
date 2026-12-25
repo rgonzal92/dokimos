@@ -16,6 +16,7 @@ import pytest
 
 from check_release import runtime_record
 from dokimos import __version__
+from dokimos.core.accessibility import scanner
 
 
 def test_setup(tmp_path: Path) -> None:
@@ -267,7 +268,19 @@ exit "$SYNC_STATUS"
     audit.write_bytes(original)
     assert baseline.startswith(f"Dokimos {__version__} build=")
     assert baseline.endswith("snapshot=scope,cursor,max_lines,find,info_only,snapshot_id")
-    assert invoke("doctor").splitlines()[0] == baseline
+    status = invoke("doctor")
+    assert status.splitlines()[0] == baseline and "OK  axe-core" in status
+    for name in ("axe.min.js", "LICENSE", "LICENSE-3RD-PARTY.txt", "NOTICE.md"):
+        resource = plugin / "lib/dokimos/axe" / name
+        asset = resource.read_bytes()
+        resource.unlink()
+        with pytest.raises(FileNotFoundError):
+            scanner(resource.parent)
+        resource.write_bytes(asset + b" ")
+        with pytest.raises(ValueError, match="axe-core"):
+            scanner(resource.parent)
+        assert build_info(plugin) != baseline
+        resource.write_bytes(asset)
     running = Server(work / "state.db", plugin=plugin)
     (plugin / "lib/generated.pyc").write_text("ignored")
     assert build_info(plugin) == baseline
