@@ -1,5 +1,6 @@
 """Verify the offline scanner and its notices before use (ADR 0021)."""
 
+import re
 from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Literal, get_args
@@ -7,6 +8,7 @@ from typing import Annotated, Literal, get_args
 import msgspec
 
 from dokimos.core.files import read_regular
+from dokimos.core.sanitize import private
 
 _ASSETS = {
     "LICENSE": "af175b9d96ee93c21a036152e1b905b0b95304d4ae8c2c921c7609100ba8df7e",
@@ -27,11 +29,28 @@ def scanner(folder: Path = Path(__file__).parents[1] / "axe") -> str:
     return files["axe.min.js"].decode()
 
 
-class AccessibilityCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
-    """An explicit request to examine the main document at a recorded UI Check."""
-
-
 Rule = Literal["button-name", "label", "image-alt", "color-contrast"]
+
+
+class AccessibilityCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
+    """A stable scope for a recorded UI Check, optionally with one binding rule."""
+
+    required: Rule | None = None
+    region: str = ""
+    frames: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        selectors = self.frames if self.region in ("", "dialog") else (*self.frames, self.region)
+        if len(self.frames) > 4 or any(
+            not re.fullmatch(r"#[A-Za-z][A-Za-z0-9_-]{0,39}", s) or private(s) for s in selectors
+        ):
+            raise ValueError("Choose public #ids for up to four frames and a region, or use dialog.")
+
+    def scope(self) -> str:
+        return " > ".join((*self.frames, self.region or "document"))
+
+    def label(self) -> str:
+        return f"Accessibility {self.required or 'advisory'} in {self.scope()}"
 
 
 class RuleResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -40,25 +59,35 @@ class RuleResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     impact: Literal["critical", "serious", "moderate", "minor", "none"]
     count: Annotated[int, msgspec.Meta(ge=0, le=999)]
     hint: Annotated[str, msgspec.Meta(pattern=r"^(document|element [1-9][0-9]{0,4})$")]
+    targets: Annotated[
+        tuple[Annotated[int, msgspec.Meta(ge=1, le=99999)], ...], msgspec.Meta(max_length=32)
+    ] = ()
 
 
 class ScanResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     gap: Literal["", "unavailable", "timeout", "changed state", "frames omitted", "truncated"]
     rules: tuple[RuleResult, ...] = ()
     version: Literal["4.14.1"] = "4.14.1"
-    scope: Literal["document"] = "document"
+    scope: str = "document"
 
     def __post_init__(self) -> None:
         keys = {(r.rule, r.outcome) for r in self.rules}
         if (
             len(keys) != len(self.rules)
+            or any((r.outcome == "inapplicable") != (r.count == 0) for r in self.rules)
+            or any((r.rule, "inapplicable") in keys for r in self.rules if r.count)
             or not self.gap
             and {r.rule for r in self.rules} != set(get_args(Rule))
         ):
             raise ValueError("Incomplete accessibility evidence.")
 
-    def summary(self) -> str:
-        reasons = [f"{r.rule} {r.outcome} ({r.count}, {r.impact}, {r.hint})" for r in self.rules]
+    def summary(self, rules: tuple[RuleResult, ...], required: Rule | None) -> str:
+        reasons = []
+        for r in rules:
+            kind = "Required" if r.rule == required else "Advisory"
+            location = ", ".join(map(str, r.targets)) if len(r.targets) > 1 else ""
+            hint = f"elements {location}" if location else r.hint
+            reasons.append(f"{kind} {r.rule} {r.outcome} ({r.count}, {r.impact}, {hint})")
         if self.gap:
             reasons.append(f"Gap: {self.gap}")
-        return f"Accessibility · axe-core {self.version} · {self.scope} · " + " · ".join(reasons)
+        return f"axe-core {self.version} · " + " · ".join(reasons)

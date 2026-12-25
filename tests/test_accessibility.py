@@ -1,7 +1,10 @@
 """Exercise an opt-in scan through a recorded UI Check on both browser hosts."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
+from html import escape
 from pathlib import Path
+from typing import Any
 
 import pytest
 from playwright.async_api import Page
@@ -10,7 +13,7 @@ from browser_harness import Harness, ref
 from dokimos.browser.shared import Client, Request
 from dokimos.browser.shared.protocol import Reply
 from dokimos.core.config import load_config
-from dokimos.core.models import Act, MacroStep, Outcome, Snapshot
+from dokimos.core.models import Act, MacroStep, Outcome, Reset, Snapshot
 from dokimos.surface import build_info
 from dokimos.surface.cli import main
 from report_helpers import decision, record, start
@@ -22,17 +25,80 @@ from test_shared_browser import project as project
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
+_INNER = "<dialog open><button></button><button></button></dialog>"
+_NESTED = f'<iframe id="inner" srcdoc="{escape(_INNER)}"></iframe>'
+_SCENES = pytest.mark.parametrize(
+    "scene",
+    [
+        ("", {}, "PASS", "label passed"),
+        ("<button>Test</button>", dict(region=""), "cancel", ""),
+        ("<button>Test</button>", dict(region=""), "reset", ""),
+        (
+            '<button></button><section id="cart"><button>Save</button></section>',
+            dict(region="#cart"),
+            "PASS",
+            "button-name passed",
+        ),
+        (
+            f'<iframe id="outer" srcdoc="{escape(_NESTED)}"></iframe>',
+            dict(frames=["#outer", "#inner"], region="dialog"),
+            "FAIL",
+            "button-name violation (2",
+        ),
+        (
+            '<iframe id="outer" sandbox srcdoc="<button></button>"></iframe>',
+            dict(frames=["#outer"]),
+            "BLOCKED",
+            "Gap:",
+        ),
+        (
+            '<section id="cart"><button>Save</button><iframe></iframe></section>',
+            dict(region="#cart"),
+            "BLOCKED",
+            "frames omitted",
+        ),
+        (
+            '<iframe id="cart" srcdoc="<button>Save</button><iframe></iframe>"></iframe>',
+            dict(frames=["#cart"]),
+            "BLOCKED",
+            "frames omitted",
+        ),
+        ("<dialog></dialog>", dict(region="dialog"), "BLOCKED", "Gap:"),
+        ('<section id="cart">Empty</section>', dict(region="#cart"), "BLOCKED", "inapplicable"),
+        ("<button>Save</button><iframe></iframe>", dict(region=""), "BLOCKED", "frames omitted"),
+        (
+            '<dialog><button></button></dialog><script>setTimeout(()=>document.querySelector("dialog").show(),40)</script>',
+            dict(region="dialog"),
+            "FAIL",
+            "button-name violation",
+        ),
+    ],
+)
+Scene = tuple[str, dict[str, Any], str, str]
+
+
 async def check_scan(
     page: Page,
-    execute: Callable[[Act | Snapshot], Awaitable[Outcome | Reply]],
+    execute: Callable[[Act | Snapshot | Reset], Awaitable[Outcome | Reply]],
     capsys: pytest.CaptureFixture[str],
+    scene: Scene,
+    reset: Reset,
 ) -> None:
-    await page.set_content("""
-    <!doctype html><button id="ready">Open</button><button></button>
+    html, scope, status, detail = scene
+    await page.set_content(
+        '<!doctype html><button id="ready">Open</button>'
+        + (
+            html
+            or """
+    <button></button>
     <input value="private-canary"><input aria-label="Filled">
     <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
     <p style="color:#eee;background:white">Light text</p>
-    """)
+    """
+        )
+    )
+    if "setTimeout" in html:
+        await page.locator("dialog").wait_for()
     await page.locator("#ready").focus()
     tree = (await execute(Snapshot())).text
     target = ref(tree, "button Open")
@@ -42,10 +108,14 @@ async def check_scan(
         criteria=["AC1"],
         pages=["/items/:id"],
         prerequisites=["Viewer"],
-        accessibility={},
+        accessibility=dict(required="button-name", **scope) if scope else {},
     )
     assert record(start(page="/items/:id") | dict(cases=[case], selected=["C0"])) == 0
-    assert record(decision("C0")) == 0
+    d = decision("C0")
+    if scope:
+        location = " > ".join([*map(str, scope.get("frames", [])), str(scope.get("region") or "document")])
+        d.update(source="User", expected=f"Accessibility button-name in {location}")
+    assert record(d) == 0
     capsys.readouterr()
     batch = dict(
         kind="batch",
@@ -59,8 +129,33 @@ async def check_scan(
     assert record(batch) == 0
     token = capsys.readouterr().out.strip()
     steps = [MacroStep("check", target, "visible")]
-    result = await execute(Act(steps, token, screenshot=True))
+    cmd = Act(steps, token, screenshot=True)
+    if status == "cancel":
+        pending = asyncio.ensure_future(execute(cmd))
+        async with asyncio.timeout(5):
+            while '"kind":"began"' not in Path(".dokimos/runs/trial/report.jsonl").read_text():
+                await asyncio.sleep(0)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert not (await execute(reset)).error
+        assert main(argv=["report", "trial"]) == 0
+        assert "## C0 BLOCKED" in capsys.readouterr().out
+        return
+    if status == "reset":
+        assert not (await execute(reset)).error
+        stale = await execute(cmd)
+        assert stale.error or stale.result and not stale.result.ok
+        assert main(argv=["report", "trial"]) == 0
+        assert "## C0 BLOCKED" in capsys.readouterr().out
+        return
+    result = await execute(cmd)
     assert result.result and result.result.ok, result
+    if status == "FAIL":
+        assert record(batch) == 0
+        token = capsys.readouterr().out.strip()
+        repeated = await execute(Act(steps, token, screenshot=True))
+        assert repeated.result and repeated.result.ok
     assert await page.evaluate("document.activeElement.id") == "ready"
     assert (
         record(
@@ -78,7 +173,11 @@ async def check_scan(
     )
     assert main(argv=["report", "trial"]) == 0
     report = capsys.readouterr().out
-    assert "## C0 PASS" in report and "Accessibility" in report, report
+    assert f"## C0 {status}" in report and detail in report, report
+    if status == "FAIL":
+        assert report.count(detail) == 1
+    if scope:
+        return
     for rule in ("button-name", "label", "image-alt", "color-contrast"):
         assert f"{rule} violation" in report, report
     assert "label passed" in report
@@ -87,7 +186,8 @@ async def check_scan(
     assert again.result and again.result.ok
 
 
-async def test_local(capsys: pytest.CaptureFixture[str]) -> None:
+@_SCENES
+async def test_local(capsys: pytest.CaptureFixture[str], scene: Scene) -> None:
     async with serve() as url:
         SETTINGS.write_text(f'[app]\nbase_url="{url}"\n[browser]\nexecutable_path="{system_browser()}"')
         app = Harness(Path(".dokimos/state.db"), load_config())
@@ -95,16 +195,55 @@ async def test_local(capsys: pytest.CaptureFixture[str]) -> None:
             await app.reset(reload_auth=False)
             await app.snapshot()
             await app.act([MacroStep("goto", "/items/1")])
-            await check_scan(app.page, app.browser.execute, capsys)
+            await check_scan(app.page, app.browser.execute, capsys, scene, Reset(False))
         finally:
             await app.close()
 
 
-async def test_shared(capsys: pytest.CaptureFixture[str]) -> None:
+@_SCENES
+async def test_shared(capsys: pytest.CaptureFixture[str], scene: Scene) -> None:
     async with attached_owner() as session:
         client = Client(session.host.cfg, build_info(), host=_NO_START)
         try:
             await client.call(Request.tool(Act([MacroStep("goto", "/items/1")])))
-            await check_scan(session.page, lambda cmd: client.call(Request.tool(cmd)), capsys)
+            await check_scan(session.page, lambda cmd: client.call(Request.tool(cmd)), capsys, scene, Reset())
         finally:
             client.close()
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("AC1", "Accessibility button-name in document"),
+        ("User", "Accessibility button-name in #orders"),
+    ],
+)
+async def test_require_exact_user_confirmation(
+    source: str, expected: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = dict(
+        id="C0", intent="CHECK BEHAVIOR", criteria=["AC1"], pages=["/items"], prerequisites=["Viewer"]
+    )
+    check = dict(required="button-name")
+    for invalid in (dict(region="div button"), dict(frames=["#token"]), dict(required="unknown")):
+        assert (
+            record(start() | dict(cases=[case | dict(accessibility=check | invalid)], selected=["C0"])) == 1
+        )
+    assert record(start() | dict(cases=[case | dict(accessibility=check)], selected=["C0"])) == 0
+    assert record(decision("C0") | dict(source=source, expected=expected)) == 0
+    capsys.readouterr()
+    assert (
+        record(
+            dict(
+                kind="batch",
+                case="C0",
+                attempt=1,
+                revision="abc",
+                record="item1",
+                snapshot_id="s1",
+                scan=True,
+            )
+        )
+        == 1
+    )
+    assert "Confirm the exact required accessibility rule" in capsys.readouterr().err

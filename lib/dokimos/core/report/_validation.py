@@ -58,6 +58,24 @@ def _check_api(state: RunState, active: Decision, event: Batch) -> None:
             )
 
 
+def _check_accessibility(state: RunState, active: Decision, event: Batch) -> None:
+    check = state.cases[event.case].accessibility
+    if (
+        event.scan
+        and check
+        and check.required
+        and (
+            active.rule != "Current"
+            or active.source not in ("User", "User this run")
+            or check.label() not in active.expected.splitlines()
+            or active.general
+            or active.revision
+            and active.revision != event.revision
+        )
+    ):
+        raise SettingsError("Confirm the exact required accessibility rule and scope with the user.")
+
+
 def check_decision(state: RunState, event: Batch) -> None:
     active = state.active
     if state.moved or not active or active.case != event.case:
@@ -76,6 +94,7 @@ def check_decision(state: RunState, event: Batch) -> None:
         if not getattr(active, field).strip():
             raise SettingsError(f"Missing decision.{field}. Record the approved rule before acting.")
     _check_api(state, active, event)
+    _check_accessibility(state, active, event)
     if active.rule == "Suggestion" and not (
         active.revision == event.revision and active.conditions.strip() and active.checkpoint.strip()
     ):
@@ -87,7 +106,7 @@ def validate_batch(state: RunState, event: Batch) -> None:
     if event.scan and (
         event.verify_api
         or state.cases[event.case].accessibility is None
-        or not event.snapshot_id
+        or not re.fullmatch(r"s[0-9]{1,13}", event.snapshot_id)
         or event.checks
         or event.visit
         or event.navigation
@@ -209,9 +228,12 @@ def validate_fault(state: RunState, event: Fault) -> None:
         raise SettingsError("Fault already classified. Follow the stop rule.")
 
 
-def _validate_scan(event: Began | Observation) -> None:
-    if isinstance(event, Observation) and event.scan and not event.began.binding.scan:
-        raise ValueError
+def _validate_scan(state: RunState, event: Began | Observation) -> None:
+    if isinstance(event, Observation) and event.scan:
+        batch = event.began.binding
+        check = state.cases[batch.case].accessibility
+        if not batch.scan or not check or event.scan.scope != check.scope():
+            raise ValueError
     if isinstance(event, Began) and event.binding.scan and event.ops != ["check"]:
         raise SettingsError("Use scan with a single UI Check.")
 
@@ -219,7 +241,7 @@ def _validate_scan(event: Began | Observation) -> None:
 def validate_browser(state: RunState, event: Began | Observation) -> None:
     if not state.events or state.last != (event.binding if isinstance(event, Began) else event.began):
         raise ValueError
-    _validate_scan(event)
+    _validate_scan(state, event)
     if isinstance(event, Observation) or not (decision := state.active):
         return
     if (decision.rule == "Preparation" or event.binding.verify_api) and event.ops != ["click"]:
