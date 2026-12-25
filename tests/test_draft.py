@@ -14,7 +14,7 @@ from browser_harness import Harness, ref
 from dokimos.browser.shared import Client, Request
 from dokimos.browser.shared.protocol import Reply
 from dokimos.core.config import load_config
-from dokimos.core.models import Act, MacroStep, Outcome, Snapshot
+from dokimos.core.models import Act, MacroStep, Outcome, Reset, Snapshot
 from dokimos.surface import build_info
 from dokimos.surface.cli import main
 from report_helpers import decision, record, start
@@ -24,7 +24,7 @@ from test_shared_browser import _close_shared_browser as _close_shared_browser
 from test_shared_browser import project as project
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
-Execute = Callable[[Act | Snapshot], Awaitable[Outcome | Reply]]
+Execute = Callable[[Act | Snapshot | Reset], Awaitable[Outcome | Reply]]
 
 
 async def test_local(capsys: pytest.CaptureFixture[str]) -> None:
@@ -38,6 +38,7 @@ async def test_local(capsys: pytest.CaptureFixture[str]) -> None:
             await app.act([MacroStep("goto", "/items/1")])
             await measure(app.page, app.browser.execute, capsys)
             assert len(launches) == 1
+            await blocked_reads(app.page, app.browser.execute, capsys, Reset(False))
         finally:
             await app.close()
 
@@ -48,6 +49,7 @@ async def test_shared(capsys: pytest.CaptureFixture[str]) -> None:
         try:
             await client.call(Request.tool(Act([MacroStep("goto", "/items/1")])))
             await measure(session.page, lambda cmd: client.call(Request.tool(cmd)), capsys)
+            await blocked_reads(session.page, lambda cmd: client.call(Request.tool(cmd)), capsys, Reset())
         finally:
             client.close()
 
@@ -141,3 +143,50 @@ async def draft(
     assert "canary" not in report + saved
     assert journal.read_text() == saved
     return data
+
+
+async def blocked_reads(
+    page: Page, execute: Execute, capsys: pytest.CaptureFixture[str], reset: Reset
+) -> None:
+    await page.context.set_offline(False)
+    requests: list[str] = []
+    page.context.on("request", lambda req: requests.append(req.method))
+    tree = (await execute(Snapshot())).text
+    api = dict(method="PATCH", path="/orders/:id", status=200, requires="readback")
+    case = dict(id="C0", intent="CHECK BEHAVIOR", criteria=["AC1"], pages=["/items/:id"], prerequisites=[])
+    event = start("run", "/items/:id") | dict(selected=["C0"])
+    for invalid in (dict(url="/orders/1"), dict(template="../order"), dict(approval={"expires_ms": 1})):
+        assert record(event | dict(cases=[case | dict(api=api | invalid)]), "invalid") == 1
+    await page.evaluate("localStorage.account='original-canary'")
+    for run in ("denied", "changed", "expired", "revision"):
+        assert record(event | dict(cases=[case | dict(api=api)]), run) == 0
+        rule = decision("C0") | dict(
+            source="User", authorized=run != "denied", revision="abc", expected="API PATCH /orders/:id 200"
+        )
+        assert record(rule, run) == 0
+        if run == "changed":
+            await page.evaluate("localStorage.account='changed-canary'")
+        if run == "expired":
+            await page.evaluate("localStorage.clear()")
+        batch = dict(
+            kind="batch",
+            case="C0",
+            attempt=1,
+            record="item1",
+            revision="def" if run == "revision" else "abc",
+            verify_api=True,
+            snapshot_id=snapshot_id_of(tree),
+        )
+        assert record(batch, run) == 1
+        cmd = Act([MacroStep("click", ref(tree, "button Save draft"))], f"b.000000000000.{run}")
+        assert (await execute(cmd)).error
+    assert not requests
+    await page.context.set_offline(True)
+    for run in ("denied", "changed", "expired", "revision"):
+        assert main(argv=["report", run]) == 0
+        out, err = capsys.readouterr()
+        assert "## C0 BLOCKED" in out and "Independent API reads are disabled" in out
+        assert "canary" not in out + err + Path(".dokimos/runs", run, "report.jsonl").read_text()
+    assert not requests
+    assert not (await execute(reset)).error
+    assert not requests
