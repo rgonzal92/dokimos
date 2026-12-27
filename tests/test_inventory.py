@@ -68,6 +68,64 @@ def fenced(text: str) -> dict[str, Any]:
     return found
 
 
+@pytest.mark.parametrize("sync_flags", [(), ("--full",)], ids=["incremental", "full"])
+def test_renaming_a_local_schema_keeps_its_pages_rules_and_plan(
+    tmp_path: Path, sync_flags: tuple[str, ...]
+) -> None:
+    shop(tmp_path)
+    source = """export function Checkout({ values }) {
+  const schema = z.object({ seats: z.number().min(2).max(8) })
+  const unusedSchema = z.object({ stale: z.number().min(7) })
+  schema.parse(values)
+  return <main>Checkout</main>
+}
+"""
+    expected = {
+        "seats min 2": [("below", "1"), ("min", "2")],
+        "seats max 8": [("max", "8"), ("above", "9")],
+        "seats required": [("empty", "")],
+    }
+    for name in ("schema", "formSchema", "schemaForInput", "orderSchema"):
+        (tmp_path / "web/Checkout.tsx").write_text(source.replace("schema", name))
+        command(tmp_path, "map", "sync", *sync_flags)
+        inventory = fenced(command(tmp_path, "context", "/checkout", "--inventory", "--no-sync"))
+        entries = inventory["pages"][0].get("obligations", [])
+        rules = {item["text"]: item for item in entries if item["kind"] == "rule"}
+        assert rules.keys() == expected.keys(), name
+        trace = command(tmp_path, "trace", "/checkout")
+        command(tmp_path, "plans", "seed", "/checkout", "--name", name)
+        plan = json.loads((tmp_path / f".dokimos/plans/{name}.plan.json").read_text())
+        rows = plan["obligations"]
+        assert {r["text"] for r in rows if r["kind"] == "rule" and "parent" not in r} == expected.keys()
+        for text, checks in expected.items():
+            assert text in trace
+            assert [(s["case"], s["value"]) for s in rules[text]["seeds"]] == checks
+            children = [r for r in rows if r.get("parent") == rules[text]["id"]]
+            for child, (case, value) in zip(children, checks, strict=True):
+                assert f"try {case} {value}".rstrip() in child["text"]
+
+
+def test_two_components_using_the_same_local_schema_name_keep_separate_rules(tmp_path: Path) -> None:
+    cfg = shop(
+        tmp_path,
+        """export function Checkout({ values }) {
+  const formSchema = z.object({ seats: z.number().min(2) })
+  formSchema.parse(values)
+  return <main>Checkout</main>
+}
+function Edit({ values }) {
+  const formSchema = z.object({ guests: z.number().max(4) })
+  formSchema.parse(values)
+  return <main>Edit</main>
+}
+const edit = <Route path="/edit" element={<Edit/>}/>
+""",
+    )
+    for route, expected in (("/checkout", "seats"), ("/edit", "guests")):
+        rules = listed(read(tmp_path, cfg, route), route)
+        assert {text for text in rules if text.endswith(" required")} == {f"{expected} required"}
+
+
 def test_inventory_lists_rules_gates_effects_and_seeds_behind_a_page(tmp_path: Path) -> None:
     inventory = read(tmp_path, shop(tmp_path))
     items = listed(inventory)
