@@ -123,16 +123,16 @@ def _deployed_change(old: CaseEvidence, new: CaseEvidence) -> bool:
     failed, first = old.proof[-1].began, new.proof[0].began
     before, now, d = failed.binding, first.binding, new.decision
     if new.deployment:
-        return (
-            new.deployment.since >= failed.at
-            and new.deployment.linked(new.case, d.deployment_fix)
-            and any(
-                before.components.get(k) != now.components.get(k)
-                for k in new.case.fix_components or new.case.dependencies
-            )
+        if new.deployment.since < failed.at or not new.deployment.linked(new.case, d.deployment_fix):
+            return False
+        if old.uses_config():
+            return len(old.case.dependencies) == 1 and before.revision != now.revision
+        return any(
+            k in before.components and k in now.components and before.components[k] != now.components[k]
+            for k in new.case.fix_components or new.case.dependencies
         )
     if new.uses_config():
-        return before.revision != now.revision
+        return (not old.deployment or len(old.case.dependencies) == 1) and before.revision != now.revision
     old_part, part = old.decision.deployment, d.deployment
     return bool(
         part

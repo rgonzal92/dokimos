@@ -17,6 +17,7 @@ from dokimos.core.report import (
     Case,
     Decision,
     Deployment,
+    DeploymentHistory,
     Intermittent,
     Live,
     ReportEnv,
@@ -29,6 +30,7 @@ from dokimos.store import db, findings
 from dokimos.surface.cli import main
 from recorded_checks import OTHER_PNG, clock, run_check
 from sample_code import command, command_reads
+from test_deployment_history import begin, decide, observe, part, with_revision
 from test_finding_history import ROUTES, failure
 from test_finding_history import setup as setup
 from test_passive_checks import scan
@@ -473,6 +475,50 @@ def test_verification_allows_only_secondary_dependencies_to_change_order(tmp_pat
     result = release("swapped", swapped, key)
     assert "## C PASS VERIFY FIX" in command(tmp_path, "report", "swapped")
     assert "VERIFIED FIXED" in result and "Covered 1/1" in result
+
+
+@pytest.mark.parametrize(
+    "dependencies, before, after, revision, fixed",
+    [
+        (("web",), "config", "config", "v1", False),
+        (("web",), "config", "history", "v1", False),
+        (("web",), "config", "history", "v2", True),
+        (("web",), "history", "config", "v2", True),
+        (("web", "api"), "config", "history", "v2", False),
+        (("web", "api"), "history", "config", "v2", False),
+    ],
+)
+def test_finding_verification_needs_comparable_revisions_across_gitlab_outages(
+    tmp_path: Path, dependencies: tuple[str, ...], before: str, after: str, revision: str, fixed: bool
+) -> None:
+    def history(at: int, source: str, version: str) -> DeploymentHistory:
+        if source == "config":
+            return DeploymentHistory(unrecorded=dict.fromkeys(dependencies, "GitLab unavailable"))
+        return DeploymentHistory(
+            tuple(part(name, version, "ABC-12", observed_ms=at) for name in dependencies)
+        )
+
+    initial = with_revision(clock(100), "v1")
+    begin(initial, history(100, before, "v1"), "CHECK BEHAVIOR", *dependencies)
+    decide(initial)
+    failed = observe(initial, "v1", "contradiction")
+    old = load_run("trial").assessed(failed, current=False)
+    args = ("--title", "Missing tax", "--symptom", "Tax", "--route", "/orders", "--trigger", "Open")
+    key = command(tmp_path, "finding", "add", *args, "--batch", failed).strip()
+
+    env = with_revision(clock(200), revision if after == "config" else "v1")
+    begin(env, history(200, after, revision), "VERIFY FIX", *dependencies, run="recheck")
+    decision = msgspec.structs.replace(old.decision, deployment_fix="ABC-12" if after == "history" else "")
+    record_event("recheck", decision, env=env)
+    batch = record_event("recheck", Batch("C1", 1, revision, "item1"), env=env).batch
+    run_check(batch, "C1", "/orders", env)
+    claim = Assessment("C1", 1, batch, "Visible", "match", True, finding=key, match_basis="Same tax cell")
+    record_event("recheck", claim, env=env)
+    assert "## C1 PASS VERIFY FIX" in command(tmp_path, "report", "recheck")
+    result = command(tmp_path, "finding", "verify", key, "--run", "recheck", "--trigger", "Open")
+    status = "VERIFIED FIXED" if fixed else "OPEN"
+    assert status in result and f"Covered {int(fixed)}/1" in result
+    assert f"status: {status}" in command(tmp_path, "finding", "show", key)
 
 
 def test_configured_revision_can_verify_a_finding(tmp_path: Path) -> None:
