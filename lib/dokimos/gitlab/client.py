@@ -27,8 +27,9 @@ _KEY = re.compile(r"(?<!\w)[A-Z][A-Z0-9_]*-[0-9]+(?!\w)")
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _UNDONE = re.compile(
     r"revert|roll(?:ed|s|ing)?[ -]?back|known issue|unresolved"
-    r"|(?:\bnot|n['’]t)\s+(?:(?:yet|fully)\s+)?(?:fixed|included|resolved|deployed|done|shipped)\b"
-    r"|\bdeferred(?:\s+(?:to|until)\b|[ \t]*(?:[.,:;!\n]|$))"
+    r"|(?:\bnot|n['’]t)\s+(?:(?:yet|fully)\s+)?(?:been\s+)?"
+    r"(?:fixed|included|resolved|deployed|done|shipped)\b"
+    r"|\bdeferred(?:\s+(?:to|until|for)\b|[ \t]*(?:[.,:;!)*`\]\n]|$))"
     r"|still (?:open|wrong|broken|fail)",
     re.I,
 )
