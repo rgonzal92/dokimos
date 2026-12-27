@@ -85,6 +85,48 @@ def test_inventory_lists_rules_gates_effects_and_seeds_behind_a_page(tmp_path: P
     assert inventory.omitted_routes == () and inventory.generation
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        (
+            'type="number" max="8"',
+            'type="email" maxLength={30}',
+            [("code max 30", "31", "length"), ("code max 8", "9", "value")],
+        ),
+        (
+            'type="number" max="8" step="1"',
+            'type="number" max="20" step="5"',
+            [("code max 20", "25", "value"), ("code max 8", "9", "value")],
+        ),
+        (
+            'type="number" max="20" step="1"',
+            'type="number" max="20" step="5"',
+            [("code max 20", "21", "value"), ("code max 20", "25", "value")],
+        ),
+        (
+            'type="number" step="5"',
+            'max="20"',
+            [("code max 20", "21", "value or length")],
+        ),
+    ],
+)
+def test_same_named_inputs_keep_their_own_bounds_when_forms_swap(
+    tmp_path: Path, first: str, second: str, expected: list[tuple[str, str, str]]
+) -> None:
+    shipping = f'<form id="shipping"><input name="code" {first}/></form>'
+    billing = f'<form id="billing"><input name="code" {second}/></form>'
+    for forms in (shipping + billing, billing + shipping):
+        source = f"export function Checkout() {{ return <>{forms}</> }}"
+        page = read(tmp_path, shop(tmp_path, source)).pages[0]
+        above = [
+            (item.text, seed.value, seed.measure)
+            for item in page.obligations
+            for seed in item.seeds
+            if seed.case == "above"
+        ]
+        assert sorted(above) == expected
+
+
 def test_shared_code_names_every_page_that_reaches_it(tmp_path: Path) -> None:
     inventory = read(tmp_path, shop(tmp_path), "web:Panel.tsx")
     routes = {page.route for page in inventory.pages}

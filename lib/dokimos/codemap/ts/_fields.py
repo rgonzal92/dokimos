@@ -83,6 +83,7 @@ def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:
         if tag != "input":
             return
         field = f"input:{node.range().start.line + 1}"
+    start = len(owner.rules)
     for attr, value in props.items():
         text = value.text()
         if attr in {"required", "minLength", "maxLength"} and text != "false":
@@ -93,6 +94,8 @@ def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:
             literal = stated_limit(literal) or literal
             if _literal_bound(attr, literal, value.kind()):
                 owner.rules.append((field, attr, literal))
+    if len(owner.rules) > start:
+        owner.control_rules.append((start, len(owner.rules)))
 
 
 def _literal_bound(attr: str, text: str, kind: str) -> bool:
