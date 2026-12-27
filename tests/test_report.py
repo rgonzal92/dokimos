@@ -613,6 +613,13 @@ def test_remaining_scope_has_a_next_step(command: str, gap: str, capsys: pytest.
     assert "Ticket Not reassessed" in text if command == "run" else "blocked" in text.lower()
 
 
+@pytest.mark.parametrize("invalid", ["\n", "\u2028", "\x1b"])
+def test_run_criteria_and_leads_still_reject_line_breaks_and_controls(invalid: str) -> None:
+    text = f'Show "A{invalid}B"'
+    assert record(start() | {"criteria": ["AC1", text]}) == 1
+    assert record(start() | {"gaps": [text], "advisories": {"g1": "lead"}}) == 1
+
+
 def test_advisory_cannot_displace_required_scope(capsys: pytest.CaptureFixture[str]) -> None:
     gaps = ["Unindexed spindle", "Which loom?"]
     scope = start() | dict(gaps=gaps, questions=["Which loom?"], advisories={"g1": "mapping"})

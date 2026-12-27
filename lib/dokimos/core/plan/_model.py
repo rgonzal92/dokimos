@@ -34,9 +34,11 @@ type Advisory = Literal["", "mapping", "automation", "lead"]
 TEXT_LIMIT = 2_000
 _LABELS = frozenset("id obligation_ids priority category source deferred after_runs edited".split())
 _CASE_PART = re.compile(
-    r"""\\[\\'"`] | (?<=\w)' |
+    r"""\\[\\'"`“”‘’] | (?<=\w)' |
         "(?:[^"\\]|\\.)*+" |
         '(?:[^'\\]|\\.|(?<=\w)'(?=\w))*+' |
+        “(?:[^“”\\]|\\.)*+” |
+        ‘(?:[^‘’\\]|\\.|(?<=\w)’(?=\w))*+’ |
         `(?:[^`\\]|\\.)*+` |
         \s+""",
     re.VERBOSE,
@@ -250,7 +252,7 @@ def one_line(text: str) -> str:
 
 def _case_line(text: str) -> str:
     """Keep spaces inside quoted inputs while folding prose and line breaks."""
-    line = re.sub(r"[^\S ]+", " ", evidence_text(text))
+    line = " ".join(evidence_text(text).splitlines())
     return _CASE_PART.sub(lambda m: " " if m[0].isspace() else m[0], line).strip()
 
 

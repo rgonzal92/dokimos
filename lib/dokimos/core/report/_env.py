@@ -47,8 +47,8 @@ class ReadOnlyAttempt(ValueError):
         )
 
 
-def unique(items: list[str], field: str) -> set[str]:
-    if len(set(items)) != len(items) or not all(map(printable, items)):
+def unique(items: list[str], field: str, *, valid: Callable[[str], bool] = printable) -> set[str]:
+    if len(set(items)) != len(items) or not all(map(valid, items)):
         raise SettingsError(f"Use distinct, nonblank, printable entries in {field}.")
     return set(items)
 
