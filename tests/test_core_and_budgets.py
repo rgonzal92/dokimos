@@ -109,6 +109,45 @@ def test_source_map_store_modules_never_import_in_a_cycle() -> None:
     assert len(list(TopologicalSorter(graph).static_order())) == len(graph)
 
 
+SQL_ACCESS = {"execute", "executemany", "executescript", "tuple_cursor"}
+
+
+def sql_access(source: str) -> list[int]:
+    """Return the lines that name a database call, however the connection or cursor is spelled."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if (
+            (isinstance(node, ast.Attribute) and node.attr in SQL_ACCESS)
+            or (isinstance(node, ast.Name) and node.id in SQL_ACCESS)
+            or (isinstance(node, ast.alias) and node.name in SQL_ACCESS)
+        ):
+            found.append(node.lineno)
+    return sorted(found)
+
+
+def test_trace_runs_no_raw_sql() -> None:
+    found = [
+        f"{path.relative_to(ROOT)}:{line}"
+        for path in (LIB / "codemap/trace").rglob("*.py")
+        for line in sql_access(path.read_text())
+    ]
+    assert not found, f"Move each query into store/codemap_store: {found}"
+
+
+def test_raw_sql_check_finds_planted_queries_but_not_text() -> None:
+    planted = (
+        "from dokimos.store.db import tuple_cursor\n"
+        "run.conn.execute(sql)\n"
+        "conn.cursor().executemany(sql, rows)\n"
+        "conn.executescript(sql)\n"
+        "db.tuple_cursor(conn)\n"
+        "read = conn.execute\n"
+        "_execute(run)  # conn.execute(sql)\n"
+        "text = 'conn.execute(sql)'\n"
+    )
+    assert sql_access(planted) == [1, 2, 3, 4, 5, 6]
+
+
 def test_report_replay_reads_no_approval_and_rendering_stays_a_leaf() -> None:
     folder, package = LIB / "core/report", "dokimos.core.report"
     used = {path.stem: set(imports(path.read_text(), package)) for path in folder.glob("*.py")}
@@ -205,7 +244,7 @@ def test_production_line_budget() -> None:
 
 SUPPRESSION = re.compile(r"#\s*(?:noqa\b|type:\s*ignore\b)(?:\[[^]]*\])?(?::\s*[A-Z0-9, ]+)?(?P<reason>.*)")
 PATCHING = re.compile(r"\bmonkeypatch\.setattr\(|\bmock\.patch(?:\.object)?\(|\bpatch(?:\.object)?\(")
-COMMENT_LIMIT = 106
+COMMENT_LIMIT = 105
 PATCH_LIMIT = 40
 
 

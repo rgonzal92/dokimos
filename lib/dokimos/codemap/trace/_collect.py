@@ -97,7 +97,8 @@ class FactCollector(msgspec.Struct, frozen=True):
     def _definition(self, at: _Cited, callers: Iterable[Context], found: Collected) -> None:
         run, item = self.run, at.node.item
         helpers = run.cfg.map.permission_helpers
-        guards = run.guard_lines(at.node)
+        conditional = any(kind == "guard" for kind, _ in item.refs)
+        guards = self.g.queries.guard_lines(at.node.id) if conditional else {}
         found.facts.extend(fmt.guard_facts(item, guards, at.file, at.site, at.name, helpers))
         if item.ambiguous:
             run.add_gap("Rules withheld for merged definitions at " + at.site, tier=1, flag="withheld")

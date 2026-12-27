@@ -4,9 +4,6 @@ import heapq
 import re
 from collections import defaultdict
 from collections.abc import Iterator
-from typing import Any
-
-import msgspec
 
 from dokimos.codemap.trace import _format as fmt
 from dokimos.codemap.trace._routes import compatible_route
@@ -14,55 +11,36 @@ from dokimos.codemap.trace._run import Run
 from dokimos.core.endpoints import declared_page_route
 from dokimos.core.sanitize import shown as safe
 from dokimos.store import codemap_store as store
-from dokimos.store import db
 
 _FILLER = frozenset("a an the for to in on of when and with click open view select".split())
 _ACTIONS = {"save", "submit", "export", "delete", "cancel"}
 _SPELLINGS: dict[str, set[str]] = defaultdict(set)
 for _variant, _stem in store.VARIANTS.items():
     _SPELLINGS[_stem].add(_variant)
-_STR_LIST_DECODER = msgspec.json.Decoder(list[str])
 
 
-def _rows(run: Run, sql: str, params: tuple[object, ...]) -> Iterator[Any]:
-    cur = db.tuple_cursor(run.conn)
-    for idx, row in enumerate(cur.execute(sql, params)):
-        if idx & 127 == 0:
-            run.check()
-        yield row
-
-
-def _components(run: Run, query: str, terms: set[str]) -> Iterator[tuple[str, str, str, int]]:
-    sql = """SELECT n.node_id, n.repo_id, n.rel_path, n.name
-             FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
-             WHERE code_fts MATCH ? AND n.kind='component'"""
-    for nid, repo, rel, name in _rows(run, sql, (query,)):
+def _components(g: store.SourceGraph, query: str, terms: set[str]) -> Iterator[tuple[str, str, str, int]]:
+    for nid, repo, rel, name in g.queries.matching_components(query):
         if len(store.words(name) & terms) >= 2:
             yield repo, rel, name, nid
 
 
 def _definitions(
-    run: Run, query: str, terms: set[str]
+    g: store.SourceGraph, query: str, terms: set[str]
 ) -> Iterator[tuple[bool, int, str, str, str, str, int]]:
-    sql = """SELECT n.node_id, n.repo_id, n.rel_path, n.kind, n.name,
-                    CASE WHEN instr(n.attrs,'"aliases"')>0 AND length(n.attrs) BETWEEN 1 AND ?
-                         THEN json_extract(n.attrs,'$.aliases') END
-             FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
-             WHERE code_fts MATCH ?
-               AND n.kind NOT IN (SELECT value FROM json_each(?))"""
-    for nid, repo, rel, kind, name, raw in _rows(run, sql, (store.MAX_SUMMARY, query, store.UNLINKED_JSON)):
+    for nid, repo, rel, kind, name, aliases in g.queries.matching_definitions(query):
         cov = len(store.words(name) & terms)
-        match = cov or (raw and any(store.words(a) & terms for a in _STR_LIST_DECODER.decode(raw)))
+        match = cov or any(store.words(a) & terms for a in aliases)
         yield not match, -cov, repo, rel, kind, name, nid
 
 
-def _hits(run: Run, terms: set[str], *, primary: bool) -> set[int]:
+def _hits(run: Run, g: store.SourceGraph, terms: set[str], *, primary: bool) -> set[int]:
     """Search component names for two of the words, or every definition for any of them."""
     query = " OR ".join(f'"{term}"' for term in sorted(terms))
     if primary:
-        found = [row[-1] for row in heapq.nsmallest(101, _components(run, query, terms))]
+        found = [row[-1] for row in heapq.nsmallest(101, _components(g, query, terms))]
     else:
-        top = heapq.nsmallest(101, _definitions(run, query, terms))
+        top = heapq.nsmallest(101, _definitions(g, query, terms))
         # File paths are indexed too. Use those hits only when no name or alias matched.
         found = [row[-1] for row in top if row[0] == top[0][0]]
     if len(found) > 100:
@@ -70,14 +48,11 @@ def _hits(run: Run, terms: set[str], *, primary: bool) -> set[int]:
     return set(found[:100])
 
 
-def _control_leads(run: Run, terms: set[str]) -> list[str]:
+def _control_leads(run: Run, g: store.SourceGraph, terms: set[str]) -> list[str]:
     needles = [{t, *_SPELLINGS.get(t, ())} for t in terms]
-    sql = """SELECT route_pattern,intent,test_id,aria_name FROM pages p
-        CROSS JOIN locator_cache l ON l.page_id=p.page_id ORDER BY route_pattern,intent LIMIT 5001"""
-    rows = db.tuple_cursor(run.conn).execute(sql)
     pages: list[str] | None = None
     result: list[str] = []
-    for i, (path, intent, test_id, label) in enumerate(rows):
+    for i, (path, intent, test_id, label) in enumerate(g.queries.controls(5001)):
         if i == 5000:
             run.add_gap("partial control scan")
             break
@@ -87,8 +62,7 @@ def _control_leads(run: Run, terms: set[str]) -> list[str]:
             result.append(safe(declared_page_route(path)) + " Intent Locator, effects unknown")
             if ":" in path:
                 if pages is None:
-                    page_sql = "SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2000"
-                    pages = [p for (p,) in db.tuple_cursor(run.conn).execute(page_sql)]
+                    pages = [route for route, _ in g.queries.pages(2000)]
                 result.extend(
                     safe(declared_page_route(other)) + " parameter-compatible only"
                     for other in pages
@@ -141,8 +115,8 @@ class _Search:
         run, g, terms = self.run, self.g, self.terms
         named = len(terms) > 1 and not terms & _ACTIONS
         if named:
-            self.primary = _hits(run, terms, primary=True)
-        matches = self.primary or _hits(run, terms, primary=False)
+            self.primary = _hits(run, g, terms, primary=True)
+        matches = self.primary or _hits(run, g, terms, primary=False)
         self.uncertain = run.has_partial_gap()
         g.get(matches, headers=True)
         matches = {i for i in matches if g.nodes[i].item.name == self.phrase} or matches
@@ -155,7 +129,7 @@ class _Search:
             return self.qualified[chosen.pop()], []
         if self.primary:
             self._weaker_matches()
-        return None, fmt.choices(_control_leads(run, terms), self.reasons, self.grouped)
+        return None, fmt.choices(_control_leads(run, g, terms), self.reasons, self.grouped)
 
     def _consider(self, candidate: int, above: _Ancestors) -> None:
         run, g = self.run, self.g
@@ -206,7 +180,7 @@ class _Search:
 
     def _weaker_matches(self) -> None:
         run, g = self.run, self.g
-        extra = _hits(run, self.terms, primary=False) - self.primary
+        extra = _hits(run, g, self.terms, primary=False) - self.primary
         above = _Ancestors(g, extra, render=False)
         for candidate in sorted(extra):
             parents, routes = above.of(candidate)

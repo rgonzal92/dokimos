@@ -5,8 +5,6 @@ from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 from typing import Literal
 
-import msgspec
-
 from dokimos.codemap.trace import _format as fmt
 from dokimos.codemap.trace._collect import FactCollector, TraceSelection
 from dokimos.codemap.trace._contexts import Contexts, paths
@@ -317,11 +315,7 @@ class Explanation:
         return bounds
 
     def _note_unresolved_files(self) -> None:
-        sql = """SELECT DISTINCT w.repo_id,w.rel_path FROM code_nodes n
-            JOIN code_nodes w ON w.repo_id=n.repo_id AND w.rel_path=n.rel_path AND w.kind='unresolved'
-            WHERE n.node_id IN (SELECT value FROM json_each(?)) LIMIT 9"""
-        nodes = msgspec.json.encode(list(self.nodes)).decode()
-        for repo, path in self.run.conn.execute(sql, (nodes,)):
+        for repo, path in self.g.queries.unresolved_files(self.nodes):
             self.run.add_gap("Unresolved file reference at " + safe(repo + ":" + path))
 
     def render(self) -> list[str]:
