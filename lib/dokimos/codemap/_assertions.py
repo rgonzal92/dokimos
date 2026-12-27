@@ -101,6 +101,20 @@ def reachable_calls(block: SgNode, *, include_conditional: bool = False) -> Iter
         yield node
 
 
+def skip_modifier(fn: SgNode) -> bool:
+    fn = ts.expression_value(fn)
+    receiver = fn.field("object")
+    if not receiver or ts.expression_value(receiver).text() != "test":
+        return False
+    if prop := fn.field("property"):
+        name = prop.text()
+    elif index := fn.field("index"):
+        name = _addr.quoted(ts.expression_value(index).text())
+    else:
+        return False
+    return name in ("skip", "fixme")
+
+
 def _modifier(call: SgNode) -> str:
     """A skipped test declaration has a title and body. A modifier can take a predicate first."""
     args = _addr.nodes(call)
@@ -118,7 +132,7 @@ def skipped_scopes(root: SgNode, bodies: set[SgNode]) -> dict[SgNode, str]:
     skips: dict[SgNode, str] = {}
     for call in reachable_calls(root, include_conditional=True):
         fn = call.field("function")
-        if not fn or fn.text() not in ("test.skip", "test.fixme") or (guard := _modifier(call)) == "false":
+        if not fn or not skip_modifier(fn) or (guard := _modifier(call)) == "false":
             continue
         block = next((a for a in (call, *call.ancestors()) if a in bodies), None)
         callback = _callback(call)

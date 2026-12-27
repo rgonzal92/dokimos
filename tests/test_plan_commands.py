@@ -1467,6 +1467,9 @@ def test_final_save_rechecks_automated_rules_and_claims(
     [
         "test.skip(true, 'later')",
         "test.fixme(true, 'later')",
+        "test . skip(true)",
+        "test/*note*/.fixme(true)",
+        "test['skip'](true)",
         "test.skip(pending, 'later')",
         "test.fixme(({browserName}) => browserName === 'webkit', 'later')",
         "if (pending) test.skip()",

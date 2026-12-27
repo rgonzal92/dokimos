@@ -55,6 +55,11 @@ def scope(node: SgNode) -> SgNode | None:
         if parent.kind() in boundaries:
             return parent
         if (
+            parent.kind() in ("assignment_pattern", "object_assignment_pattern")
+            and parent.field("right") == node
+        ):
+            return parent
+        if (
             parent.kind() == "augmented_assignment_expression"
             and parent.field("right") == node
             and (operator := parent.field("operator"))
