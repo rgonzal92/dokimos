@@ -94,9 +94,9 @@ async def _matches(fields: FieldTracker, element: Element, value: str) -> bool:
     if value.startswith("text="):
         return await element.is_visible() and bool(
             await element.evaluate(
-                r"""(el, [fields, expected]) => {
+                """(el, [fields, expected]) => {
                     if (el.closest(fields) || el.querySelector(fields)) throw new Error();
-                    return el.innerText?.trim().replace(/\s+/g, ' ') === expected;
+                    return el.innerText?.trim() === expected;
                 }""",
                 [FIELDS, value[5:].strip()],
             )

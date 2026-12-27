@@ -817,6 +817,24 @@ async def test_ui_check_framed_refs_and_missing_cached_control(app: Harness) -> 
     ).fetchone()
 
 
+@pytest.mark.parametrize(
+    ("html", "displayed", "different"),
+    [
+        ("<pre id=t>North  Gate</pre>", "North  Gate", "North Gate"),
+        ("<div id=t style='white-space: pre-wrap'>North  Gate</div>", "North  Gate", "North Gate"),
+        ("<div id=t>North  Gate</div>", "North Gate", "North  Gate"),
+    ],
+)
+async def test_ui_check_matches_rendered_spaces(
+    app: Harness, html: str, displayed: str, different: str
+) -> None:
+    await app.act([HOME])
+    await app.page.set_content(html)
+    passed = await app.act([Step("check", "css:#t", f"text={displayed}")], screenshot=True)
+    failed = await app.act([Step("check", "css:#t", f"text={different}")], screenshot=True)
+    assert passed.ok and failed.check_failed is True
+
+
 async def test_ui_check_private_values_and_expected_text(app: Harness) -> None:
     await app.act([HOME])
     await app.page.set_content("""
