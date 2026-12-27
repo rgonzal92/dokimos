@@ -497,6 +497,28 @@ async def test_a_selector_does_not_follow_a_swapped_duplicate(app: Harness) -> N
     assert stopped.steps_completed == 1 and stopped.error
 
 
+async def test_a_refused_ref_check_still_remembers_a_repeated_control(app: Harness) -> None:
+    """The guard learns from the page read by the check, even though that check ends the call."""
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""<input aria-label="Note">
+        <div role="group" aria-label="Box"><p>Text</p></div>
+        <button onclick="hits++">Save</button><script>var hits = 0</script>""")
+    box = ref(await app.snapshot(), "group Box")
+    save = Step("click", "role:button:Save")
+    assert (await app.act([Step("fill", "role:textbox:Note", "x"), save])).ok
+    await app.page.evaluate("""() => {
+        document.querySelector('[role=group]').ariaLabel = 'Other';
+        document.body.append(document.querySelector('button').cloneNode(true));
+    }""")
+    stale = await app.act([Step("wait", box)])
+    assert "Stale reference (changed)" in str(stale.error)
+    await app.page.evaluate("document.querySelector('button:last-of-type').remove()")
+    refused = await app.act([save])
+    assert "moved the records" in str(refused.error) and await app.page.evaluate("hits") == 1
+    await app.snapshot()
+    assert (await app.act([save])).ok
+
+
 class InterruptedPage(Page):
     """A page where `event` happens during the first read of its controls after a hover."""
 

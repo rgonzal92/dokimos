@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, closing, suppress
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import msgspec
 import pytest
@@ -24,7 +24,7 @@ from browser_harness import HOME, Harness, limited
 from browser_harness import app as app
 from browser_harness import browser as browser
 from browser_harness import empty_database as empty_database
-from dokimos.browser import auth, locators
+from dokimos.browser import auth
 from dokimos.browser.connection import Browser
 from dokimos.browser.monitors import Monitor
 from dokimos.core.config import App, WorkspaceConfig
@@ -268,18 +268,18 @@ async def test_pending_popup_stops_export(app: Harness) -> None:
 
 
 async def test_popup_during_control_lookup_stops_click(app: Harness) -> None:
+    """Looking for a control to save asks whether it sits in a row. This one opens a window when asked."""
     assert (await app.act([HOME])).ok
     page = app.page
-    await page.set_content('<button onclick="edits++">Edit</button><script>let edits=0</script>')
-
-    async def find_edit(*_: object, **__: object) -> locators.Control:
-        async with page.expect_popup():
-            await page.evaluate("() => { window.open() }")
-        return locators.Control(page.get_by_text("Edit"))
-
-    with patch.object(locators, "control", find_edit):
-        result = await app.act([Step("click", "text:Edit")])
-    assert await page.evaluate("edits") == 0
+    nav.ensure_page(app.conn, "/items/:id")
+    await page.set_content("""<button id="edit" onclick="edits++">Edit</button><script>
+        let edits=0, lookups=0;
+        const edit=document.querySelector('button');
+        edit.closest=()=>{ lookups++; window.open(); return null; };
+    </script>""")
+    async with page.expect_popup():
+        result = await app.act([Step("click", "text:Edit", save_as="edit")])
+    assert await page.evaluate("[lookups, edits]") == [1, 0] and "Popup request" in str(result.error)
     assert not result.ok and result.steps_completed == 0 and result.evidence and result.evidence["popup"] == 1
 
 

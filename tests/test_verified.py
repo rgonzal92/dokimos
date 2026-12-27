@@ -175,6 +175,7 @@ async def test_visit_divergence(browser: Harness, capsys: pytest.CaptureFixture[
         browser.conn.execute("UPDATE pages SET frame_chain=''")
     result = await browser.act(steps(1073), token, screenshot=True)
     assert result.ok == (problem == "frame"), result
+    assert bool(result.current_url) == bool(result.screenshot_path) == result.ok
     if problem in {"agency", "role", "release", "stale", "stale-frame"}:
         assert reached == [] and not result.steps_completed
     else:
