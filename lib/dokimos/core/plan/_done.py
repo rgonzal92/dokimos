@@ -55,7 +55,7 @@ def _same(ledger: CoverageLedger, case: PlannedCase, run: PriorRun) -> bool:
     tested = next((c for c in plan.cases if c.id == case.id), None)
     return bool(
         tested
-        and tuple(recorded.pages) == case.pages
+        and tuple(recorded.pages) == tested.pages
         and recorded.api == case.api
         and recorded.accessibility == case.accessibility
         and plan.owns(run.run, run.start.plan_link, tested.after_runs)

@@ -439,6 +439,40 @@ def test_resume_rechecks_only_the_claim_that_moved_between_pages(
     assert json.loads(shown.splitlines()[1])["selected"] == ["C1"]
 
 
+def test_resume_rechecks_a_mapped_rule_that_changed_pages(capsys: pytest.CaptureFixture[str]) -> None:
+    Path("ticket.md").write_text(TICKET + "2. Open /basket\n")
+    paste = "--paste", "@ticket.md"
+    plans(capsys, "seed", "PROJ-7", *paste, "--name", "pay")
+    seats = case(
+        "C1",
+        ids("seats max 8")[0],
+        pages=["/checkout", "/basket"],
+        steps="Open the form on the Page with the seats field",
+        expected="Maximum of eight seats",
+    )
+    cases = [seats, case("C2", "R1")]
+    record = json.dumps({"obligations": [CLAIM], "cases": cases, "rest": REST, "final": True})
+    plans(capsys, "save", "pay", "--record", record)
+    plans(capsys, "start", "pay", "--run", "one", "--cases", "C1")
+    finish("one", "C1")
+    assert main(argv=["report", "one", "--finish"]) == 0
+
+    def resume(name: str) -> list[str]:
+        plans(capsys, "seed", "PROJ-7", *paste, "--name", name)
+        plans(capsys, "save", name, "--record", record)
+        shown = plans(capsys, "start", name, "--emit-only", "--prior-runs", "one")
+        selected: list[str] = json.loads(shown.splitlines()[1])["selected"]
+        return selected
+
+    assert resume("same") == ["C2"]
+    swapped = ROUTES.replace("/checkout", "/temp").replace("/basket", "/checkout").replace("/temp", "/basket")
+    Path("web/shop_routes.tsx").write_text(swapped)
+    shown = plans(capsys, "check", "pay", *paste)
+    assert "Stale Case C1" in shown and "no longer on /checkout" in shown
+    assert resume("other") == ["C1", "C2"]
+    assert load_run("one").verdict("C1") == "PASS"
+
+
 def test_external_runs_share_one_scan_until_all_links_are_found(capsys: pytest.CaptureFixture[str]) -> None:
     drafted(capsys, count=3)
     for run, case_id in (("one", "C1"), ("two", "C2")):
@@ -1508,6 +1542,37 @@ def test_check_flags_only_the_page_that_lost_a_shared_rule(capsys: pytest.Captur
     Path("web/Checkout.tsx").write_text(CHECKOUT.split("\n", 1)[1].replace("<Panel/>", "null"))
     shown = plans(capsys, "check", "pay")
     assert "Stale Case C1" in shown and "Stale Case C2" not in shown, shown
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "selected"),
+    [
+        (["/basket/:id"], ["/basket/:order/"], ["C1"]),
+        (["/basket/:id", "/summary"], ["/basket/:order/", "/summary"], ["C1"]),
+        (["web:/basket/:id"], ["other:/basket/:id"], ["C1", "C2"]),
+    ],
+)
+def test_resume_rechecks_only_changed_pages_of_a_shared_rule(
+    capsys: pytest.CaptureFixture[str], before: list[str], after: list[str], selected: list[str]
+) -> None:
+    Path("web/shop_routes.tsx").write_text(ROUTES.replace("/basket", "/basket/:id"))
+    plans(capsys, "seed", "web:Panel.tsx", "--name", "pay")
+    owner = ids("Panel displays owner")[0]
+    cases = [
+        case("C1", owner, pages=["/checkout", "/basket/:id"]),
+        case("C2", owner, pages=before, steps="Verify the basket owner"),
+    ]
+    save(capsys, cases=cases, rest=REST, final=True)
+    plans(capsys, "start", "pay", "--run", "one")
+    finish("one", "C1")
+    finish("one", "C2", first=2, route="/basket/:id")
+    Path("web/Checkout.tsx").write_text(CHECKOUT.split("\n", 1)[1].replace("<Panel/>", "null"))
+    plans(capsys, "seed", "web:Panel.tsx", "--name", "other")
+    cases[1]["pages"] = after
+    update = {"cases": cases, "rest": REST, "final": True}
+    plans(capsys, "save", "other", "--record", json.dumps(update))
+    shown = plans(capsys, "start", "other", "--emit-only", "--prior-runs", "one")
+    assert json.loads(shown.splitlines()[1])["selected"] == selected
 
 
 def test_ticket_report_matches_the_saved_claim_by_page(capsys: pytest.CaptureFixture[str]) -> None:
