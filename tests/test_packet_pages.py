@@ -8,7 +8,9 @@ from dokimos.store.navigation import Spec
 from dokimos.surface.packet_pages import PAGE_BUDGET, choose_pages, packet_pages
 
 
-def lead(route: str, key: int = 0, git: str | None = None, reason: str = "") -> store.PageLead:
+def lead(
+    route: str, key: int = 0, git: str | None = None, reason: str = "", *, site: str | None = None
+) -> store.PageLead:
     page = {
         "page_id": key,
         "route_pattern": route,
@@ -16,7 +18,7 @@ def lead(route: str, key: int = 0, git: str | None = None, reason: str = "") -> 
         "frame_chain": "",
         "reason": reason or route,
     }
-    return msgspec.convert({"page": page, "git_reason": git}, store.PageLead)
+    return msgspec.convert({"page": page, "ticket_site": site, "git_reason": git}, store.PageLead)
 
 
 def leads(*routes: str) -> tuple[store.PageLead, ...]:
@@ -63,8 +65,16 @@ def test_promoting_one_named_page_never_drops_another() -> None:
     pages = leads(*long)
     named = {long[2]: "web:C.tsx:1", long[3]: "web:D.tsx:1"}
     shown = choose_pages(ranking(pages, named=named))
-    assert routes(shown) == long[2:]
-    assert [page.reason for page in shown] == ["phrase lead (web:C.tsx:1)", "phrase lead (web:D.tsx:1)"]
+    assert routes(shown) == [long[3], long[2]]
+    assert [page.reason for page in shown] == ["phrase lead (web:D.tsx:1)", "phrase lead (web:C.tsx:1)"]
+
+
+def test_named_keyword_pages_never_push_out_a_page_that_only_the_ticket_led_to() -> None:
+    kept, _, cut = first = leads("/" + "a" * 320, "/" + "b" * 400, "/" + "c" * 320)
+    only_named = lead("/" + "z" * 320, 9, reason="exact route", site="")
+    named = {page.page.route_pattern: "web:A.tsx:1" for page in (kept, cut)}
+    shown = choose_pages(ranking((only_named, *first), first, named=named))
+    assert routes(shown) == routes((only_named, cut))
 
 
 def test_named_page_that_a_later_search_ranked_too_low_is_still_shown() -> None:
