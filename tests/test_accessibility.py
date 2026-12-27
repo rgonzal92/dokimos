@@ -31,6 +31,12 @@ pytestmark = pytest.mark.asyncio(loop_scope="module")
 _INNER = "<dialog open><button></button><button></button></dialog>"
 _NESTED = f'<iframe id="inner" srcdoc="{escape(_INNER)}"></iframe>'
 _CART = '<section id="cart"><button>Save</button></section>'
+_DIALOG = '<div role="dialog" aria-label="Main"><button>Continue</button></div>'
+_OTHER = '<div role="dialog " aria-label="Other"><button></button></div>'
+_SHADOW_DIALOG = """
+<div id="host"></div>
+<script>host.attachShadow({mode:"open"}).innerHTML = '<dialog open><button></button></dialog>'</script>
+"""
 _MODE = """
 <style>#mode:checked ~ #bad {display:none}</style>
 <section id="cart">
@@ -156,6 +162,24 @@ _SCENES = pytest.mark.parametrize(
             "frames omitted",
         ),
         ("<dialog></dialog>", dict(region="dialog"), "BLOCKED", "Gap:"),
+        *(
+            pytest.param((_DIALOG + extra, dict(region="dialog"), "BLOCKED", "Gap: unavailable"), id=name)
+            for name, extra in (("dialog-space", _OTHER), ("dialog-shadow", _SHADOW_DIALOG))
+        ),
+        pytest.param(
+            (
+                '<div role="unknown DIALOG\t"><button>Continue</button></div>'
+                '<div role="mark dialog"><button></button></div><dialog hidden open></dialog>',
+                dict(region="dialog"),
+                "PASS",
+                "Required button-name passed (1",
+            ),
+            id="dialog-first-recognized-role",
+        ),
+        pytest.param(
+            (_SHADOW_DIALOG, dict(region="dialog"), "FAIL", "Required button-name violation (1"),
+            id="dialog-shadow-only",
+        ),
         ('<section id="cart">Empty</section>', dict(region="#cart"), "BLOCKED", "inapplicable"),
         ("<button>Save</button><iframe></iframe>", dict(region=""), "BLOCKED", "frames omitted"),
         (
