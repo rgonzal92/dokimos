@@ -500,6 +500,8 @@ def save_check(
     response: ApiResult | None = None,
     accessibility: AccessibilityCheck | None = None,
     scanned: ScanResult | None = None,
+    matched: str = "",
+    unlinked: tuple[str, ApiResult | ScanResult] | None = None,
 ) -> str:
     at, version = (200, "B") if key else (100, "A")
     env = clock(at)
@@ -512,7 +514,11 @@ def save_check(
         api=api,
         accessibility=accessibility,
     )
-    record_event(name, Start("test", "INV-1", case.criteria, case.pages, [case], ["C"]), env=env)
+    cases = [case]
+    if unlinked:
+        cases.append(msgspec.structs.replace(case, id="D"))
+    start = Start("test", "INV-1", case.criteria, case.pages, cases, [c.id for c in cases])
+    record_event(name, start, env=env)
     decision = Decision(
         "C",
         1,
@@ -545,13 +551,22 @@ def save_check(
         "C",
         1,
         token,
-        "Visible" if key else "Save failed",
-        "match" if key else "contradiction",
+        matched or ("Visible" if key else "Save failed"),
+        "match" if key or matched else "contradiction",
         True,
         finding=key,
         match_basis="Same save" if key else "",
     )
     record_event(name, claim, env=env)
+    if unlinked:
+        actual, result = unlinked
+        record_event(name, msgspec.structs.replace(decision, case="D"), env=env)
+        other = record_event(name, msgspec.structs.replace(batch, case="D"), env=env).batch
+        if isinstance(result, ApiResult):
+            run_check(other, "D", route, env, api=result)
+        else:
+            run_check(other, "D", route, env, scan=result)
+        record_event(name, Assessment("D", 1, other, actual, "match", True), env=env)
     if key:
         return command(root, "finding", "verify", key, "--run", name, "--trigger", "Save")
     return command(
@@ -563,12 +578,63 @@ def save_check(
         "--title",
         "Save",
         "--symptom",
-        "Save failed",
+        claim.actual,
         "--batch",
         token,
         "--trigger",
         "Save",
     ).strip()
+
+
+@pytest.mark.parametrize(
+    "check, failure, symptom, unrelated",
+    [
+        (
+            ApiCheck("PATCH", "/orders/:id", 201),
+            ApiResult(200),
+            "Success visible, received 200",
+            ("Success visible, received 202", ApiResult(202)),
+        ),
+        (
+            AccessibilityCheck("label"),
+            scan("violation"),
+            "Success visible, missing label",
+            ("Success visible, missing label", scan(advisory="violation")),
+        ),
+    ],
+)
+def test_an_unlinked_required_check_failure_blocks_verification_despite_ui_match(
+    tmp_path: Path,
+    check: ApiCheck | AccessibilityCheck,
+    failure: ApiResult | ScanResult,
+    symptom: str,
+    unrelated: tuple[str, ApiResult | ScanResult],
+) -> None:
+    expected = "Success visible\n" + check.label()
+
+    def save(name: str, key: str = "", unlinked: tuple[str, ApiResult | ScanResult] | None = None) -> str:
+        response = failure if isinstance(failure, ApiResult) else None
+        scanned = failure if isinstance(failure, ScanResult) else None
+        return save_check(
+            tmp_path,
+            name,
+            key,
+            expected,
+            api=check if isinstance(check, ApiCheck) else None,
+            response=ApiResult(201) if key and response else response,
+            accessibility=check if isinstance(check, AccessibilityCheck) else None,
+            scanned=scan() if key and scanned else scanned,
+            matched="" if key else symptom,
+            unlinked=unlinked,
+        )
+
+    key = save("original")
+    result = save("repeated", key, (symptom, failure))
+    assert "PASS 1 · FAIL 1" in command(tmp_path, "report", "repeated")
+    assert "OPEN" in result and "Covered 0/1" in result
+    assert "status: OPEN" in command(tmp_path, "finding", "show", key)
+    assert "VERIFIED FIXED" in save("clean", key, unrelated)
+    assert "Correction · D" not in command(tmp_path, "finding", "show", key)
 
 
 def test_verification_requires_the_original_api_check(tmp_path: Path) -> None:
