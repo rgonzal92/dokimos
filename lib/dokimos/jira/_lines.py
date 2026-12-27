@@ -39,6 +39,8 @@ _OPPOSITES = {
     "deselected": "selected",
 }
 _STATE = re.compile(r"\b(is|are|be) (" + "|".join(_OPPOSITES) + r")\b")
+_CONDITION = r"\b(?:if|when|unless|while)\b"
+_CHOICE = re.compile(rf"^({_CONDITION} .*?\b(?:select|choose|pick) option \d+) ", re.I)
 
 
 def starts_section(summary: str) -> bool:
@@ -92,6 +94,8 @@ def _statement(line: str) -> str:
     text = _normalize(line).rstrip(" .,:;!?…")
     parts = quoted_parts(text)
     parts[::2] = map(_expand, parts[::2])
+    if "," not in parts[0]:
+        parts[0] = _CHOICE.sub(r"\1, ", parts[0])
     for index in range(0, len(parts), 2):
         text = parts[index]
         verb = re.search(
@@ -161,7 +165,7 @@ def _expand(text: str) -> str:
 
 
 def _conditions(prose: str) -> Iterator[tuple[int, int]]:
-    for condition in re.finditer(r"\b(?:if|when|unless|while)\b[^,]*", prose):
+    for condition in re.finditer(_CONDITION + r"[^,]*", prose):
         if condition.span() == (0, len(prose)):
             state = re.search(r"\b(?:is|are|be) (?:not )?(?!not )\S+ ", prose)
             yield 0, state.end() if state else 0

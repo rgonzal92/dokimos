@@ -339,6 +339,10 @@ _OPPOSITE_PAIRS = [
     ("The balance must be $1,500.00", "The balance must be $500.00"),
     ("The balance must be $1500.00", "The balance must be $500.00"),
     ("When the balance is $1,500, show tax", "When the balance is $1500, hide tax"),
+    ("When I select option 1 show tax", "When I select option 1 hide tax"),
+    ("When I select option 1, show tax", "When I select option 1, hide tax"),
+    ("When I select option 1 show tax", "When I select option 1, hide tax"),
+    ("When I select option 1 show at least 6 rows", "When I select option 1, show at most 5 rows"),
     ('Enter the exact value "1,500"', 'Enter the exact value "1500"'),
     ('Enter the exact value "-1"', 'Enter the exact value "−1"'),
     ("The checkbox is checked", "The checkbox is unchecked"),
@@ -393,7 +397,7 @@ def test_disputed_rules_are_blocked_while_others_can_proceed(
     assert citation("Keep the route").startswith(f"jira {SITE} {ISSUE} section ")
 
 
-_COMPATIBLE_AMOUNTS = [
+_COMPATIBLE_PAIRS = [
     ("The balance must be $1,500.00", "The balance must be $1500.00"),
     ("Balance must be −1,500,000", "Balance must be -1500000"),
     ("Show at least 3 rows", "Show at most 5 rows"),
@@ -403,13 +407,18 @@ _COMPATIBLE_AMOUNTS = [
     ("When online, show > 5 rows", "When offline, show <= 5 rows"),
     ("Show at least 6 rows if saved", "Show at most 5 rows if pending"),
     ("When the row count is > 5, show tax", "When the row count is <= 5, show tax"),
+    ("When I select option 1 show tax", "When I select option 2 hide tax"),
+    ("When I select option 1 show tax", "When I select option 2 show tax"),
+    ("When I select option 1, show tax", "When I select option 2, hide tax"),
+    ("When I select option 1, show tax", "When I select option 2, show tax"),
+    ("When I select option 1 in step 2, show tax", "When I select option 1 in step 3, hide tax"),
 ]
 
 
 @pytest.mark.parametrize(
     ("first", "second"),
     [
-        *_COMPATIBLE_AMOUNTS,
+        *_COMPATIBLE_PAIRS,
         ("Show route A-1", "Show route A-2"),
         ("Show route A-1,500", "Show route A-1,600"),
         ("When the balance is $1,500, show tax", "When the balance is $1,600, hide tax"),
@@ -820,7 +829,7 @@ def test_inline_content_never_leaves_a_partial_rule(connection: Path, source: st
 @pytest.mark.parametrize(
     ("short", "long"),
     [
-        *_COMPATIBLE_AMOUNTS,
+        *_COMPATIBLE_PAIRS,
         ('Show "AB  CD"', 'Display "AB  CD"'),
         ("Balance must be -1", "Balance must be −1"),
         ("Balance must be 1", "Balance must be +1"),
