@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from ast_grep_py import SgNode
 
 from dokimos.codemap import _addresses as _addr
+from dokimos.codemap import ts
 from dokimos.core.sanitize import evidence_text, shown, spec_text
 from dokimos.store import codemap_store as store
 
@@ -19,6 +20,62 @@ def body(call: SgNode) -> SgNode | None:
             if arg.kind() in ("arrow_function", "function_expression"):
                 return arg.field("body")
     return None
+
+
+def _skipped_step(call: SgNode, fn: SgNode, *, include_conditional: bool) -> SgNode | None:
+    """Recognize skip on the step callback's own first parameter."""
+    receiver = fn.field("object")
+    guard = (_addr.args(call) or ["true"])[0]
+    if not receiver or guard == "false":
+        return None
+    callback = next(
+        (a for a in call.ancestors() if a.kind() == "arrow_function" or a.field("parameters")), None
+    )
+    args = callback.parent() if callback else None
+    outer = args.parent() if args else None
+    if not callback or not outer or not (method := outer.field("function")) or method.text() != "test.step":
+        return None
+    step = callback.field("body")
+    if include_conditional and (guard != "true" or _addr.scope(call) != step):
+        return None
+    parameter = callback.field("parameter")
+    if params := callback.field("parameters"):
+        parameter = next(
+            (p.field("pattern") for p in params.children() if p.kind() == "required_parameter"), None
+        )
+    return step if parameter and parameter.text() == receiver.text() else None
+
+
+def reachable_calls(block: SgNode, *, include_conditional: bool = False) -> Iterator[SgNode]:
+    """Keep calls up to and including an exit expression in each callback.
+
+    A possible exit disqualifies later evidence. A test modifier still matters if it can run.
+    """
+    ends: dict[SgNode, int] = {}
+
+    def enter(callback_body: SgNode) -> None:
+        for statement in callback_body.children():
+            if include_conditional and statement.kind() not in {"return_statement", "throw_statement"}:
+                continue
+            if ts.direct_exit(statement):
+                ends[callback_body] = statement.range().end.index
+                break
+
+    enter(block)
+    for call in block.find_all(kind="call_expression"):
+        if ends and any(a in ends and call.range().start.index >= ends[a] for a in call.ancestors()):
+            continue
+        fn = call.field("function")
+        if fn and fn.text() == "test.step" and (step := body(call)):
+            enter(step)
+        elif (
+            fn
+            and (prop := fn.field("property"))
+            and prop.text() == "skip"
+            and (step := _skipped_step(call, fn, include_conditional=include_conditional))
+        ):
+            ends[step] = call.range().end.index
+        yield call
 
 
 def _matcher(call: SgNode) -> str:
@@ -41,7 +98,7 @@ def checks(block: SgNode) -> Iterator[tuple[SgNode, str]]:
         return code if code.kind() == "statement_block" else code.parent()
 
     scopes = [home(block)]
-    for call in block.find_all(kind="call_expression"):
+    for call in reachable_calls(block):
         if _addr.scope(call) not in scopes:
             continue
         fn = call.field("function")

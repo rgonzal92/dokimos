@@ -9,12 +9,14 @@ import msgspec
 import pytest
 from blake3 import blake3
 
+from dokimos.codemap import pwtest
 from dokimos.codemap.sync import sync_repos
+from dokimos.core.plan import Citation
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.navigation import existing_tests
 from dokimos.surface.context_packet import PacketRequest, packet
-from sample_code import workspace
+from sample_code import read_inventory, workspace
 
 
 def test_existing_tests_follow_literal_routes_and_hide_private_details(tmp_path: Path) -> None:
@@ -414,6 +416,29 @@ def test_ice_skipped(tmp_path: Path, modifier: str) -> None:
     assert "icicle" in match[2]
 
 
+@pytest.mark.parametrize("modifier", ["test.skip()", "test.fixme()"])
+def test_dead_modifiers_do_not_disable_a_test_but_possible_ones_still_do(
+    tmp_path: Path, modifier: str
+) -> None:
+    cfg = workspace(tmp_path)
+    source = f"""test('active', async ({{page}}) => {{
+  await page.goto('/orders')
+  return expect(total).toBe(5)
+  {modifier}
+}})
+test('conditional', async ({{page}}) => {{
+  await page.goto('/orders')
+  if (late) return
+  {modifier}
+}})
+"""
+    (tmp_path / "specs/main.spec.ts").write_text(source)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        (page,) = read_inventory(conn, cfg, ["/orders"], pages=1).pages
+        assert [(test.title, test.checks) for test in page.tests] == [("active", ("expect(total).toBe(5)",))]
+
+
 def test_ice_step(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     (tmp_path / "specs/main.spec.ts").write_text("""
@@ -734,6 +759,72 @@ def test_cited_tests_are_read_only_while_current_and_within_the_file_cap(tmp_pat
         moved = msgspec.structs.replace(cited["beta"], page="specs:/invoices")
         fresh = store.read_fresh_specs(conn, cfg, [moved])
         assert (fresh.texts, fresh.omitted) == ({}, ())
+
+
+@pytest.mark.parametrize("exit_statement", ["return", "throw new Error()"])
+def test_sync_and_citations_exclude_unreachable_test_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_statement: str
+) -> None:
+    cfg = workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / ".dokimos/state.db"
+    check = "expect(page.getByText('Total')).toBeVisible()"
+    with closing(db.connect(path)) as conn:
+        for statement in (exit_statement, ""):
+            source = f"""test('total', async ({{page}}) => {{
+  await page.goto('/orders')
+  {statement}
+  await {check}
+  await page.goto('/invoices')
+}})
+"""
+            (tmp_path / "specs/main.spec.ts").write_text(source)
+            sync_repos(conn, cfg.repos)
+            inventory = read_inventory(conn, cfg, ["/orders", "/invoices"])
+            pages = {page.route: page.tests for page in inventory.pages}
+            (order,) = pages["/orders"]
+            citation = Citation("web:/orders", order.file, 4, order.revision, 1, check)
+            verified = pwtest.verify_citations(path, {"total": citation})
+            assert verified == ({} if statement else {"total": True})
+            assert order.checks == (() if statement else (check,))
+            assert pages["/invoices"] == (() if statement else (order,))
+
+
+@pytest.mark.parametrize(
+    ("parameter", "exit_statement"),
+    [
+        ("()", "return"),
+        ("()", "if (late) { return }"),
+        ("(step)", "step.skip()"),
+        ("info", "info.skip(true)"),
+        ("(info: TestStepInfo)", "info.skip(late, 'later')"),
+    ],
+)
+def test_exit_in_a_step_leaves_the_enclosing_test_and_other_steps_reachable(
+    parameter: str, exit_statement: str
+) -> None:
+    source = f"""test('total', async () => {{
+  const helper = () => {{ return }}
+  await test.step('outer', async (step) => {{
+    step.skip(false)
+    await test.step('inner', async {parameter} => {{
+      await expect(before).toBeVisible()
+      {exit_statement}
+      await expect(bypassed).toBeVisible()
+    }})
+    await expect(after).toBeVisible()
+  }})
+  return expect(done).toBeVisible()
+  await test.step('late', () => expect(missed).toBeVisible())
+}})
+test('next', async () => expect(other).toBeVisible())
+"""
+    assert pwtest.assertions(source) == {
+        (1, 6, "expect(before).toBeVisible()"),
+        (1, 10, "expect(after).toBeVisible()"),
+        (1, 12, "expect(done).toBeVisible()"),
+        (15, 15, "expect(other).toBeVisible()"),
+    }
 
 
 def test_assertions_cover_split_calls_and_steps_but_not_disabled_or_conditional_ones() -> None:
