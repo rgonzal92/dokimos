@@ -1,0 +1,19 @@
+{
+  "files": {
+    "includes": [
+      "src/**/*.ts",
+      "tests/**/*.ts",
+      "scripts/*.mjs",
+      "scripts/*.ts",
+      "vitest.config.ts",
+      "*.mjs",
+      "*.json",
+      "scripts/*.json",
+      "src/**/*.json",
+      "!.mcp.json",
+      "!package-lock.json"
+    ]
+  },
+  "formatter": { "enabled": true, "indentStyle": "space", "lineWidth": 110 },
+  "linter": { "enabled": true, "rules": { "preset": "recommended" } }
+}

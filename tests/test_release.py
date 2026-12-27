@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from bump_version import bump
-from check_release import RECORD, VERSION_FILES, code_lines, runtime_record
+from check_release import GUARD_ASSETS, RECORD, VERSION_FILES, code_lines, runtime_record
 from dokimos.surface import build_info
 from sample_code import fixture_git
 
@@ -278,3 +278,56 @@ def test_user_package_graph() -> None:
         key(lock + '\n[[package]]\nname = "greenlet"\n')
     with pytest.raises(ValueError, match="missing"):
         key(lock.replace('name = "greenlet"\nversion', 'name = "unknown"\nversion'))
+
+
+def node_version(root: Path, value: str) -> None:
+    for name in GUARD_ASSETS:
+        put(root, name, "bundle")
+    package = {"name": "dokimos", "version": value}
+    put(root, "package.json", json.dumps(package))
+    put(root, "package-lock.json", json.dumps({**package, "packages": {"": package}}))
+    put(root, "src/version.ts", f'export const VERSION = "{value}";\n')
+    put(root, "src/core/example.ts", "/* Test */\nexport const sample = 42;\n")
+
+
+def test_mixed_release_and_cutover(tmp_path: Path, base: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    node_version(tmp_path, "0.1.9")
+    bump("0.2.0", dry_run=False)
+    mixed = commit(tmp_path)
+    assert "TypeScript lines 2 / 34,000 (+2)" in check(tmp_path, base, mixed)
+    assert json.loads(Path("package-lock.json").read_text())["packages"][""]["version"] == "0.2.0"
+    for name in ("pyproject.toml", "uv.lock", "lib/dokimos/__init__.py", RECORD, SERVER):
+        Path(name).unlink()
+    bump("patch", dry_run=False)
+    node = commit(tmp_path)
+    assert "version increased" in check(tmp_path, mixed, node)
+    put(tmp_path, "dist/guard.mjs", "changed")
+    check(tmp_path, node, commit(tmp_path), error="increase")
+
+
+@pytest.mark.parametrize("name", ["package.json", "package-lock.json", "src/version.ts"])
+def test_node_drift(tmp_path: Path, base: str, name: str) -> None:
+    version(tmp_path, "0.2.0")
+    node_version(tmp_path, "0.2.0")
+    path = tmp_path / name
+    path.write_text(path.read_text().replace("0.2.0", "0.1.9"))
+    check(tmp_path, base, commit(tmp_path), error="version mismatch")
+    path.unlink()
+    check(tmp_path, base, commit(tmp_path), error="incomplete")
+
+
+def test_typescript_budget(tmp_path: Path, base: str) -> None:
+    version(tmp_path, "0.2.0")
+    node_version(tmp_path, "0.2.0")
+    put(tmp_path, "src/new.ts", "// excluded\n\n" + "run();\n" * 33_998)
+    assert "TypeScript lines 34,000 / 34,000 (0 remaining)" in check(tmp_path, "--working-tree")
+    put(tmp_path, "src/new.ts", "run();\n" * 33_999)
+    check(tmp_path, base, commit(tmp_path), error="line limit")
+
+
+def test_node_release_requires_grammar(tmp_path: Path, base: str) -> None:
+    version(tmp_path, "0.2.0")
+    node_version(tmp_path, "0.2.0")
+    (tmp_path / "dist/tree-sitter-bash.wasm").unlink()
+    check(tmp_path, base, commit(tmp_path), error="Missing Guard")

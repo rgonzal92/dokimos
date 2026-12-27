@@ -6,8 +6,8 @@ reports and screenshots locally.
 
 ## Install
 
-Requires native Linux or Ubuntu on WSL2 with Python 3.12+, `uv`, Git, Claude
-Code and Linux Chrome or Edge. WSL2 needs WSLg for sign-in and supports only
+Requires native Linux or Ubuntu on WSL2 with Node.js 24+, Python 3.12+,
+`uv`, Git, Claude Code and Linux Chrome or Edge. WSL2 needs WSLg for sign-in and supports only
 the default per-connection browser.
 
 In your application folder, install Dokimos for your local project:

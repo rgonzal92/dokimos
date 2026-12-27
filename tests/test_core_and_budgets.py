@@ -2,6 +2,7 @@
 
 import ast
 import errno
+import hashlib
 import re
 import shutil
 import subprocess
@@ -714,7 +715,19 @@ SECRET = re.compile(
 )
 
 
-AXE_HOSTS = {
+WASM = {
+    "dist/tree-sitter-bash.wasm": "8292919c88a0f7d3fb31d0cd0253ca5a9531bc1ede82b0537f2c63dd8abe6a7a",
+    "dist/web-tree-sitter.wasm": "b64cf74c14a04c90fd4fc8a343632fd25a29ef9d91ae0ada0fe3eaf80cdcd658",
+}
+REVIEWED_HOSTS = {
+    "package-lock.json": {
+        "github.com",
+        "liberapay.com",
+        "opencollective.com",
+        "paulmillr.com",
+        "registry.npmjs.org",
+        "tidelift.com",
+    },
     "lib/dokimos/axe/axe.min.js": {
         "core-js.io",
         "dequeuniversity.com",
@@ -742,15 +755,18 @@ def test_public_files() -> None:
         assert not {".dokimos", ".env"} & set(Path(name).parts)
         path = (ROOT / name).resolve()
         assert path.is_relative_to(ROOT)
+        if name in WASM:
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == WASM[name]
+            continue
         content = path.read_text()
         if SECRET.search(content):
             pytest.fail(f"Possible credential in {name}", pytrace=False)
         allowed = {"localhost", "127.0.0.1", "example.com", "example.net", "example.org"}
         if name in {"uv.lock", "tests/test_core_and_budgets.py"}:
             allowed |= {"pypi.org", "files.pythonhosted.org"}
-        allowed.update(AXE_HOSTS.get(name, ()))
+        allowed.update(REVIEWED_HOSTS.get(name, ()))
         if name == "tests/test_core_and_budgets.py":
-            allowed.update(*AXE_HOSTS.values())
+            allowed.update(*REVIEWED_HOSTS.values())
         for host in HOST.findall(content.lower()) + DOMAIN.findall(content.lower()):
             if host not in allowed and not host.endswith((".test", ".example", ".invalid")):
                 pytest.fail(f"Review hostname in {name}", pytrace=False)

@@ -28,6 +28,10 @@ pattern, used as its example link.
 constraints and links across its source files. _Avoid_: codemap (except the
 module name), index, saved map
 
+**Ledger database**: The private TypeScript store for Evidence Declarations,
+Test Plans, run history and Findings. Rebuilding the Source Map leaves these
+records intact. The Coverage Ledger is the part that records one plan.
+
 **Generation**: The identifier of the saved Source Map inputs a lookup reads.
 An unchanged sync can reuse it. An answer holds only for its Generation.
 

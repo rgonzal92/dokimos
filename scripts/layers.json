@@ -1,0 +1,11 @@
+{
+  "version.ts": 0,
+  "core": 0,
+  "store": 1,
+  "codemap": 2,
+  "browser": 2,
+  "jira": 2,
+  "gitlab": 2,
+  "surface": 3,
+  "hooks": 0
+}

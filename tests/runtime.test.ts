@@ -1,0 +1,123 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test } from "vitest";
+import { setup, verifyRuntime } from "../src/store/runtime.ts";
+
+test("a substituted native binary cannot be loaded from a runtime", ({ onTestFinished }) => {
+  const root = mkdtempSync(join(tmpdir(), "dokimos-native-"));
+  onTestFinished(() => rmSync(root, { recursive: true }));
+  const folder = "node_modules/better-sqlite3/prebuilds";
+  mkdirSync(join(root, folder), { recursive: true });
+  const file = join(folder, `linux-${process.arch}.node`);
+  const target = join(root, file);
+  copyFileSync(file, target);
+  expect(verifyRuntime(root)).toBe(target);
+  writeFileSync(target, "substitute");
+  expect(() => verifyRuntime(root)).toThrow("SQLite");
+});
+
+test("setup does not write to plugin data before lock approval", ({ onTestFinished }) => {
+  const root = mkdtempSync(join(tmpdir(), "dokimos-setup-"));
+  onTestFinished(() => rmSync(root, { recursive: true }));
+  const data = join(root, "private");
+  const project = join(root, "app");
+  mkdirSync(project);
+  const call = (...args: string[]) =>
+    spawnSync(process.execPath, ["scripts/node-runtime.mjs", data, project, ...args], { encoding: "utf8" });
+  expect(call("--check").stdout).toMatch(/^APPROVAL_REQUIRED [0-9a-f]{64}\n$/);
+  expect(call("--install", "bad").status).toBe(1);
+  expect(existsSync(data)).toBe(false);
+});
+
+test("setup cannot publish an interrupted copy or reuse changed runtime files", ({ onTestFinished }) => {
+  const root = mkdtempSync(join(tmpdir(), "dokimos-bootstrap-"));
+  onTestFinished(() => rmSync(root, { recursive: true }));
+  const data = join(root, "private");
+  const project = join(root, "app");
+  mkdirSync(project);
+  const npm = join(root, "npm");
+  writeFileSync(
+    npm,
+    `#!/bin/sh
+set -eu
+test "$*" = 'ci --ignore-scripts --omit=dev --no-bin-links --no-audit --no-fund'
+p=node_modules/better-sqlite3/prebuilds
+mkdir -p "$p"
+cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
+[ -f "${root}/finish" ]
+`,
+  );
+  chmodSync(npm, 0o700);
+  const call = (...args: string[]) =>
+    spawnSync(process.execPath, ["scripts/node-runtime.mjs", data, project, ...args], {
+      encoding: "utf8",
+      timeout: 5000,
+      env: { PATH: `${root}:/usr/bin`, HOME: root },
+    });
+  const pending = call("--check").stdout;
+  const hash = pending.trim().split(" ")[1] ?? "";
+  expect(call("--install", hash).status).toBe(1);
+  expect(call("--check").stdout).toEqual(pending);
+  writeFileSync(join(root, "finish"), "");
+  expect(call("--install", hash).status).toBe(1);
+  expect(call("--check").stdout).toBe(pending);
+  const deps = [
+    "@noble/hashes",
+    "better-sqlite3",
+    "valibot",
+    "smol-toml",
+    "koffi",
+    "node-addon-api",
+    `@koromix/koffi-linux-${process.arch}`,
+  ];
+  for (const dep of deps)
+    cpSync(join("node_modules", dep), join(root, "node_modules", dep), { recursive: true });
+  writeFileSync(npm, '#!/bin/sh\ncp -r "$(dirname "$0")/node_modules" .\n');
+  const ready = call("--install", hash);
+  expect(ready.stdout).toMatch(/^READY /);
+  expect(call("--check").stdout).toBe(ready.stdout);
+  const installed = join(data, ready.stdout.trim().slice(6), "src/version.ts");
+  expect(readFileSync(installed, "utf8")).toContain("VERSION");
+  const identify = (cwd: string) =>
+    execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        'import {buildHash} from "./src/core/build.ts"; process.stdout.write(buildHash())',
+      ],
+      { cwd, encoding: "utf8" },
+    );
+  expect(identify(join(data, ready.stdout.trim().slice(6)))).toBe(identify(process.cwd()));
+  writeFileSync(installed, "modified");
+  expect(call("--check").status).toBe(1);
+});
+
+test("setup rejects data aliases and locations that would let the project modify installed code", ({
+  onTestFinished,
+}) => {
+  const root = mkdtempSync(join(tmpdir(), "dokimos-locations-"));
+  onTestFinished(() => rmSync(root, { recursive: true }));
+  const app = join(root, "app");
+  const data = join(root, "data");
+  mkdirSync(app);
+  mkdirSync(data);
+  const alias = join(root, "link");
+  symlinkSync(data, alias);
+  for (const dir of [app, join(app, "runtime"), alias, join(alias, "runtime"), `${root}/missing/../data`]) {
+    expect(() => setup([dir, app, "--check"])).toThrow();
+  }
+});

@@ -136,3 +136,12 @@ Allow read-only Prerequisite checks, but refuse ordinary batches and
 withhold PASS and FAIL for those cases. Resolving a Gap or editing the
 saved plan cannot give the earlier run credit. Once the blocker is
 resolved, start a new run to collect the case's evidence.
+
+## Coverage Ledger in TypeScript
+
+Store plans, Obligations, Test Cases, Gaps and run links in the durable
+ledger database (ADR-0003). A linked run must match both the unique link
+and the run ID. Keep the existing digest and stale-case rules. A map sync
+or failed save cannot remove a plan. Each numbered migration records its
+SHA-256 digest. Stop on unknown, missing or altered history and preserve
+the data for inspection. The Markdown copy remains a view of the plan.

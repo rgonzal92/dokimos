@@ -43,3 +43,19 @@ restart. Warm starts still run the verified worker directly.
 Installing at startup or in a `SessionStart` hook would bypass approval and
 risk a startup timeout. A setup-only tool followed by tools/list_changed
 would depend on Claude Code refreshing its cached tool list over stdio.
+
+## Mixed releases in 0.2
+
+The plugin manifest supplies the release version. At each revision check
+each present runtime as a complete set. The Node set includes both npm
+manifests, both root versions in the lock and `src/version.ts`. The Python
+set keeps its runtime receipt until cutover. The source inventory includes
+the TypeScript files, SQL migrations, Guard bundle and grammar assets.
+A change to any shipped input requires a version increase.
+
+For Node setup, require explicit approval of the lock digest. Install
+production dependencies into a private staging directory with
+`npm ci --ignore-scripts --omit=dev`. Use the bundled Linux prebuild in
+better-sqlite3 13.2.0. Verify its platform-specific SHA-256 before loading
+it. An incomplete install cannot publish a ready runtime. Keep the
+Python launcher active until the CLI and history migration are ready.

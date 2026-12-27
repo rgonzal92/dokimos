@@ -1,0 +1,223 @@
+import { execFile } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import * as fc from "fast-check";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { connectLedger, connectMap, snapshot, write } from "../src/store/db.ts";
+
+let dir: string, mapPath: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "dokimos-store-"));
+  mapPath = join(dir, "map.db");
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+test("map search stems words, tracks edits and removes deleted source files", () => {
+  const db = connectMap(mapPath);
+  try {
+    expect(statSync(mapPath).mode & 0o777).toBe(0o600);
+    expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
+    expect(db.pragma("synchronous", { simple: true })).toBe(1);
+    db.exec(`INSERT INTO repos(repo_id,root,role) VALUES('web','.','frontend');
+      INSERT INTO indexed_files VALUES('web','a.ts','hash','ts',1,NULL);
+      INSERT INTO code_nodes VALUES(1,'web','a.ts','component','Editor','save',1,NULL)`);
+    const search = db.prepare("SELECT name FROM code_fts(?)");
+    expect(search.all("saving")).toEqual([{ name: "Editor" }]);
+    db.exec("UPDATE code_nodes SET terms='submit'");
+    expect(search.all("save")).toEqual([]);
+    expect(search.all("submit")).toEqual([{ name: "Editor" }]);
+    db.exec("DELETE FROM repos");
+    expect(search.all("submit")).toEqual([]);
+  } finally {
+    db.close();
+  }
+});
+
+test("ledger stores append-only run history separately and refuses changed migrations", () => {
+  const path = join(dir, "ledger.db");
+  let db = connectLedger(path);
+  try {
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(db.pragma("synchronous", { simple: true })).toBe(2);
+    expect(() => db.prepare("SELECT * FROM code_nodes")).toThrow(/no such table/);
+    db.exec(`INSERT INTO runs(run_id,started_ms) VALUES('check',1);
+             INSERT INTO run_events VALUES('check',1,'{"kind":"start"}')`);
+    for (const sql of [
+      "UPDATE run_events SET event='{}'",
+      "DELETE FROM run_events",
+      "INSERT OR REPLACE INTO run_events VALUES('check',1,'{}')",
+    ])
+      expect(() => db.exec(sql)).toThrow(/append-only/);
+    db.close();
+    expect(() => connectMap(path)).toThrow(/Source Map/);
+    db = connectLedger(path);
+    expect(db.prepare("SELECT event FROM run_events").pluck().all()).toEqual(['{"kind":"start"}']);
+    db.exec("UPDATE schema_migrations SET sha256=lower(hex(zeroblob(32))) WHERE version=1");
+    expect(() => connectLedger(path)).toThrow(/migration/);
+  } finally {
+    db.close();
+  }
+});
+
+test("snapshot sees committed WAL data only, refuses writes and interrupts expensive queries", () => {
+  const db = connectMap(mapPath);
+  try {
+    db.exec(
+      "INSERT INTO meta VALUES('knowledge:generation','a'); BEGIN IMMEDIATE; UPDATE meta SET value='b'",
+    );
+    expect(
+      snapshot(mapPath, {
+        sql: `SELECT value,query_only,trusted_schema FROM meta,pragma_query_only,pragma_trusted_schema`,
+      }),
+    ).toEqual({ rows: [{ value: "a", query_only: 1, trusted_schema: 0 }] });
+    expect(snapshot(mapPath, { sql: "DELETE FROM meta RETURNING key" }).gap).toMatch(/read/);
+    const runaway = "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n) SELECT sum(i) FROM n";
+    const started = performance.now();
+    expect(snapshot(mapPath, { sql: runaway }).gap).toMatch(/deadline/);
+    expect(performance.now() - started).toBeLessThan(1500);
+    db.exec("ROLLBACK");
+    expect(db.prepare("SELECT value FROM meta").get()).toEqual({ value: "a" });
+  } finally {
+    db.close();
+  }
+});
+
+test.each(["", "-wal", "-shm", "-journal"])("refuse links on SQLite file %s before opening", (suffix) => {
+  const target = join(dir, "target");
+  writeFileSync(target, "", { mode: 0o600 });
+  for (const [kind, link] of [
+    ["symlink", symlinkSync],
+    ["hardlink", linkSync],
+  ] as const) {
+    const path = join(dir, `${kind}.db`);
+    if (suffix) connectMap(path).close();
+    link(target, path + suffix);
+    expect(snapshot(path, { sql: "SELECT 1", seconds: 1 }).gap).toMatch(/read/);
+    expect(() => connectMap(path)).toThrow(/unsafe/i);
+    expect(statSync(target).size).toBe(0);
+  }
+});
+
+test("snapshots leave missing files absent and ledger writes refuse unsafe modes", () => {
+  expect(snapshot(mapPath, { sql: "SELECT 1" }).gap).toMatch(/read/);
+  expect(existsSync(mapPath)).toBe(false);
+  const ledger = join(dir, "ledger.db");
+  connectLedger(ledger).close();
+  chmodSync(ledger, 0o644);
+  expect(() => connectLedger(ledger)).toThrow(/unsafe/i);
+  expect(snapshot(ledger, { kind: "ledger", sql: "SELECT 1" }).gap).toMatch(/read/);
+});
+
+test("interrupted groups never leak partial run events to a concurrent reader", async () => {
+  const path = join(dir, "ledger.db");
+  const db = connectLedger(path),
+    other = connectLedger(path);
+  try {
+    db.exec("INSERT INTO runs(run_id,started_ms) VALUES('A',0)");
+    const count = () => Number(other.prepare("SELECT count(*) FROM run_events").pluck().get());
+    await fc.assert(
+      fc.property(fc.integer({ min: 1, max: 12 }), fc.nat(12), fc.boolean(), (n, at, reverse) => {
+        const [writer, reader] = reverse ? [other, db] : [db, other];
+        const before = count();
+        const save = () =>
+          write(writer, () => {
+            for (let i = 0; i < n; i++) {
+              writer.prepare("INSERT INTO run_events VALUES('A',?,'{}')").run(before + i + 1);
+              expect(reader.prepare("SELECT count(*) FROM run_events").pluck().get()).toBe(before);
+              if (i === at) throw new Error("interrupted");
+            }
+          });
+        if (at < n) expect(save).toThrow(/interrupted/);
+        else save();
+        expect(count()).toBe(before + (at < n ? 0 : n));
+      }),
+      { seed: 544, numRuns: 80 },
+    );
+  } finally {
+    db.close();
+    other.close();
+  }
+});
+
+test("independent first opens serialize and an abruptly stopped writer leaves no partial history", async () => {
+  const path = join(dir, "ledger.db");
+  const code = `
+   import {connectLedger,write} from "./src/store/db.ts"
+   const [path,id]=process.argv.slice(1)
+   const db=connectLedger(path)
+   write(db,()=>{
+     db.prepare("INSERT INTO runs(run_id,started_ms) VALUES(?,1)").run(id)
+     if(id==="stop")process.exit(0)
+     db.prepare("INSERT INTO run_events VALUES(?,1,'{}')").run(id)
+   })
+   db.close()`;
+  const open = (name: string) =>
+    promisify(execFile)(process.execPath, ["--input-type=module", "-e", code, path, name], { timeout: 6500 });
+  await Promise.all(["a", "b", "stop", "c"].map(open));
+  const db = connectLedger(path);
+  try {
+    for (const table of ["runs", "run_events"])
+      expect(db.prepare(`SELECT run_id FROM ${table} ORDER BY run_id`).pluck().all()).toEqual([
+        "a",
+        "b",
+        "c",
+      ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("a current map opens for reading while another writer holds its reservation", () => {
+  const writer = connectMap(mapPath);
+  try {
+    writer.exec("INSERT INTO meta VALUES('k','before'); BEGIN IMMEDIATE; UPDATE meta SET value='next'");
+    const reader = connectMap(mapPath);
+    try {
+      expect(reader.prepare("SELECT value FROM meta").pluck().get()).toBe("before");
+    } finally {
+      reader.close();
+    }
+  } finally {
+    writer.close();
+  }
+}, 7000);
+
+test("map connections reject legacy mixed databases and a missing trigger blocks the ledger", () => {
+  const map = connectMap(mapPath);
+  map.exec("CREATE TABLE findings (id INTEGER PRIMARY KEY) STRICT");
+  map.close();
+  expect(() => connectMap(mapPath)).toThrow(/schema/);
+  const ledger = join(dir, "ledger.db");
+  const db = connectLedger(ledger);
+  db.exec("DROP TRIGGER run_events_update");
+  db.close();
+  expect(() => connectLedger(ledger)).toThrow(/schema/);
+});
+
+test("opening a database retries when another writer briefly blocks WAL setup", () => {
+  const writer = connectMap(mapPath);
+  try {
+    writer.exec("PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE; INSERT INTO meta VALUES('started','yes')");
+    const reader = connectMap(mapPath, { sleep: () => writer.exec("COMMIT") });
+    try {
+      expect(reader.pragma("journal_mode", { simple: true })).toBe("wal");
+      expect(reader.pragma("busy_timeout", { simple: true })).toBe(5000);
+      expect(reader.prepare("SELECT value FROM meta").pluck().get()).toBe("yes");
+    } finally {
+      reader.close();
+    }
+  } finally {
+    writer.close();
+  }
+}, 7000);

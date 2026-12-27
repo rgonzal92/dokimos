@@ -11,6 +11,12 @@ runs:
       with:
         version: "0.13.15"
         python-version: "3.12"
+    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      with:
+        node-version: 24
+    - name: Install the TypeScript line counter
+      shell: bash
+      run: npm ci --ignore-scripts
     - name: Prepare the test environment
       shell: bash
       run: uv sync --frozen --no-build --system-certs --compile-bytecode
@@ -24,8 +30,7 @@ runs:
       run: |
         chrome="$(command -v google-chrome || command -v google-chrome-stable)"
         "$chrome" --version
-        # Claude launches the guard with system Python outside the plugin environment.
-        python3 -IS -c 'import sys, tomllib; print("Guard Python", sys.executable, sys.version)'
+        node --version
         .venv/bin/python -m playwright --version
         command -v Xvfb
         command -v xvfb-run

@@ -17,9 +17,23 @@ LOCK = "uv.lock"
 RUNTIME = "lib/dokimos/__init__.py"
 RECORD = "lib/dokimos/runtime.json"
 VERSION_FILES = (MANIFEST, PROJECT, LOCK, RUNTIME)
+PACKAGE = "package.json"
+NPM_LOCK = "package-lock.json"
+NODE_RUNTIME = "src/version.ts"
+NODE_FILES = (PACKAGE, NPM_LOCK, NODE_RUNTIME)
+GUARD_ASSETS = (
+    "dist/guard.mjs",
+    "dist/web-tree-sitter.wasm",
+    "dist/tree-sitter-bash.wasm",
+    "dist/guard-LICENSES.txt",
+)
 
 # Cover build_info() and the installed copy in test_marketplace_setup, including new file types.
 SHIPPED = (
+    *NODE_FILES,
+    *GUARD_ASSETS,
+    "src",
+    "scripts/node-runtime.mjs",
     "scripts/dokimos",
     ".mcp.json",
     "uv.lock",
@@ -68,28 +82,81 @@ def code_lines(text: str) -> int:
     return sum(bool(line.strip()) and not line.lstrip().startswith(b"#") for line in lines)
 
 
-def production_lines(rev: str) -> int:
-    files = git("ls-tree", "-r", "-z", "--full-tree", "--name-only", rev, "lib", "hooks")
-    return sum(code_lines(raw_file(rev, name)) for name in files.split("\0") if name.endswith(".py"))
+def production_lines(rev: str | None) -> tuple[int, int]:
+    root = Path(git("rev-parse", "--show-toplevel"))
+    folders = ("lib", "hooks", "src")
+    if rev:
+        files = git("ls-tree", "-r", "-z", "--full-tree", "--name-only", rev, *folders)
+    else:
+        files = git("-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", *folders)
+    python = 0
+    typescript = {}
+    for name in files.split("\0"):
+        is_ts = name.startswith("src/") and name.endswith((".ts", ".mts", ".cts", ".tsx"))
+        if not is_ts and not name.endswith(".py"):
+            continue
+        path = root / name
+        if not rev:
+            if path.is_symlink() or path.resolve() != path:
+                raise ValueError("unexpected symlink in production files")
+            if not path.is_file():
+                continue
+        source = raw_file(rev, name) if rev else path.read_text(encoding="utf-8")
+        if is_ts:
+            typescript[name] = source
+        else:
+            python += code_lines(source)
+    if not typescript:
+        return python, 0
+    checker = Path(__file__).resolve().parents[1] / "scripts/check-source.ts"
+    count = subprocess.check_output(  # noqa: S603 - fixed counter, source passed as data
+        [shutil.which("node") or "node", checker, "--count"],
+        input=json.dumps(typescript),
+        text=True,
+        timeout=15,
+    )
+    return python, int(count)
 
 
 def working_lines() -> int:
-    root = Path(git("rev-parse", "--show-toplevel"))
-    files = git(
-        "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "lib", "hooks"
-    )
-    total = 0
-    for name in files.split("\0"):
-        path = root / name
-        if name.endswith(".py") and path.is_file():
-            if path.resolve() != path:
-                raise ValueError("unexpected symlink in production files")
-            total += code_lines(path.read_text(encoding="utf-8"))
-    return total
+    return production_lines(None)[0]
+
+
+def check_lines(candidate: str | None = None, base: str | None = None) -> None:
+    old = production_lines(base) if base else (0, 0)
+    for label, total, previous in zip(
+        ("Production", "TypeScript"), production_lines(candidate), old, strict=True
+    ):
+        if not total and not previous:
+            continue
+        change = f"{total - previous:+,}" if base else f"{LINE_LIMIT - total:,} remaining"
+        print(f"{label} lines {total:,} / {LINE_LIMIT:,} ({change})")
+        if total > LINE_LIMIT:
+            raise ValueError(f"{label} line limit exceeded")
 
 
 def version(rev: str) -> tuple[int, ...]:
-    return read_version({name: git("show", f"{rev}:{name}") for name in VERSION_FILES}, rev)
+    names = git("ls-tree", "--full-tree", "-r", "--name-only", rev, "--", *VERSION_FILES, *NODE_FILES)
+    files = {name: raw_file(rev, name) for name in names.splitlines()}
+    value = read_version(files, rev)
+    if PACKAGE in files:
+        assets = git("ls-tree", "--full-tree", "-r", rev, "--", *GUARD_ASSETS)
+        regular = {line.split("\t")[1] for line in assets.splitlines() if line.startswith("100644 blob ")}
+        if set(GUARD_ASSETS) != regular:
+            raise ValueError(f"Missing Guard bundle or grammar at {rev}")
+    return value
+
+
+def node_versions(files: dict[str, str]) -> list[str]:
+    package = json.loads(files[PACKAGE])
+    lock = json.loads(files[NPM_LOCK])
+    root = lock["packages"][""]
+    if any(item["name"] != "dokimos" for item in (package, lock, root)):
+        raise ValueError("Unexpected npm package name")
+    source = re.findall(r'^export const VERSION = "([0-9.]+)";$', files[NODE_RUNTIME], re.MULTILINE)
+    if len(source) != 1:
+        raise ValueError("Invalid TypeScript version")
+    return [package["version"], lock["version"], root["version"], *source]
 
 
 def read_version(files: dict[str, str], rev: str) -> tuple[int, ...]:
@@ -97,6 +164,14 @@ def read_version(files: dict[str, str], rev: str) -> tuple[int, ...]:
     value = manifest.get("version") if isinstance(manifest, dict) else None
     if not isinstance(value, str) or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", value):
         raise ValueError(f"invalid plugin version at {rev}")
+    python = set(VERSION_FILES[1:]).intersection(files)
+    node = set(NODE_FILES).intersection(files)
+    if len(python) not in (0, 3) or len(node) not in (0, 3) or not (python or node):
+        raise ValueError(f"incomplete version files at {rev}")
+    if node and any(v != value for v in node_versions(files)):
+        raise ValueError(f"Dokimos version mismatch at {rev}")
+    if not python:
+        return tuple(map(int, value.split(".")))
     project = tomllib.loads(files[PROJECT])["project"]
     packages = tomllib.loads(files[LOCK])["package"]
     locked = [p["version"] for p in packages if p["name"] == "dokimos"]
@@ -190,10 +265,7 @@ def main() -> None:
         if args.working_tree:
             if args.base or args.candidate:
                 parser.error("omit commit arguments for a working tree preview")
-            total = working_lines()
-            print(f"Production lines {total:,} / {LINE_LIMIT:,} ({LINE_LIMIT - total:,} remaining)")
-            if total > LINE_LIMIT:
-                raise ValueError("production line limit exceeded")
+            check_lines()
             return
         if not args.base or not args.candidate:
             parser.error("supply base and candidate commits")
@@ -214,16 +286,14 @@ def main() -> None:
         # A draft may push work in progress; the bump and its record are checked when it is ready.
         if changed and new == old and not args.draft:
             raise ValueError(f"increase the plugin version for changes to {changed.splitlines()[0]}")
-        expected = runtime_record({name: raw_file(candidate, name) for name in (PROJECT, LOCK)})
-        if not args.draft and (
-            not git("ls-tree", "--full-tree", candidate, "--", RECORD)
-            or raw_file(candidate, RECORD) != expected
-        ):
-            raise ValueError("Missing or stale runtime record. Regenerate with the version bump.")
-        total = production_lines(candidate)
-        print(f"Production lines {total:,} / {LINE_LIMIT:,} ({total - production_lines(base):+,})")
-        if total > LINE_LIMIT:
-            raise ValueError("production line limit exceeded")
+        if git("ls-tree", "--full-tree", candidate, "--", PROJECT):
+            expected = runtime_record({name: raw_file(candidate, name) for name in (PROJECT, LOCK)})
+            if not args.draft and (
+                not git("ls-tree", "--full-tree", candidate, "--", RECORD)
+                or raw_file(candidate, RECORD) != expected
+            ):
+                raise ValueError("Missing or stale runtime record. Regenerate with the version bump.")
+        check_lines(candidate, base)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, SyntaxError) as exc:
         parser.error(str(exc))
     print(f"{base} -> {candidate}: " + ("version increased" if changed else "no shipped changes"))

@@ -30,6 +30,10 @@ jobs:
         with:
           version: "0.13.15"
           python-version: "3.12"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
       - name: Verify the release and report production line growth
         if: github.event_name == 'pull_request' || !github.event.created
         env:
@@ -42,6 +46,9 @@ jobs:
         shell: bash
       - run: uv sync --frozen --no-build --system-certs
       - run: scripts/check
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap poppler-utils libseccomp2
+      - run: npm run check
+      - run: xvfb-run -a npm test
 
   tests:
     name: Tests (${{ matrix.group }})

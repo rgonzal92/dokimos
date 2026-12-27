@@ -85,8 +85,11 @@ verify() {
         command -v "$tool" >/dev/null || fail "Make $tool available to Claude Code and retry /dokimos:setup."
     done
     if [ "$mode" != run ]; then
-        python3 -IS -c 'import tomllib' 2>/dev/null ||
-            fail "Make Python 3.11 or newer with tomllib available as python3 for the Guard."
+        env -u NODE_OPTIONS -u NODE_PATH node -e 'process.exit(Number(process.versions.node.split(".")[0]) < 24 ? 1 : 0)' 2>/dev/null ||
+            fail "Make Node.js 24 or newer available to Claude Code for the Guard."
+        for file in dist/guard.mjs dist/web-tree-sitter.wasm dist/tree-sitter-bash.wasm; do
+            [ -s "$file" ] && [ ! -L "$file" ] || fail "Incomplete Guard. Check the installed Dokimos plugin."
+        done
     fi
     verifier=$(uv python find --offline --no-python-downloads --system '>=3.12') ||
         fail "Make Python 3.12 or newer available to Claude Code and retry /dokimos:setup."
