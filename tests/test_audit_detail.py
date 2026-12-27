@@ -10,12 +10,14 @@ from typing import Any
 import msgspec
 import pytest
 
+from dokimos.core.api import ApiCheck
 from dokimos.core.plan import CoverageLedger
-from dokimos.core.report import ReportEnv
+from dokimos.core.report import Assessment, Batch, ReportEnv, record_event
 from dokimos.store import db
 from dokimos.surface.cli import main
+from recorded_checks import clock, run_check
 from sample_code import command, workspace
-from test_report_interface import checked, install, opened
+from test_report_interface import NOW, checked, decision, install, opened, start
 
 HOST = "private-corp.invalid"
 PAGE = "/private-billing"
@@ -53,6 +55,47 @@ def test_audit_detail_setup_only_and_symlink(tmp_path: Path, capsys: pytest.Capt
     (local / "state.db").symlink_to(target)
     assert _audit(tmp_path, capsys)["database"]["status"] == "unsafe"
     assert target.read_text() == HOST
+
+
+@pytest.mark.parametrize("unselected_api", [False, True])
+def test_audit_counts_ui_batches_independently_of_unselected_cases(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], unselected_api: bool
+) -> None:
+    workspace(tmp_path)
+    env = msgspec.structs.replace(clock(NOW), workspace=tmp_path)
+    opening = msgspec.structs.replace(start(), command="run")
+    if unselected_api:
+        api = ApiCheck("PATCH", "/orders/:id", 201)
+        opening.cases.append(msgspec.structs.replace(opening.cases[0], id="X", api=api))
+    record_event("trial", opening, env=env)
+    record_event("trial", decision(), env=env)
+    batch = ""
+    for _ in range(4):
+        batch = record_event("trial", Batch("C1", 1, "A", "item1"), env=env).batch
+        run_check(batch, "C1", "/orders", env)
+    record_event("trial", Assessment("C1", 1, batch, "Tax shown", "match", True), env=env)
+
+    run = _audit(tmp_path, capsys, "--run", "trial")["latest_run"]
+    assert run["observations"] == {"ok": 4}
+    assert run["assessments"] == {"PASS": 1}
+    assert run["checks"] == {"ui/ok": 4}
+    assert _audit(tmp_path, capsys)["latest_run"] == run
+
+
+def test_audit_counts_a_failed_ui_batch_once_and_skips_waits_in_older_reports(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace(tmp_path)
+    wait = checked("C1", 1, "1" * 12)[:-1]
+    wait[-2].update(ops=["wait"])
+    failed = checked("C2", 1, "2" * 12)[:-1]
+    failed[-2].update(ops=["check", "check"])
+    failed[-1].update(error="check_failed")
+    install(ReportEnv(workspace=tmp_path), opened("C1", "C2"), *wait, *failed)
+
+    run = _audit(tmp_path, capsys)["latest_run"]
+    assert run["observations"] == {"ok": 1, "check_failed": 1}
+    assert run["checks"] == {"ui/check_failed": 1}
 
 
 def _map(root: Path) -> bytes:
