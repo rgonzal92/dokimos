@@ -107,7 +107,8 @@ def _rules(scope: Scope) -> _Found:
         )
         groups = siblings.get((node, field, rule, value), [{}])
         for seeds in dict.fromkeys(derive_seeds(rule, value, group) for group in groups):
-            yield node, msgspec.structs.replace(found, seeds=seeds)
+            measure = next((seed.measure for seed in seeds if seed.case == rule), "")
+            yield node, msgspec.structs.replace(with_hidden(found, measure), seeds=seeds)
 
 
 def _behavior(scope: Scope, details: bool) -> _Found:
