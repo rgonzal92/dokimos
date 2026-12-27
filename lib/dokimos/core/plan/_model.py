@@ -116,10 +116,8 @@ class PlannedCase(Record, frozen=True):
     def required_checks(self) -> list[str]:
         if self.blocker():
             return []
-        labels = [self.api.label()] if self.api else []
-        if self.accessibility and self.accessibility.required:
-            labels.append(self.accessibility.label())
-        return labels
+        api = self.api.label() if self.api else ""
+        return list(filter(None, (api, self.accessibility.confirmation() if self.accessibility else "")))
 
     def routes(self) -> set[str]:
         return set(map(page_route, self.pages))
