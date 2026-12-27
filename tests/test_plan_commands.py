@@ -329,6 +329,7 @@ def test_explicit_blocked_case_refuses_the_request_without_starting_a_run(
     [
         ("steps", '""', "  "),
         ("expected", '""', "  "),
+        ("proof", '""', "  "),
         ("steps", "“”", "  "),
         ("expected", "‘’", "  "),
         ("steps", '""', "\t"),
@@ -447,6 +448,38 @@ def test_damaged_screenshot_returns_a_case_to_the_next_batch(capsys: pytest.Capt
 
 
 CLAIM = {"id": "R1", "text": "Claim 1", "origin": "jira"}
+
+
+@pytest.mark.parametrize("field", ["prerequisites", "proof", "text"])
+def test_resume_rechecks_only_spacing_inside_a_quoted_value(
+    capsys: pytest.CaptureFixture[str], field: str
+) -> None:
+    def revise(value: str) -> None:
+        if field == "text":
+            save(capsys, obligations=[CLAIM | {"text": value}])
+        else:
+            update = {field: [value] if field == "prerequisites" else value}
+            save(capsys, cases=[case("C1", "R1") | update])
+
+    drafted(capsys)
+    revise('Account "A B"')
+    plans(capsys, "start", "pay", "--run", "first")
+    finish("first", "C1")
+    preview = "start", "pay", "--emit-only", "--next-batch"
+    revise('Account  "A B"')
+    assert json.loads(plans(capsys, *preview).splitlines()[1])["selected"] == ["C2"]
+
+    changed = 'Account "A  B"'
+    revise(changed)
+    assert json.loads(plans(capsys, *preview).splitlines()[1])["selected"] == ["C1", "C2"]
+    start = plans(capsys, "start", "pay", "--run", "second", "--next-batch")
+    recorded = load_run("second").start.cases[0]
+    if field == "text":
+        assert recorded.criteria == [changed]
+    elif field == "prerequisites":
+        assert recorded.prerequisites == [changed]
+    else:
+        assert json.loads(start.splitlines()[2])["cases"][0]["proof"] == changed
 
 
 @pytest.mark.parametrize(
