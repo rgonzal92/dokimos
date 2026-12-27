@@ -1318,14 +1318,14 @@ def test_dossier_tags_tentative_pages_and_keeps_to_the_page_cap(tmp_path: Path) 
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
 
-        def ranking(*targets: str, pages: int = 10) -> store.PageRanking:
+        def ranking(*targets: str, pages: int = 10) -> store.PacketRanking:
             found = store.read_dossier(conn, cfg, store.DossierQuery(list(targets), pages=pages))
             assert found.details.keys() == {lead.page.page_id for lead in found.ranking.pages.leads}
-            return found.ranking.pages
+            return found.ranking
 
         # Invoices shares only the Badge that Orders draws.
-        tags = {lead.page.route_pattern: lead.direct for lead in ranking("web:Orders.tsx").leads}
-        capped = ranking("web:Orders.tsx", pages=1)
+        tags = {lead.page.route_pattern: lead.direct for lead in ranking("web:Orders.tsx").pages.leads}
+        capped = ranking("web:Orders.tsx", pages=1).pages
     assert tags == {"/orders": True, "/invoices": False}
     assert [lead.page.route_pattern for lead in capped.leads] == ["/orders"]
     assert capped.more == ("/invoices",)

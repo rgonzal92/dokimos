@@ -42,7 +42,6 @@ from dokimos.store.codemap_store._graph import Partial as Partial
 from dokimos.store.codemap_store._graph import SourceGraph as SourceGraph
 from dokimos.store.codemap_store._graph import words as words
 from dokimos.store.codemap_store._pages import Impact as Impact
-from dokimos.store.codemap_store._pages import ImpactedPage as ImpactedPage
 from dokimos.store.codemap_store._queries import HistoryStatus as HistoryStatus
 from dokimos.store.codemap_store._queries import SyncSummary as SyncSummary
 from dokimos.store.codemap_store._queries import WarningEntry as WarningEntry
@@ -55,14 +54,10 @@ from dokimos.store.codemap_store._queries import sync_summary as sync_summary
 from dokimos.store.codemap_store._queries import warnings as warnings
 from dokimos.store.codemap_store._ranking import PacketRanking as PacketRanking
 from dokimos.store.codemap_store._ranking import PageLead as PageLead
-from dokimos.store.codemap_store._ranking import PageRanking as PageRanking
 from dokimos.store.codemap_store._sources import NOTED_REASONS as NOTED_REASONS
 from dokimos.store.codemap_store._sources import excluded_alias_followup as excluded_alias_followup
 from dokimos.store.codemap_store._sources import source_gaps as source_gaps
-from dokimos.store.codemap_store._specs import AssertionSummary as AssertionSummary
-from dokimos.store.codemap_store._specs import FreshSpecs as FreshSpecs
 from dokimos.store.codemap_store._specs import SpecCitation as SpecCitation
-from dokimos.store.codemap_store._specs import read_assertions as read_assertions
 from dokimos.store.codemap_store._specs import read_fresh_specs as read_fresh_specs
 from dokimos.store.codemap_store._specs import verify_route as verify_route
 from dokimos.store.codemap_store._sync import commit_sync as commit_sync
