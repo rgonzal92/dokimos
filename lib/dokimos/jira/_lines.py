@@ -19,6 +19,7 @@ _UNCLEAR = re.compile(
 
 
 _LIST_PREFIX = re.compile(r"^(?:[-*•]|[0-9]+[.)])\s+")
+_NUMBER = re.compile(r"(?<![\w+−-])[+−-]?\d+(?:\.\d+)?\b")
 
 
 def starts_section(summary: str) -> bool:
@@ -92,6 +93,7 @@ def conflicts(lines: Iterable[str]) -> set[str]:
 
 
 def _expand(text: str) -> str:
+    text = _NUMBER.sub(lambda m: m[0].replace("−", "-").removeprefix("+"), text)
     text = re.sub(r"\b(can)(?:not|['’]t)\b", r"\1 not", text, flags=re.I)
     text = re.sub(r"\b(w)on['’]t\b", r"\1ill not", text, flags=re.I)
     return re.sub(
@@ -111,7 +113,7 @@ def _subject(text: str) -> str:
 
 
 def _outcome(text: str) -> str:
-    text = _expand(text)
+    text = _expand(_NUMBER.sub("#", text))
     text = re.sub(r"\b(?:do )?(?:not|never)\s+", "", text)
     text = re.sub(r"\bdoes ([a-z]+)\b", r"\1s", text)
     text = re.sub(r"\b(?:show|hide)\b", "show", text)
@@ -119,4 +121,4 @@ def _outcome(text: str) -> str:
     text = re.sub(r"\b(?:disable|enable)(d?)\b", r"enable\1", text)
     text = re.sub(r"\b(is|are|be) unchecked\b", r"\1 checked", text)
     text = re.sub(r"\b(is|are|be) off\b", r"\1 on", text)
-    return re.sub(r"\b(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)\b", "#", text)
+    return re.sub(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b", "#", text)

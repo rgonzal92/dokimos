@@ -321,6 +321,10 @@ def test_commands_questions_and_redactions_are_not_expectations(connection: Path
 
 
 _OPPOSITE_PAIRS = [
+    ("Balance must be -1", "Balance must be 1"),
+    ("Balance must be −1", "Balance must be 1"),
+    ("Balance must be +1.5", "Balance must be -1.5"),
+    ('Enter the exact value "-1"', 'Enter the exact value "−1"'),
     ("The checkbox is checked", "The checkbox is unchecked"),
     ("The switch is on", "The switch is off"),
     ("When offline, the switch is on", "When offline, the switch is off"),
@@ -370,6 +374,8 @@ def test_disputed_rules_are_blocked_while_others_can_proceed(
 @pytest.mark.parametrize(
     ("first", "second"),
     [
+        ("Show route A-1", "Show route A-2"),
+        ("When balance is -1, show tax", "When balance is 1, hide tax"),
         ("The On switch is on", "The Off switch is off"),
         ("When the switch is on, the box is checked", "When the switch is off, the box is unchecked"),
         ("The switch is on if the box is checked", "The switch is off if the box is unchecked"),
@@ -384,10 +390,14 @@ def test_distinct_controls_and_conditions_keep_both_citations(
     assert citation(second).startswith(f"jira {SITE} {ISSUE} {SECTION} ")
 
 
-def test_list_format_differences_do_not_create_conflict(connection: Path) -> None:
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("Show ETA", "1. Show  ETA."), ("Balance must be -1", "Balance must be -1")],
+)
+def test_matching_rules_combine_citations(connection: Path, first: str, second: str) -> None:
     grant(FIELD, SECTION)
-    connection.write_text(json.dumps(response("Show ETA", "Acceptance Criteria:\n1. Show  ETA.")))
-    assert citation("Show ETA").startswith(f"jira {SITE} {ISSUE} {FIELD}+{SECTION} ")
+    connection.write_text(json.dumps(response(first, f"Acceptance Criteria:\n{second}")))
+    assert citation(first).startswith(f"jira {SITE} {ISSUE} {FIELD}+{SECTION} ")
 
 
 @pytest.mark.parametrize(
@@ -760,13 +770,15 @@ def test_inline_content_never_leaves_a_partial_rule(connection: Path, source: st
 @pytest.mark.parametrize(
     ("short", "long"),
     [
+        ("Balance must be -1", "Balance must be −1"),
+        ("Balance must be 1", "Balance must be +1"),
         ("The button isn't enabled", "The button is not enabled."),
         ("Users can’t save", "Users cannot save"),
         ("The button won’t appear", "The button will not appear"),
         ("Don't save", "Do not save"),
     ],
 )
-def test_equivalent_negatives_keep_their_citations(connection: Path, short: str, long: str) -> None:
+def test_equivalent_statements_keep_their_citations(connection: Path, short: str, long: str) -> None:
     from dokimos.core.config import load_config
     from dokimos.jira.client import read_ticket
 
