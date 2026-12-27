@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 
-from dokimos.core.sanitize import mask
+from dokimos.core.sanitize import fold_spaces, mask, quoted_parts
 
 _TITLE = r"(?:acceptance criteria|expected behavior|expected result|requirements|definition of done)"
 _HEADING = re.compile(r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?\*{0,2}" + _TITLE + r"\*{0,2}[ \t]*(?::[ \t*]*|$)")
@@ -54,7 +54,7 @@ def prose(site: str, key: str, description: str, comments: str) -> dict[str, str
     if any(_HEADING.search(part.replace("~~", "")) for part in (description, comments)):
         return {}
     lines = {
-        " ".join(line.split()): f"{site} {key} {part} line {i}"
+        fold_spaces(line): f"{site} {key} {part} line {i}"
         for part, text in (("description", description), ("comment", comments))
         for i, line in enumerate(text.splitlines(), 1)
         if line.strip()
@@ -66,23 +66,26 @@ def prose(site: str, key: str, description: str, comments: str) -> dict[str, str
 
 
 def _normalize(text: str) -> str:
-    return _LIST_PREFIX.sub("", " ".join(text.split()))
+    return _LIST_PREFIX.sub("", fold_spaces(text))
 
 
 def _statement(line: str) -> str:
     text = _normalize(line).rstrip(" .,:;!?…")
-    parts = re.split(r"""("[^"]*"|“[^”]*”|(?<!\w)['‘].*?['’](?!\w))""", text)
+    parts = quoted_parts(text)
     parts[::2] = map(_expand, parts[::2])
-    text = "".join(parts)
-    verb = re.search(
-        r"\b((?:do )?(?:not|never) |don['’]t )?(show|display|hide) (?:(?:the|an?) )?", text, re.I
-    )
-    if not verb:
-        return text
-    hide = verb[2].casefold() == "hide"
-    if verb[1]:
-        hide = not hide
-    return text[: verb.start()] + ("hide " if hide else "show ") + text[verb.end() :]
+    for index in range(0, len(parts), 2):
+        text = parts[index]
+        verb = re.search(
+            r"\b((?:do )?(?:not|never) |don['’]t )?(show|display|hide) (?:(?:the|an?) )?", text, re.I
+        )
+        if not verb:
+            continue
+        hide = verb[2].casefold() == "hide"
+        if verb[1]:
+            hide = not hide
+        parts[index] = text[: verb.start()] + ("hide " if hide else "show ") + text[verb.end() :]
+        break
+    return "".join(parts)
 
 
 def conflicts(lines: Iterable[str]) -> set[str]:
@@ -105,6 +108,9 @@ def _expand(text: str) -> str:
 
 
 def _subject(text: str) -> str:
+    values = quoted_parts(text)
+    values[1::2] = [part[0] + " ".join(part[1:-1].split()) + part[-1] for part in values[1::2]]
+    text = "".join(values)
     parts = re.split(r"(\b(?:if|when|unless|while)\b[^,]*)", text.casefold())
     if not any(parts[::2]):
         return _outcome(text.casefold())

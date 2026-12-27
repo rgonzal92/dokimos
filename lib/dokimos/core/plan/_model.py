@@ -1,6 +1,5 @@
 """The Coverage Ledger and the links between its Test Cases and Obligations."""
 
-import re
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from hashlib import sha256
@@ -15,7 +14,7 @@ from dokimos.core.config import SourceLine
 from dokimos.core.endpoints import page_route
 from dokimos.core.obligations import Kind, PageObligations
 from dokimos.core.report import Intent
-from dokimos.core.sanitize import each_text, evidence_text, fence, shown
+from dokimos.core.sanitize import each_text, evidence_text, fence, fold_spaces, shown
 
 type Disposition = Literal[
     "covered",
@@ -33,16 +32,6 @@ DISPOSITIONS: tuple[Disposition, ...] = get_args(Disposition.__value__)
 type Advisory = Literal["", "mapping", "automation", "lead"]
 TEXT_LIMIT = 2_000
 _LABELS = frozenset("id obligation_ids priority category source deferred after_runs edited".split())
-_CASE_PART = re.compile(
-    r"""\\[\\'"`“”‘’] | (?<=\w)' |
-        "(?:[^"\\]|\\.)*+" |
-        '(?:[^'\\]|\\.|(?<=\w)'(?=\w))*+' |
-        “(?:[^“”\\]|\\.)*+” |
-        ‘(?:[^‘’\\]|\\.|(?<=\w)’(?=\w))*+’ |
-        `(?:[^`\\]|\\.)*+` |
-        \s+""",
-    re.VERBOSE,
-)
 
 
 class Record(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
@@ -250,14 +239,8 @@ def one_line(text: str) -> str:
     return " ".join(evidence_text(text).split())
 
 
-def _case_line(text: str) -> str:
-    """Keep spaces inside quoted inputs while folding prose and line breaks."""
-    line = " ".join(evidence_text(text).splitlines())
-    return _CASE_PART.sub(lambda m: " " if m[0].isspace() else m[0], line).strip()
-
-
 def _bounded(text: str, *, quoted: bool = False) -> str:
-    text = _case_line(text) if quoted else one_line(text)
+    text = fold_spaces(evidence_text(text)) if quoted else one_line(text)
     if len(text) > TEXT_LIMIT:
         raise SettingsError(f"Shorten each text to at most {TEXT_LIMIT:,} characters.")
     return text
