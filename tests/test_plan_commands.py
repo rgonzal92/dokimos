@@ -1161,6 +1161,46 @@ def test_automated_needs_the_exact_current_assertion(capsys: pytest.CaptureFixtu
     assert "1 automated" in plans(capsys, "check", "pay")
 
 
+@pytest.mark.parametrize(
+    "modifier",
+    [
+        "test.skip(true, 'later')",
+        "test.fixme(true, 'later')",
+        "test.skip(pending, 'later')",
+        "test.fixme(({browserName}) => browserName === 'webkit', 'later')",
+        "if (pending) test.skip()",
+    ],
+)
+def test_automated_excludes_skipped_suites_and_keeps_enabled_siblings(
+    capsys: pytest.CaptureFixture[str], modifier: str
+) -> None:
+    check = "expect(page.getByRole('main')).toBeVisible()"
+    action = f"async ({{page}}) => {{ await page.goto('/checkout'); await {check} }}"
+    Path("specs/pay.spec.ts").write_text(f"""test.describe('later', () => {{
+  {modifier}
+  test('pay', {action})
+  test.describe('nested', () => test('receipt', {action}))
+}})
+test.describe('now', () => {{
+  test.skip(false, 'ready')
+  test('basket', {action})
+}})
+""")
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    with closing(db.connect(Path(".dokimos/state.db"))) as conn:
+        inventory = read_inventory(conn, load_config(), ["/checkout"])
+    tests = [test for page in inventory.pages if page.route == "/checkout" for test in page.tests]
+    active = next(test for test in tests if test.title == "basket")
+    rule = {"ids": [ids("seats max 8")[0]], "disposition": "automated"}
+    for line in (3, 4, 8):
+        cite = Citation("web:/checkout", active.file, line, active.revision, line, check)
+        decision = rule | {"citation": msgspec.to_builtins(cite)}
+        enabled = line == 8
+        result = save(capsys, dispositions=[decision], rest=REST, final=True, code=0 if enabled else 1)
+        assert ("automated 1" if enabled else "citation") in result
+    assert [test.title for test in tests] == ["basket"]
+
+
 def checkout_citation(
     capsys: pytest.CaptureFixture[str], exact: str
 ) -> tuple[Path, Citation, tuple[str, ...]]:

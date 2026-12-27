@@ -761,6 +761,43 @@ def test_cited_tests_are_read_only_while_current_and_within_the_file_cap(tmp_pat
         assert (fresh.texts, fresh.omitted) == ({}, ())
 
 
+def test_possible_suite_skip_reports_a_gap_for_each_affected_test(tmp_path: Path) -> None:
+    source = """test.describe('orders', () => {
+  if (pending) test.skip()
+  test('first', async () => {})
+  test.describe('nested', () => test('second', async () => {}))
+})
+test('active', async () => {})
+"""
+    assert navigation_gaps(tmp_path, source) == ["Gap: Source 1 conditionally skipped tests=2."]
+
+
+@pytest.mark.parametrize("modifier", ["test.skip(true, 'later')", "test.fixme()", "test.skip(pending)"])
+def test_file_modifiers_reach_earlier_tests_but_skipped_declarations_do_not(
+    tmp_path: Path, modifier: str
+) -> None:
+    cfg = workspace(tmp_path)
+    check = "expect(page.getByRole('main')).toBeVisible()"
+    action = f"async ({{page}}) => {{ await page.goto('/orders'); await {check} }}"
+    skipped = f"""test('first', {action})
+test.describe('orders', () => test('nested', {action}))
+{modifier}
+"""
+    enabled = f"""test.fixme(false, 'ready')
+test.skip(title, {action})
+test.fixme('later', {{tag: '@later'}}, {action})
+test('active', {action})
+"""
+    (tmp_path / "specs/main.spec.ts").write_text(skipped)
+    (tmp_path / "specs/other.spec.ts").write_text(enabled)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        (page,) = read_inventory(conn, cfg, ["/orders"], pages=1).pages
+        assert [test.title for test in page.tests] == ["active"]
+    assert pwtest.assertions(skipped, for_citation=True) == set()
+    assert pwtest.assertions(enabled, for_citation=True) == {(4, 4, check)}
+
+
 @pytest.mark.parametrize(
     ("before", "after"),
     [

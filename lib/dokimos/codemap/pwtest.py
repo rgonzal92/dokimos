@@ -14,7 +14,7 @@ from dokimos.codemap import _addresses as _addr
 from dokimos.codemap import _files, ts
 from dokimos.codemap._addresses import Bindings, Constants, Methods
 from dokimos.codemap._assertions import assertion_line as assertion_line
-from dokimos.codemap._assertions import body, checks, reachable_calls, step_body, summarize
+from dokimos.codemap._assertions import body, checks, reachable_calls, skipped_scopes, step_body, summarize
 from dokimos.core.config import load_config
 from dokimos.core.models import Locator
 from dokimos.core.plan import Citation
@@ -308,19 +308,6 @@ def _simple_step(call: SgNode) -> SgNode | None:
     return block
 
 
-def _skip(block: SgNode) -> str:
-    status = ""
-    for step in reachable_calls(block, include_conditional=True):
-        fn = step.field("function")
-        if fn and fn.text() in ("test.skip", "test.fixme"):
-            arg = (_addr.args(step) or ["true"])[0]
-            if arg == "true":
-                return "always"
-            if arg != "false":
-                status = "conditional"
-    return status
-
-
 def _registration_scope(call: SgNode, loop_leads: Constants | None) -> SgNode | None:
     """A data-driven loop can suggest a test to inspect, but cannot prove that it registered."""
     statement = call.parent()
@@ -356,27 +343,25 @@ def _registrations(root: SgNode, loop_leads: Constants | None) -> Iterator[SgNod
 def _cases(
     root: SgNode, issues: Issues, *, loop_leads: Constants | None = None
 ) -> Iterator[tuple[SgNode, SgNode, list[SgNode]]]:
-    calls = list(_registrations(root, loop_leads))
+    calls = {c: block for c in _registrations(root, loop_leads) if (block := body(c))}
+    skips = skipped_scopes(root, set(calls.values()))
     hooks = [
-        (_addr.scope(c), block, _skip(block))
-        for c in calls
+        (_addr.scope(c), block)
+        for c, block in calls.items()
         if (fn := c.field("function"))
         and fn.text() in ("test.beforeEach", "beforeEach", "test.beforeAll", "beforeAll")
-        and (block := body(c))
     ]
-    for call in calls:
+    for call, block in calls.items():
         fn = call.field("function")
         if not fn or fn.text() not in {"test", "it", "test.only", "it.only"}:
             continue
         ancestors = call.ancestors()
-        block = body(call)
-        if block:
-            setups = [(setup, status) for scope, setup, status in hooks if not scope or scope in ancestors]
-            disabled = {_skip(block), *(status for _, status in setups)} - {""}
-            if not disabled:
-                yield call, block, [setup for setup, _ in setups]
-            elif "always" not in disabled:
-                issues["conditionally skipped tests"][""] += 1
+        setups = [setup for scope, setup in hooks if not scope or scope in ancestors]
+        disabled = {skips[scope] for scope in (*ancestors, block, *setups) if scope in skips}
+        if not disabled:
+            yield call, block, setups
+        elif "always" not in disabled:
+            issues["conditionally skipped tests"][""] += 1
 
 
 def _class_locators(calls: list[SgNode], issues: Issues) -> None:
