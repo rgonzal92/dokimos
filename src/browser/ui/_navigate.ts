@@ -1,0 +1,36 @@
+import type { Page, Response } from "playwright-core";
+import { allowed, signInUrl } from "../../core/config.ts";
+import type { Step } from "../types.ts";
+import { type Config, type Options, UiError } from "./_types.ts";
+
+function check(response: Response | null, cfg: Config, options: Options) {
+  let reason = response?.status() === 401 ? "HTTP 401" : "";
+  for (let request = response?.request() ?? null; request; request = request.redirectedFrom()) {
+    if (!allowed(cfg.app, request.url()) || signInUrl(cfg.app, request.url())) reason = "login redirect";
+  }
+  if (reason) {
+    options.expire?.(reason);
+    throw new UiError("Sign-in expired. Verify sign-in before continuing.");
+  }
+}
+async function previous(page: Page) {
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { entries, currentIndex } = await session.send("Page.getNavigationHistory");
+    return entries[currentIndex - 1]?.url ?? "";
+  } finally {
+    await session.detach();
+  }
+}
+export async function navigate(page: Page, step: Step, cfg: Config, options: Options) {
+  const base = page.url() === "about:blank" ? cfg.app.base_url : page.url();
+  let dest = page.url();
+  if (step.op === "goto") dest = URL.parse(step.target ?? "", base)?.href ?? "";
+  if (step.op === "back") dest = await previous(page);
+  if (!allowed(cfg.app, dest)) throw new UiError("Navigation blocked. Use a configured application URL.");
+  await options.check();
+  const waitUntil = "domcontentloaded";
+  if (step.op === "goto") check(await page.goto(dest, { waitUntil }), cfg, options);
+  else if (step.op === "back") check(await page.goBack({ waitUntil }), cfg, options);
+  else check(await page.reload({ waitUntil }), cfg, options);
+}

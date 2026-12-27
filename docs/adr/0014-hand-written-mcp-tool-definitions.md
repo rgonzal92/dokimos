@@ -25,3 +25,12 @@ call handling. Reopen this decision if tools start to be added often.
 The Page dossier uses the existing `map_query` context mode and `details`
 flag. The build still advertises `map=query`. The planning guide documents
 the combination without adding another tool or schema field.
+
+## TypeScript discovery (0.2.2)
+
+Use the same four hand-written definitions with a combined limit of
+1,890 UTF-8 bytes. Discovery, ping and the pre-setup Info-only Check
+use Node built-ins. Once setup is verified, validate the call envelope
+with the MCP SDK and the arguments with the tool's own schema. Return
+only field names from the schema when describing validation errors.
+Pass the Source Map lookup to the server at startup.

@@ -1,0 +1,141 @@
+import { once } from "node:events";
+import { join } from "node:path";
+import type { Readable } from "node:stream";
+import { pathToFileURL } from "node:url";
+
+import { setup } from "../store/runtime.ts";
+import { buildInfo, content, type Options, object, type Payload, reply } from "./_protocol.ts";
+import type { Dispatch } from "./_tools.ts";
+
+type Params = Record<string, unknown>;
+function standby(params: Params) {
+  const args = params.arguments;
+  if (
+    params.name === "browser_snapshot" &&
+    object(args) &&
+    args.info_only === true &&
+    Object.keys(args).length === 1
+  )
+    return content(`${buildInfo()}\nruntime=not_installed`);
+  return content("Run /dokimos:setup to prepare the plugin.", true);
+}
+
+export class Server {
+  #workspace: string;
+  #options: Options;
+  #data?: string;
+  #current?: Dispatch;
+  #closed = false;
+  constructor(workspace: string, options: Options = {}, data?: string) {
+    this.#workspace = workspace;
+    this.#options = options;
+    this.#data = data;
+  }
+  async #ready(): Promise<Dispatch | undefined> {
+    if (this.#current) return this.#current;
+    if (this.#closed) return;
+    if (this.#data === undefined) {
+      const { Dispatch } = await import("./_tools.ts");
+      this.#current = new Dispatch(this.#workspace, this.#options);
+      return this.#current;
+    }
+    let receipt: string;
+    try {
+      receipt = setup([this.#data, this.#workspace, "--check"]);
+    } catch {
+      return;
+    }
+    if (!receipt.startsWith("READY ")) return;
+    const source = join(this.#data, receipt.slice(6), "src/surface/_tools.ts");
+    const installed: typeof import("./_tools.ts") = await import(pathToFileURL(source).href);
+    this.#current = new installed.Dispatch(this.#workspace, {
+      ...this.#options,
+      plugin: join(import.meta.dirname, "../.."),
+    });
+    return this.#current;
+  }
+  async #call(params: Params): Promise<Payload> {
+    const current = await this.#ready();
+    if (this.#closed) return { result: content("Connection closed.", true) };
+    if (!current) return { result: standby(params) };
+    return current.call(params);
+  }
+  reply(line: string | null) {
+    return reply(line, (params) => this.#call(params));
+  }
+  async close() {
+    this.#closed = true;
+    await this.#current?.close();
+  }
+}
+
+async function* lines(input: Readable) {
+  let size = 0;
+  let chunks: Buffer[] = [];
+  for await (const data of input) {
+    const block: Buffer = data;
+    let offset = 0;
+    while (offset < block.length) {
+      const end = block.indexOf(10, offset);
+      const piece = block.subarray(offset, end < 0 ? block.length : end);
+      size += piece.length;
+      if (size <= 1048576) chunks.push(piece);
+      if (end < 0) break;
+      yield size <= 1048576 ? Buffer.concat(chunks).toString() : null;
+      offset = end + 1;
+      chunks = [];
+      size = 0;
+    }
+  }
+  if (size) yield size <= 1048576 ? Buffer.concat(chunks).toString() : null;
+}
+
+export async function serve(server: Server, input: Readable = process.stdin) {
+  let shutdown: Promise<void> | undefined;
+  const close = () => (shutdown ??= server.close());
+  function interrupt() {
+    input.destroy();
+    void close();
+  }
+  let waiting = 0;
+  let next = Promise.resolve();
+  const send = async (line: string | null) => {
+    if (shutdown) return;
+    const response = await server.reply(line);
+    if (!shutdown && response && !process.stdout.write(`${JSON.stringify(response)}\n`))
+      await once(process.stdout, "drain");
+    waiting--;
+  };
+  process.once("SIGTERM", interrupt);
+  process.once("SIGINT", interrupt);
+  const disconnect = () => {
+    void close();
+  };
+  input.once("end", disconnect);
+  process.stdout.once("error", interrupt);
+  try {
+    for await (const line of lines(input)) {
+      if (waiting >= 16) {
+        interrupt();
+        break;
+      }
+      next = next.then(() => send(line)).catch(interrupt);
+      waiting++;
+    }
+    await next;
+  } finally {
+    process.off("SIGTERM", interrupt);
+    process.off("SIGINT", interrupt);
+    input.off("end", disconnect);
+    process.stdout.off("error", interrupt);
+    await close();
+  }
+}
+if (import.meta.main) {
+  const [data = process.env.CLAUDE_PLUGIN_DATA ?? "", workspace = process.cwd()] = process.argv.slice(2);
+  try {
+    await serve(new Server(workspace, {}, data));
+  } catch {
+    process.exitCode = 1;
+  }
+}

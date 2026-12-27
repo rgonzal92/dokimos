@@ -62,3 +62,12 @@ This reduces repeat setup from two launches to one and open-tab login from
 five to two. Deferring only the temporary browser would leave duplicate live
 checks. A new MCP login tool would mix personal sign-in with browser control
 and expand the tool definitions (ADRs 0001, 0007 and 0014).
+
+## Connection loss (0.2.2)
+
+Both TypeScript hosts check the client before each step. A disconnect
+stops the remaining actions. Keep the current gesture intact and treat
+its outcome as uncertain. Local shutdown drains and closes Chrome.
+The Shared Browser keeps its window, discards client evidence and
+requires a reset after an interrupted operation. Reject further work
+on an existing tab when its profile or settings no longer match.

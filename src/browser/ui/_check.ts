@@ -1,0 +1,104 @@
+import type { ElementHandle, Locator } from "playwright-core";
+import type { Step } from "../types.ts";
+import { type Controls, fields } from "./_control.ts";
+import type { Edits } from "./_edit.ts";
+import { buttonState, checked, interactive, textFits } from "./_probes.ts";
+import { read } from "./_script.ts";
+import { type StepObservation, UiError } from "./_types.ts";
+import { absent, roles } from "./_validate.ts";
+
+export const explicitRole = `el => el.getAttribute('role')?.toLowerCase().split(/\\s+/).find(role=>${JSON.stringify([...roles, "mark"])}.includes(role))`;
+const checkedState = checked.replace("EXPLICIT_ROLE", explicitRole);
+const cropped = "Control or text cropped or covered. Check the original screenshot.";
+async function match(node: ElementHandle, value: string) {
+  if (value === "disabled" || value === "enabled") return (await node.isEnabled()) === (value === "enabled");
+  if (value === "editable") return (await node.isEditable()) && (await read(node, interactive)) === true;
+  if (value === "readonly")
+    return node.evaluate(
+      (el) =>
+        el instanceof Element &&
+        el.hasAttribute("readonly") &&
+        (el instanceof HTMLTextAreaElement ||
+          (el instanceof HTMLInputElement &&
+            [
+              "text",
+              "search",
+              "url",
+              "tel",
+              "email",
+              "password",
+              "number",
+              "date",
+              "month",
+              "week",
+              "time",
+              "datetime-local",
+            ].includes(el.type))),
+    );
+  if (value === "checked" || value === "unchecked")
+    return (await read(node, checkedState)) === (value === "checked");
+  if (value === "pressed" || value === "expanded") return (await read(node, buttonState, value)) === true;
+  if (value.startsWith("text=")) {
+    if (!(await node.isVisible())) return false;
+    if (!(await read(node, textFits))) throw new UiError(cropped);
+    return node.evaluate(
+      (el, { exclude, expected }) => {
+        if (!(el instanceof Element) || el.closest(exclude) || el.querySelector(exclude)) throw new Error();
+        return el instanceof HTMLElement && Reflect.get(el, "innerText").trim() === expected;
+      },
+      { exclude: fields, expected: value.slice(5).trim() },
+    );
+  }
+  throw new UiError("UI check unavailable. Fill this control in the current run first.");
+}
+function failed(value: string): StepObservation {
+  return { error: `UI check failed (${value.split("=")[0]}).`, check_failed: true };
+}
+export async function precheck(controls: Controls, steps: Step[]) {
+  if (!steps.every((step) => step.op === "check")) return;
+  for (const [index, step] of steps.entries()) {
+    if (step.value?.startsWith("count=") || !step.target?.match(/^(role|testid|css|text):/)) continue;
+    const { element } = await controls.resolve(step);
+    if ((await element.count()) > 1)
+      throw new UiError(
+        `UI check unavailable. Step ${index + 1} matches several elements. Use a fresh Snapshot Ref.`,
+      );
+  }
+}
+async function matches(element: Locator, value: string, count: number) {
+  if (value.startsWith("count=")) return count === Number(value.slice(6));
+  if (count > 1) throw new UiError("UI check unavailable. More than one match.");
+  if (value === "visible" || value === "hidden") return (await element.isVisible()) === (value === "visible");
+  if (!count) return false;
+  const node = await element.elementHandle();
+  try {
+    return await match(node, value);
+  } finally {
+    await node.dispose();
+  }
+}
+export async function check(
+  controls: Controls,
+  step: Step,
+  edits: Edits,
+  reveal?: (element: Locator) => Promise<void>,
+) {
+  const { element, cached } = await controls.resolve(step);
+  const value = step.value ?? "";
+  const count = await element.count();
+  if (
+    cached &&
+    (await element.evaluateAll((els) => els.some((e) => e.closest("tr,li,[role=row],[role=listitem]"))))
+  )
+    throw new UiError("Verify the row using a fresh Snapshot Ref.");
+  if (cached && !absent(step) && !count) return failed(value);
+  if (reveal && count === 1 && (await element.isVisible())) await reveal(element);
+  try {
+    if (count === 1 && ["valid", "invalid", "retained"].includes(value))
+      return (await edits.check(element, value)) ? {} : failed(value);
+    return (await matches(element, value, count)) ? {} : failed(value);
+  } catch (error) {
+    if (error instanceof UiError) throw error;
+    throw new UiError("UI check unavailable. Verify target and readiness.");
+  }
+}

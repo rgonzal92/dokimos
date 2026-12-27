@@ -67,3 +67,11 @@ a label violation without putting the value in the evidence.
 Both modes issued zero requests after page setup. Additional evidence per
 check went from zero to 145 JSON bytes. Timings include instrumentation
 and use nearest-rank p95. These small samples set no performance threshold.
+
+## TypeScript scanner (0.2.2)
+
+Load the locked axe-core 4.14.1 script after verifying SHA-256 digests
+for the script, notice and licenses. Run the four accepted rules in
+the isolated world with messaging disabled. A failed page check, changed
+document or incomplete frame inventory leaves a Gap. Save only verified
+results linked to the triggering case.

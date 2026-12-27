@@ -1,0 +1,520 @@
+import { once } from "node:events";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Browser, chromium, type Page } from "playwright-core";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import { Monitor, verifyPage } from "../src/browser/passive/index.ts";
+import { loadConfig } from "../src/core/config.ts";
+import { personalStorage } from "../src/core/files.ts";
+import { browserPath } from "./browser-path.ts";
+
+let base: string, browser: Browser, page: Page, monitor: Monitor, root: string;
+const routes = new Map<string, (response: ServerResponse) => void>();
+const received: string[] = [];
+const server = createServer((req, response) => {
+  const path = (req.url ?? "").split("?")[0] ?? "";
+  received.push(path);
+  const route = routes.get(path);
+  if (route) route(response);
+  else response.writeHead(200, { "content-type": "text/html" }).end("<title>ready</title>");
+});
+function serve(path: string, body: string, status = 200, mime = "text/html") {
+  routes.set(path, (res) => res.writeHead(status, { "content-type": mime }).end(body));
+}
+beforeAll(async () => {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw Error("No address");
+  base = `http://127.0.0.1:${addr.port}`;
+  browser = await chromium.launch({ executablePath: browserPath, headless: false });
+}, 20000);
+function config(extra = "") {
+  const path = join(root, ".dokimos/config.toml");
+  writeFileSync(
+    path,
+    `[app]
+base_url="${base}"
+graphql_paths=["/gql"]
+ignore_noise=["/noise/*"]
+[browser]
+${extra}
+`,
+    { mode: 0o600 },
+  );
+  return loadConfig(path);
+}
+beforeEach(async () => {
+  routes.clear();
+  received.length = 0;
+  root = mkdtempSync(join(tmpdir(), "passive-check-"));
+  mkdirSync(join(root, ".dokimos"), { mode: 0o700 });
+  page = await (await browser.newContext()).newPage();
+  monitor = new Monitor(page, config(), root);
+  monitor.begin("orders");
+});
+afterEach(async () => {
+  await monitor?.close();
+  await page.context().close();
+  rmSync(root, { recursive: true, force: true });
+});
+afterAll(async () => {
+  await browser.close();
+  server.closeAllConnections();
+  server.close();
+});
+
+test("a quiet batch counts REST errors, GraphQL errors and dismissed dialogs without exposing values", async () => {
+  serve("/bad", "private", 403);
+  serve("/noise/report", "private", 500);
+  serve(
+    "/gql",
+    JSON.stringify({ errors: [{ message: "private 1234" }] }),
+    200,
+    "application/graphql-response+json",
+  );
+  await page.goto(base);
+  await page.evaluate(async () => {
+    alert("unknown dialog text");
+    await Promise.all(["/bad?query=hidden", "/noise/report", "/gql"].map((p) => fetch(p)));
+  });
+  await monitor.settle();
+  const first = monitor.take();
+  expect(first.counts).toMatchObject({
+    http: 1,
+    graphql_checked: 1,
+    graphql_incomplete: 0,
+    graphql_errors: 1,
+    dialog: 1,
+  });
+  expect(first.errors.join(" ")).toContain("dialog alert");
+  expect(first.errors.join(" ")).not.toMatch(/dialog text|hidden|private|1234/);
+  expect(monitor.take().counts).toEqual({
+    console: 0,
+    page: 0,
+    http: 0,
+    graphql_checked: 0,
+    graphql_incomplete: 0,
+    graphql_errors: 0,
+  });
+});
+test("child document startup stays with a batch through async scripts and a history update", async () => {
+  serve("/home", '<iframe src="/child"></iframe>');
+  serve("/child", '<script async src="/late.js"></script>');
+  routes.set("/late.js", (res) =>
+    setTimeout(
+      () => res.writeHead(200, { "content-type": "application/javascript" }).end("fetch('/gql')"),
+      150,
+    ),
+  );
+  serve("/gql", '{"data":{"ok":true}}', 200, "application/json");
+  await page.goto(`${base}/home`, { waitUntil: "domcontentloaded" });
+  await monitor.settle();
+  expect(monitor.take().counts).toMatchObject({ graphql_checked: 1, graphql_during_load: 1 });
+  monitor.begin("later");
+  await page.frames()[1]?.evaluate(() => history.replaceState({}, "", "/other"));
+  await monitor.settle();
+  expect(monitor.take().counts).not.toHaveProperty("frame_load_incomplete");
+});
+
+test("unsettled requests and frames block one batch and a late HTTP failure remains unassigned", async () => {
+  let reply: ServerResponse | undefined;
+  serve("/home", '<iframe src="/slow"></iframe>');
+  routes.set("/slow", () => {});
+  routes.set("/rest", (res) => {
+    reply = res;
+  });
+  routes.set("/graphql", () => {});
+  await page.goto(`${base}/home`, { waitUntil: "domcontentloaded" });
+  await page.evaluate(() => {
+    void fetch("/rest");
+    void fetch("/graphql");
+  });
+  await monitor.settle();
+  expect(monitor.take().counts).toMatchObject({
+    frame_load_incomplete: 1,
+    incomplete_requests: 1,
+    graphql_incomplete: 1,
+    incomplete_pending: 1,
+  });
+  monitor.begin("other");
+  const late = page.waitForResponse(`${base}/rest`);
+  reply?.writeHead(500).end();
+  await late;
+  await monitor.settle();
+  expect(monitor.take().counts).toMatchObject({ http: 0, unassigned_http: 1, graphql_checked: 0 });
+}, 8000);
+test.each([
+  [200, "Sign-in verified", false, false],
+  [500, "inconclusive", false, true],
+  [401, "Saved sign-in unverified", true, false],
+] as const)(
+  "a background 401 uses one managed verification tab with status %s",
+  async (status, message, expired, unverified) => {
+    await page.goto(`${base}/orders`);
+    serve("/", "verification", status);
+    serve("/account", "", 401);
+    await page.evaluate(() => fetch("/account").then((r) => r.status));
+    await expect(monitor.check()).rejects.toThrow(message);
+    expect(monitor.expired).toBe(expired);
+    expect(monitor.unverified).toBe(unverified);
+    expect(monitor.stopped).toBe(false);
+    expect(page.context().pages()).toEqual([page]);
+    expect(received.filter((path) => path === "/")).toHaveLength(1);
+    if (status === 200) await monitor.check();
+    else await expect(monitor.check()).rejects.toThrow(message);
+  },
+);
+test("a sign-in redirect back into the app expires the action without a second request", async () => {
+  routes.set("/login", (res) => res.writeHead(302, { location: "/home" }).end());
+  monitor.advance("step 1", "goto");
+  await page.goto(`${base}/login`);
+  await expect(monitor.check()).rejects.toThrow(/login.*step 1/);
+  expect(monitor.expired).toBe(true);
+  expect(received).not.toContain("/");
+});
+test("a direct 401 on navigation expires without verification", async () => {
+  serve("/restricted", "restricted", 401);
+  await page.goto(`${base}/restricted`);
+  await expect(monitor.check()).rejects.toThrow(/HTTP 401/);
+  expect(monitor.expired).toBe(true);
+  expect(received).not.toContain("/");
+});
+test("approved tab management is separate from a popup, even after the popup is closed", async () => {
+  await page.goto(base);
+  await monitor.withManagedTab(async () => {
+    await (await page.context().newPage()).close();
+  });
+  await monitor.check();
+  const popup = page.waitForEvent("popup");
+  await page.evaluate(() => {
+    window.open("about:blank");
+  });
+  await (await popup).close();
+  await expect(monitor.check()).rejects.toThrow(/Popup/);
+  expect(monitor.take().counts.popup).toBe(1);
+});
+test("personal approval binds startup console text, script, frame, argument shape and load phase", async () => {
+  const load = async (code: string) => {
+    serve("/noisy", "<script src='/app.js?v=2'></script>");
+    serve("/app.js", `console.error(${code})`, 200, "application/javascript");
+    monitor.begin("orders");
+    monitor.advance("step 1", "goto");
+    await page.goto(`${base}/noisy`);
+    await monitor.settle();
+    return monitor.take();
+  };
+  const first = await load("'Acme 41 load failed'");
+  expect(first.details[0]?.message).toBe("[withheld] load failed");
+  const grant = String(first.details[0]?.grant);
+  expect(grant).toMatch(/^[a-f0-9]{64}$/);
+  expect(first.counts.console).toBe(1);
+  const file = join(personalStorage(true), "console.allow");
+  writeFileSync(file, `${grant}\n`, { mode: 0o600 });
+  const approved = await load("'Acme 41 load failed'");
+  expect(approved.counts).toMatchObject({ approved_notice: 1, console: 0 });
+  expect(approved.errors).toEqual([]);
+  expect(approved.details[0]?.kind).toBe("notice");
+  expect((await load("'Acme',41,'load failed'")).counts.console).toBe(1);
+  monitor.begin("order2");
+  monitor.advance("step 1", "click");
+  await page.goto(`${base}/noisy`);
+  await monitor.settle();
+  expect(monitor.take().details[0]).not.toHaveProperty("grant");
+  chmodSync(file, 0o640);
+  expect((await load("'Acme 41 load failed'")).counts.console).toBe(1);
+});
+test("only enabled raw console storage contains the message and remains owner-only", async () => {
+  const log = join(root, ".dokimos/runs/orders/console-raw.jsonl");
+  await page.goto(base);
+  const report = async () => {
+    await page.evaluate(() => console.error("raw detail 1234"));
+    await monitor.settle();
+    const result = monitor.take();
+    expect(JSON.stringify(result)).not.toContain("raw detail");
+    expect(result.counts.console).toBe(1);
+  };
+  await report();
+  expect(existsSync(log)).toBe(false);
+  await monitor.close();
+  monitor = new Monitor(page, config("keep_raw_console=true"), root);
+  monitor.begin("orders", "first");
+  await report();
+  expect(statSync(log).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(readFileSync(log, "utf8"))).toMatchObject({
+    batch: "first",
+    text: "raw detail 1234",
+    kind: "console",
+    index: 1,
+  });
+  chmodSync(log, 0o644);
+  monitor.begin("orders", "next");
+  await report();
+  expect(readFileSync(log, "utf8")).not.toContain("next");
+});
+test("network diagnostics redact variables and records, and completion outside a batch stays separate", async () => {
+  serve(
+    "/graphql",
+    JSON.stringify({ errors: [{ message: "failed for order 307" }] }),
+    200,
+    "application/json",
+  );
+  await page.goto(base);
+  await page.evaluate(() =>
+    fetch("/graphql", {
+      method: "POST",
+      body: JSON.stringify({ query: "query Inventory { total }", variables: { name: "private-value" } }),
+    }),
+  );
+  await monitor.settle();
+  const summary = monitor.take();
+  expect(summary.details[0]).toMatchObject({
+    kind: "graphql",
+    operation: "Inventory",
+    operation_kind: "query",
+    reason: "errors",
+  });
+  expect(JSON.stringify(summary)).not.toMatch(/private-value|order 307/);
+  await page.evaluate(() => console.error("background"));
+  monitor.begin("next");
+  await monitor.settle();
+  expect(monitor.take().counts).toMatchObject({ console: 0, unassigned_console: 1 });
+});
+const api = { method: "PATCH", path: "/api/orders/:id", status: 200 } as const;
+test.each([
+  ["fetch('/api/orders/17',{method:'PATCH'})", 200],
+  ["fetch('/api/orders/17',{method:'PATCH'});fetch('/api/orders/17',{method:'PATCH'})", "ambiguous"],
+  ["fetch('/api/orders/17?detail=1',{method:'PATCH'})", "unattributed"],
+  ["fetch('/api/orders/19',{method:'PATCH'})", "incomplete"],
+  ["setTimeout(()=>fetch('/api/orders/17',{method:'PATCH'}),10)", "unattributed"],
+] as const)("attribute only one completed fetch in a trusted click (%s)", async (script, expected) => {
+  serve("/orders/17", `<button onclick="${script}">Save</button>`);
+  serve("/api/orders/17", "unrelated receipt");
+  await page.goto(`${base}/orders/17`);
+  const result = await monitor.observeApi(api, "/orders/:id", async () => {
+    await page.locator("button").click();
+  });
+  expect(result).toEqual(typeof expected === "number" ? { status: expected } : { gap: expected });
+  expect(received.filter((path) => path.startsWith("/api/orders/"))).toHaveLength(
+    expected === "ambiguous" ? 2 : 1,
+  );
+});
+test("readback and body expectations are explicit gaps before dispatch", async () => {
+  await page.goto(`${base}/orders/17`);
+  const calls: number[] = [];
+  for (const requires of ["readback", "json", "graphql"] as const) {
+    const result = await monitor.observeApi({ ...api, requires }, "/orders/:id", async () => {
+      calls.push(1);
+    });
+    expect(result.gap).toMatch(/disabled|separate check/);
+  }
+  expect(calls).toEqual([]);
+  expect(received.filter((path) => path.startsWith("/api/"))).toEqual([]);
+});
+test("a matching redirect or an already-pending request cannot prove the saved status", async () => {
+  serve("/orders/17", `<button onclick="fetch('/api/orders/17',{method:'PATCH'})">Save</button>`);
+  routes.set("/api/orders/17", (res) => res.writeHead(307, { location: "/moved" }).end());
+  await page.goto(`${base}/orders/17`);
+  const click = async () => {
+    await page.locator("button").click();
+  };
+  expect(await monitor.observeApi(api, "/orders/:id", click)).toEqual({ gap: "redirect" });
+  let release: ServerResponse | undefined;
+  routes.set("/api/orders/17", (res) => {
+    if (!release) release = res;
+    else res.end();
+  });
+  const pending = page.waitForRequest(`${base}/api/orders/17`);
+  await page.evaluate(() => {
+    void fetch("/api/orders/17", { method: "PATCH" });
+  });
+  await pending;
+  const result = await monitor.observeApi(api, "/orders/:id", async () => {
+    release?.end();
+    await click();
+  });
+  expect(result.gap).toBeTruthy();
+});
+test("an isolated scan keeps focus, document, input values and page globals unchanged", async () => {
+  serve(
+    "/scan",
+    `<!doctype html><html lang="en"><head><title>Order</title></head><body><input aria-label="Name" value="private-sample"><button></button><script>window.axe="untrusted";document.querySelector('input').focus()</script></body></html>`,
+  );
+  await page.goto(`${base}/scan`);
+  const state = () =>
+    page.evaluate(() => [
+      document.documentElement.outerHTML,
+      document.activeElement?.tagName,
+      scrollY,
+      Reflect.get(window, "axe"),
+    ]);
+  const before = await state();
+  const result = await monitor.scan({ required: "button-name" });
+  expect(result).toMatchObject({ scope: "document", version: "4.14.1", gap: "" });
+  expect(result.rules).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ rule: "button-name", outcome: "violation", count: 1 }),
+    ]),
+  );
+  expect(JSON.stringify(result)).not.toMatch(/private-sample|untrusted|Name/);
+  expect(await state()).toEqual(before);
+  expect(received.filter((path) => path !== "/scan" && path !== "/favicon.ico")).toEqual([]);
+});
+test.each([
+  ["<iframe id='panel' src='/panel'></iframe>", {}, "frames omitted"],
+  ["<iframe id='panel' src='/panel'></iframe>", { frames: ["#panel"], region: "dialog" }, ""],
+  ["<iframe sandbox id='panel' src='/panel'></iframe>", { frames: ["#panel"] }, "unavailable"],
+  ["<dialog open></dialog><dialog open></dialog>", { region: "dialog" }, "unavailable"],
+  [
+    "<section id='cart'><button>Save</button></section><iframe sandbox srcdoc='<iframe></iframe>'></iframe>",
+    { region: "#cart" },
+    "",
+  ],
+  [
+    "<section id='cart'><div id='host'></div></section><script>host.attachShadow({mode:'closed'}).innerHTML='<iframe></iframe>'</script>",
+    { region: "#cart" },
+    "frames omitted",
+  ],
+] as const)(
+  "scan only the requested scope, accounting for unscanned frames (%s, %o)",
+  async (html, check, gap) => {
+    serve("/scan", html);
+    serve("/panel", "<dialog open><button></button></dialog>");
+    await page.goto(`${base}/scan`);
+    const result = await monitor.scan(check);
+    expect(result.gap).toBe(gap);
+    if (result.scope === "#panel > dialog")
+      expect(result.rules.find((row) => row.rule === "button-name")?.outcome).toBe("violation");
+  },
+);
+test("a UI state replaced during a checkpoint is unable to earn scan credit", async () => {
+  serve("/scan", "<dialog open><button>Save</button></dialog>");
+  await page.goto(`${base}/scan`);
+  const result = await monitor.scan({ region: "dialog" }, async () => {
+    await page.evaluate(() => {
+      const root = document.querySelector("dialog");
+      if (root) root.replaceWith(root.cloneNode(true));
+    });
+  });
+  expect(result.gap).toBe("changed state");
+});
+
+test("handoff counts only new background requests once", async () => {
+  await page.goto(base);
+  routes.set("/slow", () => {});
+  routes.set("/graphql", () => {});
+  monitor.take();
+  await Promise.all([
+    page.waitForRequest(`${base}/slow`),
+    page.waitForRequest(`${base}/graphql`),
+    page.evaluate(() => {
+      void fetch("/slow");
+      void fetch("/graphql");
+    }),
+  ]);
+  expect(monitor.checkpoint()).toEqual({ incomplete_requests: 2, unassigned_graphql: 1 });
+  expect(monitor.checkpoint()).toEqual({});
+});
+
+test("network details distinguish unfinished from unreadable GraphQL", async () => {
+  await page.goto(base);
+  routes.set("/slow", () => {});
+  serve("/gql", "loading");
+  serve("/graphql", "not JSON", 200, "application/json");
+  await page.evaluate(async () => {
+    await Promise.all([fetch("/graphql"), fetch("/gql")]);
+  });
+  await monitor.settle();
+  await Promise.all([
+    page.waitForRequest(`${base}/slow`),
+    page.evaluate(() => {
+      void fetch("/slow");
+    }),
+  ]);
+  const missing = monitor.take().details.map((r) => r.reason);
+  expect(missing).toContain("pending at cutoff");
+  expect(missing).toContain("unsupported_content");
+  expect(missing).toContain("unreadable_json");
+  expect(monitor.checkpoint()).toEqual({});
+});
+
+test("verification fails closed for an empty unauthorized reply and a sign-in redirect chain", async () => {
+  serve("/", "", 401);
+  await expect(verifyPage(page, config())).resolves.toBe("EXPIRED");
+  routes.set("/", (res) => res.writeHead(302, { location: "/login" }).end());
+  routes.set("/login", (res) => res.writeHead(302, { location: "/home" }).end());
+  await expect(verifyPage(page, config())).resolves.toBe("EXPIRED");
+});
+
+test("a disabled readback cannot cause a navigation to verify sign-in", async () => {
+  serve("/account", "blocked", 401);
+  await page.goto(`${base}/orders/17`);
+  await page.evaluate(() => fetch("/account").then((r) => r.status));
+  const result = await monitor.observeApi({ ...api, requires: "readback" }, "/orders/:id", async () => {});
+  expect(result.gap).toContain("disabled");
+  expect(received).not.toContain("/");
+});
+
+test("a fixed API path requires matching the approved Page before dispatch", async () => {
+  await page.goto(`${base}/orders/17`);
+  const calls: number[] = [];
+  const result = await monitor.observeApi({ ...api, path: "/orders" }, "/profiles/:id", async () => {
+    calls.push(1);
+  });
+  expect(result.gap).toBeTruthy();
+  expect(calls).toEqual([]);
+});
+
+test("closing the monitor cancels observation and prevents replay", async () => {
+  serve("/orders/17", `<button onclick="fetch('/api/orders/17',{method:'PATCH'})">Save</button>`);
+  await page.goto(`${base}/orders/17`);
+  const save = () =>
+    monitor.observeApi(api, "/orders/:id", async () => {
+      await page.locator("button").click();
+      await monitor.close();
+    });
+  await expect(save()).rejects.toThrow("closed");
+  await expect(save()).rejects.toThrow("closed");
+  expect(received.filter((p) => p === "/api/orders/17")).toHaveLength(1);
+});
+test("an embedded sign-in error cannot supply a startup approval or raw text", async () => {
+  await monitor.close();
+  monitor = new Monitor(page, config("keep_raw_console=true"), root);
+  monitor.begin("orders", "login");
+  monitor.advance("step 1", "goto");
+  serve("/embedded", '<iframe src="/login"></iframe>');
+  serve("/login", '<script>console.error("private login text")</script>');
+  await page.goto(`${base}/embedded`);
+  await monitor.settle();
+  const data = monitor.take();
+  expect(data.counts.console).toBe(1);
+  expect(data.details[0]).not.toHaveProperty("grant");
+  expect(data.raw).toBe(false);
+  expect(existsSync(join(root, ".dokimos/runs/orders/console-raw.jsonl"))).toBe(false);
+});
+test("an oversized GraphQL result stays incomplete", async () => {
+  serve("/gql", JSON.stringify({ data: { label: "a".repeat(4194304) } }), 200, "application/json");
+  await page.goto(base);
+  await page.evaluate(() =>
+    fetch("/gql")
+      .then((r) => r.arrayBuffer())
+      .then(() => {}),
+  );
+  await monitor.settle();
+  expect(monitor.take().counts).toMatchObject({
+    incomplete_oversized: 1,
+    graphql_incomplete: 1,
+    graphql_checked: 0,
+  });
+});

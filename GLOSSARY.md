@@ -315,6 +315,10 @@ input's invalid flag and error slot. It never reports the value.
 that holds the sign-in for one project folder, app origin and browser. _Avoid_:
 session file, default profile
 
+**Owner**: The local process that keeps a Shared Browser open and holds
+its profile lock. It checks the identity of each connecting client and
+confirms Chrome has exited before releasing the profile.
+
 **Shared Browser**: An opt-in mode on native Linux where a separate owner
 process keeps one visible browser per project open across connections. One
 client drives it at a time, and only release closes it. _Avoid_: persistent
