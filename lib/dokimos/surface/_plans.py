@@ -109,7 +109,7 @@ def _show_preserved(name: str, kept: str) -> None:
 
 
 def _save(args: argparse.Namespace, database: Path) -> None:
-    from dokimos.codemap.pwtest import verify_citations
+    from dokimos.codemap.pwtest import assertion_line, verify_citations
     from dokimos.core.plan import apply_save, decode_update
     from dokimos.core.report import CITED_FILE_CAP
     from dokimos.store.plan_files import plan_folder, plan_name
@@ -117,7 +117,9 @@ def _save(args: argparse.Namespace, database: Path) -> None:
     name, update = plan_name(args.plan), decode_update(args.record)
     with plan_folder(write=True) as folder:
         verified = verify_citations(database, update.citations())
-        ledger, summary = apply_save(folder.load(name), update, verified=verified)
+        ledger, summary = apply_save(
+            folder.load(name), update, verified=verified, format_check=assertion_line
+        )
         kept = folder.save(ledger)
     _saved(name, ledger, kept)
     lines = [ledger.tally()]

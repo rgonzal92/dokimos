@@ -3,7 +3,7 @@
 import re
 from collections.abc import Iterator
 
-from ast_grep_py import SgNode
+from ast_grep_py import SgNode, SgRoot
 
 from dokimos.codemap import _addresses as _addr
 from dokimos.codemap import ts
@@ -128,12 +128,50 @@ def checks(block: SgNode) -> Iterator[tuple[SgNode, str]]:
             yield call, matcher
 
 
+def _unwrap(text: str) -> str:
+    text = re.sub(r"(?<=[(\[])\s*\n\s*|,?\s*\n\s*(?=[)\].])", "", text)
+    return re.sub(r"\s+", " ", text)
+
+
+def assertion_line(check: SgNode | str, *, summary: bool = False) -> str:
+    """Fold only code outside literals. An ambiguous one-line representation cannot be cited."""
+    node = SgRoot(check, "tsx").root() if isinstance(check, str) else check
+    if node.find(kind="ERROR"):
+        return ""
+    text, base = node.text(), node.range().start.index
+    end = 0
+    parts = [""]
+    literals: list[str] = []
+    tokens = ("string", "template_string", "regex", "comment")
+    for token in node.find_all(any=[{"kind": k} for k in tokens]):
+        start = token.range().start.index - base
+        if start < end:
+            continue
+        parts[-1] += text[end:start]
+        end = token.range().end.index - base
+        if token.kind() == "comment":
+            if summary:
+                continue
+            return ""
+        value = token.text()
+        pattern = token.field("pattern")
+        literals.append(pattern.text().replace(r"\/", "/") if pattern else value[1:-1])
+        if re.search(r"[\n\r\u2028\u2029]", value):
+            parent = token.parent()
+            if (parent and parent.kind() == "call_expression") or token.find(kind="template_substitution"):
+                return ""
+            value = re.sub(r"\r\n?|\n", lambda _: r"\n", value)
+            value = value.replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")
+        parts.extend((value, ""))
+    parts[-1] += text[end:]
+    parts[::2] = map(_unwrap, parts[::2])
+    line = "".join(parts).strip()
+    return spec_text(line, literals=literals) if summary else line
+
+
 def _summary(call: SgNode, matcher: str) -> str:
-    text = call.text()
-    for comment in call.find_all(kind="comment"):
-        text = text.replace(comment.text(), "")
-    text = spec_text(text, assertion=True)
-    if text == "[withheld]":
+    text = assertion_line(call, summary=True)
+    if not text or text == "[withheld]":
         return f"[withheld] {shown(matcher)}"
     text = evidence_text(text)
     return text if len(text) <= _SUMMARY_CHARS else text[: _SUMMARY_CHARS - 1] + "…"

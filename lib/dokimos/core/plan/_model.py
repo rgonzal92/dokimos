@@ -14,7 +14,7 @@ from dokimos.core.config import SourceLine
 from dokimos.core.endpoints import page_route
 from dokimos.core.obligations import Kind, PageObligations
 from dokimos.core.report import Intent
-from dokimos.core.sanitize import assertion_line, each_text, evidence_text, fence, fold_spaces, shown
+from dokimos.core.sanitize import each_text, evidence_text, fence, fold_spaces, shown
 
 type Disposition = Literal[
     "covered",
@@ -246,7 +246,7 @@ def _bounded(text: str, formatter: Callable[[str], str] | None = None) -> str:
     return text
 
 
-def cleaned[T: msgspec.Struct](value: T) -> T:
+def cleaned[T: msgspec.Struct](value: T, format_check: Callable[[str], str] = str.strip) -> T:
     """The same record with every text made safe to store and show."""
 
     def quoted(text: str) -> str:
@@ -257,7 +257,7 @@ def cleaned[T: msgspec.Struct](value: T) -> T:
         _bounded,
         steps=quoted,
         expected=quoted,
-        check=lambda s: _bounded(s, assertion_line),
+        check=lambda s: _bounded(s, format_check),
     )
     return msgspec.convert(fields, type(value))
 

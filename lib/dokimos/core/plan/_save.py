@@ -1,7 +1,7 @@
 """Merge an agent's planning decisions into a Coverage Ledger, or refuse the whole update."""
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Literal
 
 import msgspec
@@ -290,13 +290,17 @@ def _check_complete(ledger: CoverageLedger) -> None:
 
 
 def apply_save(
-    ledger: CoverageLedger, update: PlanUpdate, *, verified: Mapping[str, bool | None] | None = None
+    ledger: CoverageLedger,
+    update: PlanUpdate,
+    *,
+    verified: Mapping[str, bool | None] | None = None,
+    format_check: Callable[[str], str] = str.strip,
 ) -> tuple[CoverageLedger, SaveSummary]:
     """Return the merged ledger. `verified` gives each cited Obligation's result, None when never opened.
 
     Once a plan is final, every later save must leave each Obligation with a decision too.
     """
-    update = cleaned(update)
+    update = cleaned(update, format_check)
     result, merged = _cases(_claims(ledger, update.obligations), update.cases)
     result, unopened = _rulings(result, update.dispositions, verified or {})
     result = _swept(result, update.rest)
