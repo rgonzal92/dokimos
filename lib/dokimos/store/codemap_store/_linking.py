@@ -106,6 +106,8 @@ class _References:
         source, _, name = target.rpartition("#")
         if kind == "api":
             return self.apps.endpoints(idx, target)
+        if kind == "layout":
+            return _readers.layout(state, idx, target)
         if kind == "inner":
             return {n for n in state.in_file(file, name, "function") if state.nodes[n].name == name}
         if (

@@ -10,8 +10,8 @@ from dokimos.codemap.sync import sync_repos
 from dokimos.core.obligations import Obligation
 from dokimos.store import codemap_store as store
 from dokimos.store import db
-from qa_apps import App, workspace
-from sample_code import read_inventory
+from qa_apps import RECOVERY, App, workspace
+from sample_code import command, read_inventory
 
 ROUTE = 'import { Page } from "./Page"\nexport const routes = <Route path="/page" element={<Page/>}/>\n'
 
@@ -712,3 +712,59 @@ def test_shell_states_redirects_and_checks_passed_to_a_call(tmp_path: Path) -> N
     assert "Page renders Redirect if !(!user) && old" in texts(found, "prerequisite")
     expected = 'checks pathname === "/admin" && role === "Admin" && store(limit)'
     assert expected in texts(found, "prerequisite")
+
+
+def test_only_routes_inside_the_pathless_shell_need_sign_in(tmp_path: Path) -> None:
+    routes = (
+        RECOVERY.files["web/routes.tsx"]
+        + """
+function Public(){ return <h1>Public</h1> }
+const open = <Route path="/public" element={<Public/>}/>
+"""
+    )
+    cfg = workspace(tmp_path, App(RECOVERY.files | {"web/routes.tsx": routes}, ""))
+    expected = "Shell renders Navigate /sign-in if !account"
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        found = read_inventory(conn, cfg, ["/devices", "/devices/:id", "/public"])
+    protected = {
+        route
+        for item in found.pages
+        for entry in item.obligations
+        if entry.kind == "prerequisite" and entry.text == expected
+        for route in (item.route, *entry.also)
+    }
+    assert protected == {"/devices", "/devices/:id"}
+    for route in ("/devices", "/devices/:id", "/public"):
+        packet = command(tmp_path, "context", route, "--no-sync")
+        assert (expected in packet) == (route in protected)
+
+
+@pytest.mark.parametrize(
+    "parent",
+    ["element={flag ? <Shell/> : <Outlet/>}", "element={<Shell/>} {...props}", "element={<Missing/>}"],
+)
+def test_unresolved_pathless_parent_leaves_a_gap_instead_of_a_guard(tmp_path: Path, parent: str) -> None:
+    routes = RECOVERY.files["web/routes.tsx"].replace("element={<Shell/>}", parent)
+    cfg = workspace(tmp_path, App(RECOVERY.files | {"web/routes.tsx": routes}, ""))
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        found = read_inventory(conn, cfg, ["/devices"])
+    assert any("route parent" in gap for gap in found.gaps)
+    assert not any("!account" in entry.text for item in found.pages for entry in item.obligations)
+    packet = command(tmp_path, "context", "/devices", "--no-sync")
+    assert "route parent" in packet and "!account" not in packet
+
+
+def test_pathless_parent_rebinds_when_a_route_stops_shadowing_the_import(tmp_path: Path) -> None:
+    routes = RECOVERY.files["web/routes.tsx"].replace("element={<Shell/>}", "Component={Shell}")
+    shadowed = routes.replace("export const routes =", "export function Routes({ Shell }) { return") + "}"
+    workspace(tmp_path, App(RECOVERY.files | {"web/routes.tsx": shadowed}, ""))
+    first = command(tmp_path, "context", "/devices")
+    assert "route parent" in first and "!account" not in first
+    (tmp_path / "web/routes.tsx").write_text(routes)
+    second = command(tmp_path, "context", "/devices")
+    assert "!account" in second and "route parent" not in second
+    (tmp_path / "web/Shell.tsx").write_text("export function Other() { return <Outlet/> }")
+    third = command(tmp_path, "context", "/devices")
+    assert "route parent" in third and "!account" not in third
