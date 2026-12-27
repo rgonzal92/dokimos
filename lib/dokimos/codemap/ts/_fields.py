@@ -69,7 +69,7 @@ def _zod_rules(owner: Symbol, field: str, value: SgNode) -> None:
             arg = next((_guards.limit(a) or a.text() for a in arguments(value) if a.kind() != "comment"), "")
             rule = "required" if name == "nonempty" else name
             rules.append((field, rule, arg))
-        if name in {"optional", "required", "nonempty"}:
+        if name in {"optional", "nullish", "default", "catch", "required", "nonempty"}:
             implied = False
         value = expression_value(receiver)
         if value.kind() in {"identifier", "member_expression"} and value.text() in {"z", "z.coerce"}:
