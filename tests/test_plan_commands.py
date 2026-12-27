@@ -21,7 +21,7 @@ from dokimos.store import db
 from dokimos.surface.cli import main
 from recorded_checks import clock, run_check
 from sample_code import command_reads, fixture_git, read_inventory
-from test_inventory import CHECKOUT, ROUTES, shop
+from test_inventory import CHECKOUT, ROUTES, listed, read, shop
 
 PLANS = Path(".dokimos/plans")
 PLAN = PLANS / "pay.plan.json"
@@ -1018,6 +1018,47 @@ def test_check_flags_only_the_pattern_whose_literal_spaces_changed(
     shown = plans(capsys, "check", "pay")
     assert "Stale Case C1" in shown and "Stale Case C2" not in shown
     assert "→ removed" not in shown and "New since the plan" not in shown
+
+
+def booking_range(flags: str) -> None:
+    Path("api/Booking.cs").write_text(f"""
+[Route("api")] class PayController {{
+    [HttpPost("pay")] public IActionResult Pay(Booking input) => Ok();
+}}
+class Booking {{ [Range(1, 8{flags})] public int Seats {{ get; set; }} }}
+""")
+
+
+def test_exclusive_csharp_range_suggests_the_rejected_values(tmp_path: Path) -> None:
+    booking_range(", MaximumIsExclusive=true, MinimumIsExclusive=true")
+    rules = listed(read(tmp_path, load_config()))
+    for text, boundary in [("Seats GreaterThan 1", "1"), ("Seats LessThan 8", "8")]:
+        seeds = rules[text].seeds
+        assert [(s.case, s.value, s.status) for s in seeds] == [("limit", boundary, "UNCONFIRMED")]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_check_flags_only_changed_csharp_range_bounds(
+    capsys: pytest.CaptureFixture[str], strict: bool
+) -> None:
+    minimum = ", MinimumIsExclusive = true"
+    maximum = ", MaximumIsExclusive = true"
+    booking_range(minimum + maximum if strict else "")
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    lower = ids("Seats GreaterThan 1" if strict else "Seats min 1")[0]
+    upper = ids("Seats LessThan 8" if strict else "Seats max 8")[0]
+    save(capsys, cases=[case("C1", lower), case("C2", upper)], rest=REST, final=True)
+    for flags, exclusive in [
+        ("", set()),
+        (", MinimumIsExclusive=false, MaximumIsExclusive=false", set()),
+        (minimum, {"C1"}),
+        (maximum, {"C2"}),
+        (minimum + maximum, {"C1", "C2"}),
+    ]:
+        booking_range(flags)
+        shown = plans(capsys, "check", "pay")
+        expected = {"C1", "C2"} - exclusive if strict else exclusive
+        assert set(re.findall(r"Stale Case (\w+)", shown)) == expected, shown
 
 
 def test_check_keeps_the_suggestions_for_a_moved_limit(capsys: pytest.CaptureFixture[str]) -> None:

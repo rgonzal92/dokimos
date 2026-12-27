@@ -51,7 +51,9 @@ def _annotations(fields: list[SgNode]) -> list[tuple[str, str, str]]:
                 case "Required", _:
                     found.append((field, "required", ""))
                 case "Range", [low, high]:
-                    found.extend([(field, "min", low), (field, "max", high)])
+                    lower = "GreaterThan" if named.get("MinimumIsExclusive") == "true" else "min"
+                    upper = "LessThan" if named.get("MaximumIsExclusive") == "true" else "max"
+                    found.extend([(field, lower, low), (field, upper, high)])
                 case "StringLength" | "MaxLength", [high]:
                     found.append((field, "max", high))
                 case "MinLength", [low]:
