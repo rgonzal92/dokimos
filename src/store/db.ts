@@ -21,7 +21,8 @@ function enableWal(db: Database, { clock = () => performance.now(), sleep = paus
       break;
     } catch (error) {
       const remaining = deadline - clock();
-      if ((error as NodeJS.ErrnoException).code !== "SQLITE_BUSY" || remaining <= 0) throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if ((code !== "SQLITE_BUSY" && code !== "SQLITE_BUSY_RECOVERY") || remaining <= 0) throw error;
       sleep(Math.min(remaining, 10));
     }
   }

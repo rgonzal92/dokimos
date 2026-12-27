@@ -12,8 +12,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import Database from "better-sqlite3";
 import * as fc from "fast-check";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connectLedger, connectMap, snapshot, write } from "../src/store/db.ts";
 
 let dir: string, mapPath: string;
@@ -221,3 +222,28 @@ test("opening a database retries when another writer briefly blocks WAL setup", 
     writer.close();
   }
 }, 7000);
+
+test("a second opener waits for WAL recovery after an interrupted writer", () => {
+  const pragma = Database.prototype.pragma;
+  let recovering = true;
+  const busy = new Database.SqliteError("database is locked", "SQLITE_BUSY_RECOVERY");
+  using _restore = vi.spyOn(Database.prototype, "pragma").mockImplementation(function (
+    this: Database.Database,
+    sql,
+    options,
+  ) {
+    if (sql === "journal_mode=WAL" && recovering) throw busy;
+    return pragma.call(this, sql, options);
+  });
+  const wait = vi.fn(() => {
+    recovering = false;
+  });
+  const db = connectLedger(join(dir, "ledger.db"), { sleep: wait });
+  try {
+    expect(wait).toHaveBeenCalledExactlyOnceWith(10);
+    expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
+    expect(db.pragma("busy_timeout", { simple: true })).toBe(5000);
+  } finally {
+    db.close();
+  }
+});
