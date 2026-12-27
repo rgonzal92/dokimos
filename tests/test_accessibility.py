@@ -27,6 +27,20 @@ pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 _INNER = "<dialog open><button></button><button></button></dialog>"
 _NESTED = f'<iframe id="inner" srcdoc="{escape(_INNER)}"></iframe>'
+_SHADOW_FRAMES = {
+    name: f"""
+    <div id="host"></div>
+    <script>
+        host.attachShadow({{mode:"{mode}"}}).innerHTML =
+            '<iframe {sandbox} srcdoc="<button></button>"></iframe>'
+    </script>
+    """
+    for name, mode, sandbox in (
+        ("open", "open", ""),
+        ("closed", "closed", ""),
+        ("opaque", "closed", "sandbox"),
+    )
+}
 _SCENES = pytest.mark.parametrize(
     "scene",
     [
@@ -56,6 +70,43 @@ _SCENES = pytest.mark.parametrize(
             dict(region="#cart"),
             "BLOCKED",
             "frames omitted",
+        ),
+        *(
+            pytest.param(
+                (
+                    f'<section id="cart"><button>Save</button>{frame}</section>',
+                    dict(region="#cart"),
+                    "BLOCKED",
+                    "Gap: frames omitted",
+                ),
+                id=f"{name}-shadow-frame",
+            )
+            for name, frame in _SHADOW_FRAMES.items()
+        ),
+        *(
+            pytest.param(
+                (
+                    f'<section id="cart"><button>Save</button></section>{frame}',
+                    dict(region="#cart"),
+                    "PASS",
+                    "Required button-name passed",
+                ),
+                id=f"{name}-shadow-frame-outside",
+            )
+            for name, frame in _SHADOW_FRAMES.items()
+        ),
+        (
+            """
+            <section id="cart"></section>
+            <script>
+                const outer = cart.attachShadow({mode:"open"});
+                outer.innerHTML = '<button>Save</button><span></span>';
+                outer.querySelector('span').attachShadow({mode:"open"}).innerHTML = '<iframe></iframe>';
+            </script>
+            """,
+            dict(region="#cart"),
+            "BLOCKED",
+            "Gap: frames omitted",
         ),
         (
             '<iframe id="cart" srcdoc="<button>Save</button><iframe></iframe>"></iframe>',
