@@ -321,6 +321,11 @@ def test_commands_questions_and_redactions_are_not_expectations(connection: Path
 
 
 _OPPOSITE_PAIRS = [
+    ('Enter "Show ID"', 'Enter "show ID"'),
+    ("Show the value “ AB”", "Show the value “AB”"),
+    ("Show the value 'AB '", "Show the value 'AB'"),
+    ('Enter the exact value "AB  CD"', 'Enter the exact value "AB CD"'),
+    ('Enter the exact value "AB CD"', 'Enter the exact value "AB  CD"'),
     ("Balance must be -1", "Balance must be 1"),
     ("Balance must be −1", "Balance must be 1"),
     ("Balance must be +1.5", "Balance must be -1.5"),
@@ -392,7 +397,11 @@ def test_distinct_controls_and_conditions_keep_both_citations(
 
 @pytest.mark.parametrize(
     ("first", "second"),
-    [("Show ETA", "1. Show  ETA."), ("Balance must be -1", "Balance must be -1")],
+    [
+        ("Show ETA", "1. Show  ETA."),
+        ('Show "AB  CD"', '1. Show  "AB  CD".'),
+        ("Balance must be -1", "Balance must be -1"),
+    ],
 )
 def test_matching_rules_combine_citations(connection: Path, first: str, second: str) -> None:
     grant(FIELD, SECTION)
@@ -770,6 +779,7 @@ def test_inline_content_never_leaves_a_partial_rule(connection: Path, source: st
 @pytest.mark.parametrize(
     ("short", "long"),
     [
+        ('Show "AB  CD"', 'Display "AB  CD"'),
         ("Balance must be -1", "Balance must be −1"),
         ("Balance must be 1", "Balance must be +1"),
         ("The button isn't enabled", "The button is not enabled."),

@@ -38,6 +38,15 @@ LONG_NUM = re.compile(r"\d{6,}|[0-9a-fA-F]{16,}")
 _READABLE = re.compile(r"[\w .?!,()/&|<>=\"\[\]-]{1,520}")
 _LONGEST = 4_000
 _CLOCK = re.compile(r"(?<![\w.:\]-])(?:[01]?\d|2[0-3]):[0-5]\d(?![\w.:-])")
+_QUOTED_INPUT = re.compile(
+    r"""\\[\\'"`“”‘’] | (?<=\w)' |
+        ("(?:[^"\\]|\\.)*+" |
+        '(?:[^'\\]|\\.|(?<=\w)'(?=\w))*+' |
+        “(?:[^“”\\]|\\.)*+” |
+        ‘(?:[^‘’\\]|\\.|(?<=\w)’(?=\w))*+’ |
+        `(?:[^`\\]|\\.)*+`)""",
+    re.VERBOSE,
+)
 QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`""")
 # A quoted value shows only when it names a role, permission or state: it reads like an
 # identifier and sits beside one of these fields or inside a permission call.
@@ -337,6 +346,24 @@ def mask(text: str) -> str:
 
 # Lines of untrusted text shown in one block at most.
 MAX_LINES = 55
+
+
+def quoted_parts(text: str) -> list[str]:
+    """Alternate prose and quoted values, starting and ending with prose."""
+    start = 0
+    parts: list[str] = []
+    for match in _QUOTED_INPUT.finditer(text):
+        if match[1]:
+            parts.extend((text[start : match.start()], match[1]))
+            start = match.end()
+    return [*parts, text[start:]]
+
+
+def fold_spaces(text: str) -> str:
+    """Keep spaces inside quoted inputs while folding prose and line breaks."""
+    parts = quoted_parts(" ".join(text.splitlines()))
+    parts[::2] = [re.sub(r"\s+", " ", part) for part in parts[::2]]
+    return "".join(parts).strip()
 
 
 def spec_text(text: str) -> str:
