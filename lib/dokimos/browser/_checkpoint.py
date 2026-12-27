@@ -37,11 +37,13 @@ _VISIBLE = """async (el, text) => {
         }, {trackVisibility:true, delay:100});
         observer.observe(target);
     });
-    const clearInFrame = box => {
+    const clearInDocument = (box, popover) => {
         const walk = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT);
-        let remaining = 1000;
+        let elements = 0;
         for (let node; (node = walk.nextNode());) {
-            if (!remaining-- || node.shadowRoot) return false;
+            if (++elements > 1000 || node.shadowRoot) return false;
+            if (popover && node !== popover && node.matches(':modal,:fullscreen,:popover-open'))
+                return false;
             const style = getComputedStyle(node);
             if (style.filter !== 'none' || style.transform !== 'none' || style.clipPath !== 'none' ||
                 style.maskImage !== 'none' || style.boxShadow !== 'none' || style.clip !== 'auto' ||
@@ -50,11 +52,13 @@ _VISIBLE = """async (el, text) => {
                 if (style.opacity !== '1') return false;
                 continue;
             }
+            if (popover && (style.outlineStyle !== 'none' || style.textShadow !== 'none' ||
+                style.borderImageSource !== 'none')) return false;
             const other = node.getBoundingClientRect();
             if (other.left < box.right && other.right > box.left &&
                 other.top < box.bottom && other.bottom > box.top) return false;
         }
-        return true;
+        return elements;
     };
     const entry = await observe(el);
     const box = entry.boundingClientRect, clip = entry.intersectionRect;
@@ -62,12 +66,34 @@ _VISIBLE = """async (el, text) => {
     if (entry.isVisible) return true;
     const frame = window.frameElement;
     const offset = Math.max(Math.abs(box.x - clip.x), Math.abs(box.y - clip.y));
-    if (!frame || !offset || offset > 0.5 || !document.contains(el)) return false;
-    if (!el.checkVisibility({opacityProperty:true, visibilityProperty:true}) || !clearInFrame(box))
+    const target = el.popoverTargetElement;
+    const popover = window === top && target?.matches(':popover-open') ? target : null;
+    if (!popover && (!frame || !offset || offset > 0.5)) return false;
+    if (!document.contains(el) || !el.checkVisibility({opacityProperty:true, visibilityProperty:true}))
         return false;
+    const elements = clearInDocument(box, popover);
+    if (!elements) return false;
+    if (popover) {
+        const mask = getComputedStyle(popover, '::backdrop');
+        if (mask.backgroundColor !== 'rgba(0, 0, 0, 0)' || mask.content !== 'normal' ||
+            [mask.backgroundImage, mask.backdropFilter, mask.filter, mask.boxShadow, mask.borderStyle,
+             mask.borderImageSource, mask.outlineStyle].some(value => value !== 'none')) return false;
+        return {elements};
+    }
     const owner = await observe(frame);
     return owner.isVisible && owner.intersectionRatio === 1 && 'fractional';
 }"""
+
+
+async def _all_elements_checked(page: Page, elements: int) -> bool:
+    """A transparent popover backdrop masks hit tests. Count hidden shadow descendants too."""
+    cdp = await page.context.new_cdp_session(page)
+    try:
+        await cdp.send("DOM.enable")
+        found = await cdp.send("DOM.performSearch", {"query": ":is(*)"})
+        return bool(found["resultCount"] == elements)
+    finally:
+        await cleanup(cdp.detach())
 
 
 async def _uncovered(page: Page, node: ElementHandle) -> bool:
@@ -108,10 +134,12 @@ async def _visible(node: ElementHandle, *, text: bool = False) -> bool:
             if not frame or frame.parent_frame:
                 return False
             shown = await node.evaluate(_VISIBLE, text)
-            if shown != "fractional":
-                return shown is True
             with suppress(Error, KeyError):
-                return await _uncovered(frame.page, node)
+                if isinstance(shown, dict):
+                    return await _all_elements_checked(frame.page, shown["elements"])
+                if shown == "fractional":
+                    return await _uncovered(frame.page, node)
+                return shown is True
     return False
 
 

@@ -32,6 +32,17 @@ _CHECKED = """el => {
     return checked === 'mixed' ? 'mixed' : checked === 'true';
 }""".replace("EXPLICIT_ROLE", EXPLICIT_ROLE)
 
+_BUTTON_STATE = """(el, state) => {
+    if (state === 'expanded') {
+        if (el.matches('details > summary:first-of-type')) return el.parentElement.open;
+        const target = el.popoverTargetElement;
+        if (target?.popover != null && el.matches(':enabled') &&
+            ['button', 'submit', 'reset'].includes(el.type) && !(el.form && el.type === 'submit'))
+            return target.matches(':popover-open');
+    }
+    return el.getAttribute('aria-' + state)?.toLowerCase() === 'true';
+}"""
+
 
 async def check_targets(locators: LocatorResolver, steps: list[MacroStep]) -> None:
     """Reject ambiguous selectors before a check-only batch starts. Recheck at execution."""
@@ -88,7 +99,7 @@ async def _matches(fields: FieldTracker, element: Element, value: str) -> bool:
     if value in ("checked", "unchecked"):
         return await element.evaluate(_CHECKED) is (value == "checked")
     if value in ("pressed", "expanded"):
-        return (await element.get_attribute("aria-" + value) or "").lower() == "true"
+        return bool(await element.evaluate(_BUTTON_STATE, value))
     if value.startswith("count="):
         return await element.count() == int(value[6:])
     if value.startswith("text="):
