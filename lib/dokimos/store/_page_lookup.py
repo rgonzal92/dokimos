@@ -90,8 +90,13 @@ def _declared_matches(conn: sqlite3.Connection, paths: tuple[str, ...], ignore_c
     return []
 
 
-def mapped_route(conn: sqlite3.Connection, url: str, *, ignore_case: bool = False) -> str | None:
+def mapped_route(
+    conn: sqlite3.Connection, url: str, *, ignore_case: bool = False, literal_only: bool = False
+) -> str | None:
     """Prefer a literal declaration. Decline ambiguous pattern matches."""
+    if literal_only:
+        found = _literal_routes(conn, declared_page_route(url), declarations=False, ignore_case=ignore_case)
+        return found[0] if len(found) == 1 else None
     path = declared_page_route(urlsplit(url).path)
     written = declared_page_route(url) if url.startswith("/") and "?" in url else path
     if found := _declared_matches(conn, tuple(dict.fromkeys((written, path))), ignore_case):

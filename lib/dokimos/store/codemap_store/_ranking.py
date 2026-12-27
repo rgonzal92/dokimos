@@ -52,7 +52,9 @@ def _named_pages(conn: sqlite3.Connection, terms: TicketTerms) -> tuple[dict[str
     """
     names = (*terms.explicit, *terms.words)
     paths = {
-        name: navigation.mapped_route(conn, name, ignore_case=True) for name in names if name.startswith("/")
+        name: navigation.mapped_route(conn, name, ignore_case=True, literal_only="?" in name or "*" in name)
+        for name in names
+        if name.startswith("/")
     }
     keys = {name.casefold() for name in names if name not in paths}
     routes = sorted({path for path in paths.values() if path})
