@@ -10,7 +10,7 @@ from typing import Literal, get_args
 import msgspec
 from blake3 import blake3
 
-from dokimos.core.sanitize import choices, fence_json, private, readable
+from dokimos.core.sanitize import EXPONENT, choices, fence_json, private, readable
 
 DYNAMIC_CONTROL = "dynamic control or unsafe identity"
 KEYWORD_GAP = "Gap: additional keyword matches omitted"
@@ -21,7 +21,7 @@ _KINDS: tuple[Kind, ...] = get_args(Kind.__value__)
 _LINE_MARK = re.compile(r"_L\d+_C\d+\b|(?<=\binput):\d+\b")
 _THRESHOLD = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])|[<>]=?")
 _NUMBER = re.compile(r"-?\d{1,15}(?:\.\d{1,9})?")
-_SCIENTIFIC = re.compile(rf"(?:{_NUMBER.pattern}|-?\.\d{{1,9}})[eE][+-]?\d{{1,2}}")
+_SCIENTIFIC = re.compile(rf"(?:{_NUMBER.pattern}|-?\.\d{{1,9}}){EXPONENT}\d{{1,2}}")
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
 _NAMED_CHECK = re.compile(rf"[\w.]+(?: [-+] [\w.]+)* ([<>]=?) ({_NUMBER.pattern}|{_DAY.pattern})")
 _NUMERIC = {"step", "int", "positive"}

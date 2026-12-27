@@ -148,7 +148,9 @@ def test_checkout_date_limits_reach_trace_and_suggest_adjacent_days(tmp_path: Pa
         assert [(s.case, s.value, s.measure) for s in items[rule].seeds] == seeds
 
 
-@pytest.mark.parametrize(("low", "high", "step"), [("1e-3", "2E4", "1e-3"), ("0.001", "20000", "0.001")])
+@pytest.mark.parametrize(
+    ("low", "high", "step"), [("1e-3", "2E4", "1e-3"), ("1e-3", "2E+4", "1e-3"), ("0.001", "20000", "0.001")]
+)
 def test_exponents_and_decimals_suggest_the_same_values_and_keep_the_trace(
     tmp_path: Path, low: str, high: str, step: str
 ) -> None:
@@ -176,6 +178,7 @@ def test_exponents_and_decimals_suggest_the_same_values_and_keep_the_trace(
         ("0.25", "-0.25", "12.25"),
         ("2", "-2", "14"),
         ("1e-3", "-0.001", "12.001"),
+        ("1e+1", "-10", "22"),
         ("1e-99", "-1", "13"),
         ("1e99", "-1", "13"),
     ],
@@ -185,6 +188,7 @@ def test_numeric_steps_keep_suggestions_outside_both_limits(
 ) -> None:
     field = f'<input name="amount" type="number" min="0" max="12" step="{step}"/>'
     page = read(tmp_path, shop(tmp_path, f"export function Checkout() {{ return {field} }}")).pages[0]
+    assert f"amount step {step}" in command(tmp_path, "trace", "/checkout")
     outside = [
         (seed.case, seed.value, seed.status)
         for item in page.obligations
