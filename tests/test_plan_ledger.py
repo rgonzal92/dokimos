@@ -414,6 +414,7 @@ def test_a_plan_holds_more_cases_than_the_old_caps() -> None:
         ({"status": "UNCONFIRMED", "expected": ""}, "suggested expected"),
         ({"fix_components": ["api"]}, "fix_components"),
         ({"steps": "x" * 2001}, "2,000"),
+        ({"expected": '"' + " " * 1999 + '"'}, "2,000"),
     ],
 )
 def test_an_incomplete_case_is_refused(change: dict[str, Any], problem: str) -> None:

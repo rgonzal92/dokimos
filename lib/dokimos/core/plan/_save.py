@@ -292,8 +292,9 @@ def apply_save(
 
     Once a plan is final, every later save must leave each Obligation with a decision too.
     """
-    update = cleaned(update)
-    result, merged = _cases(_claims(ledger, update.obligations), update.cases)
+    cases = tuple(map(cleaned, update.cases))
+    update = cleaned(_replace(update, cases=()))
+    result, merged = _cases(_claims(ledger, update.obligations), cases)
     result, unopened = _rulings(result, update.dispositions, verified or {})
     result = _swept(result, update.rest)
     gaps = {gap.text: gap for gap in (*result.gaps, *update.gaps) if gap.text}
