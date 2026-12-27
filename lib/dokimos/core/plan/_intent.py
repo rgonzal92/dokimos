@@ -2,10 +2,11 @@
 
 from typing import Literal
 
+import msgspec
+
 from dokimos.core import SettingsError
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.report import Intent
-from dokimos.jira.client import Ticket
 
 _OPEN = {"open", "reopened", "new", "to do", "backlog", "in progress", "in development"}
 _TEST = {
@@ -27,33 +28,40 @@ _TEST = {
 }
 
 
-def _deployment(cfg: WorkspaceConfig, key: str) -> str:
-    if cfg.gitlab.components:
-        from dokimos.gitlab.client import fetch_versions
+class TicketFacts(msgspec.Struct, frozen=True):
+    """What a ticket says about its own progress."""
 
-        for version in fetch_versions(cfg).components:
-            if key in version.links:
-                return f"linked GitLab deployment {version.component} {version.revision}"
-    return ""
+    key: str
+    issuetype: str = ""
+    status: str = ""
+    resolution: str = ""
+
+    def is_bug(self) -> bool:
+        return self.issuetype.casefold() in {"bug", "defect"}
+
+    def needs_fix_link(self) -> bool:
+        """Whether only a linked fix can show that this bug is ready to verify."""
+        settled = self.resolution or self.status.casefold() in _TEST
+        return bool(self.key) and self.is_bug() and not settled
 
 
-def ticket_goal(
-    ticket: Ticket, key: str, cfg: WorkspaceConfig, goal: Intent | Literal["auto"], fix: str
+def case_intent(
+    ticket: TicketFacts, goal: Intent | Literal["auto"], cfg: WorkspaceConfig, fix: str = ""
 ) -> tuple[Intent, str]:
-    if not key:
+    """The goal and its basis. `fix` describes the change linked to the ticket, if any."""
+    if not ticket.key:
         raise SettingsError("Use --goal with a ticket key.")
     if goal != "auto":
         return goal, "User command"
     basis = f"Inferred from Jira {ticket.issuetype or 'unknown type'} ({ticket.status or 'unknown status'})"
-    if ticket.issuetype.casefold() not in {"bug", "defect"}:
+    if not ticket.is_bug():
         return "CHECK BEHAVIOR", basis
-    status = ticket.status.casefold()
     if ticket.resolution:
         basis += f", resolution {ticket.resolution}"
-    elif status not in _TEST:
-        if linked := fix or _deployment(cfg, key):
-            basis += ", " + linked
-        elif status in _OPEN:
+    elif ticket.needs_fix_link():
+        if fix:
+            basis += ", " + fix
+        elif ticket.status.casefold() in _OPEN:
             return "REPRODUCE", basis
         else:
             return "CHECK BEHAVIOR", basis + ", unfamiliar status"

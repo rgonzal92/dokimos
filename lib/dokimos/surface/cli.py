@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from dokimos.core import SettingsError
 from dokimos.store import db
-from dokimos.surface import _finding, _map_usage, _plans, _setup, build_info
+from dokimos.surface import _finding, _map_usage, _plan_seed, _plans, _setup, build_info
 from dokimos.surface._setup import CONFIG, DATABASE, WORK
 
 if TYPE_CHECKING:
@@ -241,7 +241,7 @@ def _planning(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     if args.goal and not args.seed:
         raise SettingsError("Supply --seed with --goal.")
     if args.seed is not None:
-        return _plans.seed_context(args, cfg, DATABASE)
+        return _plan_seed.seed_context(args, cfg, DATABASE)
     from dokimos.core.obligations import render_inventory
     from dokimos.surface.context_packet import PacketRequest, obligations, packet
 

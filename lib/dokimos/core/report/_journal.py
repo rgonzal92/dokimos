@@ -31,6 +31,7 @@ from dokimos.core.report._events import (
     Start,
 )
 from dokimos.core.report._input import numbered
+from dokimos.core.report._jira import JiraTicketCriteria
 from dokimos.core.report._journal_format import encode, replay
 from dokimos.core.report._preparation import authorize, check_history, settings_current
 from dokimos.core.report._render import render
@@ -344,12 +345,16 @@ def record_event(
     *,
     authority: ExpectationAuthority = UNAVAILABLE_AUTHORITY,
     history: Callable[[], _deployment.DeploymentHistory] = _deployment.DeploymentHistory,
+    evidence: JiraTicketCriteria | None = None,
     env: ReportEnv = DEFAULT_ENV,
 ) -> RecordResult:
-    """Record one entry. A start or deployment record also reads the versions running now."""
+    """Record one entry. A start or deployment record also reads the versions running now.
+
+    A start given `evidence` keeps that read of its ticket, so its criteria and matches agree.
+    """
     event, notice = _supply(run, event, env), ""
-    if isinstance(event, Start) and event.ticket and authority.jira_criteria:
-        event = replace(event, jira=authority.snapshot(event))
+    if isinstance(event, Start) and event.ticket and (evidence or authority.jira_criteria):
+        event = replace(event, jira=authority.snapshot(event, evidence))
         encode(run, event)
     if isinstance(event, (Start, Rollout)):
         fetched = history()

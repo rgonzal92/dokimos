@@ -23,6 +23,7 @@ from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.obligations import render_inventory
 from dokimos.core.plan import (
     CoverageLedger,
+    PlanOrigin,
     PlanUpdate,
     apply_save,
     check_stale,
@@ -167,7 +168,7 @@ def _row_text(row: Any) -> str:
 def _seeded(subject: Subject) -> CoverageLedger:
     found = obligations(subject.conn, subject.config, subject.request)
     target = subject.request.target or ""
-    return seed_ledger(found, plan_id="qa", ticket=target, target=target, dokimos_build="qa")
+    return seed_ledger(found, PlanOrigin("qa", target, target, "qa"))
 
 
 def remember_ledger(subject: Subject) -> CoverageLedger:
