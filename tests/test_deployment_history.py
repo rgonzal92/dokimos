@@ -31,7 +31,9 @@ from dokimos.core.report import (
     record_event,
     verifies_fix,
 )
+from dokimos.gitlab.client import fetch_versions
 from recorded_checks import run_check
+from test_gitlab import API, Glab, config, release
 
 SITE = "https://app.example.test"
 NOW = 1_700_000_000_000
@@ -251,6 +253,22 @@ def test_a_torn_opening_save_cannot_leave_versions_without_their_deployment(env:
     assert len(fragment) == cap and b"\n" not in fragment
     with pytest.raises(SettingsError, match="Invalid saved entry #1"):
         load_run("trial", env=env)
+
+
+@pytest.mark.parametrize("description", ["ABC-12 has not shipped", "ABC-12 deferred to next release"])
+def test_an_unshipped_fix_keeps_the_revision_without_verification(env: ReportEnv, description: str) -> None:
+    glab = Glab(releases=[release(description=description)])
+    fetched = fetch_versions(config(API), run=glab, now_ms=lambda: NOW)
+    notice = begin(env, fetched, "VERIFY FIX", "api")
+    decide(env, deployment_fix="ABC-12")
+    with pytest.raises(SettingsError, match="Link decision.deployment_fix to every"):
+        observe(env, "staging-4")
+    assert "GitLab mentions reverted or unfinished work." in notice
+    replay = text(env)
+    assert "## C1 BLOCKED VERIFY FIX" in replay
+    assert "Deployment C1 · blocked · correction unverified" in replay
+    (api,) = load_run("trial", env=env).start.versions
+    assert api.revision == "staging-4" and not api.links
 
 
 def test_every_part_that_carries_the_fix_needs_a_link(env: ReportEnv) -> None:
