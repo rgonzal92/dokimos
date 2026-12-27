@@ -71,8 +71,9 @@ def choose_pages(ranking: store.PacketRanking) -> tuple[store.PageLead, ...]:
     """The Pages that fit, best first.
 
     A Page that the ticket names goes first when the other keyword matches would push it out. Named
-    Pages with no keyword match keep the top places, then those that did not fit, then the others. A
-    Git lead is marked only when its heading fitted before the ticket's names were ranked.
+    Pages with no keyword match keep the top places, then those that did not fit, then the others,
+    whose headings stay as short as they were. A Git lead is marked only when its heading fitted
+    before the ticket's names were ranked.
     """
     leads, more, first = ranking.pages.leads, ranking.pages.more, ranking.first or ranking.pages
     fitted = set(_routes(_fit(first.leads, first.more)))
@@ -88,8 +89,11 @@ def choose_pages(ranking: store.PacketRanking) -> tuple[store.PageLead, ...]:
 
     front, kept = [lead for lead in leads if lead.ticket_site is not None], list[store.PageLead]()
     for lead in first.leads:
-        if (site := ranking.named.get(lead.page.route_pattern)) is not None:
-            (kept if lead.page.route_pattern in fitted else front).append(_promoted(lead, site))
+        if lead.page.route_pattern in ranking.named:
+            if lead.page.route_pattern in fitted:
+                kept.append(lead)
+            else:
+                front.append(_promoted(lead, ranking.named[lead.page.route_pattern]))
     shown = place(front)
     return shown if set(_routes(kept)) <= set(_routes(shown)) else place(front + kept)
 
