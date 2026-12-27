@@ -107,6 +107,8 @@ def _rules(scope: Scope) -> _Found:
             source=shown(f"{file}:{line}"),
             subject=f"{field} {rule}",
         )
+        if rule in {"pattern", "regex"} and any(char.isspace() for char in value):
+            found = with_hidden(found, value)
         groups = siblings.get((node, field, rule, value), [("", {})])
         variants = ((form, derive_seeds(rule, value, group)) for form, group in groups)
         for form, seeds in dict.fromkeys(variants):

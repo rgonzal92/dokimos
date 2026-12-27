@@ -998,6 +998,28 @@ def test_check_uses_only_known_form_owners(capsys: pytest.CaptureFixture[str]) -
     assert "Stale Case C1" in plans(capsys, "check", "pay")
 
 
+@pytest.mark.parametrize(("before", "after"), [("AB  CD", "AB CD"), ("AB CD", "AB  CD"), (" 42 ", "42")])
+def test_check_flags_only_the_pattern_whose_literal_spaces_changed(
+    capsys: pytest.CaptureFixture[str], before: str, after: str
+) -> None:
+    path = Path("web/Checkout.tsx")
+    source = f"""export function Checkout() {{
+  return <><input name="code" pattern="{before}"/><input name="other" pattern="XY  Z"/></>
+}}"""
+    path.write_text(source)
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    code, other = ids("code pattern")[0], ids("other pattern")[0]
+    cases = [case("C1", code, steps=f'Enter "{before}"'), case("C2", other)]
+    save(capsys, cases=cases, rest=REST, final=True)
+    moved = "\n" + source.replace(" pattern=", "\n      pattern = ")
+    path.write_text(moved)
+    assert "Stale Case" not in plans(capsys, "check", "pay")
+    path.write_text(moved.replace(before, after))
+    shown = plans(capsys, "check", "pay")
+    assert "Stale Case C1" in shown and "Stale Case C2" not in shown
+    assert "→ removed" not in shown and "New since the plan" not in shown
+
+
 def test_check_keeps_the_suggestions_for_a_moved_limit(capsys: pytest.CaptureFixture[str]) -> None:
     def checkout(*limits: int) -> None:
         inputs = "\n".join(f'<input name="seats" type="number" max={{{limit}}}/>' for limit in limits)
