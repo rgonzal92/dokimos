@@ -341,6 +341,11 @@ async def test_local(app: Harness, capsys: pytest.CaptureFixture[str], scene: Sc
     [
         pytest.param(_MODE, "mode.checked = true", id="live-property"),
         pytest.param(_MODE, "document.styleSheets[0].insertRule('#bad{display:none}')", id="stylesheet"),
+        pytest.param(
+            _MODE.replace('id="bad">', 'id="bad">Confirm'),
+            "document.styleSheets[0].insertRule('#bad{clip-path:inset(100%)}')",
+            id="clipped",
+        ),
         pytest.param(_SHADOW, _NAME_SHADOW, id="shadow"),
     ],
 )
@@ -354,7 +359,11 @@ async def test_scan_after_screen_change(
         image = await screenshot()
         assert await button.is_visible() and not await button.get_attribute("aria-label")
         await app.page.evaluate(change)
-        assert not await button.is_visible() or await button.get_attribute("aria-label") == "Save"
+        assert (
+            not await button.is_visible()
+            or await button.get_attribute("aria-label") == "Save"
+            or await button.evaluate("el => getComputedStyle(el).clipPath === 'inset(100%)'")
+        )
         return image
 
     capture.side_effect = change_after_capture
