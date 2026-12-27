@@ -31,6 +31,14 @@ _COMPARISONS = {
 }
 _BOUND = re.compile(rf"(\b(?:{'|'.join(_COMPARISONS)})|[<>]=?) *([$£€]?)({_NUMBER.pattern})")
 type _Endpoints = dict[str, tuple[Decimal, int]]
+_OPPOSITES = {
+    "unchecked": "checked",
+    "off": "on",
+    "collapsed": "expanded",
+    "closed": "open",
+    "deselected": "selected",
+}
+_STATE = re.compile(r"\b(is|are|be) (" + "|".join(_OPPOSITES) + r")\b")
 
 
 def starts_section(summary: str) -> bool:
@@ -184,6 +192,7 @@ def _outcome(text: str) -> str:
     text = re.sub(r"\b(?:show|hide)\b", "show", text)
     text = re.sub(r"\b(?:visible|hidden)\b", "visible", text)
     text = re.sub(r"\b(?:disable|enable)(d?)\b", r"enable\1", text)
-    text = re.sub(r"\b(is|are|be) unchecked\b", r"\1 checked", text)
-    text = re.sub(r"\b(is|are|be) off\b", r"\1 on", text)
-    return re.sub(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b", "#", text)
+    parts = quoted_parts(text)
+    for index in range(0, len(parts), 2):
+        parts[index] = _STATE.sub(lambda m: f"{m[1]} {_OPPOSITES[m[2]]}", parts[index])
+    return re.sub(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b", "#", "".join(parts))
