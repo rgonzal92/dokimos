@@ -8,6 +8,8 @@ import msgspec
 import pytest
 
 from dokimos.core import SettingsError
+from dokimos.core.accessibility import AccessibilityCheck, ScanResult
+from dokimos.core.api import ApiCheck, ApiResult
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.report import (
     Assessment,
@@ -30,6 +32,7 @@ from recorded_checks import OTHER_PNG, clock, run_check
 from sample_code import command, command_reads
 from test_finding_history import ROUTES, failure
 from test_finding_history import setup as setup
+from test_passive_checks import scan
 
 
 def original(root: Path) -> str:
@@ -456,3 +459,136 @@ def test_configured_revision_can_verify_a_finding(tmp_path: Path) -> None:
         assert "PASS 5" in command(tmp_path, "report", f"configured-{revision}")
         assert status in command(tmp_path, *verify)
         assert f"status: {status}" in command(tmp_path, "finding", "show", key)
+
+
+def save_check(
+    root: Path,
+    name: str,
+    key: str,
+    expected: str,
+    *,
+    api: ApiCheck | None = None,
+    response: ApiResult | None = None,
+    accessibility: AccessibilityCheck | None = None,
+    scanned: ScanResult | None = None,
+) -> str:
+    at, version = (200, "B") if key else (100, "A")
+    env = clock(at)
+    case = Case(
+        "C",
+        "VERIFY FIX" if key else "CHECK BEHAVIOR",
+        ["Save"],
+        ["/orders"],
+        ["Viewer"],
+        api=api,
+        accessibility=accessibility,
+    )
+    record_event(name, Start("test", "INV-1", case.criteria, case.pages, [case], ["C"]), env=env)
+    decision = Decision(
+        "C",
+        1,
+        "Save",
+        expected=expected,
+        source="User",
+        authorized=True,
+        verified=True,
+        rule="Current",
+        checkpoint="Save",
+        conditions="Viewer",
+        deployment_fix="fix" if key else "",
+        deployment=Deployment("visible", at, "https://app.example.test", "web", version, "fix")
+        if key
+        else None,
+    )
+    record_event(name, decision, env=env)
+    batch = Batch(
+        "C",
+        1,
+        version,
+        "item1",
+        snapshot_id="s1" if response or scanned else "",
+        verify_api=bool(response),
+        scan=bool(scanned),
+    )
+    token = record_event(name, batch, env=env).batch
+    run_check(token, "C", "/orders", env, api=response, scan=scanned)
+    claim = Assessment(
+        "C",
+        1,
+        token,
+        "Visible" if key else "Save failed",
+        "match" if key else "contradiction",
+        True,
+        finding=key,
+        match_basis="Same save" if key else "",
+    )
+    record_event(name, claim, env=env)
+    if key:
+        return command(root, "finding", "verify", key, "--run", name, "--trigger", "Save")
+    return command(
+        root,
+        "finding",
+        "add",
+        "--route",
+        "/orders",
+        "--title",
+        "Save",
+        "--symptom",
+        "Save failed",
+        "--batch",
+        token,
+        "--trigger",
+        "Save",
+    ).strip()
+
+
+def test_verification_requires_the_original_api_check(tmp_path: Path) -> None:
+    api = ApiCheck("PATCH", "/orders/:id", 201)
+    other = ApiCheck("PATCH", "/items/:id", 201)
+    expected = "API PATCH /orders/:id 201\nAPI PATCH /items/:id 201\nAPI PATCH /orders/:id 200"
+    key = save_check(tmp_path, "original", "", expected, api=api, response=ApiResult(200))
+    for name, check, response in (
+        ("ui", None, None),
+        ("different", other, ApiResult(201)),
+        ("weaker", ApiCheck("PATCH", "/orders/:id", 200), ApiResult(200)),
+        ("missing", api, None),
+        ("incomplete", api, ApiResult(gap="incomplete")),
+    ):
+        result = save_check(tmp_path, name, key, expected, api=check, response=response)
+        assert "OPEN" in result and "Covered 0/1" in result and "Remaining: /orders" in result
+        assert "status: OPEN" in command(tmp_path, "finding", "show", key)
+    assert "VERIFIED FIXED" in save_check(
+        tmp_path, "complete", key, expected, api=api, response=ApiResult(201)
+    )
+
+
+def test_verification_requires_the_original_accessibility_rule_and_scope(tmp_path: Path) -> None:
+    original = AccessibilityCheck("button-name", "#cart")
+    other = AccessibilityCheck("button-name", "#summary")
+    framed = AccessibilityCheck("button-name", "#cart", ("#outer",))
+    label = AccessibilityCheck("label", "#cart")
+    expected = "\n".join(check.label() for check in (original, other, framed, label))
+
+    def check(name: str, key: str, rule: AccessibilityCheck | None, result: ScanResult | None) -> str:
+        scoped = msgspec.structs.replace(result, scope=rule.scope()) if rule and result else None
+        return save_check(tmp_path, name, key, expected, accessibility=rule, scanned=scoped)
+
+    key = check("original", "", original, scan(advisory="violation"))
+    for name, rule, result in (
+        ("ui", None, None),
+        ("advice", AccessibilityCheck(region="#cart"), scan()),
+        ("other", other, scan()),
+        ("framed", framed, scan()),
+        ("rule", label, scan()),
+        ("missing", original, None),
+        ("partial", original, scan(gap="frames omitted")),
+    ):
+        status = check(name, key, rule, result)
+        assert "OPEN" in status and "Covered 0/1" in status and "Remaining: /orders" in status
+    assert "VERIFIED FIXED" in check("complete", key, original, scan())
+
+
+def test_advisory_scan_does_not_become_a_required_check(tmp_path: Path) -> None:
+    advisory = AccessibilityCheck()
+    key = save_check(tmp_path, "original", "", "Save visible", accessibility=advisory, scanned=scan())
+    assert "VERIFIED FIXED" in save_check(tmp_path, "ui", key, "Save visible")

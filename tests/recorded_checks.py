@@ -6,6 +6,8 @@ from itertools import count
 
 import msgspec
 
+from dokimos.core.accessibility import ScanResult
+from dokimos.core.api import ApiResult
 from dokimos.core.models import Act, MacroStep, StepResult
 from dokimos.core.report import (
     AttemptFailure,
@@ -39,9 +41,17 @@ def clock(at: int, first: int = 1) -> ReportEnv:
 
 
 def run_check(
-    batch: str, case: str, route: str, env: ReportEnv, *, error: str | None = None, late: bool = False
+    batch: str,
+    case: str,
+    route: str,
+    env: ReportEnv,
+    *,
+    error: str | None = None,
+    late: bool = False,
+    api: ApiResult | None = None,
+    scan: ScanResult | None = None,
 ) -> Observation:
-    """Check `css:#tax` and return the last result. A late first sample reaches the deadline."""
+    """Check `css:#tax` or click for API evidence. A late first sample reaches the deadline."""
     elapsed = 0
 
     async def attempt(request: AttemptRequest) -> AttemptOutcome:
@@ -58,9 +68,10 @@ def run_check(
             check_failed=error == "check_failed" or msgspec.UNSET,
         )
         failure = AttemptFailure(error) if error and error != "check_failed" else None
-        return AttemptOutcome(result, failure, ScreenshotCapture(PNG))
+        return AttemptOutcome(result, failure, ScreenshotCapture(PNG), api=api, scan=scan)
 
-    act = Act([MacroStep("check", "css:#tax", "visible")], batch)
+    step = MacroStep("click", "s1:e1") if api else MacroStep("check", "css:#tax", "visible")
+    act = Act([step], batch)
     timed = msgspec.structs.replace(env, monotonic_ns=lambda: elapsed)
     asyncio.run(execute_batch(act, attempt, validate=lambda _: None, env=timed))
     return load_batch(batch, env=env).observations(case)[-1]
