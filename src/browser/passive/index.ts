@@ -1,0 +1,349 @@
+import { matchesGlob } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { type AccessibilityCheck, accessibility } from "./_accessibility.ts";
+
+export type { AccessibilityCheck, ScanResult } from "./_accessibility.ts";
+
+import { type ApiCheck, type ApiResult, api, restriction } from "./_api.ts";
+
+export type { ApiCheck, ApiResult } from "./_api.ts";
+
+import type { ConsoleMessage, Dialog, Frame, Page, Request, Response } from "playwright-core";
+import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
+import { Health, HealthError } from "./_health.ts";
+import { Notices } from "./_notices.ts";
+import { saveRaw } from "./_raw.ts";
+
+export { HealthError, verifyPage } from "./_health.ts";
+
+import { Events, endpoint, graph, type State } from "./_events.ts";
+
+type Config = ReturnType<typeof loadConfig>;
+
+export class Monitor {
+  #closed = false;
+  readonly #page: Page;
+  readonly #cfg: Config;
+  readonly #health: Health;
+  get stopped() {
+    return this.#health.stopped;
+  }
+  get unverified() {
+    return this.#health.unverified;
+  }
+  get expired() {
+    return this.#health.expired;
+  }
+  async check() {
+    if (this.#closed) throw new HealthError("Browser closed. Call browser_reset.");
+    await this.#health.check();
+  }
+  advance(phase: string, op?: string) {
+    this.#health.phase = phase;
+    if (op) this.#notices.step(op);
+  }
+  #label() {
+    return this.#run
+      ? this.#loading
+        ? "page load"
+        : (this.#health.phase.split(",")[0] ?? "batch")
+      : "background";
+  }
+  #collect(url: string) {
+    const app = this.#cfg.app;
+    return !this.expired && allowed(app, url) && !signInUrl(app, url);
+  }
+  #console = (msg: ConsoleMessage) => {
+    if (msg.type() !== "error" || (!msg.args().length && msg.text().startsWith("Failed to load resource:")))
+      return;
+    const kind = this.#run ? "console" : "unassigned_console";
+    this.#events.add(kind, this.#run ? "console.error" : "");
+    if (!this.#collect(this.#page.url())) return;
+    const row = this.#events.console(kind, msg.timestamp(), this.#label(), msg);
+    if (this.#run) this.#notices.check(msg, this.#events, row, this.#cfg.browser.keep_raw_console);
+  };
+  #error = (error: Error) => {
+    const kind = this.#run ? "page" : "unassigned_page";
+    this.#events.add(kind, this.#run ? "pageerror" : "");
+    if (this.#collect(this.#page.url())) this.#events.page(kind, this.#now(), this.#label(), error);
+  };
+  #download = () => this.#events.add(this.#run ? "download" : "unassigned_download");
+  #network(request: Request, state: State, reason: string, detail = "") {
+    if (this.#collect(request.url())) this.#events.network(request, state, this.#now(), reason, detail);
+  }
+  withManagedTab<T>(op: () => Promise<T>) {
+    return this.#health.withManagedTab(op);
+  }
+  readonly #now: () => number;
+  #events: Events;
+  readonly #workspace: string;
+  readonly #notices: Notices;
+  #batch = "";
+  #loading = false;
+  #run = "";
+  #last = 0;
+  readonly #background = new Set<Request>();
+  readonly #active = new Map<Request, State>();
+  readonly #reading = new Map<Request, State>();
+  readonly #frames = new Set<Frame>();
+  readonly #documents = new Set<Request>();
+  #owned = new WeakSet<Request>();
+  #opening = false;
+  get activity() {
+    return (
+      this.#busy ||
+      [...this.#active.values()].some((item) => item.fetch) ||
+      Object.values(this.#events.counts).some(Boolean)
+    );
+  }
+  get #busy() {
+    for (const state of this.#active.values()) if (state.assigned && state.fetch) return true;
+    return !!(this.#health.popupPending || this.#reading.size || this.#frames.size || this.#documents.size);
+  }
+  checkpoint() {
+    const pending = this.#background.size;
+    this.#background.clear();
+    const { counts } = this.take();
+    if (pending) counts.incomplete_requests = pending;
+    return Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0));
+  }
+  constructor(page: Page, cfg: Config, workspace: string, now = Date.now) {
+    this.#page = page;
+    this.#cfg = cfg;
+    this.#now = now;
+    this.#workspace = workspace;
+    this.#events = new Events(now());
+    this.#notices = new Notices(page, cfg.app);
+    page.on("console", this.#console).on("pageerror", this.#error).on("download", this.#download);
+    this.#health = new Health(page, cfg, now, (key) =>
+      this.#events.add(this.#run ? key : `unassigned_${key}`),
+    );
+    page
+      .on("request", this.#start)
+      .on("response", this.#response)
+      .on("requestfinished", this.#end)
+      .on("requestfailed", this.#end)
+      .on("dialog", this.#dialog);
+  }
+  async close() {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#notices.close();
+    this.#page.off("console", this.#console).off("pageerror", this.#error).off("download", this.#download);
+    await this.#health.close();
+    this.#page
+      .off("request", this.#start)
+      .off("response", this.#response)
+      .off("requestfinished", this.#end)
+      .off("requestfailed", this.#end)
+      .off("dialog", this.#dialog);
+  }
+  begin(runId: string, batch = runId) {
+    this.#run = runId;
+    this.#batch = batch;
+    this.#health.phase = "batch before actions";
+  }
+  take() {
+    if (this.#frames.size || this.#documents.size) this.#events.add("frame_load_incomplete");
+    this.#frames.clear();
+    this.#documents.clear();
+    this.#opening = false;
+    this.#owned = new WeakSet();
+    for (const [request, state] of this.#reading) this.#network(request, state, "reading at cutoff");
+    for (const [request, state] of this.#active) {
+      if (state.assigned && state.fetch) {
+        if (!this.#reading.has(request)) this.#network(request, state, "pending at cutoff");
+        if (!state.graph) this.#events.add("incomplete_requests");
+        else if (!state.status) this.#events.add("incomplete_pending");
+      }
+      state.assigned = false;
+    }
+    if (this.#reading.size) this.#events.add("incomplete_reading", "", this.#reading.size);
+    this.#reading.clear();
+    this.#notices.drain();
+    this.#loading = false;
+    const { counts, errors, details, dropped } = this.#events;
+    const raw =
+      this.#cfg.browser.keep_raw_console &&
+      !this.stopped &&
+      !this.expired &&
+      !this.unverified &&
+      this.#collect(this.#page.url()) &&
+      saveRaw(this.#workspace, this.#run, this.#batch, this.#events.raw());
+    this.#events = new Events(this.#now());
+    this.#run = "";
+    this.#health.phase = "idle, no action started";
+    return { counts, errors, details, dropped, raw };
+  }
+  #dialog = (dialog: Dialog) => {
+    this.#events.add(this.#run ? "dialog" : "unassigned_dialog", `dialog ${dialog.type()}`);
+    void dialog.dismiss().catch(() => {});
+  };
+  #start = (request: Request) => {
+    const path = new URL(request.url()).pathname;
+    const { app } = this.#cfg;
+    if (app.ignore_noise.some((pattern) => matchesGlob(path, pattern))) return;
+    const fetch = ["fetch", "xhr"].includes(request.resourceType());
+    const query =
+      fetch &&
+      request.method() !== "OPTIONS" &&
+      allowed(app, request.url()) &&
+      (/graphql/i.test(path) || app.graphql_paths.includes(path));
+    const before = request.redirectedFrom();
+    const assigned = !!this.#run && (!before || this.#owned.has(before));
+    if (assigned) this.#assign(request, query);
+    else if (fetch) this.#background.add(request);
+    this.#active.set(request, {
+      fetch,
+      graph: query,
+      assigned,
+      status: 0,
+      started: this.#now(),
+      phase: this.#label(),
+    });
+    if (fetch) this.#last = this.#now();
+    if (query) this.#events.add(assigned ? "graphql_incomplete" : "unassigned_graphql");
+  };
+  #assign(req: Request, query: boolean) {
+    this.#owned.add(req);
+    if (req.resourceType() === "document") this.#loading = true;
+    if (query && (this.#opening || this.#documents.size)) this.#events.add("graphql_during_load");
+    if (req.resourceType() !== "document" || !allowed(this.#cfg.app, req.url())) return;
+    try {
+      if (req.frame() === this.#page.mainFrame()) return;
+    } catch {}
+    this.#documents.add(req);
+  }
+  #end = (request: Request) => {
+    const state = this.#active.get(request);
+    this.#active.delete(request);
+    this.#background.delete(request);
+    if (!state) return;
+    if (this.#documents.delete(request) && !request.failure() && !request.redirectedTo()) {
+      this.#opening = true;
+      try {
+        this.#frames.add(request.frame());
+      } catch {
+        this.#events.add("frame_load_incomplete");
+      }
+    }
+    if (state.fetch) this.#last = this.#now();
+    if (!request.failure()) return;
+    this.#network(request, state, "transport failure");
+    if (state.graph) {
+      if (state.assigned && !state.status) this.#events.add("incomplete_failed");
+    } else if (state.fetch && request.failure()?.errorText !== "net::ERR_ABORTED") {
+      this.#events.add(
+        state.assigned ? "http_failed" : "unassigned_http",
+        `HTTP transport failure ${endpoint(request)}`,
+      );
+    }
+  };
+  #response = (response: Response) => {
+    this.#health.response(response);
+    const request = response.request(),
+      state = this.#active.get(request);
+    if (!state) return;
+    state.status = response.status();
+    const owned = state.assigned;
+    if (state.status >= 500 || (state.status >= 400 && allowed(this.#cfg.app, response.url()))) {
+      this.#events.add(owned ? "http" : "unassigned_http", `HTTP ${state.status} ${endpoint(request)}`);
+      if (!state.graph) this.#network(request, state, "HTTP failure");
+    }
+    const mime = response.headers()["content-type"]?.split(";")[0]?.trim() ?? "";
+    if (mime === "text/event-stream") this.#end(request);
+    if (state.graph && owned) void this.#read(response, mime, this.#events, state);
+  };
+  async #read(response: Response, mime: string, events: Events, state: State) {
+    if (!/[+/]json$/i.test(mime)) {
+      events.add("incomplete_unsupported_content");
+      this.#network(response.request(), state, "unsupported_content");
+      return;
+    }
+    this.#reading.set(response.request(), state);
+    try {
+      const outcome = await this.#responseData(response, events, state);
+      if (this.#events !== events || outcome === undefined) return;
+      if (!outcome) {
+        events.add("incomplete_unexpected_shape");
+        this.#network(response.request(), state, "unexpected_shape");
+        return;
+      }
+      const { errors, detail } = outcome;
+      if (errors || state.status >= 400)
+        this.#network(response.request(), state, errors ? "errors" : "response", detail);
+      events.add("graphql_incomplete", "", -1);
+      events.add("graphql_checked");
+      if (errors)
+        events.add(
+          "graphql_errors",
+          `GraphQL HTTP ${response.status()} ${endpoint(response.request())} (${errors} errors)`,
+          errors,
+        );
+    } catch {
+      if (this.#events === events) {
+        events.add("incomplete_unreadable_json");
+        this.#network(response.request(), state, "unreadable_json");
+      }
+    } finally {
+      this.#reading.delete(response.request());
+    }
+  }
+  async #responseData(response: Response, events: Events, state: State) {
+    const body = Number(response.headers()["content-length"]) > 4194304 ? null : await response.body();
+    if (this.#events !== events) return;
+    if (!body || body.length > 4194304) {
+      events.add("incomplete_oversized");
+      this.#network(response.request(), state, "oversized");
+      return;
+    }
+    return graph(JSON.parse(body.toString())) ?? null;
+  }
+  async scan(check: AccessibilityCheck, action?: () => Promise<void>) {
+    await this.settle();
+    await this.check();
+    const report = await accessibility(this.#page, check, async () => {
+      await action?.();
+      await this.check();
+    });
+    await this.check();
+    return report;
+  }
+  async observeApi(check: ApiCheck, route: string, click: () => Promise<void>): Promise<ApiResult> {
+    const gap = restriction(check);
+    if (gap) return { gap };
+    await this.check();
+    const result = await api(this.#page, this.#cfg, this.#active, check, route, async () => {
+      await this.check();
+      await click();
+      await this.settle();
+      await this.check();
+    });
+    await this.check();
+    return result;
+  }
+  async settle() {
+    const start = this.#now(),
+      deadline = start + this.#cfg.browser.settle_timeout_seconds * 1000;
+    while (!this.#closed && this.#now() < deadline) {
+      const frame = this.#frames.values().next().value;
+      if (frame) {
+        try {
+          await frame.waitForLoadState("load", { timeout: Math.max(1, deadline - this.#now()) });
+        } catch {
+          if (!frame.isDetached()) this.#events.add("frame_load_incomplete");
+        }
+        this.#frames.delete(frame);
+        this.#last = this.#now();
+        continue;
+      }
+      const quiet = 50 - (this.#now() - Math.max(start, this.#last));
+      if (!this.#busy && quiet <= 0) {
+        this.#opening = this.#loading = false;
+        await this.#notices.finish(deadline - this.#now());
+        return;
+      }
+      await sleep(Math.min(20, deadline - this.#now()));
+    }
+  }
+}

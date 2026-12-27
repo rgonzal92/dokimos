@@ -1,0 +1,170 @@
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
+import { expect, test, vi } from "vitest";
+import { buildHash, shippedFiles } from "../src/core/build.ts";
+import { Server, serve } from "../src/surface/mcp.ts";
+import { VERSION } from "../src/version.ts";
+
+const request = (method: string, params: unknown = {}, id: unknown = 1) =>
+  JSON.stringify({ method, id, jsonrpc: "2.0", params });
+const call = (name: string, args: unknown = {}) => request("tools/call", { name, arguments: args });
+test("bare Node discovery survives broken and oversized requests without dependencies or a receipt", ({
+  onTestFinished,
+}) => {
+  const root = mkdtempSync(join(tmpdir(), "mcp-cold-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const plugin = join(root, "plugin"),
+    app = join(root, "app");
+  mkdirSync(app);
+  for (const file of shippedFiles(process.cwd())) {
+    const target = join(plugin, file);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(file, target);
+  }
+  const lines = [
+    request("initialize"),
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+    "invalid",
+    "[]",
+    "x".repeat(1048600),
+    request("ping"),
+    request("tools/list"),
+    call("browser_snapshot", { info_only: true }),
+    call("browser_reset"),
+    call("map_query", { mode: "trace", target: "/orders" }),
+  ];
+  const proc = spawnSync(process.execPath, [join(plugin, "src/surface/mcp.ts"), join(root, "data"), app], {
+    cwd: app,
+    input: `${lines.join("\n")}\n`,
+    encoding: "utf8",
+    timeout: 5000,
+    env: { HOME: root },
+  });
+  expect(proc.status, proc.stderr).toBe(0);
+  const out = proc.stdout
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(out).toHaveLength(9);
+  expect(out[0].result).toEqual({
+    protocolVersion: "2024-11-05",
+    serverInfo: { name: "dokimos", version: VERSION },
+    capabilities: { tools: {} },
+  });
+  expect(out.slice(1, 4).map((r) => r.error.code)).toEqual([-32700, -32600, -32600]);
+  expect(out[4].result).toEqual({});
+  const tools = out[5].result.tools;
+  expect(tools.map((t: { name: string }) => t.name)).toEqual([
+    "browser_act",
+    "browser_snapshot",
+    "browser_reset",
+    "map_query",
+  ]);
+  expect(Buffer.byteLength(JSON.stringify(tools))).toBeLessThan(1890);
+  expect(out[6].result.content[0].text).toContain(`build=${buildHash()}`);
+  expect(out[6].result.content[0].text).toMatch(/runtime=not_installed$/);
+  for (const response of out.slice(7)) {
+    expect(response.result.isError).toBe(true);
+    expect(response.result.content[0].text).toContain("/dokimos:setup");
+  }
+});
+test("discovery and map lookups do not load Playwright", () => {
+  const program = `
+    import { registerHooks } from "node:module";
+    registerHooks({ resolve(name, context, next) {
+      if (name.includes("playwright")) process.exit(91);
+      return next(name, context);
+    }});
+    const {Server} = await import("./src/surface/mcp.ts");
+    const server = new Server(process.env.HOME, { lookup: () => "Mapped" });
+    for (const line of process.argv.slice(1)) console.log(JSON.stringify(await server.reply(line)));
+    await server.close();
+  `;
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      program,
+      call("browser_snapshot", { info_only: true }),
+      call("map_query", { mode: "trace", target: "/projects" }),
+    ],
+    { encoding: "utf8", timeout: 5000 },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("page=unknown");
+  expect(result.stdout).toContain("Mapped");
+});
+test("invalid fields never reach the browser or leak their values", async ({ onTestFinished }) => {
+  const execute = vi.fn();
+  const root = mkdtempSync(join(tmpdir(), "mcp-validation-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const server = new Server(root, {
+    browser: { execute, info: () => "page=none", close: async () => {} },
+  });
+  for (const [name, args, hint] of [
+    ["browser_act", { steps: [{ target: "sensitive" }] }, "steps[i].op"],
+    ["browser_act", { steps: [{ op: "eval", sensitive: "arbitrary" }] }, "value"],
+    ["browser_act", { steps: [{ op: "wait", target: ["sensitive"] }] }, "steps[i].target"],
+    ["browser_snapshot", { max_lines: "sensitive" }, "max_lines (integer)"],
+    ["browser_snapshot", { info_only: true, find: "sensitive" }, "alone"],
+    ["browser_reset", { sensitive: true }, "listed tool fields"],
+    ["browser_reset", { reload_auth: "sensitive" }, "reload_auth (boolean)"],
+    ["map_query", { mode: "sensitive" }, "Expected mode"],
+  ] as const) {
+    const result = await server.reply(call(name, args));
+    expect(result?.error?.code).toBe(-32602);
+    expect(result?.error?.message).toContain(hint);
+    expect(JSON.stringify(result)).not.toContain("sensitive");
+  }
+  expect(execute).not.toHaveBeenCalled();
+});
+test("map and info-only calls use no browser action and use a live clock", async () => {
+  const execute = vi.fn(),
+    lookup = vi.fn(() => "Saved 日本");
+  const server = new Server("/work", {
+    browser: {
+      execute,
+      info: () => "mode=default approval=none headless=true\npage=none",
+      close: async () => {},
+    },
+    lookup,
+    clock: () => new Date(2026, 11, 12, 3),
+  });
+  const result = await server.reply(call("map_query", { mode: "trace", target: "/projects" }));
+  expect(lookup).toHaveBeenCalledWith(
+    "/work/.dokimos/map.db",
+    "/work/.dokimos/ledger.db",
+    expect.objectContaining({ target: "/projects", mode: "trace" }),
+  );
+  expect(result?.result).toMatchObject({
+    content: [{ type: "text", text: expect.stringMatching(/^Saved 日本\nusage bytes=12 ms=\d+$/) }],
+  });
+  expect(
+    JSON.stringify((await server.reply(call("browser_snapshot", { info_only: true })))?.result),
+  ).toContain("now=2026-12-12T03:00:00.000");
+  expect(execute).not.toHaveBeenCalled();
+});
+test.each([2, 16, 17])("a departing client cancels the host with %i requests outstanding", async (size) => {
+  const input = new PassThrough();
+  const moved = Promise.withResolvers<void>();
+  const stop = Promise.withResolvers<void>();
+  const execute = vi.fn(async () => {
+    moved.resolve();
+    await stop.promise;
+    return { result: null, error: "Stopped", text: "" };
+  });
+  const server = new Server("/unused", {
+    browser: { execute, info: () => "", close: async () => stop.resolve() },
+  });
+  const running = serve(server, input);
+  input.write(`${call("browser_reset")}\n`);
+  await moved.promise;
+  input.write(`${call("browser_reset")}\n`.repeat(size - 1));
+  input.end();
+  await running;
+  expect(execute).toHaveBeenCalledTimes(1);
+});

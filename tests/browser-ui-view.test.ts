@@ -1,0 +1,395 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Browser, chromium } from "playwright-core";
+import * as v from "valibot";
+import { afterAll, beforeAll, expect, onTestFinished, test } from "vitest";
+import { View } from "../src/browser/ui/index.ts";
+import { loadConfig } from "../src/core/config.ts";
+import { act, qualify, snapshot } from "../src/core/models.ts";
+import { connectMap } from "../src/store/db.ts";
+import { listRouteSamples } from "../src/store/navigation.ts";
+import { browserPath } from "./browser-path.ts";
+
+let browser: Browser;
+const server = createServer((_, res) => {
+  res.writeHead(200, { "Content-Type": "text/html" });
+  res.end("<body>Home</body>");
+});
+let base: string;
+beforeAll(async () => {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error();
+  base = `http://127.0.0.1:${address.port}`;
+  browser = await chromium.launch({
+    headless: false,
+    executablePath: browserPath,
+  });
+});
+afterAll(async () => {
+  server.close();
+  await browser?.close();
+});
+async function live(html: string, extra = "", settle = async () => {}) {
+  const root = mkdtempSync(join(tmpdir(), "ui-view-"));
+  const path = join(root, "config.toml");
+  writeFileSync(path, `[app]\nbase_url="${base}"\n${extra}`, { mode: 0o600 });
+  const config = () => loadConfig(path);
+  const db = connectMap(join(root, "map.db"));
+  const page = await browser.newPage();
+  page.setDefaultTimeout(1500);
+  let count = 0;
+  const view = new View(page, config(), db, () => ++count, { settle, config, check: async () => {} });
+  onTestFinished(async () => {
+    await view.close();
+    await page.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  await page.goto(`${base}/orders`);
+  await page.setContent(html);
+  const shot = (query: v.InferInput<typeof snapshot> = {}) => view.snapshot(v.parse(snapshot, query));
+  const run = async (
+    steps: v.InferInput<typeof act>["steps"],
+    extras: Partial<v.InferInput<typeof act>> = {},
+  ) => {
+    const cmd = qualify(v.parse(act, { steps, ...extras }));
+    const out = [];
+    try {
+      await view.begin(cmd);
+      for (const step of cmd.steps) out.push(await view.step(step));
+      return out;
+    } finally {
+      view.end();
+    }
+  };
+  return { page, view, db, shot, run };
+}
+function token(text: string, label: string) {
+  const row = text.split("\n").find((row) => row.includes(label)) ?? "";
+  const raw = row.trim().match(/^(?:f\d+)?e\d+\b/)?.[0];
+  if (!raw) throw new Error("Missing control");
+  return raw;
+}
+test("a Snapshot lists frame and control Refs with one ID, paginates and omits field values", async () => {
+  const { shot } = await live(
+    `<input aria-label="Owner" value="private-value"><iframe srcdoc="<button>Accept</button>"></iframe>${"<button>Next</button>".repeat(130)}`,
+  );
+  const first = await shot();
+  expect(first).toMatch(/^snapshot=s1\n<untrusted_evidence>\n/);
+  expect(first).toMatch(/e\d+ f\d+ iframe/);
+  expect(first).toMatch(/f\d+e\d+ button Accept/);
+  expect(first).toContain("textbox Owner");
+  expect(first).not.toContain("private-value");
+  const cursor = first.match(/next=(s1:\d+)/)?.[1];
+  expect(cursor).toBeTruthy();
+  const second = await shot({ cursor });
+  expect(second).not.toContain("next=");
+  expect((first + second).match(/button Next/g)).toHaveLength(130);
+  expect(await shot({ cursor })).toBe(second);
+});
+test("only listed Refs are accepted, document changes cancel them while history keeps them", async () => {
+  const { page, shot, run } = await live(
+    `<button>Next</button><iframe id="frame" srcdoc="<button>Apply</button>"></iframe>${"<button>Tail</button>".repeat(4)}`,
+  );
+  const first = await shot({ max_lines: 5 });
+  const cursor = first.match(/next=(s1:\d+)/)?.[1];
+  expect(cursor).toBeTruthy();
+  await expect(run([{ op: "wait", target: "s1:e99" }])).rejects.toThrow(/Unlisted/);
+  await page.evaluate("history.pushState({},'','?page=2')");
+  const step = { op: "wait", target: `s1:${token(first, "button Next")}` } as const;
+  await run([step]);
+  const next = await shot({ cursor });
+  expect(next).toContain("Tail");
+  const sub = token(first, "button Apply");
+  await run([{ op: "click", target: sub }], { snapshot_id: "s1" });
+  await expect(shot({ cursor })).rejects.toThrow(/cancelled by action/);
+  await page.locator("#frame").evaluate((e) => e.remove());
+  await expect(run([step])).rejects.toThrow(/Stale reference/);
+});
+test("preflight rejects unsafe selectors, invalid steps and a recycled row before clicking", async () => {
+  const { page, shot, run } = await live(
+    '<button onclick="document.title=1">Start</button><table><tr><td>Old</td><td><button>Edit</button></td></tr></table>',
+  );
+  const current = await shot();
+  const first = { op: "click", target: "role:button:Start" } as const;
+  await expect(run([first, { op: "check", target: "css:button:visible", value: "visible" }])).rejects.toThrow(
+    /simple CSS/,
+  );
+  await expect(run([first, { op: "fill", target: "text:Name" }])).rejects.toThrow(/value/);
+  await page
+    .locator("td")
+    .first()
+    .evaluate((e) => {
+      e.textContent = "Changed";
+    });
+  await expect(run([first, { op: "click", target: `s1:${token(current, "button Edit")}` }])).rejects.toThrow(
+    /Stale reference/,
+  );
+  expect(await page.title()).toBe("");
+});
+
+import { canRepair, getLocator, locate } from "../src/store/navigation.ts";
+
+test("Intent Locators heal only with a surviving stable attribute and their accessible name", async () => {
+  const { page, db, run, shot } = await live(
+    '<button id="go" data-testid="apply" onclick="window.count++">Apply</button><script>window.count=0</script>',
+  );
+  const target = `s1:${token(await shot(), "button Apply")}`;
+  const used = await run([{ op: "click", target, save_as: "approve" }]);
+  expect(used[0]?.cache).toEqual([1, "stored", "approve"]);
+  await page.locator("#go").evaluate((e) => {
+    e.id = "changed";
+  });
+  const [second] = await run([{ op: "click", target: "approve" }]);
+  expect(second?.healed).toEqual("approve");
+  const saved = getLocator(db, locate(db, page.url())[1], "approve");
+  expect(saved?.stable_selector).toBe("#changed");
+  await page.locator("#changed").evaluate((e) => {
+    e.textContent = "Remove";
+  });
+  await expect(run([{ op: "click", target: "approve" }])).rejects.toThrow(/accessible name/);
+  expect(saved && canRepair(db, saved)).toBe(false);
+  expect(await page.evaluate("window.count")).toBe(2);
+});
+test("native disclosures report expanded state and distinguish failures from unavailable evidence", async () => {
+  const { run } = await live(
+    '<details><summary>More</summary>Hidden</details><button popovertarget="panel">Open</button><aside popover id="panel">Hi</aside>',
+  );
+  for (const target of ["css:summary", "css:button"]) {
+    const step = { op: "check", target, value: "expanded" } as const;
+    expect((await run([step]))[0]?.check_failed).toBe(true);
+    await run([{ op: "click", target }]);
+    expect((await run([step]))[0]?.error).toBeUndefined();
+  }
+});
+test("a clipped total prevents the next action", async () => {
+  const { run, page } = await live(
+    '<div style="overflow:hidden;width:5px;white-space:nowrap">Total 123</div><button onclick="document.title=1">Save</button>',
+  );
+  await expect(
+    run([
+      { op: "check", target: "css:div", value: "text=Total 123" },
+      { op: "click", target: "css:button" },
+    ]),
+  ).rejects.toThrow(/cropped/);
+  expect(await page.title()).toBe("");
+});
+test("a screenshot checkpoint needs the same painted control in open shadow DOM even with a pointer-transparent overlay", async () => {
+  const { page, view, run } = await live(
+    '<div id="host"></div><script>host.attachShadow({mode:"open"}).innerHTML="<button>Okay</button>"</script>',
+  );
+  const step = { op: "check", target: "role:button:Okay", value: "visible" } as const;
+  await run([step], { screenshot: true });
+  expect(await view.verified()).toBe(true);
+  await page.evaluate(() => {
+    const cover = document.createElement("div");
+    cover.style.cssText = "position:fixed;inset:0;pointer-events:none;background:green";
+    document.body.append(cover);
+  });
+  expect(await view.verified()).toBe(false);
+});
+test("a predictable later entry in a row refuses the entire batch before dispatch", async () => {
+  const { run, page } = await live('<input aria-label="Amount"><ul><li><button>Remove</button></li></ul>');
+  await expect(
+    run([
+      { op: "fill", target: "role:textbox:Amount", value: "12" },
+      { op: "click", target: "role:button:Remove" },
+    ]),
+  ).rejects.toThrow(/records/);
+  expect(await page.locator("input").inputValue()).toBe("");
+});
+test("navigation stays within configured hosts and history", async () => {
+  const { run, page } = await live("Ready");
+  await run([{ op: "goto", target: "/?region=west" }]);
+  expect(page.url()).toBe(`${base}/?region=west`);
+  await expect(run([{ op: "goto", target: "https://example.org/" }])).rejects.toThrow(/Navigation blocked/);
+  await run([{ op: "back" }]);
+  expect(page.url()).toBe(`${base}/orders`);
+});
+test("a later fill preserves focus, never blurs on batch boundaries and refuses a changed record", async () => {
+  const { run, page, shot } = await live(
+    '<h2>North</h2><input aria-label="Name"><input aria-label="Tag" onblur="document.title=1"><button>Save</button>',
+  );
+  await run([
+    { op: "fill", target: "role:textbox:Name", value: "Atlas" },
+    { op: "fill", target: "role:textbox:Tag", value: "Blue" },
+  ]);
+  expect(await page.locator("input").last().inputValue()).toBe("Blue");
+  expect(await page.title()).toBe("");
+  await page.locator("h2").evaluate((el) => {
+    el.textContent = "Other";
+  });
+  await expect(run([{ op: "click", target: "role:button:Save" }])).rejects.toThrow(/records/);
+  await shot();
+  await run([{ op: "click", target: "role:button:Save" }]);
+  expect(await page.title()).toBe("1");
+});
+test("a later fill with a beforeinput validator needs a fresh Snapshot before either write", async () => {
+  const { run, page } = await live(
+    '<input aria-label="Name"><input aria-label="Tag" onbeforeinput="return false">',
+  );
+  await expect(
+    run([
+      { op: "fill", target: "role:textbox:Name", value: "Atlas" },
+      { op: "fill", target: "role:textbox:Tag", value: "Blue" },
+    ]),
+  ).rejects.toThrow(/checks input/);
+  expect(await page.locator("input").first().inputValue()).toBe("");
+});
+test("an input check attached during focus can still cancel a later entry", async () => {
+  const { run, page } = await live(
+    '<input aria-label="Name"><input aria-label="Tag" onfocus="this.onbeforeinput=()=>false">',
+  );
+  await expect(
+    run([
+      { op: "fill", target: "role:textbox:Name", value: "Atlas" },
+      { op: "fill", target: "role:textbox:Tag", value: "Blue" },
+    ]),
+  ).rejects.toThrow(/did not accept/);
+  expect(await page.locator("input").first().inputValue()).toBe("Atlas");
+  expect(await page.locator("input").last().inputValue()).toBe("");
+});
+
+test("Ref operations use the correct frame and scoped evaluation masks private text", async () => {
+  const { view, shot, run } = await live('<iframe srcdoc="<button>Accept</button>"></iframe>');
+  const target = `s1:${token(await shot(), "button Accept")}`;
+  expect(await (await view.frame(target)).textContent()).toBe("Accept");
+  expect((await view.inspect({ op: "click", target })).main).toBe(false);
+  const [out] = await run([
+    { op: "eval", scope: target, value: "e=>[e.textContent,'secret=private@example.com']" },
+  ]);
+  expect(out?.evaluation).toContain("Accept");
+  expect(out?.evaluation).not.toContain("private@example.com");
+});
+test("scroll moves only the named region, retires its refs and stops after five advances", async () => {
+  const { shot, run } = await live(
+    '<div role="region" aria-label="Notes" style="height:100px;overflow:auto"><div style="height:1100px">long</div></div>',
+  );
+  for (let n = 1; n <= 5; n++) {
+    const scope = `s${n}:${token(await shot(), "region Notes")}`;
+    await run([{ op: "scroll", scope }]);
+    await expect(run([{ op: "scroll", scope }])).rejects.toThrow(/scrolled/);
+  }
+  const scope = `s6:${token(await shot(), "region Notes")}`;
+  await expect(run([{ op: "scroll", scope }])).rejects.toThrow(/Five-scroll/);
+});
+
+test("field_state pins the approved number field and rejects the same row reinserted", async () => {
+  const rule = `[field_state]\nframe_origin="${base}"\nroute="/orders"\ngroup="items"\nrow="item"\nfield="qty"\nposition=1`;
+  const { page, shot, run } = await live(
+    '<div data-testid="items"><div data-testid="item"><input type=number aria-label="Count" required min="7" data-testid="qty" value="8231"></div></div>',
+    rule,
+  );
+  const text = await shot();
+  expect(text).not.toContain("8231");
+  const step = { op: "field_state", target: `s1:${token(text, "spinbutton Count")}` } as const;
+  const [out] = await run([step]);
+  expect(out?.field_state).toEqual({
+    type: "number",
+    editable: true,
+    required: true,
+    focused: false,
+    min_present: true,
+    max_present: false,
+    aria_invalid: "absent",
+    group_start: "unknown",
+    group_end: "unknown",
+  });
+  await page.evaluate("const g=document.querySelector('div'); g.append(g.firstChild)");
+  await expect(run([step])).rejects.toThrow(/unavailable/);
+});
+test("validity and retention use the exact control and the current run", async () => {
+  const { run, shot, page } = await live('<input aria-label="Count" type=number max=4>');
+  const target = `s1:${token(await shot(), "spinbutton Count")}`;
+  const run_id = "number";
+  await run([{ op: "fill", target, value: "6" }], { run_id });
+  expect(
+    await run(
+      [
+        { op: "check", target, value: "invalid" },
+        { op: "check", target, value: "retained" },
+      ],
+      { run_id },
+    ),
+  ).toEqual([{}, {}]);
+  await page.evaluate("document.querySelector('input').value=2");
+  await expect(run([{ op: "check", target, value: "retained" }], { run_id })).rejects.toThrow(/Stale/);
+  await expect(run([{ op: "check", target: "role:spinbutton:Count", value: "retained" }])).rejects.toThrow(
+    /unavailable/,
+  );
+});
+
+test("UI text follows rendered whitespace and excludes private controls", async () => {
+  const { run } = await live(
+    '<div>North  Gate</div><pre>North  Gate</pre><section><input value="North"></section>',
+  );
+  expect(
+    await run([
+      { op: "check", target: "css:div", value: "text=North Gate" },
+      { op: "check", target: "css:pre", value: "text=North  Gate" },
+    ]),
+  ).toEqual([{}, {}]);
+  await expect(run([{ op: "check", target: "css:section", value: "text=North" }])).rejects.toThrow(
+    /unavailable/,
+  );
+});
+test("opener scopes find the related panel, and fresh full shots after edits show new controls", async () => {
+  const { shot, run } = await live(
+    '<button aria-controls="p">Open</button><aside id=p><button>Done</button></aside><button>Other</button>',
+  );
+  const scope = `s1:${token(await shot(), "button Open")}`;
+  const text = await shot({ scope });
+  expect(text).toContain("Done");
+  expect(text).not.toContain("Open");
+  await run([{ op: "click", target: "role:button:Done" }]);
+  const after = await shot({ find: "Done" });
+  expect(after).toContain("Other");
+  expect(after).toContain("Unfiltered");
+});
+test("a later button cannot submit a replaced value from a guarded field", async () => {
+  const { page, run } = await live(
+    '<input aria-label="Amount"><input aria-label="Count" oninput="this.value=8"><button onclick="window.sent=1">Send</button>',
+  );
+  await expect(
+    run([
+      { op: "fill", target: "role:textbox:Amount", value: "2" },
+      { op: "fill", target: "role:textbox:Count", value: "7" },
+      { op: "click", target: "role:button:Send" },
+    ]),
+  ).rejects.toThrow(/accept/);
+  expect(await page.evaluate("window.sent")).toBeUndefined();
+});
+
+test.each(["trial", "local"])("issued batches keep fill evidence in %s until handoff", async (name) => {
+  const { view, run } = await live('<input aria-label="Destination">');
+  const target = "role:textbox:Destination";
+  const checks = [{ op: "check" as const, target, value: "retained" }];
+  const first = { run_id: `b.111111111111.${name}` };
+  const second = { run_id: `b.222222222222.${name}` };
+  await run([{ op: "fill", target, value: "Bristol" }], first);
+  expect(await run(checks, second)).toEqual([{}]);
+  await expect(run(checks, { run_id: name })).rejects.toThrow(/unavailable/);
+  await run([{ op: "fill", target, value: "Bath" }], second);
+  view.clear("handoff");
+  await expect(run(checks, second)).rejects.toThrow(/unavailable/);
+});
+
+test("nested editable markup stays hidden even when filtering", async () => {
+  const { shot } = await live(
+    '<div role="searchbox" contenteditable aria-label="Search">one<p>Private child</p></div>',
+  );
+  const text = await shot();
+  expect(text).toContain("searchbox Search");
+  expect(text).not.toContain("Private child");
+  expect(await shot({ find: "Private" })).toContain("No match");
+});
+test("taking a snapshot never teaches the map sensitive route values", async () => {
+  const { page, shot, db } = await live("<button>Save</button>");
+  const path = "/projects/token=synthetic-example";
+  await page.goto(`${base}${path}?query=private`);
+  await shot();
+  expect(listRouteSamples(db, path)).toEqual([]);
+});

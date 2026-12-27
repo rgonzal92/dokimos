@@ -101,3 +101,13 @@ page. The browser controls how password fields render. Every visible value
 can appear in the image. Keep the existing private storage, sign-in stops,
 Field State restrictions and separate protections for text output. A
 persistence check still needs the same control verified on return.
+
+## TypeScript browser (0.2.2)
+
+Use playwright-core 1.66.1 to drive installed Chrome over its private
+pipe. Load the library only when the user needs a browser. A status
+check without a page and a Source Map query can run without Chrome.
+Keep request monitoring passive. Never intercept a request, perform
+independent API reads, expose a debugging port or record trace archives.
+If a requested check fails, retain the private viewport image when the
+session and location are still safe. Withhold credit for obscured proof.

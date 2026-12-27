@@ -1,0 +1,227 @@
+import { realpathSync } from "node:fs";
+import { evidenceText } from "../../core/sanitize.ts";
+import type { Act, Command, Outcome, Reset, Snapshot } from "../types.ts";
+import { deadline, type Notice, session } from "./_chrome.ts";
+import { Client, shared } from "./_client.ts";
+import { type Config, config, hold, message, type Profile, SETUP } from "./_profile.ts";
+import { Activity, fail, ok, Tabs } from "./_tabs.ts";
+
+export { profileId } from "./_profile.ts";
+
+type Options = { live?: boolean; verify?: boolean; notice?: Notice };
+async function status(cfg: Config, workspace: string, profile: Profile, login: boolean, options: Options) {
+  if (login) {
+    const result = await session(cfg, workspace, profile, options.notice ?? (() => {}));
+    if (options.verify === false) return result;
+  }
+  if (login || options.live) return session(cfg, workspace, profile);
+  return profile.stale
+    ? "UNCHECKED. A closed browser left a stale lock. Chrome replaces it on the next start."
+    : "UNCHECKED";
+}
+export async function control(
+  action: "status" | "login" | "release",
+  workspace = process.cwd(),
+  options: Options = {},
+) {
+  try {
+    workspace = realpathSync(workspace);
+    if (action === "release") return shared(workspace, action);
+    const cfg = config(workspace);
+    const login = action === "login";
+    if (cfg.browser.shared && (login || options.live)) return shared(workspace, action, cfg, options.notice);
+    const profile = hold(cfg, workspace, login);
+    try {
+      const text = await status(cfg, workspace, profile, login, options);
+      return { text, ok: text === "VALID" || (login && text === "UNCHECKED") };
+    } finally {
+      profile.close();
+    }
+  } catch (error) {
+    return { text: message(error), ok: false };
+  }
+}
+
+function describe(cfg: Config) {
+  if (cfg.browser.shared) return "mode=shared approval=none";
+  const text = cfg.standing_approval ? JSON.stringify(cfg.standing_approval) : "none";
+  const approval = text.length <= 180 && evidenceText(text) === text ? text : "withheld";
+  return `mode=default approval=${approval} headless=${cfg.browser.headless}`;
+}
+
+const RESET = "Reset failed. Get approval before retrying browser_reset.";
+export class Browser {
+  readonly #workspace: string;
+  readonly #activity = new Activity();
+  #cfg?: Config;
+  #temporary = false;
+  #blocked = "";
+  #expired = false;
+  #tabs?: Tabs;
+  #client?: Client;
+  #active?: Promise<Outcome>;
+  #closed = false;
+  constructor(workspace = process.cwd()) {
+    this.#workspace = realpathSync(workspace);
+  }
+  info() {
+    let cfg: Config | undefined;
+    try {
+      cfg = config(this.#workspace);
+    } catch {}
+    let info = cfg ? describe(cfg) : "mode=unknown approval=unknown";
+    if (this.#tabs) {
+      const owned = cfg && this.#tabs.profile?.matches(cfg);
+      if (JSON.stringify(cfg) !== JSON.stringify(this.#cfg) || (!this.#temporary && !owned))
+        info += " settings=changed";
+      if (owned) info += " profile=owned";
+      return `${info}\npage=${this.#tabs.blank ? "blank" : "open"}`;
+    }
+    return `${info}\npage=${cfg && !cfg.browser.shared ? "none" : "unknown"}`;
+  }
+  async #retire() {
+    const tabs = this.#tabs;
+    this.#tabs = undefined;
+    await tabs?.close();
+  }
+  async close() {
+    this.#closed = true;
+    this.#client?.close();
+    await this.#active;
+    this.#client?.close();
+    this.#client = undefined;
+    await this.#retire();
+  }
+  async #open(cfg: Config) {
+    this.#blocked = RESET;
+    this.#cfg = cfg;
+    this.#tabs = await Tabs.open(
+      this.#workspace,
+      cfg,
+      this.#activity,
+      this.#temporary,
+      undefined,
+      () => !this.#closed,
+    );
+    this.#blocked = "";
+    return this.#tabs;
+  }
+  async #reset(cfg: Config, cmd: Reset) {
+    this.#client?.close();
+    this.#client = undefined;
+    this.#expired = false;
+    this.#temporary = !cmd.reload_auth;
+    this.#blocked = RESET;
+    const first = "Closed any prior session on this connection.";
+    let head = first,
+      mode = "Saved profile opened";
+    if (
+      this.#tabs &&
+      !this.#temporary &&
+      this.#tabs.canSwap(cfg) &&
+      JSON.stringify(cfg) === JSON.stringify(this.#cfg)
+    ) {
+      await deadline(this.#tabs.swap(cfg), 5000, RESET);
+      head = "Replaced managed tabs.";
+    } else {
+      await this.#retire();
+      this.#cfg = cfg;
+      if (this.#temporary) {
+        mode =
+          "Temporary browser without saved sign-in" +
+          (cfg.browser.shared ? " opened" : " opens on first use");
+        if (cfg.browser.shared) head = "Detached from shared mode.";
+      }
+      if (!this.#temporary || cfg.browser.shared) await this.#open(cfg);
+    }
+    this.#blocked = "";
+    return ok(
+      `${head} ${mode}. Verify sign-in and Agency selection before protected actions.${this.#activity.take(true)}`,
+    );
+  }
+  async #local(cfg: Config, cmd: Act | Snapshot) {
+    if (!this.#tabs && "steps" in cmd && cmd.steps[0]?.op === "field_state") {
+      const { refusal } = await import("../validation.ts");
+      return refusal("Field state needs a current snapshot.");
+    }
+    const tabs = this.#tabs ?? (await this.#open(cfg));
+    if (tabs.gone) {
+      await this.#retire();
+      return fail("Window closed or crashed. Call browser_reset.");
+    }
+    try {
+      const result = await tabs.execute(cmd);
+      if (tabs.live.expired) {
+        this.#expired = true;
+        this.#blocked = result.result?.error || result.error || "Check sign-in, then call browser_reset.";
+      }
+      return result;
+    } finally {
+      if (tabs.gone || tabs.live.expired) await this.#retire();
+    }
+  }
+  async #route(cmd: Command) {
+    const cfg = config(this.#workspace);
+    const reset = "reload_auth" in cmd;
+    if (
+      !reset &&
+      this.#tabs &&
+      (JSON.stringify(cfg) !== JSON.stringify(this.#cfg) ||
+        (!this.#temporary && !this.#tabs.profile?.matches(cfg)))
+    ) {
+      this.#blocked = "Settings or profile changed. Verify the configuration and call browser_reset.";
+      return fail(this.#blocked);
+    }
+    if (!reset && this.#cfg && cfg.browser.shared !== this.#cfg.browser.shared) return fail(RESET);
+    if (cfg.browser.shared && (reset ? cmd.reload_auth : !this.#temporary)) {
+      if (reset) {
+        this.#blocked = RESET;
+        this.#temporary = false;
+        this.#expired = false;
+        await this.#retire();
+        if (this.#client?.lost || JSON.stringify(this.#cfg) !== JSON.stringify(cfg)) {
+          this.#client?.close();
+          this.#client = undefined;
+        }
+      }
+      this.#cfg = cfg;
+      this.#client ??= new Client(this.#workspace, cfg);
+      const result = await this.#client.call(cmd);
+      if (!result.error) this.#blocked = "";
+      return result;
+    }
+    if (reset) return this.#reset(cfg, cmd);
+    return this.#local(cfg, cmd);
+  }
+  async #run(cmd: Command): Promise<Outcome> {
+    try {
+      if (!("reload_auth" in cmd) && this.#blocked) {
+        if ("steps" in cmd && this.#expired)
+          return (await import("../validation.ts")).refusal(this.#blocked, true);
+        return fail(this.#blocked);
+      }
+      if ("steps" in cmd) {
+        const { refusal, validateAct } = await import("../validation.ts");
+        const reason = validateAct(cmd);
+        if (typeof reason === "string") return refusal(reason);
+      }
+      return await this.#route(cmd);
+    } catch (e) {
+      if ("reload_auth" in cmd) {
+        this.#blocked = RESET;
+        await this.#retire().catch(() => {});
+      }
+      return fail(message(e, SETUP));
+    }
+  }
+  async execute(cmd: Command): Promise<Outcome> {
+    if (this.#closed) return fail("Connection closed.");
+    if (this.#active) return fail("BUSY. A browser call is already in progress.");
+    this.#active = this.#run(cmd);
+    try {
+      return await this.#active;
+    } finally {
+      this.#active = undefined;
+    }
+  }
+}

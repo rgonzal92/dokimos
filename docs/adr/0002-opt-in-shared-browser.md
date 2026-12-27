@@ -19,3 +19,13 @@ marker or uncertain exit can permanently block sharing. Never infer that an
 owner died from a lock target. Setting `shared = false` and reconnecting returns
 to the separate default profile without closing or repairing the shared one.
 Confirm shutdown and remove the setting before downgrading.
+
+## TypeScript owner (0.2.2)
+
+On native Linux the Owner accepts one active client over a mode 0700
+Unix socket. Verify peer credentials in both directions. Keep the profile
+lock and pin Chrome with a process file descriptor through release. Check
+the parent chain, start time, profile and pipe. Some builds of Chromium
+replace their arguments in procfs with one process title. In that case
+also verify the exact browser arguments over the existing private pipe.
+If identity or exit is uncertain, stop and preserve the ownership record.

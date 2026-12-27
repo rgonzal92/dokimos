@@ -74,25 +74,20 @@ cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
   writeFileSync(join(root, "finish"), "");
   expect(call("--install", hash).status).toBe(1);
   expect(call("--check").stdout).toBe(pending);
-  const deps = [
-    "@noble/hashes",
-    "@ast-grep/lang-csharp",
-    "@ast-grep/setup-lang",
-    "@ast-grep/napi",
+  const lock: { packages: Record<string, { optional?: boolean; dev?: boolean; devOptional?: boolean }> } =
+    JSON.parse(readFileSync("package-lock.json", "utf8"));
+  for (const [path, { dev, devOptional, optional }] of Object.entries(lock.packages)) {
+    if (!path || dev || devOptional || optional) continue;
+    cpSync(path, join(root, path), { recursive: true });
+  }
+  for (const binary of [
+    `@koromix/koffi-linux-${process.arch}`,
     `@ast-grep/napi-linux-${process.arch}-gnu`,
     `@oxc-resolver/binding-linux-${process.arch}-gnu`,
-    "graphql",
-    "oxc-resolver",
-    "typescript",
-    "better-sqlite3",
-    "valibot",
-    "smol-toml",
-    "koffi",
-    "node-addon-api",
-    `@koromix/koffi-linux-${process.arch}`,
-  ];
-  for (const dep of deps)
-    cpSync(join("node_modules", dep), join(root, "node_modules", dep), { recursive: true });
+  ]) {
+    const path = join("node_modules", binary);
+    cpSync(path, join(root, path), { recursive: true });
+  }
   writeFileSync(npm, '#!/bin/sh\ncp -r "$(dirname "$0")/node_modules" .\n');
   const ready = call("--install", hash);
   expect(ready.stdout).toMatch(/^READY /);

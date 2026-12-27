@@ -59,3 +59,11 @@ production dependencies into a private staging directory with
 better-sqlite3 13.2.0. Verify its platform-specific SHA-256 before loading
 it. An incomplete install cannot publish a ready runtime. Keep the
 Python launcher active until the CLI and history migration are ready.
+
+## Browser runtime (0.2.2)
+
+Pin playwright-core 1.66.1, axe-core 4.14.1 and the MCP SDK 1.32.3
+in the production lock. Include the scanner notice in the shipped
+inventory. Continue testing both runtimes until CLI cutover. Bare Node
+can report the installed plugin build before setup. Verify the runtime
+receipt and build before importing installed dependencies.
