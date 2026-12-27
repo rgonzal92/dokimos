@@ -51,25 +51,30 @@ class FakeElement:
 
 
 class FakePage:
-    """The six things the guard asks of a page. `on_send` changes it as a real handler would."""
+    """The seven things the guard asks of a page. `on_send` changes it as a real handler would."""
 
     def __init__(self, tree: list[Any] | None = None) -> None:
         self.tree = FORM if tree is None else tree
         self.calls = list[str]()
         self.field, self.pinned = FakeElement(), list[bool]()
         self.on_send: Callable[[], None] = lambda: None
+        self.stale = False
         self.guard = RecordGuard(self)
         self.guard.sync(self.tree, True)
 
     async def settle(self) -> None:
         self.calls.append("settle")
 
-    async def read(self) -> None:
-        self.guard.sync(self.tree, False)
+    async def read(self) -> list[Any]:
+        return self.tree
 
-    async def validate(self, steps: list[Step]) -> None:
+    def refs_in(self, steps: list[Step]) -> dict[str, bool]:
+        return {step.target or "": True for step in steps}
+
+    async def confirm(self, refs: dict[str, bool]) -> None:
         self.calls.append("validate")
-        await self.read()
+        if self.stale:
+            raise ValueError("Stale reference")
 
     async def find(self, step: Step, limit: int) -> None:
         """Refs come from the tree. A named target that needs a lookup is missing."""
@@ -154,6 +159,23 @@ async def test_an_entry_that_may_have_run_locks_the_record(problem: BaseExceptio
         await page.run(Step("fill", ORDER, "9"))
     with pytest.raises(ValueError, match="moved the records"):
         await page.run(Step("click", SEND))
+
+
+async def test_a_failed_ref_check_still_remembers_a_repeated_control() -> None:
+    page = FakePage([*FORM[:3], node("button", "Save", "e7")])
+    save = Step("click", "s1:e7")
+    assert await page.run(Step("fill", ORDER, "9"), save) == 2
+    single = page.tree
+
+    def repeat() -> None:
+        page.tree, page.stale = [*single, node("button", "Save", "e8")], True
+
+    page.on_send = repeat
+    with pytest.raises(ValueError, match="Stale reference"):
+        await page.run(Step("wait", NOTE), Step("wait", NOTE))
+    page.tree, page.stale = single, False
+    with pytest.raises(ValueError, match="moved the records"):
+        await page.run(save)
 
 
 async def test_a_refused_step_keeps_the_lock_of_an_earlier_entry() -> None:

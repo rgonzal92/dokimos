@@ -1,16 +1,15 @@
 """Render Playwright's accessible tree. Keep live refs internal to one snapshot."""
 
-import asyncio
 import re
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import nullcontext, suppress
 from typing import Any, NamedTuple
 
-from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
+from playwright.async_api import ElementHandle, Frame, Locator, Page
 
 from dokimos.browser._discovery import Discovery, panel
+from dokimos.browser._documents import DocumentWatch
+from dokimos.browser._field_state import FieldTracker
 from dokimos.browser._refs import FIELDS, PASSIVE, Identities, ref_hint
-from dokimos.browser.field_state import FieldTracker
 from dokimos.core.models import (
     ABSENCE_REF_HINT,
     REF_TOKEN,
@@ -34,6 +33,15 @@ class _Token(NamedTuple):
     label: str
 
 
+class _Query(NamedTuple):
+    """What one capture reads, after a broad view change may have dropped its filters."""
+
+    generation: str
+    scope: str | None
+    find: str
+    broadened: bool
+
+
 def _validate_find(find: str | None) -> None:
     if find is not None and not 1 <= len(find.strip()) <= 80:
         raise ValueError("Use 1 to 80 nonblank characters for find.")
@@ -45,16 +53,12 @@ def _matches(query: str, label: str) -> bool:
 
 class Snapshot:
     def __init__(
-        self,
-        page: Page,
-        generations: Iterator[int],
-        fields: FieldTracker | None = None,
-        on_tree: Callable[[list[Any], bool], None] = lambda tree, fresh: None,
-    ):
+        self, page: Page, generations: Iterator[int], fields: FieldTracker, documents: DocumentWatch
+    ) -> None:
         self._discovery = Discovery()
         self.page, self._generations = page, generations
-        self._fields, self._on_tree = fields, on_tree
-        self._scrolls, self._navigated_since_snapshot = 0, False
+        self._fields, self.documents = fields, documents
+        self._scrolls = 0
         self._tokens: dict[int, _Token] = {}
         self._refs: dict[str, _Token] = {}
         self._tree: list[Any] = []
@@ -64,34 +68,12 @@ class Snapshot:
         self._cursors: dict[str, int] = {}
         self._cancelled: set[str] = set()
         self._generation, self._previous, self._reason = "", "", "unknown"
-        self._documents: dict[Frame, JSHandle] = {}
-        self._navigated: set[Frame] = set()
-        page.on("framenavigated", self._navigated.add)
-        page.on("framedetached", self._detach)
+        documents.on_replaced = self._forget
 
-    def _detach(self, frame: Frame) -> None:
-        self._navigated.discard(frame)
-        self._documents.pop(frame, None)
+    def _forget(self, frame: Frame) -> None:
+        if frame == self.page.main_frame:
+            self._scrolls = 0
         self.reset()
-
-    async def check_documents(self) -> None:
-        """Keep Refs on history updates while rejecting replaced documents (ADR-0004)."""
-        while self._navigated:
-            self._navigated_since_snapshot = True
-            frame = self._navigated.pop()
-            if handle := self._documents.get(frame):
-                try:
-                    if await handle.evaluate("doc => doc === document"):
-                        continue
-                except asyncio.CancelledError:
-                    self._navigated.add(frame)
-                    raise
-                except Error:
-                    pass
-            self._documents.pop(frame, None)
-            if frame == self.page.main_frame:
-                self._scrolls = 0
-            self.reset()
 
     def _require_scroll(self) -> None:
         if self._scrolls >= 5:
@@ -128,21 +110,15 @@ class Snapshot:
     def note_steps(self, steps: list[MacroStep]) -> None:
         self._discovery.dirty |= any(step.op not in PASSIVE for step in steps)
 
-    async def watch_frame(self, frame: Frame) -> None:
-        """Remember a frame's document, so a replaced one ends its Refs and fill checks."""
-        if frame not in self._documents:
-            self._documents[frame] = await frame.evaluate_handle("document")
-
     async def enter(self, target: str, value: str, write: Callable[[], Awaitable[str | None]]) -> None:
         raw = split_ref(target)[1] if target in self._refs else ""
         await self._identity.enter(raw, value, self._tree, write)
 
-    async def read(self) -> None:
-        self._note(await self.page.aria_snapshot_json(mode="ai"), fresh=False)
-
-    def _note(self, tree: list[Any], *, fresh: bool) -> None:
+    async def read(self) -> list[Any]:
+        """Return the page's tree, which the record guard must see whether or not a Ref still holds."""
+        tree: list[Any] = await self.page.aria_snapshot_json(mode="ai")
         self._live, self._tree = Identities(tree), tree
-        self._on_tree(tree, fresh)
+        return tree
 
     def describe_root(self, scope: str | None, target: str | None = None) -> str:
         if (target or "") in self._refs or ":" not in (target or ""):
@@ -169,16 +145,14 @@ class Snapshot:
 
     def reset(self, reason: str = "frame navigated") -> None:
         """Drop fill checks and Refs."""
-        if self._fields:
-            self._fields.reset()
+        self._fields.reset()
         self.clear(reason)
 
     def clear(self, reason: str = "frame navigated") -> None:
         """Drop Refs but keep fill checks."""
         if reason != "tree replaced":
             self._discovery = Discovery()
-        if self._fields:
-            self._fields.clear_pin()
+        self._fields.clear_pin()
         self._identity = Identities([])
         if self._generation:
             self._previous, self._reason = self._generation, reason
@@ -186,16 +160,6 @@ class Snapshot:
         for box in (self._tokens, self._rows, self._refs, self._frames, self._cursors):
             box.clear()
         self._cancelled.clear()
-
-    async def close(self) -> None:
-        with suppress(AttributeError, Error):
-            self.page.remove_listener("framenavigated", self._navigated.add)
-            self.page.remove_listener("framedetached", self._detach)
-        for handle in self._documents.values():
-            with suppress(Error):
-                await handle.dispose()
-        self._documents.clear()
-        self.reset()
 
     def _invalid(
         self, token: str, *, cursor: bool = False, reason: str = "", absent: bool = False
@@ -222,20 +186,20 @@ class Snapshot:
     async def qualify(self, cmd: Act) -> Act:
         cmd = qualify(cmd)
         _validate_find(cmd.find)
-        await self.check_documents()
-        await self.validate(cmd.steps, cmd.scope)
+        await self.documents.check()
         return cmd
 
-    async def validate(self, steps: list[MacroStep], scope: str | None = None) -> None:
-        required, optional = set[str](), set[str]()
+    def refs_in(self, steps: list[MacroStep], scope: str | None = None) -> dict[str, bool]:
+        """Return each Ref to recheck on a fresh read, and whether its control must still be there."""
+        refs = dict[str, bool]()
         if scope is not None:
             self.root(scope)
-            required.add(scope)
+            refs[scope] = True
         for step in steps:
             sub = opt_str(step.scope)
             if sub is not None:
                 self.root(sub, allow_iframe_owner=step.op == "eval")
-                required.add(sub)
+                refs[sub] = True
             target = step.target or ""
             if step.op == "field_state" and target not in self._refs:
                 raise self._invalid(target)
@@ -243,36 +207,29 @@ class Snapshot:
             if step.op not in ("goto", "eval", "field_state") and self.resolve_ref(
                 target, sub, absent=absent
             ):
-                (optional if absent else required).add(target)
-        if required or optional:
-            await self._verify(required, optional)
+                refs[target] = refs.get(target, False) or not absent
+        return refs
 
-    async def _verify(self, required: set[str], optional: set[str]) -> None:
-        await self.read()
+    async def confirm(self, refs: dict[str, bool]) -> None:
+        """Compare each Ref with the page that `read` returned last."""
         tree, live = self._tree, self._live
-        await self.check_documents()
+        await self.documents.check()
         self._identity.confirm(tree, live)
-        for ref in required | optional:
+        for ref, required in refs.items():
             raw = self._frames.get(ref, split_ref(ref)[1])
             if ref not in self._frames and ref not in self._refs:
-                raise self._invalid(ref, absent=ref not in required)
-            if (raw in live or ref in required) and not self._identity.same(raw, live):
-                raise self._invalid("", reason="changed", absent=ref not in required)
+                raise self._invalid(ref, absent=not required)
+            if (raw in live or required) and not self._identity.same(raw, live):
+                raise self._invalid("", reason="changed", absent=not required)
 
     def main_ref(self, target: str) -> bool:
         return target in self._refs and split_ref(target)[1].startswith("e")
 
-    async def live_root(self, snapshot_id: str, frame: str) -> Locator:
-        if (
-            not snapshot_id
-            or snapshot_id != self._generation
-            or self._navigated_since_snapshot
-            or self._navigated
-        ):
+    def require_current(self, snapshot_id: str) -> None:
+        if not snapshot_id or snapshot_id != self._generation or self.documents.navigated:
             raise self._invalid(snapshot_id)
-        if not frame:
-            return self.page.locator("body")
-        await self.validate([], frame)
+
+    async def frame_body(self, frame: str) -> Locator:
         owner = self._frames.get(frame)
         if not owner or not await self.page.get_by_ref(owner).is_visible():
             raise self._invalid(frame)
@@ -314,7 +271,8 @@ class Snapshot:
         root = self.root(scope, allow_iframe_owner=allow_iframe_owner)
         return await panel(root) if isinstance(root, Locator) and scope in self._refs else root
 
-    async def capture(self, cmd: SnapshotRequest, intents: list[str]) -> str:
+    def query(self, cmd: SnapshotRequest) -> _Query:
+        """Check a request and choose what it reads. A cursor reads nothing new."""
         scope, cursor, find = cmd.scope, cmd.cursor, cmd.find
         # A cursor already names its snapshot, so snapshot_id is ignored and the cursor rules apply.
         if cursor is None:
@@ -322,26 +280,35 @@ class Snapshot:
         if not 1 <= cmd.max_lines <= 200:
             raise ValueError("Use 1 to 200 snapshot lines.")
         _validate_find(find)
-        broaden = bool(cursor is None and not scope and find and self._discovery.dirty)
-        if broaden:
+        if cursor is not None:
+            if scope is not None or find is not None:
+                raise ValueError("Invalid cursor combination. Use cursor alone.")
+            if cursor not in self._cursors:
+                raise self._invalid(cursor, cursor=True)
+            return _Query(self._generation, None, "", False)
+        broadened = bool(not scope and find and self._discovery.dirty)
+        generation = next(self._generations)
+        if generation > 9_999_999_999_999:
+            self.clear("exhausted")
+            raise ValueError("Snapshot generations exhausted. Reconnect.")
+        if broadened:
             scope = find = None
-        if cursor is None:
-            await self._render(intents, scope, (find or "").strip().casefold())
-            await self._discovery.describe(self.page, self._rows, not scope and not find)
-        elif scope is not None or find is not None:
-            raise ValueError("Invalid cursor combination. Use cursor alone.")
-        elif cursor not in self._cursors:
-            raise self._invalid(cursor, cursor=True)
-        result, rows = self._slice(cursor, cmd.max_lines)
+        return _Query(f"s{generation}", scope, (find or "").strip().casefold(), broadened)
+
+    async def page_of(self, cmd: SnapshotRequest, query: _Query) -> str:
+        """Deliver the Refs of one page of the rendered rows."""
+        if cmd.cursor is None:
+            await self._discovery.describe(self.page, self._rows, not query.scope and not query.find)
+        result, rows = self._slice(cmd.cursor, cmd.max_lines)
         await self._deliver(rows)
-        if broaden:
+        if query.broadened:
             result += "\nUnfiltered after view change. Recheck the target."
-        result += "" if cursor else self._discovery.hint
-        if cursor and rows.stop == len(self._rows) and self._discovery.full:
+        result += "" if cmd.cursor else self._discovery.hint
+        if cmd.cursor and rows.stop == len(self._rows) and self._discovery.full:
             result += (
                 "\nScan complete for mounted accessible rows. Check footers, portals and deferred content."
             )
-        if (scope or find) and len(self.page.frames) > 1:
+        if (query.scope or query.find) and len(self.page.frames) > 1:
             result += "\nFiltered. Before acting, take an unfiltered browser_snapshot. Drop old scopes."
         return result
 
@@ -376,36 +343,32 @@ class Snapshot:
                     self._frames[token.frame] = split_ref(token.ref)[1]
                 if token.role == "spinbutton":
                     numbers.append(token.ref)
-        if self._fields:
-            await self._fields.deliver(numbers)
+        await self._fields.deliver(numbers)
 
-    async def _render(self, intents: list[str], scope: str | None, query: str) -> None:
-        generation = next(self._generations)
-        if generation > 9_999_999_999_999:
-            self.clear("exhausted")
-            raise ValueError("Snapshot generations exhausted. Reconnect.")
-        await self.validate([], scope)
-        root = await self.search_root(scope, allow_iframe_owner=True)
+    async def render(self, query: _Query, intents: list[str]) -> list[Any]:
+        """Replace the current Snapshot and return the whole page's tree."""
+        root = await self.search_root(query.scope, allow_iframe_owner=True)
         for frame in self.page.frames:
-            await self.watch_frame(frame)
-        async with self._fields.pin_on_snapshot() if self._fields else nullcontext():
-            tree = await root.aria_snapshot_json(mode="ai")
-            whole = tree if scope is None else await self.page.aria_snapshot_json(mode="ai")
-            self._note(whole, fresh=True)
+            await self.documents.watch(frame)
+        async with self._fields.pin_on_snapshot():
+            tree: list[Any] = await root.aria_snapshot_json(mode="ai")
+            whole = tree if query.scope is None else await self.page.aria_snapshot_json(mode="ai")
+            self._live, self._tree = Identities(whole), whole
             self.clear("tree replaced")
-        self._generation = f"s{generation}"
-        self._navigated_since_snapshot = False
+        self._generation = query.generation
+        self.documents.settled()
         self._identity = self._live
         for node in tree:
-            self._walk(node, 0, query)
-        if query and not self._rows:
+            self._walk(node, 0, query.find)
+        if query.find and not self._rows:
             self._rows.append(
                 "No match in this accessible view. This never proves absence. Scan unfiltered to the end."
             )
-        elif intents and not query:
+        elif intents and not query.find:
             line = "Cached (effects unknown): " + ", ".join(intents[:25])
             self._rows.insert(1, evidence_text(" ".join(line.splitlines()))[:500])
             self._tokens = {i + int(i >= 1): token for i, token in self._tokens.items()}
+        return whole
 
     def _walk(self, node: Any, depth: int, query: str) -> None:
         indent = "  " * min(depth, 6)

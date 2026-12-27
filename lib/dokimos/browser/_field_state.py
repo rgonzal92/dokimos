@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import msgspec
 from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
 
+from dokimos.browser._documents import DocumentWatch
 from dokimos.browser._handles import disposed
 from dokimos.browser._refs import MOVED
 from dokimos.core.config import FieldRule
@@ -157,23 +158,10 @@ _FILL_PROBE = r"""(el, [value, pattern]) => {
 }"""
 
 
-async def _check_probes(element: ElementHandle, probes: list[JSHandle], check: str) -> bool | None:
-    if len(probes) > 1:
-        with suppress(Error):
-            result: bool | None = await element.evaluate(
-                """(el, [probes, key]) => probes.reduce((result, probe) => {
-                    try { return result ?? probe(el, key); }
-                    catch { return null; }
-                }, null)""",
-                [probes, check],
-            )
-            return result
-    for probe in probes:
-        with suppress(Error):
-            result = await element.evaluate("(el, [probe, key]) => probe(el, key)", [probe, check])
-            if result is not None:
-                return result
-    return None
+_ASK_PROBES = """(el, [probes, key]) => probes.reduce((result, probe) => {
+    try { return result ?? probe(el, key); }
+    catch { return null; }
+}, null)"""
 
 
 # The handle stays in the frame. Only booleans and fixed categories may cross back.
@@ -307,16 +295,10 @@ class FieldTracker:
     """Fill fields on one page, answer fill checks and observe the configured number field."""
 
     def __init__(
-        self,
-        page: Page,
-        load_rule: Callable[[], FieldRule | None],
-        watch_frame: Callable[[Frame], Awaitable[None]],
-        wait_seconds: float = 4.0,
-        has_beforeinput: Callable[[ElementHandle], Awaitable[bool]] = _listens,
+        self, page: Page, load_rule: Callable[[], FieldRule | None], documents: DocumentWatch, wait: float
     ) -> None:
         self._page, self._load_rule = page, load_rule
-        self._wait_seconds = wait_seconds
-        self._watch_frame, self._has_beforeinput = watch_frame, has_beforeinput
+        self._documents, self._wait_seconds = documents, wait
         self._run: str | None = None
         self._fills: list[tuple[Frame, JSHandle]] = []
         self._pin: _FieldPin | None = None
@@ -332,7 +314,7 @@ class FieldTracker:
     async def check_input(self, element: ElementHandle, value: str) -> None:
         """A field with its own beforeinput handler needs the browser's ordinary native fill."""
         async with asyncio.timeout(2):
-            if await self._has_beforeinput(element):
+            if await _listens(element):
                 raise ValueError("This field checks input. Take a fresh Snapshot before filling it.")
             if await element.evaluate(_MOVE, [value, True]) == "rejected":
                 raise ValueError(_REJECTED)
@@ -344,7 +326,7 @@ class FieldTracker:
                 return
             with suppress(Error):
                 if frame := await element.owner_frame():
-                    await self._watch_frame(frame)
+                    await self._documents.watch(frame)
                     probe = await element.evaluate_handle(_FILL_PROBE, [value, PRIVATE.pattern])
                     if await probe.evaluate("probe => probe !== null"):
                         self._fills.append((frame, probe))
@@ -357,12 +339,9 @@ class FieldTracker:
         if self._fills:
             with suppress(Error):
                 async with disposed(await target.element_handle(timeout=500)) as element:
-                    recent = [probe for _, probe in self._fills[-1:]]
-                    result = await _check_probes(element, recent, check)
-                    if result is None and len(self._fills) > 1:
-                        frame = await element.owner_frame()
-                        older = [probe for owner, probe in reversed(self._fills[:-1]) if owner is frame]
-                        result = await _check_probes(element, older, check)
+                    frame = await element.owner_frame()
+                    probes = [probe for owner, probe in reversed(self._fills) if owner is frame]
+                    result = await element.evaluate(_ASK_PROBES, [probes, check])
                     if result is not None:
                         return bool(result)
         raise ValueError("UI check unavailable. Fill this control in the current run first.")

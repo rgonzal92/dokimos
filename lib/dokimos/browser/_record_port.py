@@ -1,7 +1,6 @@
 """Let the record guard read and change one Playwright page."""
 
 import asyncio
-import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from functools import partial
@@ -11,14 +10,14 @@ from playwright.async_api import ElementHandle, Error, Locator
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser._errors import PageError, PageTimeout, Refused
+from dokimos.browser._field_state import FieldTracker
+from dokimos.browser._locators import LocatorResolver
 from dokimos.browser._prerequisites import select
 from dokimos.browser._records import Label, control, labels
 from dokimos.browser._refs import FIELDS
 from dokimos.browser._roles import named_role
-from dokimos.browser.field_state import FieldTracker
-from dokimos.browser.locators import resolve
+from dokimos.browser._snapshot import Snapshot
 from dokimos.browser.record_guard import PreparedStep
-from dokimos.browser.snapshot import Snapshot
 from dokimos.core.models import REF_TOKEN, MacroStep, opt_str
 
 _ENTRIES = "input,textarea,[contenteditable]," + ",".join(f"[role={role}]" for role in sorted(FIELDS))
@@ -93,20 +92,19 @@ class Host(NamedTuple):
 
 
 class PlaywrightRecordPort:
-    """Reach the page for the guard. The browser sets `host` before a run and `page_id` for each step."""
+    """Reach the page for the guard. The browser sets `host` before a run."""
 
     host: Host
-    page_id = 0
 
     def __init__(
         self,
         view: Snapshot,
-        conn: sqlite3.Connection,
         fields: FieldTracker,
+        locators: LocatorResolver,
         settle: Callable[[], Awaitable[None]],
         wait_seconds: float,
     ) -> None:
-        self._view, self._conn, self._fields = view, conn, fields
+        self._view, self._fields, self._locators = view, fields, locators
         self._settle, self._wait_seconds = settle, wait_seconds
 
     @_neutral()
@@ -114,12 +112,15 @@ class PlaywrightRecordPort:
         await self._settle()
 
     @_neutral()
-    async def read(self) -> None:
-        await self._view.read()
+    async def read(self) -> list[Any]:
+        return await self._view.read()
+
+    def refs_in(self, steps: list[MacroStep]) -> dict[str, bool]:
+        return self._view.refs_in(steps)
 
     @_neutral()
-    async def validate(self, steps: list[MacroStep]) -> None:
-        await self._view.validate(steps)
+    async def confirm(self, refs: dict[str, bool]) -> None:
+        await self._view.confirm(refs)
 
     @_neutral()
     async def find(self, step: MacroStep, limit: int) -> Label | None:
@@ -127,7 +128,7 @@ class PlaywrightRecordPort:
 
         Reading one element ends every Ref until the page is read again.
         """
-        element, *_ = await resolve(self._view, self._conn, step, self.page_id, planning=True)
+        element, *_ = await self._locators.resolve(step, planning=True)
         if REF_TOKEN.fullmatch(step.target or ""):
             return None
         if named := named_role(step.target or ""):
