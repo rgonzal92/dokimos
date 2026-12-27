@@ -1,12 +1,13 @@
 """Exercise an opt-in scan through a recorded UI Check on both browser hosts."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from html import escape
 from pathlib import Path
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from playwright.async_api import Page
 
 from browser_harness import Harness, ref
@@ -18,6 +19,8 @@ from dokimos.surface import build_info
 from dokimos.surface.cli import main
 from report_helpers import decision, record, start
 from synthetic_app import serve, snapshot_id_of, system_browser
+from test_browser_monitoring import Capture
+from test_browser_monitoring import capture_hook as capture_hook
 from test_shared_browser import _NO_START, SETTINGS, attached_owner
 from test_shared_browser import _close_shared_browser as _close_shared_browser
 from test_shared_browser import project as project
@@ -28,6 +31,18 @@ pytestmark = pytest.mark.asyncio(loop_scope="module")
 _INNER = "<dialog open><button></button><button></button></dialog>"
 _NESTED = f'<iframe id="inner" srcdoc="{escape(_INNER)}"></iframe>'
 _CART = '<section id="cart"><button>Save</button></section>'
+_MODE = """
+<style>#mode:checked ~ #bad {display:none}</style>
+<section id="cart">
+  <input aria-label="Mode" id="mode" type="checkbox" value="private-canary">
+  <button>Continue</button><button id="bad"></button>
+</section>
+"""
+_SHADOW = """
+<section id="cart"><button>Continue</button><div id="host"></div></section>
+<script>host.attachShadow({mode:"open"}).innerHTML = '<button id="bad"></button>'</script>
+"""
+_NAME_SHADOW = "host.shadowRoot.querySelector('#bad').ariaLabel = 'Save'"
 _OPAQUE = '<iframe sandbox srcdoc="<iframe></iframe>"></iframe>'
 _SHADOW_FRAMES = {
     name: f"""
@@ -47,6 +62,25 @@ _SCENES = pytest.mark.parametrize(
     "scene",
     [
         ("", {}, "PASS", "label passed"),
+        pytest.param((_MODE, dict(region="#cart"), "FAIL", "button-name violation"), id="stable-mode"),
+        pytest.param(
+            (
+                _SHADOW + f"<script>{_NAME_SHADOW}</script>",
+                dict(region="#cart"),
+                "PASS",
+                "Required button-name passed (2",
+            ),
+            id="stable-shadow",
+        ),
+        pytest.param(
+            (
+                _CART + "<script>document.head.append(' '.repeat(2000001))</script>",
+                dict(region="#cart"),
+                "BLOCKED",
+                "Gap: truncated",
+            ),
+            id="state-limit",
+        ),
         ("<button>Test</button>", dict(region=""), "cancel", ""),
         ("<button>Test</button>", dict(region=""), "reset", ""),
         (
@@ -212,7 +246,7 @@ async def check_scan(
     result = await execute(cmd)
     assert result.result and result.result.ok, result
     if status == "FAIL":
-        if not scope.get("frames"):
+        if scope.get("region") == "dialog" and not scope.get("frames"):
             await page.locator("dialog").evaluate("el=>el.remove()")
         assert record(batch) == 0
         token = capsys.readouterr().out.strip()
@@ -236,6 +270,7 @@ async def check_scan(
     assert main(argv=["report", "trial"]) == 0
     report = capsys.readouterr().out
     assert f"## C0 {status}" in report and detail in report, report
+    assert "private-canary" not in str(result) + report + Path(".dokimos/runs/trial/report.jsonl").read_text()
     if status == "FAIL":
         assert report.count(detail) == 1
     if scope:
@@ -243,7 +278,6 @@ async def check_scan(
     for rule in ("button-name", "label", "image-alt", "color-contrast"):
         assert f"{rule} violation" in report, report
     assert "label passed" in report
-    assert "private-canary" not in report + Path(".dokimos/runs/trial/report.jsonl").read_text()
     import json
 
     assert main(argv=["audit", "--detail", "--run", "trial"]) == 0
@@ -253,8 +287,8 @@ async def check_scan(
     assert again.result and again.result.ok
 
 
-@_SCENES
-async def test_local(capsys: pytest.CaptureFixture[str], scene: Scene) -> None:
+@pytest_asyncio.fixture(loop_scope="module")
+async def app() -> AsyncIterator[Harness]:
     async with serve() as url:
         SETTINGS.write_text(f'[app]\nbase_url="{url}"\n[browser]\nexecutable_path="{system_browser()}"')
         app = Harness(Path(".dokimos/state.db"), load_config())
@@ -262,9 +296,41 @@ async def test_local(capsys: pytest.CaptureFixture[str], scene: Scene) -> None:
             await app.reset(reload_auth=False)
             await app.snapshot()
             await app.act([MacroStep("goto", "/items/1")])
-            await check_scan(app.page, app.browser.execute, capsys, scene, Reset(False))
+            yield app
         finally:
             await app.close()
+
+
+@_SCENES
+async def test_local(app: Harness, capsys: pytest.CaptureFixture[str], scene: Scene) -> None:
+    await check_scan(app.page, app.browser.execute, capsys, scene, Reset(False))
+
+
+@pytest.mark.parametrize(
+    ("html", "change"),
+    [
+        pytest.param(_MODE, "mode.checked = true", id="live-property"),
+        pytest.param(_MODE, "document.styleSheets[0].insertRule('#bad{display:none}')", id="stylesheet"),
+        pytest.param(_SHADOW, _NAME_SHADOW, id="shadow"),
+    ],
+)
+async def test_scan_after_screen_change(
+    app: Harness, capture_hook: Capture, capsys: pytest.CaptureFixture[str], html: str, change: str
+) -> None:
+    capture, screenshot = capture_hook
+    button = app.page.locator("#bad")
+
+    async def change_after_capture() -> bytes:
+        image = await screenshot()
+        assert await button.is_visible() and not await button.get_attribute("aria-label")
+        await app.page.evaluate(change)
+        assert not await button.is_visible() or await button.get_attribute("aria-label") == "Save"
+        return image
+
+    capture.side_effect = change_after_capture
+    scene = (html, dict(region="#cart"), "BLOCKED", "Gap: changed state")
+    await check_scan(app.page, app.browser.execute, capsys, scene, Reset(False))
+    assert capture.await_count == 1
 
 
 @_SCENES

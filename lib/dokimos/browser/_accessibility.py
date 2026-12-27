@@ -20,13 +20,52 @@ _PREPARE = """
      el=>el.checkVisibility({visibilityProperty:true,opacityProperty:true})) : [document];
    if(roots.length === 1 && document.readyState === 'complete') return roots[0];
  };
- const markup = () => document.documentElement.outerHTML.replaceAll(' style=""', '');
- const root = find(), before = markup();
+ function* state() {
+   const trees = [document];
+   for(const tree of trees) {
+     const walk = document.createTreeWalker(tree);
+     for(let node; (node = walk.nextNode());) {
+       yield* [node, node.parentNode, node.nodeValue];
+       if(node.nodeType !== Node.ELEMENT_NODE) continue;
+       if(node.shadowRoot) trees.push(node.shadowRoot);
+       for(const {name,value} of node.attributes) {
+         if(name !== 'style' || value) yield* [name,value];
+       }
+       const style = getComputedStyle(node), box = node.getBoundingClientRect();
+       yield* [node.checkVisibility({visibilityProperty:true,opacityProperty:true}),
+         box.width, box.height, box.width && box.left + scrollX, box.height && box.top + scrollY,
+         style.color, style.backgroundColor, style.opacity,
+         style.fontSize, style.fontWeight, getComputedStyle(node,'::before').content,
+         getComputedStyle(node,'::after').content];
+       if(node instanceof HTMLInputElement) yield* [node.checked, node.indeterminate, node.value];
+       if(node instanceof HTMLTextAreaElement) yield node.value;
+       if(node instanceof HTMLOptionElement) yield node.selected;
+     }
+   }
+ }
+ const snapshot = () => {
+   const parts = [];
+   let remaining = 2000000;
+   for(const part of state()) {
+     remaining -= typeof part === 'string' ? part.length : 0;
+     if(remaining < 0 || parts.length >= 300000) return null;
+     parts.push(part);
+   }
+   return parts;
+ };
+ const root = find(), before = root && snapshot();
+ const verify = () => {
+   if(!root) return 'unavailable';
+   const now = before && snapshot();
+   if(!now) return 'truncated';
+   if(root !== find() || now.length !== before.length || now.some((v,i)=>v!==before[i]))
+     return 'changed state';
+ };
  const expire = setTimeout(()=>delete globalThis.takeScope, 30000);
  globalThis.takeScope = () => {
    delete globalThis.takeScope;
    clearTimeout(expire);
-   return {root, current:()=>root === find() && markup() === before};
+   return {root, verify};
  };
  return root;
 })()
@@ -35,9 +74,9 @@ _PREPARE = """
 _SCAN = """
 axe.frameMessenger({open(){}, post(){return false}});
 (async () => {
- const {root, current} = takeScope();
- if(!root) return {gap:'unavailable'};
- if(!current()) return {gap:'changed state'};
+ const {root, verify} = takeScope();
+ const initial = verify();
+ if(initial) return {gap:initial};
  const report = await axe.run(root, {iframes:false, preload:false, elementRef:true,
  runOnly:{type:'rule', values:RULES}});
  const rows = [], elements = document.querySelectorAll('*');
@@ -55,7 +94,8 @@ axe.frameMessenger({open(){}, post(){return false}});
        hint:index > 0 && index <= 99999 ? 'element '+index : 'document'});
    }
  }
- if(!current()) return {gap:'changed state'};
+ const final = verify();
+ if(final) return {gap:final};
  return {gap, rules:rows, version:axe.version};
 })()
 """.replace("RULES", msgspec.json.encode(get_args(Rule)).decode())
