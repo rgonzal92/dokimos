@@ -149,6 +149,30 @@ def test_checkout_date_limits_reach_trace_and_suggest_adjacent_days(tmp_path: Pa
 
 
 @pytest.mark.parametrize(
+    ("step", "below", "above"),
+    [
+        ("-2", "-1", "13"),
+        ("-0.25", "-1", "13"),
+        ("0", "-1", "13"),
+        ("0.25", "-0.25", "12.25"),
+        ("2", "-2", "14"),
+    ],
+)
+def test_numeric_steps_keep_suggestions_outside_both_limits(
+    tmp_path: Path, step: str, below: str, above: str
+) -> None:
+    field = f'<input name="amount" type="number" min="0" max="12" step="{step}"/>'
+    page = read(tmp_path, shop(tmp_path, f"export function Checkout() {{ return {field} }}")).pages[0]
+    outside = [
+        (seed.case, seed.value, seed.status)
+        for item in page.obligations
+        for seed in item.seeds
+        if seed.case in {"below", "above"}
+    ]
+    assert sorted(outside) == [("above", above, "UNCONFIRMED"), ("below", below, "UNCONFIRMED")]
+
+
+@pytest.mark.parametrize(
     ("first", "second", "expected"),
     [
         (

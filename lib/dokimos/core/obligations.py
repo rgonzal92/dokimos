@@ -198,7 +198,7 @@ def _bound(value: str, siblings: Mapping[str, str], outside: int, measure: str =
         return []
     measure = measure or _measure(limit, siblings)
     step = _limit(siblings.get("step", "")) if measure == "value" else None
-    past = limit + outside * (step or 1)
+    past = limit + outside * (step if step is not None and step > 0 else 1)
     at = EdgeSeed("min" if outside < 0 else "max", _shown(f"{limit:f}"), measure)
     if past < 0 and measure == "length":
         return [at]
