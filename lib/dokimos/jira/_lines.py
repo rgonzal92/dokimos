@@ -19,7 +19,7 @@ _UNCLEAR = re.compile(
 
 
 _LIST_PREFIX = re.compile(r"^(?:[-*•]|[0-9]+[.)])\s+")
-_NUMBER = re.compile(r"(?<![\w+−-])[+−-]?\d+(?:\.\d+)?\b")
+_NUMBER = re.compile(r"(?<![\w+−-])[+−-]?(?:\d+(?:\.\d+)?|\.\d+)\b")
 
 
 def starts_section(summary: str) -> bool:
@@ -108,14 +108,21 @@ def _expand(text: str) -> str:
 
 
 def _subject(text: str) -> str:
-    values = quoted_parts(text)
+    values = quoted_parts(text.casefold())
     values[1::2] = [part[0] + " ".join(part[1:-1].split()) + part[-1] for part in values[1::2]]
     text = "".join(values)
-    parts = re.split(r"(\b(?:if|when|unless|while)\b[^,]*)", text.casefold())
-    if not any(parts[::2]):
-        return _outcome(text.casefold())
-    parts[::2] = map(_outcome, parts[::2])
-    return "".join(parts)
+    values[1::2] = ["_" * len(part) for part in values[1::2]]
+    prose = "".join(values)
+    start = 0
+    parts: list[str] = []
+    for condition in re.finditer(r"\b(?:if|when|unless|while)\b[^,]*", prose):
+        if condition.span() == (0, len(text)):
+            state = re.search(r"\b(?:is|are|be) (?:not )?(?!not )\S+ ", prose)
+            end = state.end() if state else 0
+            return text[:end] + _outcome(text[end:])
+        parts.extend((_outcome(text[start : condition.start()]), text[condition.start() : condition.end()]))
+        start = condition.end()
+    return "".join(parts) + _outcome(text[start:])
 
 
 def _outcome(text: str) -> str:
