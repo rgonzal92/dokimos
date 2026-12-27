@@ -29,9 +29,10 @@ def failure(
     role: str = "Viewer",
     error: str | None = None,
     checkpoint: str = "Tax cell",
+    pages: tuple[str, ...] = (),
 ) -> list[str]:
     name = f"run.{run}"
-    case = Case("C1", "CHECK BEHAVIOR", ["Show tax"], [route], [role])
+    case = Case("C1", "CHECK BEHAVIOR", ["Show tax"], list(pages) or [route], [role])
     ticket = f"INV-{run}"
     env = clock(100 + run)
     record_event(name, Start("test", ticket, case.criteria, case.pages, [case], ["C1"]), env=env)
@@ -212,6 +213,16 @@ def test_secondary_page_keeps_its_verified_identity_when_a_fixed_step_is_removed
     routes.write_text(dynamic)
     command(tmp_path, "map", "sync", "--full")
     assert key in command(tmp_path, "finding", "list", "--route", "/step/5")
+
+
+@pytest.mark.parametrize("declared", ["/orders/1", "/orders/:id?", "/returns/:id"])
+def test_a_failure_cannot_add_a_finding_on_an_undeclared_page(tmp_path: Path, declared: str) -> None:
+    for i, pages in enumerate(((declared,), (declared, "/other")), 1):
+        args = failure(i, "/orders/:order", pages=pages)
+        verdict = "BLOCKED" if len(pages) == 1 else "FAIL"
+        assert f"## C1 {verdict} CHECK BEHAVIOR" in command(tmp_path, "report", f"run.{i}")
+        assert main(argv=args) == 1
+    assert "No findings." in command(tmp_path, "finding", "list")
 
 
 def test_neither_automation_failure_nor_borrowed_evidence_is_a_finding(tmp_path: Path) -> None:

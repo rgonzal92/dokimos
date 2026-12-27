@@ -11,6 +11,7 @@ from dokimos.surface import cli
 from dokimos.surface.context_packet import PacketRequest
 from dokimos.surface.context_packet import packet as context_packet
 from sample_code import command, workspace
+from test_finding_history import failure
 
 
 def save(root: Path, path: str, symptom: str) -> str:
@@ -75,6 +76,8 @@ def test_competing_patterns_keep_each_finding_without_a_page(
     command(tmp_path, "map", "sync")
     monkeypatch.chdir(tmp_path)
     path = "/area/1/2"
+    assert cli.main(argv=failure(1, path)) == 1
+    assert "batch and Page" in capsys.readouterr().err
     ids = set()
     for symptom in ("Timeout", "Spinner"):
         assert (

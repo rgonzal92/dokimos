@@ -736,24 +736,30 @@ def test_advisory_scan_does_not_become_a_required_check(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "declared, observed",
+    "declared, observed, rechecked",
     [
-        ("/orders/:order", "/orders/:id"),
-        ("web:/orders/:order", "/orders/:id"),
-        ("/orders/:id/", "/orders/:id"),
-        ("/orders/:id", "/orders/:order"),
+        ("/orders/:order", "/orders/:id", "/orders/:id"),
+        ("web:/orders/:order", "/orders/:id", "/orders/:id"),
+        ("/orders/:id/", "/orders/:id", "/orders/:id"),
+        ("/orders/:id", "/orders/:id", "/orders/:order"),
+        ("/orders/:id", "/orders/:order", "/orders/:id"),
     ],
 )
-def test_verification_matches_equivalent_pages_and_keeps_the_evidence(
-    tmp_path: Path, declared: str, observed: str
+def test_recording_and_verification_match_equivalent_pages_and_keep_the_evidence(
+    tmp_path: Path, declared: str, observed: str, rechecked: str
 ) -> None:
-    key = save_check(tmp_path, "original", "", "Save visible", route="/orders/:id")
-    result = save_check(tmp_path, "fixed", key, "Save visible", route=observed, pages=(declared,))
+    key = save_check(tmp_path, "original", "", "Save visible", route=observed, pages=(declared,))
+    assert "## C FAIL CHECK BEHAVIOR" in command(tmp_path, "report", "original")
+    assert key in command(tmp_path, "finding", "list", "--route", "/orders/:id")
+    original = load_run("original")
+    assert original.start.cases[0].pages == [declared]
+    assert original.proof("C", 1)[0].route == observed
+    result = save_check(tmp_path, "fixed", key, "Save visible", route=rechecked, pages=(declared,))
     assert "## C PASS VERIFY FIX" in command(tmp_path, "report", "fixed")
     assert "VERIFIED FIXED" in result and "Covered 1/1: /orders/:id" in result
     assert load_run("fixed").start.cases[0].pages == [declared]
     detail = command(tmp_path, "finding", "show", key)
-    assert "/orders/:id Failure · C Attempt 1" in detail and f"{observed} Correction · C Attempt 1" in detail
+    assert "/orders/:id Failure · C Attempt 1" in detail and f"{rechecked} Correction · C Attempt 1" in detail
 
 
 @pytest.mark.parametrize(
