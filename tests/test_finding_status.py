@@ -478,22 +478,33 @@ def test_verification_allows_only_secondary_dependencies_to_change_order(tmp_pat
 
 
 @pytest.mark.parametrize(
-    "dependencies, before, after, revision, fixed",
+    "dependencies, before, after, revision, recheck_start, fixed",
     [
-        (("web",), "config", "config", "v1", False),
-        (("web",), "config", "history", "v1", False),
-        (("web",), "config", "history", "v2", True),
-        (("web",), "history", "config", "v2", True),
-        (("web", "api"), "config", "history", "v2", False),
-        (("web", "api"), "history", "config", "v2", False),
+        (("web",), "config", "config", "v1", 200, False),
+        (("web",), "config", "config", "v2", 200, True),
+        (("web",), "config", "config+api", "v1", 200, False),
+        (("web",), "config", "config+api", "v2", 99, False),
+        (("web",), "config", "config+api", "v2", 200, True),
+        (("web",), "config", "history", "v1", 200, False),
+        (("web",), "config", "history", "v2", 200, True),
+        (("web",), "history", "config", "v2", 200, True),
+        (("web", "api"), "config", "history", "v2", 200, False),
+        (("web", "api"), "history", "config", "v2", 200, False),
     ],
 )
 def test_finding_verification_needs_comparable_revisions_across_gitlab_outages(
-    tmp_path: Path, dependencies: tuple[str, ...], before: str, after: str, revision: str, fixed: bool
+    tmp_path: Path,
+    dependencies: tuple[str, ...],
+    before: str,
+    after: str,
+    revision: str,
+    recheck_start: int,
+    fixed: bool,
 ) -> None:
     def history(at: int, source: str, version: str) -> DeploymentHistory:
-        if source == "config":
-            return DeploymentHistory(unrecorded=dict.fromkeys(dependencies, "GitLab unavailable"))
+        if source != "history":
+            parts = (part("api", "v7", observed_ms=at),) if source == "config+api" else ()
+            return DeploymentHistory(parts, dict.fromkeys(dependencies, "GitLab unavailable"))
         return DeploymentHistory(
             tuple(part(name, version, "ABC-12", observed_ms=at) for name in dependencies)
         )
@@ -506,15 +517,20 @@ def test_finding_verification_needs_comparable_revisions_across_gitlab_outages(
     args = ("--title", "Missing tax", "--symptom", "Tax", "--route", "/orders", "--trigger", "Open")
     key = command(tmp_path, "finding", "add", *args, "--batch", failed).strip()
 
-    env = with_revision(clock(200), revision if after == "config" else "v1")
-    begin(env, history(200, after, revision), "VERIFY FIX", *dependencies, run="recheck")
+    configured = "v1" if after == "history" else revision
+    opening = with_revision(clock(recheck_start), configured)
+    begin(opening, history(recheck_start, after, revision), "VERIFY FIX", *dependencies, run="recheck")
+    env = with_revision(clock(200), configured)
     decision = msgspec.structs.replace(old.decision, deployment_fix="ABC-12" if after == "history" else "")
     record_event("recheck", decision, env=env)
     batch = record_event("recheck", Batch("C1", 1, revision, "item1"), env=env).batch
     run_check(batch, "C1", "/orders", env)
     claim = Assessment("C1", 1, batch, "Visible", "match", True, finding=key, match_basis="Same tax cell")
     record_event("recheck", claim, env=env)
-    assert "## C1 PASS VERIFY FIX" in command(tmp_path, "report", "recheck")
+    report = command(tmp_path, "report", "recheck")
+    assert "## C1 PASS VERIFY FIX" in report
+    if after != "history":
+        assert f"Application {revision} (from config)" in report
     result = command(tmp_path, "finding", "verify", key, "--run", "recheck", "--trigger", "Open")
     status = "VERIFIED FIXED" if fixed else "OPEN"
     assert status in result and f"Covered {int(fixed)}/1" in result

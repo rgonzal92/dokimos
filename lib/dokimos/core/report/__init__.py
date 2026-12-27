@@ -15,6 +15,7 @@ from dokimos.core.report._batch import execute_batch as execute_batch
 from dokimos.core.report._correction import CaseEvidence as CaseEvidence
 from dokimos.core.report._correction import verifies_fix as verifies_fix
 from dokimos.core.report._deployment import DeploymentHistory as DeploymentHistory
+from dokimos.core.report._deployment import case_rollout as case_rollout
 from dokimos.core.report._env import DEFAULT_ENV as DEFAULT_ENV
 from dokimos.core.report._env import READ_ONLY as READ_ONLY
 from dokimos.core.report._env import ReportEnv as ReportEnv

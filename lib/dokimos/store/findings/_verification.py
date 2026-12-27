@@ -12,6 +12,7 @@ from dokimos.core.report import (
     ReportEnv,
     Rollout,
     RunEvidence,
+    case_rollout,
     load_run,
     verifies_fix,
 )
@@ -81,7 +82,7 @@ def _coverage(
     deployment = None
     for item in checks:
         route = _page(item)
-        if not _eligible(item, latest, release, target):
+        if not _eligible(item, latest, case_rollout(item.start, item.case, release), target):
             blocked.add(route)
             continue
         d, b = item.decision, item.proof[0].began.binding
