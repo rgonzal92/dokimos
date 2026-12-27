@@ -768,6 +768,68 @@ async def test_ui_check_distinguishes_checked_from_selected(app: Harness) -> Non
     assert await app.page.evaluate("window.saved")
 
 
+@pytest.mark.parametrize(
+    ("html", "target"),
+    [
+        (
+            """<button id=other popovertarget=terms>Terms</button><div popover id=terms>Terms</div>
+               <button id=info popovertarget=deal>Details</button><div popover id=deal>Offer</div>""",
+            "role:button:Details",
+        ),
+        (
+            """<details><summary id=info>Details</summary><div id=deal>Offer</div>
+               <summary id=other>More</summary></details>""",
+            "css:#info",
+        ),
+    ],
+)
+async def test_ui_check_expanded_tracks_the_native_disclosure(app: Harness, html: str, target: str) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(html)
+    check = Step("check", target, "expanded")
+    toggle = Step("click", target)
+    assert (await app.act([check])).check_failed is True
+    assert (await app.act([toggle])).ok
+    assert await app.page.locator("#deal").is_visible()
+    assert (await app.act([check], screenshot=True)).ok
+    if target.startswith("role:"):
+        button = ref(await app.snapshot(), "button Details")
+        assert (await app.act([Step("check", button, "expanded")], screenshot=True)).ok
+    failed = await app.act([Step("check", "css:#other", "expanded"), toggle])
+    assert failed.check_failed is True and failed.steps_completed == 0
+    closed = await app.act([toggle, check])
+    assert closed.check_failed is True and closed.steps_completed == 1
+    assert not await app.page.locator("#deal").is_visible()
+
+
+@pytest.mark.parametrize("cover", ["backdrop", "popover", "outline", "overlay", "shadow"])
+async def test_expanded_popover_needs_an_uncovered_opener(app: Harness, cover: str) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <button id=info popovertarget=deal>Details</button><div popover id=deal>Offer</div>
+    """)
+    assert (await app.act([Step("click", "css:#info")])).ok
+    if cover == "backdrop":
+        await app.page.add_style_tag(content="::backdrop {background:red}")
+    elif cover == "popover":
+        await app.page.add_style_tag(content="#deal {margin:0;width:100%;height:100%}")
+    elif cover == "outline":
+        await app.page.add_style_tag(content="#deal {outline:2000px solid red}")
+    else:
+        await app.page.evaluate(
+            """shadow => {
+                const host = document.body.appendChild(document.createElement('div'));
+                const root = shadow ? host.attachShadow({mode:'closed'}) : host;
+                root.appendChild(document.createElement('div')).style.cssText =
+                    'position:fixed;inset:0;background:red;pointer-events:none';
+            }""",
+            cover == "shadow",
+        )
+    result = await app.act([Step("check", "css:#info", "expanded")], screenshot=True)
+    assert not result.ok and "obscured" in str(result.error)
+    assert result.check_failed is msgspec.UNSET
+
+
 @pytest.mark.parametrize("state", ["expanded", "pressed"])
 async def test_aria_button_checks_match_snapshot(app: Harness, state: str) -> None:
     assert (await app.act([HOME])).ok
