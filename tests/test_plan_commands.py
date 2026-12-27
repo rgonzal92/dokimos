@@ -200,6 +200,32 @@ def test_browser_verdict_keeps_settled_claims_visible(capsys: pytest.CaptureFixt
         assert all(row["text"] in report for row in outside)
 
 
+@pytest.mark.parametrize("other", ["North  Gate", "North   Gate"])
+def test_spaced_choices_stay_distinct_in_a_saved_and_finalized_plan(
+    capsys: pytest.CaptureFixture[str], other: str
+) -> None:
+    Path("web/Checkout.tsx").write_text(
+        f'export function Checkout({{ plan }}: {{ plan: "North Gate" | "{other}" }}) '
+        "{ return <p>{plan}</p> }"
+    )
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    rows = ledger()["obligations"]
+    save(capsys, notes=["Review values"])
+    assert ledger()["obligations"] == rows
+    assert len({row["id"] for row in rows}) == len(rows) == 5
+    rule = ids(f"plan enum North Gate|{other}")[0]
+    choices = {row["digest"]: row for row in rows if row.get("parent") == rule}
+    first, second = choices["North Gate"]["id"], choices[other]["id"]
+    assert choices[other]["text"].endswith(f"valid:{other} {other}")
+    save(capsys, cases=[case("C1", second)])
+    available = {r["id"]: r.get("disposition") for r in ledger()["obligations"]}
+    assert available[first] == "needs_confirmation" and available[second] == "covered"
+    save(capsys, cases=[case("C2", first)], rest=REST, final=True)
+    saved = ledger()
+    assert saved["final"]
+    assert {c["id"]: c["obligation_ids"] for c in saved["cases"]} == {"C1": [second], "C2": [first]}
+
+
 def seed_choices(capsys: pytest.CaptureFixture[str], count: int) -> None:
     labels = ["more", *"abcdefghijklmnopqrstu"][:count]
     options = "".join(f"<option>{value}</option>" for value in labels)

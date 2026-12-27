@@ -17,6 +17,7 @@ from dokimos.core.obligations import (
 )
 from dokimos.core.plan._model import TEXT_LIMIT, CoverageLedger, LedgerGap, LedgerObligation, one_line
 from dokimos.core.report import Intent
+from dokimos.core.sanitize import evidence_text
 
 _ROUTES = 40
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
@@ -44,8 +45,8 @@ def _mapping_advisory(line: str) -> bool:
     )
 
 
-def _short(text: str) -> str:
-    text = one_line(text)
+def _short(text: str, *, preserve_spaces: bool = False) -> str:
+    text = evidence_text(text) if preserve_spaces and text.isprintable() else one_line(text)
     return text if len(text) <= TEXT_LIMIT else text[: TEXT_LIMIT - 1] + "…"
 
 
@@ -70,9 +71,9 @@ def _seed_row(row: LedgerObligation, rule: Obligation, seed: EdgeSeed) -> Ledger
     return msgspec.structs.replace(
         row,
         id=_seed_id(rule.id, seed.case),
-        text=_short(f"{rule.text} → try {suggested}"),
+        text=_short(f"{rule.text} → try {suggested}", preserve_spaces=True),
         disposition="needs_confirmation",
-        digest=_short(_seed_digest(rule, seed)),
+        digest=_short(_seed_digest(rule, seed), preserve_spaces=True),
         parent=rule.id,
     )
 
@@ -83,7 +84,7 @@ def inventory_rows(inventory: ObligationInventory) -> Iterator[LedgerObligation]
     for route, item in chain(placed, (("", item) for item in inventory.general)):
         row = LedgerObligation(
             item.id,
-            _short(item.text),
+            _short(item.text, preserve_spaces=bool(item.seeds)),
             "map",
             kind=item.kind,
             digest=item.digest,

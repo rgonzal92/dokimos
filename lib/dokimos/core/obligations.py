@@ -245,12 +245,13 @@ def _between(value: str, siblings: Mapping[str, str], measure: str) -> list[Edge
 
 
 def _enum(value: str, _: Mapping[str, str]) -> list[EdgeSeed]:
-    listed = [v for part in (choices(value) or value).split("|") if (v := part.strip())]
+    visible = choices(value)
+    listed = [v for part in (visible or value).split("|") if (v := part.strip())]
     values = [item for item in listed if item != "?"]
     seeds = []
     for n, item in enumerate(values[:_ENUM_SEEDS], 1):
-        text = _shown(item)
-        seeds.append(EdgeSeed(f"valid:{n if text == '[withheld]' else text}", text))
+        text = item if visible else readable(item)
+        seeds.append(EdgeSeed(f"valid:{text or n}", text or "[withheld]"))
     if len(values) > _ENUM_SEEDS:
         seeds.append(EdgeSeed("overflow", f"{len(values) - _ENUM_SEEDS} more listed values"))
     whole = values == listed
