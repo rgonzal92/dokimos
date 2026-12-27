@@ -209,6 +209,18 @@ async def test_field_observation(numbers: Harness) -> None:
     assert not list(Path(".dokimos").glob("runs/*"))
 
 
+@pytest.mark.parametrize(
+    ("flag", "expected"), [("True", "true"), ("FALSE", "false"), ("grammar", "other"), (None, "absent")]
+)
+async def test_aria_invalid_field_state(numbers: Harness, flag: str | None, expected: str) -> None:
+    from dokimos.core.models import FieldState
+
+    await numbers.page.frames[-1].evaluate("flag => { slot.remove(); field.ariaInvalid = flag; }", flag)
+    result = await numbers.act([Step("field_state", await number_ref(numbers))])
+    assert result.ok and isinstance(result.field_state, FieldState)
+    assert result.field_state.aria_invalid == expected
+
+
 async def test_field_401_before_and_during_observation(numbers: Harness) -> None:
     read = Step("field_state", await number_ref(numbers))
     await numbers.page.evaluate("fetch('/401').then(() => null)")
@@ -416,8 +428,8 @@ async def test_binary_checks_require_a_checkable_control(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content("""
         <label><input type=checkbox checked>All</label>
-        <div role=checkbox aria-checked=false>Some</div>
-        <button role=switch aria-checked=true>Alerts</button>
+        <div role=checkbox aria-checked=False>Some</div>
+        <button role=switch aria-checked=TRUE>Alerts</button>
         <button aria-checked=false>Save</button>
     """)
     snapshot = await app.snapshot()
@@ -477,10 +489,25 @@ async def test_readonly_and_editable_are_exclusive(app: Harness, field: str, rea
     assert bool(await app.page.evaluate("window.edited")) is not readonly
 
 
+@pytest.mark.parametrize(("flag", "invalid"), [("false", False), ("False", False), ("TRUE", True)])
+async def test_aria_validity_after_fill(app: Harness, flag: str, invalid: bool) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(f'<input id="city" aria-label="City" aria-invalid="{flag}">')
+    target, run = "css:#city", "city-check"
+    assert (await app.act([Step("fill", target, "Bristol")], run_id=run)).ok
+    snapshot = await app.snapshot()
+    assert ("[invalid=True]" in snapshot) is invalid
+    valid_check = await app.act([Step("check", target, "valid")], run_id=run)
+    invalid_check = await app.act([Step("check", target, "invalid")], run_id=run)
+    assert (valid_check.ok, invalid_check.ok) == (not invalid, invalid)
+    assert (valid_check if invalid else invalid_check).check_failed is True
+    assert "Bristol" not in snapshot + str(valid_check) + str(invalid_check)
+
+
 async def test_fill_checks_follow_the_exact_control(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content("""
-        <input id="limit" aria-label="Limit" type="number" min="0" max="10"
+        <input id="limit" aria-label="Limit" type="number" min="0" max="10" aria-invalid="False"
             onblur="if (+this.value > 10) this.value = '10'">
         <input id="fixed" readonly aria-invalid="true">
         <input id="password" aria-label="Password" type="password">

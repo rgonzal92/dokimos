@@ -727,6 +727,20 @@ async def test_ui_check_states_and_count(app: Harness) -> None:
         assert not result.ok and not result.steps_completed and "not-real" not in str(result.error)
 
 
+@pytest.mark.parametrize("state", ["expanded", "pressed"])
+async def test_aria_button_checks_match_snapshot(app: Harness, state: str) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <button id="menu" aria-expanded="True" aria-pressed="TRUE">Open menu</button>
+        <button id="closed" aria-expanded="FALSE" aria-pressed="False">Closed menu</button>
+    """)
+    snapshot = await app.snapshot()
+    assert "button Open menu [expanded=True] [pressed=True]" in snapshot
+    assert (await app.act([Step("check", "css:#menu", state)])).ok
+    closed = await app.act([Step("check", "css:#closed", state)])
+    assert closed.check_failed is True
+
+
 async def test_ui_check_framed_refs_and_missing_cached_control(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.frame_locator("#form").frame_locator("iframe").get_by_text("Details").wait_for()
