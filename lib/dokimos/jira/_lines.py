@@ -103,10 +103,20 @@ def _expand(text: str) -> str:
 
 
 def _subject(text: str) -> str:
-    text = _expand(text.casefold())
+    parts = re.split(r"(\b(?:if|when|unless|while)\b[^,]*)", text.casefold())
+    if not any(parts[::2]):
+        return _outcome(text.casefold())
+    parts[::2] = map(_outcome, parts[::2])
+    return "".join(parts)
+
+
+def _outcome(text: str) -> str:
+    text = _expand(text)
     text = re.sub(r"\b(?:do )?(?:not|never)\s+", "", text)
     text = re.sub(r"\bdoes ([a-z]+)\b", r"\1s", text)
     text = re.sub(r"\b(?:show|hide)\b", "show", text)
     text = re.sub(r"\b(?:visible|hidden)\b", "visible", text)
     text = re.sub(r"\b(?:disable|enable)(d?)\b", r"enable\1", text)
+    text = re.sub(r"\b(is|are|be) unchecked\b", r"\1 checked", text)
+    text = re.sub(r"\b(is|are|be) off\b", r"\1 on", text)
     return re.sub(r"\b(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)\b", "#", text)
