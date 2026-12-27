@@ -8,7 +8,7 @@ from dokimos.browser._checkpoint import Checkpoint
 from dokimos.browser._env import PageEnv
 from dokimos.browser._errors import CheckFailed
 from dokimos.browser._field_state import FieldTracker
-from dokimos.browser._handles import FIELDS
+from dokimos.browser._handles import FIELDS, disposed
 from dokimos.browser._locators import EXPLICIT, ROWS, LocatorResolver, in_frame
 from dokimos.browser._roles import EXPLICIT_ROLE
 from dokimos.core.models import MacroStep, absence
@@ -72,7 +72,10 @@ async def _matches(fields: FieldTracker, element: Element, value: str) -> bool:
     if value in ("disabled", "enabled"):
         return await element.is_enabled() == (value == "enabled")
     if value == "editable":
-        return await element.is_editable()
+        script = """el => el.isConnected && getComputedStyle(el).interactivity !== 'inert' &&
+            !el.closest('[inert],dialog:modal')?.hasAttribute('inert')"""
+        async with disposed(await element.element_handle()) as field:
+            return await field.is_editable() and bool(await field.evaluate(script))
     if value == "readonly":
         script = """el => el.hasAttribute('readonly') && (
             el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement &&
