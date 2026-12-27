@@ -56,7 +56,11 @@ async def _matches(fields: FieldTracker, element: Element, value: str) -> bool:
     if value == "editable":
         return await element.is_editable()
     if value == "readonly":
-        script = "el => el.readOnly === true || el.getAttribute('aria-readonly') === 'true'"
+        script = """el => el.hasAttribute('readonly') && (
+            el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement &&
+                ['text', 'search', 'url', 'tel', 'email', 'password', 'number',
+                 'date', 'month', 'week', 'time', 'datetime-local'].includes(el.type))
+        )"""
         return bool(await element.evaluate(script))
     if value in ("checked", "unchecked"):
         return await element.is_checked() == (value == "checked")
