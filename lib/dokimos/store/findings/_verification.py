@@ -5,6 +5,7 @@ import sqlite3
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.endpoints import page_route
 from dokimos.core.report import (
     DEFAULT_ENV,
     CaseEvidence,
@@ -36,6 +37,10 @@ def _fresh(item: CaseEvidence, latest: int, release: Rollout | None) -> bool:
     return bool(proof and proof.observed_ms >= latest)
 
 
+def _page(item: CaseEvidence) -> str:
+    return page_route(item.proof[-1].route or "")
+
+
 def _eligible(item: CaseEvidence, latest: int, release: Rollout | None, target: str) -> bool:
     d, case = item.decision, item.case
     intent = d.confirmed_intent if case.intent == "UNCONFIRMED" else case.intent
@@ -45,7 +50,7 @@ def _eligible(item: CaseEvidence, latest: int, release: Rollout | None, target: 
         and intent == "VERIFY FIX"
         and first.at > latest
         and first.binding.environment == target
-        and item.proof[-1].route in case.pages
+        and _page(item) in map(page_route, case.pages)
         and release == item.deployment
         and _fresh(item, latest, release)
     )
@@ -54,7 +59,7 @@ def _eligible(item: CaseEvidence, latest: int, release: Rollout | None, target: 
 def _checks(run: RunEvidence, key: str, failures: dict[str, list[CaseEvidence]]) -> list[CaseEvidence]:
     checks = []
     for item in run.linked(key):
-        claim, route = item.assessment, item.proof[-1].route
+        claim, route = item.assessment, _page(item)
         if not claim.finding:
             if not route or not any(
                 old.assessment.actual == claim.actual and old.identity() == item.identity()
@@ -75,7 +80,7 @@ def _coverage(
     blocked = set()
     deployment = None
     for item in checks:
-        route = item.proof[-1].route or ""
+        route = _page(item)
         if not _eligible(item, latest, release, target):
             blocked.add(route)
             continue
@@ -136,7 +141,7 @@ def verify_finding(
     for link in links:
         if link.route != row.route and db.meta(conn, route_prefix(conn, link.route) + key) != key:
             raise SettingsError("Affected Page no longer matches. Check the original Finding.")
-        failures.setdefault(link.route, []).append(link.evidence(env))
+        failures.setdefault(page_route(link.route), []).append(link.evidence(env))
     status = row.status
     evidence = load_run(run, env=env)
     checks = _checks(evidence, key, failures)
@@ -146,5 +151,5 @@ def verify_finding(
         status = _record(conn, row, checks, links[0], env)
         if load_run(run, env=env) != evidence:
             raise SettingsError("Run Report changed during verification. Run finding verify again.")
-    exercised = list(dict.fromkeys(item.proof[-1].route or "" for item in checks))
+    exercised = list(dict.fromkeys(map(_page, checks)))
     return Verification(status, exercised, list(covered), missing)
