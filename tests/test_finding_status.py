@@ -467,6 +467,9 @@ def save_check(
     key: str,
     expected: str,
     *,
+    route: str = "/orders",
+    pages: tuple[str, ...] = (),
+    record: str = "item1",
     api: ApiCheck | None = None,
     response: ApiResult | None = None,
     accessibility: AccessibilityCheck | None = None,
@@ -478,7 +481,7 @@ def save_check(
         "C",
         "VERIFY FIX" if key else "CHECK BEHAVIOR",
         ["Save"],
-        ["/orders"],
+        list(pages) or [route],
         ["Viewer"],
         api=api,
         accessibility=accessibility,
@@ -505,13 +508,13 @@ def save_check(
         "C",
         1,
         version,
-        "item1",
+        record,
         snapshot_id="s1" if response or scanned else "",
         verify_api=bool(response),
         scan=bool(scanned),
     )
     token = record_event(name, batch, env=env).batch
-    run_check(token, "C", "/orders", env, api=response, scan=scanned)
+    run_check(token, "C", route, env, api=response, scan=scanned)
     claim = Assessment(
         "C",
         1,
@@ -530,7 +533,7 @@ def save_check(
         "finding",
         "add",
         "--route",
-        "/orders",
+        route,
         "--title",
         "Save",
         "--symptom",
@@ -592,3 +595,67 @@ def test_advisory_scan_does_not_become_a_required_check(tmp_path: Path) -> None:
     advisory = AccessibilityCheck()
     key = save_check(tmp_path, "original", "", "Save visible", accessibility=advisory, scanned=scan())
     assert "VERIFIED FIXED" in save_check(tmp_path, "ui", key, "Save visible")
+
+
+@pytest.mark.parametrize(
+    "declared, observed",
+    [
+        ("/orders/:order", "/orders/:id"),
+        ("web:/orders/:order", "/orders/:id"),
+        ("/orders/:id/", "/orders/:id"),
+        ("/orders/:id", "/orders/:order"),
+    ],
+)
+def test_verification_matches_equivalent_pages_and_keeps_the_evidence(
+    tmp_path: Path, declared: str, observed: str
+) -> None:
+    key = save_check(tmp_path, "original", "", "Save visible", route="/orders/:id")
+    result = save_check(tmp_path, "fixed", key, "Save visible", route=observed, pages=(declared,))
+    assert "## C PASS VERIFY FIX" in command(tmp_path, "report", "fixed")
+    assert "VERIFIED FIXED" in result and "Covered 1/1: /orders/:id" in result
+    assert load_run("fixed").start.cases[0].pages == [declared]
+    detail = command(tmp_path, "finding", "show", key)
+    assert "/orders/:id Failure · C Attempt 1" in detail and f"{observed} Correction · C Attempt 1" in detail
+
+
+@pytest.mark.parametrize(
+    "declared, record",
+    [
+        ("/orders/1", "item1"),
+        ("/orders/:id?", "item1"),
+        ("/returns/:id", "item1"),
+        ("/orders/:order", "item2"),
+    ],
+)
+def test_a_passing_case_must_cover_the_original_page_and_record(
+    tmp_path: Path, declared: str, record: str
+) -> None:
+    key = save_check(tmp_path, "original", "", "Save visible", route="/orders/:id")
+    result = save_check(
+        tmp_path,
+        "recheck",
+        key,
+        "Save visible",
+        route="/orders/:id",
+        pages=(declared, "/other"),
+        record=record,
+    )
+    assert "## C PASS VERIFY FIX" in command(tmp_path, "report", "recheck")
+    assert "OPEN" in result and "Covered 0/1" in result
+
+
+def test_equivalent_pages_still_require_the_original_api_check(tmp_path: Path) -> None:
+    route = "/orders/:id"
+    expected = "API PATCH /orders/:id 201"
+    key = save_check(
+        tmp_path,
+        "original",
+        "",
+        expected,
+        route=route,
+        api=ApiCheck("PATCH", route, 201),
+        response=ApiResult(200),
+    )
+    result = save_check(tmp_path, "ui", key, expected, route=route, pages=("web:/orders/:order",))
+    assert "## C PASS VERIFY FIX" in command(tmp_path, "report", "ui")
+    assert "OPEN" in result and "Covered 0/1" in result
