@@ -96,6 +96,20 @@ def expression_value(node: SgNode) -> SgNode:
     return node
 
 
+def bind_declaration(
+    name: str, block: SgNode | None, repeated: bool, scopes: dict[str, dict[int, str]]
+) -> tuple[str, str]:
+    kind = "store" if name.endswith("Store") else "component" if name[0].isupper() else "symbol"
+    schema = name.endswith("Schema")
+    if kind == "symbol" and not name.startswith("use") and not schema:
+        kind = "function"
+    if block and (schema or kind == "function" and repeated):
+        pos = block.range().start
+        target = f"{name}_L{pos.line + 1}_C{pos.column + 1}" if repeated else name
+        name = scopes.setdefault(name, {}).setdefault(pos.index, target)
+    return kind, name
+
+
 def exported_value(decl: SgNode, fn: SgNode) -> bool:
     parent = decl.parent()
     if not parent or parent.children()[0].kind() != "const":

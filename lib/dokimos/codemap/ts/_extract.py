@@ -12,6 +12,7 @@ from dokimos.codemap.ts import _calls, _controls, _documents, _fields, _guards, 
 from dokimos.codemap.ts._modules import (
     LITERAL_IMPORT,
     Bindings,
+    bind_declaration,
     client_argument,
     dynamic_name,
     exported_value,
@@ -139,10 +140,9 @@ class _Extractor:
             return
         if block and fn.kind() in {"string", "template_string"}:
             return
-        kind = "store" if name.endswith("Store") else "component" if name[0].isupper() else "symbol"
-        if kind == "symbol" and not name.startswith("use") and not name.endswith("Schema"):
-            kind = "function"
-            name = self._function_name(name, count, block, parents)
+        kind, name = bind_declaration(name, block, count > 1 or name in self.imports, self.scopes)
+        if kind == "function":
+            self._inner_ref(name, parents)
         item = Symbol(kind, name, line, exported=not block and name in self.bindings.exports)
         if name in self.bindings.lazy:
             ref = self.reference(item, name, lazy=True)
@@ -156,25 +156,19 @@ class _Extractor:
         self.owners[decl.range().start.index] = item
         self.result.append(item)
 
-    def _function_name(self, name: str, count: int, block: SgNode | None, parents: list[SgNode]) -> str:
-        if block and count > 1:
-            pos = block.range().start
-            name = self.scopes.setdefault(name, {}).setdefault(
-                pos.index, f"{name}_L{pos.line + 1}_C{pos.column + 1}"
-            )
+    def _inner_ref(self, name: str, parents: list[SgNode]) -> None:
         # Preserve nested declaration ownership for legacy impact, even before a call is known.
         for parent in parents:
             if parent.kind() in _OWNER_KINDS and (outer := self.owners.get(parent.range().start.index)):
                 outer.refs.append(("inner", name))
                 break
-        return name
 
-    def scoped(self, name: str, ctx: _Ctx) -> str:
+    def scoped(self, name: str, ctx: _Ctx, *, local_only: bool = False) -> str:
         if table := self.scopes.get(name):
             for index in reversed(ctx.blocks):
                 if index in table:
                     return table[index]
-        return name
+        return "" if local_only else name
 
     def condition(self, item: Symbol, found: SgNode, text: str | None = None, category: str = "") -> None:
         if text is None:
@@ -317,6 +311,11 @@ class _Extractor:
         fn = node.field("function")
         called = fn.text() if fn else ""
         self._call_facts(node, ctx, called, line)
+        if fn and (receiver := fn.field("object")) and receiver.kind() == "identifier":
+            name = receiver.text()
+            if name.endswith("Schema") and (schema := self.scoped(name, ctx, local_only=True)):
+                ctx.owner.refs.append(("call", schema))
+                return
         if not ctx.has_owner and called not in _MODULE_CALLS and not called.startswith("axios."):
             return
         fact = _calls.called(
