@@ -128,6 +128,13 @@ def disposition(
     if not rollouts[-1].revisions(case):
         return "BLOCKED", "blocked · missing or conflicting Deployment Evidence"
     if not last.assessment or verdict == "BLOCKED":
+        d = last.decision
+        if (
+            d.deployment_fix
+            and d.requires_deployment(start, case)
+            and not rollouts[-1].linked(case, d.deployment_fix)
+        ):
+            return "BLOCKED", "blocked · correction unverified"
         return "BLOCKED", "blocked · fresh proof needed"
     if last.epoch < len(rollouts):
         reason = retained(case, last, rollouts[last.epoch :], versions)
