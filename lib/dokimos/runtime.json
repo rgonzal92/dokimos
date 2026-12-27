@@ -1,7 +1,7 @@
 {
   "fingerprint": "4ec72900b64e602f85683b0fbc8ddd6ecf44189b4f88f89d0aba9c538954b62f",
-  "lock": "49b0ca771c6d60d4da3abdfe822097926d17cc86b8beb384bd6eb550dce7ba7d",
-  "project": "926cf0c5de0dd2352525c88e436150568c543b04646b4a4a0950aa1d83a4b034",
+  "lock": "cb0809e0dfdba771b42d6bf0603010e82c1dc93bb60349d014ba214a13b5e819",
+  "project": "e3dde6d0bfb08af5b424d5add287470b20e7489eca510eccdae9423d73e6db7c",
   "packages": {
     "ast-grep-py": "0.51.4",
     "blake3": "1.0.12",
