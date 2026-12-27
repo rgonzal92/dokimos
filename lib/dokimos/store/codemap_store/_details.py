@@ -11,15 +11,15 @@ from dokimos.store.codemap_store._specs import AssertionSummary, read_assertions
 from dokimos.store.findings import SavedFinding, finding_route, open_findings_for_page, page_findings
 from dokimos.store.navigation import Spec, existing_tests, page_hints, unlisted_tests
 
-_PACKET_FINDINGS = 6
+_PACKET_FINDINGS = 5
 
 
 class PageDetails(msgspec.Struct, frozen=True):
     """What is saved about one Page.
 
     `specs` is the preview kept for a Context Packet. `linked` and `fixed` are read for an inventory only.
-    `finding_route` adds the #fragment a lookup named, and `open` holds the Findings filed there,
-    one more than a Context Packet lists so that it can say when some are left out.
+    `finding_route` adds the #fragment a lookup named. `open` holds the Findings filed there that a
+    Context Packet lists, and `more_open` says that it leaves some out.
     """
 
     tests: int = 0
@@ -31,6 +31,7 @@ class PageDetails(msgspec.Struct, frozen=True):
     regressed: int = 0
     finding_route: str = ""
     open: list[SavedFinding] = []
+    more_open: bool = False
     active: list[SavedFinding] = []
     fixed: list[SavedFinding] = []
 
@@ -70,9 +71,9 @@ class DetailReader:
             samples, controls, regressed = page_hints(conn, key, route, "", limit=101)
         selected = self._selected if self._selected.partition("#")[0] == route else ""
         active, fixed = page_findings(conn, route) if limits else ([], [])
-        listed = active[:_PACKET_FINDINGS]
+        listed = active
         if packet and (selected or not limits):
-            listed = open_findings_for_page(conn, selected or route, _PACKET_FINDINGS)
+            listed = open_findings_for_page(conn, selected or route, _PACKET_FINDINGS + 1)
         return PageDetails(
             tests=count,
             specs=specs if packet else [],
@@ -81,7 +82,8 @@ class DetailReader:
             controls=controls,
             regressed=regressed,
             finding_route=selected or route,
-            open=listed,
+            open=listed[:_PACKET_FINDINGS],
+            more_open=len(listed) > _PACKET_FINDINGS,
             active=active,
             fixed=fixed,
         )
