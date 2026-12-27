@@ -59,11 +59,13 @@ async def test_boundary_settle_runs_before_each_later_entry_and_captures_debounc
     assert debounced.ok and settle_calls == 1
     assert debounced.evidence and debounced.evidence["graphql_checked"] == 1
     assert debounced.evidence["graphql_errors"] == 1
-    settle_calls = 0
     mixed = await app.act([Step("fill", "role:textbox:Search", "again"), *checks])
     assert mixed.ok and mixed.evidence and mixed.evidence["graphql_errors"] == 1
     # The later fill and batch end each wait once. Checks add no wait of their own.
-    assert settle_calls == 2
+    # The field is silent because a request that starts during a check rightly adds a wait.
+    settle_calls = 0
+    silent = await app.act([Step("fill", "role:textbox:Field 0", "again"), *checks])
+    assert silent.ok and settle_calls == 2
 
     async def pending(route: Route) -> None:
         await settling.wait()
