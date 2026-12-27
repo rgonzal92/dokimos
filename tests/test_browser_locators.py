@@ -727,6 +727,47 @@ async def test_ui_check_states_and_count(app: Harness) -> None:
         assert not result.ok and not result.steps_completed and "not-real" not in str(result.error)
 
 
+@pytest.mark.parametrize(
+    ("control", "label", "error"),
+    [
+        ("<select multiple><option id=t selected>Blue</option></select>", "option Blue", "unavailable"),
+        ("<div role=tree><div role=treeitem id=t>Blue</div></div>", "treeitem Blue", "unavailable"),
+        (
+            "<div role=tree><div role=treeitem id=t aria-checked=mixed>Blue</div></div>",
+            "treeitem Blue",
+            "failed",
+        ),
+    ],
+)
+async def test_ui_check_requires_binary_checked_state(
+    app: Harness, control: str, label: str, error: str
+) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(control + '<button onclick="window.saved=true">Save</button>')
+    for target in ("css:#t", ref(await app.snapshot(), label)):
+        for state in ("unchecked", "checked"):
+            result = await app.act([Step("check", target, state), Step("click", "role:button:Save")])
+            assert not result.ok and not result.steps_completed
+            assert result.error and error in result.error
+            assert not await app.page.evaluate("window.saved")
+
+
+async def test_ui_check_distinguishes_checked_from_selected(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <div role=tree><div role=treeitem aria-selected=true aria-checked=false>Blue</div></div>
+        <div role=listbox><div role=option aria-selected=false aria-checked=true>Red</div></div>
+        <button onclick="window.saved=true">Save</button>
+    """)
+    steps = [
+        Step("check", ref(await app.snapshot(), "treeitem Blue"), "unchecked"),
+        Step("check", "role:option:Red", "checked"),
+        Step("click", "role:button:Save"),
+    ]
+    assert (await app.act(steps)).ok
+    assert await app.page.evaluate("window.saved")
+
+
 @pytest.mark.parametrize("state", ["expanded", "pressed"])
 async def test_aria_button_checks_match_snapshot(app: Harness, state: str) -> None:
     assert (await app.act([HOME])).ok
