@@ -2,7 +2,7 @@
 
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from hashlib import sha256
 from typing import Literal, get_args
 
@@ -284,25 +284,34 @@ def from_cases(cases: list[PlannedCase]) -> Disposition:
     return "needs_confirmation" if any(case.status == "UNCONFIRMED" for case in cases) else "blocked"
 
 
+def misplaced(
+    rows: Iterable[LedgerObligation], linked: dict[str, list[PlannedCase]]
+) -> Iterator[tuple[str, LedgerObligation]]:
+    """Cases that name none of a rule's Pages. Mapped leads may wait for confirmation."""
+    for row in rows:
+        if row.id not in linked or not (pages := row.routes()):
+            continue
+        for case in linked[row.id]:
+            if row.origin == "map" and case.status != "PLANNED":
+                continue
+            if pages.isdisjoint(case.routes()):
+                yield case.id, row
+
+
 def settle(
     ledger: CoverageLedger, cases: tuple[PlannedCase, ...], *, unmerged: tuple[PlannedCase, ...] = ()
 ) -> CoverageLedger:
     """Recalculate Dispositions, naming the case that supplied each link before any merge."""
     before, now = links(ledger.cases), links(cases)
-    supplied = links(unmerged) if unmerged else now
+    for case_id, rule in misplaced(ledger.obligations, links(unmerged) if unmerged else now):
+        routes = ", ".join((rule.page, *rule.also))
+        raise SettingsError(
+            f"Case {shown(case_id)} needs a Page where this Obligation applies. "
+            "Update pages or remove the link.\n" + fence(f"{rule.id} {rule.text}\n{routes}")
+        )
 
     def settled(row: LedgerObligation) -> LedgerObligation:
         linked = now.get(row.id, [])
-        if linked and (pages := row.routes()):
-            for case in supplied[row.id]:
-                if row.origin == "map" and case.status != "PLANNED":
-                    continue
-                if pages.isdisjoint(case.routes()):
-                    routes = ", ".join((row.page, *row.also))
-                    raise SettingsError(
-                        f"Case {shown(case.id)} needs a Page where this Obligation applies. "
-                        "Update pages or remove the link.\n" + fence(f"{row.id} {row.text}\n{routes}")
-                    )
         if row.disposition == "automated" or not linked and row.id not in before:
             return row
         if not linked:

@@ -8,7 +8,7 @@ import msgspec
 
 from dokimos.core.endpoints import page_route
 from dokimos.core.obligations import ObligationInventory, numbered
-from dokimos.core.plan._model import CoverageLedger, LedgerObligation, links
+from dokimos.core.plan._model import CoverageLedger, LedgerObligation, links, misplaced
 from dokimos.core.plan._seed import inventory_rows
 
 type Results = Mapping[str, bool | None]
@@ -38,6 +38,7 @@ class StaleReport(msgspec.Struct, frozen=True):
     claims: int = 0
     stale_tests: tuple[str, ...] = ()
     unchecked_tests: tuple[str, ...] = ()
+    misplaced: tuple[tuple[str, LedgerObligation], ...] = ()
 
 
 def _families(ids: Iterable[str]) -> dict[str, str]:
@@ -161,4 +162,5 @@ def check_stale(
         tuple(key for key in review if key not in stale),
         len(ledger.obligations) - len(saved),
         *_tests(ledger, citations),
+        tuple(misplaced(ledger.obligations, linked)),
     )

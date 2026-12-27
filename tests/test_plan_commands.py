@@ -417,11 +417,25 @@ def test_a_planned_case_must_name_a_page_with_the_mapped_rule(
     assert "| coupon required | /checkout | web:Checkout.tsx:2 | C1 |" in NOTE.read_text()
 
 
+def test_check_names_a_mapped_link_saved_on_the_wrong_page(capsys: pytest.CaptureFixture[str]) -> None:
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    coupon = ids("coupon required")[0]
+    save(capsys, cases=[case("C1", coupon)], rest=REST, final=True)
+    old = ledger()
+    old["cases"][0]["pages"] = ["/basket"]
+    PLAN.write_text(json.dumps(old))
+    before = PLAN.read_bytes(), NOTE.read_bytes()
+    shown = plans(capsys, "check", "pay")
+    assert all(part in shown for part in ("C1", coupon, "coupon required", "/checkout")), shown
+    assert (PLAN.read_bytes(), NOTE.read_bytes()) == before
+
+
 def test_confirming_a_mismatched_map_lead_keeps_it_unconfirmed(capsys: pytest.CaptureFixture[str]) -> None:
     plans(capsys, "seed", "/checkout", "--name", "pay")
     coupon = ids("coupon required")[0]
     lead = case("C1", coupon, status="UNCONFIRMED", pages=["/basket"])
     assert "covered 0" in save(capsys, cases=[lead], rest=REST, final=True)
+    assert "C1" not in plans(capsys, "check", "pay")
     answer = [{"id": "C1", "source": "User", "expected": "Enter a coupon"}]
     error = plans(capsys, "confirm", "pay", "--record", json.dumps(answer), code=1)
     assert "C1" in error and coupon in error and "Page" in error
