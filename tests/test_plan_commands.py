@@ -1710,7 +1710,11 @@ def test_inferred_goal_survives_save_and_report(
 
 @pytest.mark.parametrize(
     ("status", "goal", "expected", "basis"),
-    [("In QA", "auto", "VERIFY FIX", "app.revision"), ("Done", "REPRODUCE", "REPRODUCE", "User")],
+    [
+        ("In QA", "auto", "VERIFY FIX", "app.revision"),
+        ("Done", "REPRODUCE", "REPRODUCE", "User"),
+        ("Open", "VERIFY FIX", "VERIFY FIX", "User"),
+    ],
 )
 def test_the_chosen_goal_fills_and_overrides_saved_cases(
     capsys: pytest.CaptureFixture[str],
@@ -1725,6 +1729,7 @@ def test_the_chosen_goal_fills_and_overrides_saved_cases(
     Path("calls.json").write_text(json.dumps({"fields": fields}))
     cfg = Path(".dokimos/config.toml")
     cfg.write_text(cfg.read_text().replace("[app]", '[app]\nrevision="r1"'))
+    fixture_git(Path("web").resolve(), "commit", "--allow-empty", "-m", "PROJ-7 fix rolled back")
     context(capsys, "PROJ-7", "--seed", "pay", "--goal", goal)
     citation = "Inferred from visible deployment r1"
     row1 = case("C1", ids("seats max 8")[0], intent="UNCONFIRMED")
@@ -1741,6 +1746,7 @@ def test_the_chosen_goal_fills_and_overrides_saved_cases(
     ("source", "subject"),
     [
         ("GitLab", "docs: PROJ-7"),
+        ("GitLab", "PROJ-7 fix deferred"),
         ("Git", "fix: PROJ-7"),
         ("Git", "fix(pay): PROJ-7 checkout"),
         ("Git", "PROJ-7 fix checkout"),
@@ -1773,6 +1779,50 @@ def test_open_bug_requires_a_linked_fix(
         assert intent == "REPRODUCE"
     else:
         assert intent == "VERIFY FIX" and f"linked {source} " in basis
+
+
+GIT_FIX = "fix(pay): PROJ-7 checkout"
+GIT_REVERT = f'Revert "{GIT_FIX}"'
+
+
+@pytest.mark.parametrize(
+    ("subjects", "expected"),
+    [
+        (("PROJ-7 fix deferred to next release",), "REPRODUCE"),
+        (("PROJ-7 fix not included",), "REPRODUCE"),
+        (("PROJ-7 fix rolled back",), "REPRODUCE"),
+        (("fix(pay): PROJ-7 deferred loading",), "VERIFY FIX"),
+        (("fix(rollback): PROJ-7 payment",), "VERIFY FIX"),
+        ((GIT_FIX, "PROJ-7 fix rolled back"), "REPRODUCE"),
+        ((GIT_FIX, GIT_REVERT), "REPRODUCE"),
+        ((GIT_FIX, GIT_REVERT, "PROJ-7 fix payment"), "VERIFY FIX"),
+        ((GIT_FIX, GIT_REVERT, f'Revert "{GIT_REVERT}"'), "VERIFY FIX"),
+        ((GIT_FIX, GIT_REVERT, f'Reapply "{GIT_FIX}"'), "VERIFY FIX"),
+        ((GIT_FIX, 'Revert "docs: PROJ-7 checkout"'), "VERIFY FIX"),
+        ((GIT_FIX, 'Revert "fix: PROJ-70 (see PROJ-7)"'), "VERIFY FIX"),
+        (("fix: PROJ-70 (see PROJ-7)",), "REPRODUCE"),
+    ],
+)
+def test_local_fix_history_keeps_affected_pages_when_the_fix_is_absent(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    subjects: tuple[str, ...],
+    expected: str,
+) -> None:
+    jira(monkeypatch)
+    fields = dict(summary="Payment issue", issuetype="Bug", status="Open")
+    Path("calls.json").write_text(json.dumps({"fields": fields}))
+    cfg = Path(".dokimos/config.toml")
+    cfg.write_text(cfg.read_text().replace("[app]", '[app]\nrevision="v2"'))
+    web = Path("web").resolve()
+    fixture_git(web, "add", "Checkout.tsx")
+    for subject in subjects:
+        fixture_git(web, "commit", "--allow-empty", "-m", subject)
+    context(capsys, "PROJ-7", "--seed", "pay", "--goal", "auto")
+    intent, basis = ledger()["default_goal"]
+    assert intent == expected
+    assert ("linked Git fix" in basis) == (expected == "VERIFY FIX")
+    assert ids("seats max 8")
 
 
 @pytest.mark.parametrize(
