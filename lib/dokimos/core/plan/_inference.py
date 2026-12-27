@@ -6,22 +6,23 @@ from collections.abc import Callable, Iterable
 import msgspec
 
 from dokimos.core.config import SourceLine
-from dokimos.core.obligations import ObligationInventory, PageObligations
+from dokimos.core.obligations import EdgeSeed, ObligationInventory, PageObligations
 from dokimos.core.plan._model import CoverageLedger, LedgerGap, LedgerObligation, PlannedCase, one_line
 from dokimos.core.plan._seed import inventory_rows
 from dokimos.core.report import CITED_FILE_CAP
 
 
-def _matches(expected: str, mapped: str) -> bool:
+def _matches(expected: str, mapped: str, seeds: tuple[EdgeSeed, ...]) -> bool:
     text = expected.lower().rstrip(".")
-    if text == mapped.lower():
-        return True
+    exact = text == mapped.lower()
     limit = re.fullmatch(r"(\w+) (max|min) (\d+)", mapped.lower())
     if not limit:
-        return False
+        return exact
     field, kind, number = limit.groups()
+    if not any(seed.case == kind and seed.measure == "value" for seed in seeds):
+        return False
     phrase = "at most" if kind == "max" else "at least"
-    return bool(re.fullmatch(rf"(?:choose|select|allow|show) {phrase} {number} {field}", text))
+    return exact or bool(re.fullmatch(rf"(?:choose|select|allow|show) {phrase} {number} {field}", text))
 
 
 def _related(expected: str, code: str) -> bool:
@@ -68,7 +69,12 @@ class _Source:
         return bool(checked)
 
 
-def _mapped(case: PlannedCase, rows: list[LedgerObligation], current: dict[str, LedgerObligation]) -> str:
+def _mapped(
+    case: PlannedCase,
+    rows: list[LedgerObligation],
+    current: dict[str, LedgerObligation],
+    seeds: dict[str, tuple[EdgeSeed, ...]],
+) -> str:
     """Cite the mapped rule behind the case when today's Source Map still states it."""
     row = next((r for r in rows if r.origin == "map"), None)
     now = current.get(row.id) if row else None
@@ -82,7 +88,7 @@ def _mapped(case: PlannedCase, rows: list[LedgerObligation], current: dict[str, 
         and now.digest == row.digest
         and now.text == row.text
         and case.pages == (now.page,)
-        and _matches(case.expected, now.text)
+        and _matches(case.expected, now.text, seeds.get(now.id, ()))
     ):
         return f"{now.source} · {now.text} ({now.digest})"
     return ""
@@ -99,6 +105,7 @@ def match_evidence(
     `current` returns None for a line it may not read, which does not count towards the limit.
     """
     today = {row.id: row for row in inventory_rows(fresh)}
+    seeds = {item.id: item.seeds for page in fresh.pages for item in page.obligations}
     source = _Source(fresh.pages, current)
     found = {}
     for case in ledger.cases:
@@ -108,7 +115,7 @@ def match_evidence(
         if [r.text for r in rows if r.origin == "jira"] != [case.expected]:
             continue
         if not (code := case.code):
-            citation = _mapped(case, rows, today)
+            citation = _mapped(case, rows, today, seeds)
         elif len(rows) == 1 and _related(case.expected, code.text) and source.supports(case, code):
             citation = f"{code.file}:{code.line} · {code.text}"
         else:
