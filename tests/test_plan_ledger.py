@@ -557,6 +557,45 @@ def test_only_a_changed_or_removed_rule_makes_a_case_stale() -> None:
     assert [row.text for row in edited.added] == ["new"]
 
 
+def linked_rules(*items: Obligation) -> CoverageLedger:
+    ledger = seeded(*items)
+    cases = [case(f"C{i}", row.id) for i, row in enumerate(ledger.obligations)]
+    return save(ledger, cases=cases)[0]
+
+
+@pytest.mark.parametrize(
+    ("limits", "stale", "added"),
+    [
+        ((12, 14), {"C0", "C1", "C2"}, 3),
+        ((14, 8, 12), set(), 3),
+        ((12, 8), set(), 0),
+        ((8, 14), {"C3", "C4", "C5"}, 0),
+    ],
+)
+def test_suggestions_follow_their_limit_when_inputs_share_a_name(
+    limits: tuple[int, ...], stale: set[str], added: int
+) -> None:
+    ledger = linked_rules(SEATS, rule("seats", "max", "12"))
+    today = inventory(*(rule("seats", "max", str(limit)) for limit in limits))
+    report = check_stale(ledger, today)
+    assert set(report.stale) == stale
+    assert len(report.added) == added
+    if added:
+        parent, limit, above = report.added
+        assert parent.text == "seats max 14" and parent.id == limit.parent == above.parent
+        assert "try max 14" in limit.text and "try above 15" in above.text
+
+
+def test_inserting_a_long_list_keeps_each_more_option_and_overflow_under_its_own_rule() -> None:
+    choices = "|".join(("more", *"abcdefghijklmnopqrst"))
+    saved = rule("tab", "enum", choices)
+    inserted = rule("tab", "enum", choices + "|u")
+    report = check_stale(linked_rules(saved), inventory(inserted, saved))
+    assert not report.stale and not report.changed
+    assert len(report.added) == 23
+    assert report.added == seeded(inserted).obligations
+
+
 def test_a_suggested_value_follows_the_comparison_but_not_its_unrelated_edits() -> None:
     late, plan = rule("late", "when", "days >= 5"), rule("plan", "enum", "Free|Paid")
     linked = [f"{late.id}:min", f"{late.id}:below", f"{plan.id}:valid:Free"]

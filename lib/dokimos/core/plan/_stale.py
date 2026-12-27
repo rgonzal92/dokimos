@@ -52,51 +52,39 @@ def _families(ids: Iterable[str]) -> dict[str, str]:
     return base
 
 
-class _Rules:
-    """The saved rules beside today's, matched inside a family by meaning and then by ID."""
-
-    def __init__(self, saved: list[LedgerObligation], fresh: list[LedgerObligation]) -> None:
-        self.now: dict[str, LedgerObligation] = {}
-        self.moved: dict[str, str] = {}
-        base = _families(row.id for row in (*saved, *fresh))
-        today: dict[str, dict[str, LedgerObligation]] = defaultdict(dict)
-        for row in fresh:
-            today[base[row.id]][row.digest] = row
-        waiting = []
-        for row in saved:
-            if found := today[base[row.id]].pop(row.digest, None):
-                self._pair(row, found)
-            else:
-                waiting.append(row)
-        left = {row.id: row for family in today.values() for row in family.values()}
-        for row in waiting:
-            if found := left.pop(row.id, None):
-                self._pair(row, found)
-        self.added = tuple(left.values())
-
-    def _pair(self, row: LedgerObligation, found: LedgerObligation) -> None:
-        self.now[row.id] = found
-        self.moved[found.id] = row.id
-
-
-def _values(
-    rules: _Rules, saved: list[LedgerObligation], fresh: list[LedgerObligation]
+def _rules(
+    saved: list[LedgerObligation], fresh: list[LedgerObligation]
 ) -> tuple[dict[str, LedgerObligation], tuple[LedgerObligation, ...]]:
-    """Match each suggested value to the same one under the rule its own rule became."""
-    today = {(rules.moved.get(row.parent, row.parent), row.id.partition(":")[2]): row for row in fresh}
-    now = {
-        row.id: found for row in saved if (found := today.pop((row.parent, row.id.partition(":")[2]), None))
-    }
-    return now, tuple(today.values())
+    """Match rules inside a family by meaning and then by ID."""
+    now: dict[str, LedgerObligation] = {}
+    base = _families(row.id for row in (*saved, *fresh))
+    today: dict[str, dict[str, LedgerObligation]] = defaultdict(dict)
+    for row in fresh:
+        today[base[row.id]][row.digest] = row
+    waiting = []
+    for row in saved:
+        if found := today[base[row.id]].pop(row.digest, None):
+            now[row.id] = found
+        else:
+            waiting.append(row)
+    left = {row.id: row for family in today.values() for row in family.values()}
+    for row in waiting:
+        if found := left.pop(row.id, None):
+            now[row.id] = found
+    return now, tuple(left.values())
 
 
 def _today(
     saved: list[LedgerObligation], fresh: list[LedgerObligation]
 ) -> tuple[dict[str, LedgerObligation], tuple[LedgerObligation, ...]]:
-    """What each saved rule and suggested value is now, and the rows that are new."""
-    rules = _Rules([r for r in saved if not r.parent], [r for r in fresh if not r.parent])
-    values, new_values = _values(rules, [r for r in saved if r.parent], [r for r in fresh if r.parent])
-    return rules.now | values, (*rules.added, *new_values)
+    """Look up saved suggestions under their matched rule's current ID."""
+    now, added = _rules([r for r in saved if not r.parent], [r for r in fresh if not r.parent])
+    values = {row.id: row for row in fresh if row.parent}
+    for row in saved:
+        if parent := now.get(row.parent):
+            if found := values.pop(parent.id + row.id.removeprefix(row.parent), None):
+                now[row.id] = found
+    return now, (*added, *values.values())
 
 
 def _hidden(row: LedgerObligation, inventory: ObligationInventory, omitted: set[str]) -> bool:
