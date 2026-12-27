@@ -115,11 +115,10 @@ def _hidden(row: LedgerObligation, inventory: ObligationInventory, omitted: set[
     )
 
 
-def _tests(ledger: CoverageLedger, citations: Results) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def citation_failures(cited: list[str], citations: Results) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The cited rows whose test no longer matches, and those whose test was never opened."""
-    cited = [row.id for row in ledger.obligations if row.citation]
-    unopened = tuple(key for key in cited if key in citations and citations[key] is None)
-    return tuple(key for key in cited if key not in unopened and not citations.get(key)), unopened
+    unopened = tuple(key for key in cited if citations.get(key, False) is None)
+    return tuple(key for key in cited if citations.get(key, False) is False), unopened
 
 
 def check_stale(
@@ -166,6 +165,6 @@ def check_stale(
         {key: tuple(rows) for key, rows in stale.items()},
         tuple(key for key in review if key not in stale),
         len(ledger.obligations) - len(saved),
-        *_tests(ledger, citations),
+        *citation_failures([row.id for row in ledger.obligations if row.citation], citations),
         tuple(misplaced(ledger.obligations, linked)),
     )

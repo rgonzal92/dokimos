@@ -116,10 +116,9 @@ def _save(args: argparse.Namespace, database: Path) -> None:
 
     name, update = plan_name(args.plan), decode_update(args.record)
     with plan_folder(write=True) as folder:
-        verified = verify_citations(database, update.citations())
-        ledger, summary = apply_save(
-            folder.load(name), update, verified=verified, format_check=assertion_line
-        )
+        previous = folder.load(name)
+        verified = verify_citations(database, update.citations(previous))
+        ledger, summary = apply_save(previous, update, verified=verified, format_check=assertion_line)
         kept = folder.save(ledger)
     _saved(name, ledger, kept)
     lines = [ledger.tally()]
