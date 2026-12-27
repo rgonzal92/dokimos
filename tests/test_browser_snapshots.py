@@ -162,6 +162,76 @@ async def test_checkpoint_uses_visibility_independent_of_pointer_events(
         assert result.ok and "## C0 PASS" in report
 
 
+@pytest.mark.parametrize(
+    ("clip", "reveal"),
+    [("white-space:nowrap;text-overflow:ellipsis", "width:360px"), ("white-space:nowrap", "")],
+)
+async def test_checkpoint_needs_the_visible_total(
+    app: Harness, clip: str, reveal: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from report_helpers import issue, record, start
+
+    assert (await app.act([HOME])).ok
+    style = "font:20px monospace;width:90px;overflow:hidden;"
+    cropped, shown = set[bytes](), set[bytes]()
+    for amount in ("125", "575"):
+        run, total = "receipt-" + amount, "Total due: " + amount
+        await app.page.set_content(f'<div id="amount" style="{style}{clip}">{total}</div>')
+        assert record(start("run", "/items/:id"), run) == 0
+        steps = [Step("check", "css:#amount", "text=" + total)]
+        token = issue(capsys, run=run, expected=total)
+        result = await app.act(steps, run_id=token, screenshot=True)
+        assert result.screenshot_path and total not in str(result)
+        cropped.add(Path(result.screenshot_path).read_bytes())
+        assert not result.ok and result.check_failed is msgspec.UNSET
+        claim = dict(kind="assessment", case="C0", actual=total, decisive=True, conclusion="match")
+        assert record(claim | dict(attempt=1, batch=token), run) == 0
+        assert main(argv=["report", run]) == 0
+        report = capsys.readouterr().out
+        assert "## C0 BLOCKED" in report and '"error":"cropped"' in report
+
+        await app.page.locator("#amount").evaluate("(el,style)=>el.style.cssText = style", style + reveal)
+        token = issue(capsys, attempt=2, run=run, expected=total)
+        recovered = await app.act(steps, run_id=token, screenshot=True)
+        assert recovered.ok and recovered.screenshot_path and total not in str(recovered)
+        shown.add(Path(recovered.screenshot_path).read_bytes())
+        assert record(claim | dict(attempt=2, batch=token), run) == 0
+        assert main(argv=["report", run]) == 0
+        assert "## C0 PASS" in capsys.readouterr().out
+    assert len(cropped) == 1 and len(shown) == 2
+
+
+@pytest.mark.parametrize("expected", ["125", "575"])
+async def test_checkpoint_distinguishes_a_clipped_child_from_a_wrong_total(
+    app: Harness, expected: str
+) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <main><div style="font:20px monospace;width:90px;height:30px;overflow:hidden">
+            Total due: 125
+        </div></main>
+    """)
+    steps = [Step("check", "css:main", "text=Total due: " + expected)]
+    clipped = await app.act(steps, screenshot=True)
+    assert not clipped.ok and clipped.check_failed is msgspec.UNSET and "cropped" in str(clipped.error)
+    await app.page.locator("div").evaluate("el => el.style.height = 'auto'")
+    shown = await app.act(steps, screenshot=True)
+    assert shown.ok == (expected == "125") and "Total due" not in str(shown)
+    assert (shown.check_failed is True) == (expected == "575")
+
+
+async def test_checkpoint_keeps_visible_text_beside_a_cropped_icon(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <main>Total due: 125<span style="display:inline-block;overflow:hidden;width:10px">
+            <i style="display:block;background:lime;width:20px;height:10px"></i>
+        </span></main>
+    """)
+    result = await app.act([Step("check", "css:main", "text=Total due: 125")], screenshot=True)
+    assert result.ok and result.screenshot_path
+
+
 async def test_checkpoint_cannot_skip_deep_ancestors(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.evaluate("""() => {
