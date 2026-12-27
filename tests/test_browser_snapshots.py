@@ -232,6 +232,75 @@ async def test_checkpoint_keeps_visible_text_beside_a_cropped_icon(app: Harness)
     assert result.ok and result.screenshot_path
 
 
+def _shadow_button(depth: int) -> str:
+    button = '<button id="accept">Accept</button>'
+    for _ in range(depth):
+        button = f"<div><template shadowrootmode=open>{button}</template></div>"
+    return button
+
+
+@pytest.mark.parametrize(
+    ("depth", "target", "cover_inside"),
+    [(1, None, True), (2, "role:button:Accept", False), (2, "css:#accept", True)],
+)
+async def test_checkpoint_in_open_shadow_roots(
+    app: Harness, depth: int, target: str | None, cover_inside: bool
+) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    await page.set_content('<body style="padding-top:75vh;height:200vh">' + _shadow_button(depth))
+    tree = await app.snapshot()
+    steps = [Step("check", target or ref(tree, "button Accept"), "visible")]
+    assert (await app.act(steps)).ok
+    clear = await app.act(steps, screenshot=True)
+    assert clear.ok and clear.screenshot_path, clear.error
+    assert await page.evaluate("scrollY") == 0
+
+    await page.locator("#accept").evaluate(
+        """(button, inside) => {
+            const root = inside ? button.getRootNode() : document.body;
+            root.appendChild(document.createElement('div')).style.cssText =
+                'position:fixed;inset:0;background:red';
+        }""",
+        cover_inside,
+    )
+    blocked = await app.act(steps, screenshot=True)
+    assert not blocked.ok and blocked.screenshot_path and "obscured" in str(blocked.error)
+    assert blocked.check_failed is msgspec.UNSET
+
+
+async def test_shadow_button_needs_an_unclipped_frame(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content('<main style="overflow:clip"><iframe></iframe></main>')
+    await app.page.frames[1].set_content(_shadow_button(1))
+    scope = frame_scopes(await app.snapshot())[0]
+    steps = [Step("check", "role:button:Accept", "visible", scope)]
+    assert (await app.act(steps, screenshot=True)).ok
+    await app.page.locator("main").evaluate("el => el.style.width = '20px'")
+    clipped = await app.act(steps, screenshot=True)
+    assert not clipped.ok and clipped.screenshot_path and "cropped" in str(clipped.error)
+    assert clipped.check_failed is msgspec.UNSET
+
+
+async def test_shadow_button_checkpoint_rejects_a_reassigned_id(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(_shadow_button(2))
+
+    async def move_id(monitor: Monitor) -> None:
+        await monitor.settle()
+        await app.page.locator("#accept").evaluate("""button => {
+            const copy = button.cloneNode(true);
+            button.removeAttribute('id');
+            button.after(copy);
+        }""")
+
+    app.settle_hook = move_id
+    steps = [Step("wait", "css:#accept"), Step("check", "css:#accept", "visible")]
+    changed = await app.act(steps, screenshot=True)
+    assert changed.steps_completed == 2 and changed.screenshot_path
+    assert not changed.ok and "obscured" in str(changed.error) and changed.check_failed is msgspec.UNSET
+
+
 @pytest.mark.parametrize("cover", ["outside", "inside", "pseudo", "open", "closed", "clipped", "edge"])
 async def test_checkpoint_in_a_fractionally_positioned_frame(app: Harness, cover: str) -> None:
     assert (await app.act([HOME])).ok
