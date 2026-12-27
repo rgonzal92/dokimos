@@ -586,6 +586,16 @@ def test_suggestions_follow_their_limit_when_inputs_share_a_name(
         assert "try max 14" in limit.text and "try above 15" in above.text
 
 
+def test_an_equal_limit_with_another_step_keeps_its_own_suggestions() -> None:
+    other = msgspec.structs.replace(SEATS, seeds=derive_seeds("max", "8", {"step": "5"}))
+    added = check_stale(linked_rules(SEATS), inventory(other, SEATS))
+    assert not added.changed and not added.stale
+    assert added.added == seeded(other).obligations
+    removed = check_stale(linked_rules(other, SEATS), inventory(SEATS))
+    assert set(removed.stale) == {"C0", "C1", "C2"}
+    assert not removed.added
+
+
 def test_inserting_a_long_list_keeps_each_more_option_and_overflow_under_its_own_rule() -> None:
     choices = "|".join(("more", *"abcdefghijklmnopqrst"))
     saved = rule("tab", "enum", choices)

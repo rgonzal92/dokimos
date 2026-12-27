@@ -872,6 +872,32 @@ def test_check_keeps_the_suggestions_for_a_moved_limit(capsys: pytest.CaptureFix
     assert "seats max 14 → try max 14" in shown and "seats max 14 → try above 15" in shown
 
 
+@pytest.mark.parametrize("insert", [True, False])
+def test_check_keeps_same_limit_when_another_step_appears_or_goes(
+    capsys: pytest.CaptureFixture[str], insert: bool
+) -> None:
+    def checkout(both: bool) -> None:
+        fields = "".join(
+            f'<input name="seats" type="number" max="20" step="{step}"/>'
+            for step in ((5, 1) if both else (1,))
+        )
+        Path("web/Checkout.tsx").write_text(f"export function Checkout() {{ return <>{fields}</> }}")
+
+    checkout(not insert)
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    cases = []
+    for row in ledger()["obligations"]:
+        if "try above" in row["text"]:
+            name = "Original" if "above 21" in row["text"] else "Other"
+            cases.append(case(name, row["parent"], row["id"]))
+    save(capsys, cases=cases, rest=REST, final=True)
+    checkout(insert)
+    shown = plans(capsys, "check", "pay")
+    assert "Stale Case Original" not in shown and "above 21" not in shown
+    assert "above 25" in shown
+    assert ("Stale Case Other" in shown) != insert
+
+
 def test_check_needs_the_same_ticket_text(capsys: pytest.CaptureFixture[str]) -> None:
     plans(capsys, "seed", "PROJ-7", "--paste", "@ticket.md", "--name", "pay")
     save(capsys, cases=[case("C1", ids("seats max 8")[0])], rest=REST, final=True)
