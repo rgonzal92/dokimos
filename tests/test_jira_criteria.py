@@ -321,6 +321,7 @@ def test_commands_questions_and_redactions_are_not_expectations(connection: Path
 
 
 _OPPOSITE_PAIRS = [
+    ("The tax is visible", "the tax is hidden"),
     ('Enter "Show ID"', 'Enter "show ID"'),
     ("Show the value “ AB”", "Show the value “AB”"),
     ("Show the value 'AB '", "Show the value 'AB'"),
@@ -448,6 +449,7 @@ def test_distinct_controls_and_conditions_keep_both_citations(
 @pytest.mark.parametrize(
     ("first", "second"),
     [
+        ("The tax is visible", "the tax is visible"),
         ("Show ETA", "1. Show  ETA."),
         ('Show "AB  CD"', '1. Show  "AB  CD".'),
         ("Balance must be -1", "Balance must be -1"),
@@ -455,8 +457,9 @@ def test_distinct_controls_and_conditions_keep_both_citations(
 )
 def test_matching_rules_combine_citations(connection: Path, first: str, second: str) -> None:
     grant(FIELD, SECTION)
-    connection.write_text(json.dumps(response(first, f"Acceptance Criteria:\n{second}")))
+    connection.write_text(json.dumps(response(first, f"Acceptance Criteria:\n{second}\nKeep the route")))
     assert citation(first).startswith(f"jira {SITE} {ISSUE} {FIELD}+{SECTION} ")
+    assert citation("Keep the route").startswith(f"jira {SITE} {ISSUE} {SECTION} ")
 
 
 @pytest.mark.parametrize(
@@ -831,6 +834,7 @@ def test_inline_content_never_leaves_a_partial_rule(connection: Path, source: st
     [
         *_COMPATIBLE_PAIRS,
         ('Show "AB  CD"', 'Display "AB  CD"'),
+        ("The tax is visible", "the tax is visible"),
         ("Balance must be -1", "Balance must be −1"),
         ("Balance must be 1", "Balance must be +1"),
         ("The button isn't enabled", "The button is not enabled."),
@@ -843,11 +847,12 @@ def test_compatible_statements_keep_their_citations(connection: Path, short: str
     from dokimos.core.config import load_config
     from dokimos.jira.client import read_ticket
 
-    connection.write_text(json.dumps(response("", f"{short}\n{long}")))
+    connection.write_text(json.dumps(response("", f"{short}\n{long}\nKeep the route")))
     ticket = read_ticket(ISSUE, load_config().jira)
     assert ticket.prose() == {
         short: f"{SITE} {ISSUE} description line 1",
         long: f"{SITE} {ISSUE} description line 2",
+        "Keep the route": f"{SITE} {ISSUE} description line 3",
     }
 
 
