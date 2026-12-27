@@ -894,6 +894,41 @@ def test_check_flags_only_cases_whose_rule_changed(capsys: pytest.CaptureFixture
     assert PLAN.read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    ("bound", "before", "after"),
+    [
+        ("max", 'type="number" max="8"', 'type="text" maxLength={8}'),
+        ("min", 'type="text" minLength={8}', 'type="number" min="8"'),
+    ],
+)
+def test_resume_rechecks_a_limit_only_when_its_measure_changes(
+    capsys: pytest.CaptureFixture[str], bound: str, before: str, after: str
+) -> None:
+    def checkout(attributes: str) -> None:
+        source = f'export function Checkout() {{ return <input name="seats" {attributes}/> }}'
+        Path("web/Checkout.tsx").write_text(source)
+
+    checkout(before)
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    parent = ids(f"seats {bound} 8")[0]
+    seats = case("C1", parent, steps="Enter 12 seats", expected="Reject the value")
+    update = {"obligations": [CLAIM], "cases": [seats, case("C2", "R1")], "rest": REST, "final": True}
+    record = json.dumps(update)
+    plans(capsys, "save", "pay", "--record", record)
+    plans(capsys, "start", "pay", "--run", "one", "--cases", "C1")
+    finish("one", "C1")
+    assert main(argv=["report", "one", "--finish"]) == 0
+    for name, attributes, remaining in (("moved", before, ["C2"]), ("other", after, ["C1", "C2"])):
+        checkout(f"\n  {attributes}")
+        plans(capsys, "seed", "/checkout", "--name", name)
+        plans(capsys, "save", name, "--record", record)
+        check = plans(capsys, "check", "pay")
+        shown = plans(capsys, "start", name, "--emit-only", "--prior-runs", "one")
+        assert json.loads(shown.splitlines()[1])["selected"] == remaining
+        assert ("Stale Case C1" in check) == ("C1" in remaining)
+    assert load_run("one").verdict("C1") == "PASS"
+
+
 def test_check_keeps_the_suggestions_for_a_moved_limit(capsys: pytest.CaptureFixture[str]) -> None:
     def checkout(*limits: int) -> None:
         inputs = "\n".join(f'<input name="seats" type="number" max={{{limit}}}/>' for limit in limits)
