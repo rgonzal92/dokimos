@@ -95,7 +95,7 @@ def endpoint_lines(run: Run, g: store.SourceGraph, target: str) -> list[str]:
             run.note_unavailable(g, {idx})
             continue
         lines.append(store.api_label(endpoint.item, safe(endpoint.site)))
-        lines.extend(store.api_callers(run.conn, idx, endpoint.item))
+        lines.extend(store.api_callers(run.conn, idx, endpoint.item)[0])
     return lines
 
 

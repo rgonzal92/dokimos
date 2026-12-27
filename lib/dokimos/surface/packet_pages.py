@@ -1,20 +1,19 @@
-"""Join ranked Pages with their Existing Tests, Intent Locators and open Findings for one packet."""
+"""Lay out the Pages of one Context Packet within their byte budgets, from a Dossier already read."""
 
 import re
-import sqlite3
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
+
+import msgspec
 
 from dokimos.codemap import NON_CODE
 from dokimos.codemap.sync import ASSETS, SUFFIXES
-from dokimos.core.config import WorkspaceConfig
 from dokimos.core.obligations import TicketTerms
 from dokimos.core.sanitize import evidence_text, mask
 from dokimos.jira.client import TICKET_KEY, Ticket
 from dokimos.store import codemap_store as store
-from dokimos.store.findings import finding_route, open_findings_for_page
-from dokimos.store.navigation import TEST_PREVIEW, Spec, existing_tests, page_hints
+from dokimos.store.navigation import TEST_PREVIEW, Spec
 
 FILE_SUFFIXES = SUFFIXES | ASSETS | {f".{ext}" for ext in NON_CODE} | {".log", ".py", ".sql", ".toml"}
 PAGE_BUDGET = 1000
@@ -46,18 +45,54 @@ def _headings(leads: tuple[store.PageLead, ...], omitted: tuple[str, ...]) -> li
     return lines
 
 
-def fit_pages(leads: tuple[store.PageLead, ...], more: tuple[str, ...]) -> int:
-    """How many leading Pages fit the budget beside the routes left out."""
-    routes = tuple(lead.page.route_pattern for lead in leads)
+def _routes(leads: Iterable[store.PageLead]) -> list[str]:
+    return [lead.page.route_pattern for lead in leads]
+
+
+def _fit(leads: tuple[store.PageLead, ...], more: tuple[str, ...]) -> tuple[store.PageLead, ...]:
+    """The leading Pages that fit the budget beside the routes left out."""
+    routes = tuple(_routes(leads))
     for count in range(len(leads), 0, -1):
         headings = _headings(leads[:count], routes[count:] + more)
         if len(evidence_text("\n".join(headings)).encode()) <= PAGE_BUDGET:
-            return count
-    return 0
+            return leads[:count]
+    return ()
+
+
+def _promoted(lead: store.PageLead, site: str) -> store.PageLead:
+    """Say why a named Page comes first. A reason that only repeats the route adds nothing."""
+    page = lead.page
+    if page.reason == page.route_pattern:
+        page = msgspec.structs.replace(page, reason="")
+    return msgspec.structs.replace(lead, page=page, ticket_site=site)
+
+
+def choose_pages(ranking: store.PacketRanking) -> tuple[store.PageLead, ...]:
+    """The Pages that fit, best first.
+
+    A Page that the ticket names goes first when the other keyword matches would push it out. A Git
+    lead is marked only when its heading fitted before the ticket's names were ranked.
+    """
+    leads, more, first = ranking.pages.leads, ranking.pages.more, ranking.first or ranking.pages
+    fitted = set(_routes(_fit(first.leads, first.more)))
+    if not ranking.keyword:
+        unmarked = (msgspec.structs.replace(lead, git_reason=None) for lead in leads)
+        pairs = zip(leads, unmarked, strict=True)
+        return _fit(tuple(x if x.page.route_pattern in fitted else plain for x, plain in pairs), more)
+    named = {x.page.route_pattern: x for x in first.leads if x.page.route_pattern in ranking.named}
+    lost = named.keys() - fitted
+    while True:
+        front = (_promoted(lead, ranking.named[route]) for route, lead in named.items() if route in lost)
+        rest = (lead for lead in leads if lead.page.route_pattern not in lost)
+        shown = _fit((*front, *rest), tuple(route for route in more if route not in lost))
+        dropped = named.keys() - _routes(shown) - lost
+        if not lost or not dropped:
+            return shown
+        lost |= dropped
 
 
 def _rank_tests(
-    indexed: list[tuple[int, list[Spec]]], summary: str, details: str, impact: store.Impact
+    indexed: list[tuple[int, list[Spec]]], summary: str, details: str, leads: tuple[store.PageLead, ...]
 ) -> list[tuple[int, Spec]]:
     ignored = STOPWORDS | {"show", "change", "check", "find"}
     terms = store.words(re.sub(rf"\b{TICKET_KEY.pattern}\b", "", summary)) - ignored
@@ -69,7 +104,7 @@ def _rank_tests(
         if spec.title != "[withheld]"
     ]
     frequency = Counter(term for *_, words in candidates for term in words)
-    routes = [store.words(page.route_pattern) for page in impact.pages]
+    routes = [store.words(route) for route in _routes(leads)]
     ranked = []
     for i, spec, words in candidates:
         words = {w for w in words if len(w) > 2}
@@ -90,12 +125,11 @@ def _rank_tests(
 
 
 def _with_checks(
-    conn: sqlite3.Connection, placed: list[tuple[int, Spec, str]], room: int
+    details: list[store.PageDetails], placed: list[tuple[int, Spec, str]], room: int
 ) -> Iterator[tuple[int, str]]:
     """Use the room the titles left to show what the strongest matches assert."""
-    found = store.read_assertions(conn, [spec for _, spec, _ in placed])
     for i, spec, entry in placed:
-        if (summary := found.get(spec)) and summary.checks:
+        if (summary := details[i].checks.get(spec)) and summary.checks:
             more = f", +{summary.more} more" if summary.more else ""
             checks = f" [checks {', '.join(summary.checks)}{more}]"
             if (size := len(checks.encode())) <= room:
@@ -105,9 +139,12 @@ def _with_checks(
 
 
 def _test_previews(
-    conn: sqlite3.Connection, impact: store.Impact, ticket: Ticket | None, focused: bool
+    leads: tuple[store.PageLead, ...],
+    details: list[store.PageDetails],
+    ticket: Ticket | None,
+    focused: bool,
 ) -> list[str]:
-    indexed = [existing_tests(conn, page.page_id) for page in impact.pages]
+    indexed = [(found.tests, found.specs) for found in details]
     counts = [
         f"\n  Existing Tests ({count})" if count else " · Existing Tests (0 indexed)" for count, _ in indexed
     ]
@@ -121,7 +158,7 @@ def _test_previews(
         indexed,
         ticket.summary if ticket else "",
         " ".join((ticket.criteria, ticket.description)) if ticket else "",
-        impact,
+        leads,
     )
     reserve = [
         len(evidence_text(f"; {spec.label(True)} [title omitted]").encode()) if focused and i == 0 else 0
@@ -138,50 +175,48 @@ def _test_previews(
             placed.append((i, spec, entry))
             room -= size
             omitted[i] -= 1
-    for i, entry in _with_checks(conn, placed, room):
+    for i, entry in _with_checks(details, placed, room):
         counts[i] += entry
     return [label + (marker if count else "") for label, count in zip(counts, omitted, strict=True)]
 
 
-def page_details(
-    conn: sqlite3.Connection,
-    config: WorkspaceConfig,
-    saved: store.PacketPages,
-    target: str,
-    ticket: Ticket | None,
-    focused: bool,
-) -> tuple[list[str], list[str], list[str]]:
-    selected = finding_route(conn, mask(target)) if target.startswith("/") and "#" in target else None
-    impact, lines = saved.impact, _headings(saved.leads, saved.impact.more)
+class PacketPages(msgspec.Struct, frozen=True):
+    """What a Context Packet says about the Pages that fit."""
+
+    lines: list[str] = []
+    controls: list[str] = []
+    bugs: list[str] = []
+    impact: store.Impact = store.Impact()
+    prerequisites: tuple[str, ...] = ()
+
+
+def packet_pages(dossier: store.Dossier, ticket: Ticket | None, focused: bool) -> PacketPages:
+    leads = choose_pages(dossier.ranking)
+    impact, prerequisites = dossier.behind(leads)
+    details = [dossier.details[lead.page.page_id] for lead in leads]
+    lines = _headings(leads, impact.more)
     room = PAGE_BUDGET - len(evidence_text("\n".join(lines)).encode())
     controls: list[str] = []
     bugs: list[str] = []
-    more = False
-    regressed = 0
-    for i, (page, preview) in enumerate(
-        zip(impact.pages, _test_previews(conn, impact, ticket, focused), strict=True)
-    ):
-        route = page.route_pattern
+    for i, preview in enumerate(_test_previews(leads, details, ticket, focused)):
+        found = details[i]
         lines[i] += preview
-        hints, locators, lost = page_hints(conn, page.page_id, route, page.frame_chain, config.app.base_url)
-        regressed += lost
-        if hints:
-            extra = "\n  " + " ".join(hints)
+        if found.samples:
+            extra = "\n  " + " ".join(found.samples)
             if (size := len(evidence_text(extra).encode())) <= room:
                 lines[i] += extra
                 room -= size
-        if locators:
-            controls.extend((route, *locators))
-        if selected and selected.partition("#")[0] == route:
-            route = selected
-        rows = open_findings_for_page(conn, route, 6)
-        more |= len(rows) > 5
-        bugs.extend(" ".join(f"{route} {r.finding_id} {r.title}".split()) for r in rows[:5])
+        if found.controls:
+            controls.extend((leads[i].page.route_pattern, *found.controls))
+        bugs.extend(
+            " ".join(f"{found.finding_route} {r.finding_id} {r.title}".split()) for r in found.open[:5]
+        )
+    more = any(len(found.open) > 5 for found in details)
     if more or len(evidence_text("\n".join(bugs)).encode()) > FINDINGS_BUDGET:
         bugs.insert(0, "Findings omitted. Run finding list --route <path>")
-    if regressed:
+    if regressed := sum(found.regressed for found in details):
         controls.insert(0, f"Warning: a11y_regressed={regressed} (saved role or accessible name unavailable)")
-    return lines, controls, bugs
+    return PacketPages(lines, controls, bugs, impact, prerequisites)
 
 
 def keywords(ticket: Ticket) -> TicketTerms:

@@ -39,7 +39,6 @@ class TicketTerms(msgspec.Struct, frozen=True):
 class InventoryLimits(msgspec.Struct, frozen=True):
     """How much one inventory holds. Tests and Findings are counted for each Page."""
 
-    pages: int = 25
     obligations: int = 150
     tests: int = 100
     findings: int = 20

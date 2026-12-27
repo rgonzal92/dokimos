@@ -18,10 +18,9 @@ from dokimos.core.config import load_config
 from dokimos.core.plan import Citation
 from dokimos.core.report import DEFAULT_ENV, load_run
 from dokimos.store import db
-from dokimos.store.codemap_store import read_inventory
 from dokimos.surface.cli import main
 from recorded_checks import clock, run_check
-from sample_code import command_reads, fixture_git
+from sample_code import command_reads, fixture_git, read_inventory
 from test_inventory import CHECKOUT, shop
 
 PLANS = Path(".dokimos/plans")

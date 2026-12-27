@@ -4,6 +4,7 @@ from dokimos.store.findings._history import Link as Link
 from dokimos.store.findings._history import Proof as Proof
 from dokimos.store.findings._history import finding_detail as finding_detail
 from dokimos.store.findings._history import record_failure as record_failure
+from dokimos.store.findings._records import SavedFinding as SavedFinding
 from dokimos.store.findings._records import add_finding as add_finding
 from dokimos.store.findings._records import get_finding as get_finding
 from dokimos.store.findings._records import list_findings as list_findings

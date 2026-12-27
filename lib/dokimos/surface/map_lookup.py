@@ -163,10 +163,11 @@ def _read(
     if q.mode == "context":
         if q.details:
             from dokimos.core.obligations import InventoryLimits, render_inventory
-            from dokimos.store.codemap_store import read_inventory
+            from dokimos.store.codemap_store import DossierQuery, read_dossier
 
-            limits = InventoryLimits(pages=1, details=True)
-            return Answer(render_inventory(read_inventory(conn, cfg, [q.target or ""], limits=limits)), "ok")
+            limits = InventoryLimits(details=True)
+            query = DossierQuery([q.target or ""], pages=1, packet=False, inventory=limits)
+            return Answer(render_inventory(read_dossier(conn, cfg, query).inventory), "ok")
         from dokimos.surface.context_packet import saved_context
 
         return Answer(saved_context(conn, cfg, q.target or ""), "ok")
