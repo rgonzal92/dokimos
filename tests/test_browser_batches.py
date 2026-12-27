@@ -20,6 +20,7 @@ from browser_harness import empty_database as empty_database
 from dokimos.browser import auth
 from dokimos.browser.connection import Browser
 from dokimos.browser.monitors import Monitor
+from dokimos.core.api import ApiResult
 from dokimos.core.config import App
 from dokimos.core.models import Act, StepResult
 from dokimos.core.models import MacroStep as Step
@@ -1349,7 +1350,13 @@ async def test_torn_api_observation_never_confirms_a_save(
 
 
 async def passive_check(
-    app: Harness, capsys: pytest.CaptureFixture[str], kind: str, *, page: str = "/items/:id", target: str = ""
+    app: Harness,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+    *,
+    page: str = "/items/:id",
+    target: str = "",
+    path: str = "/items/1",
 ) -> Act:
     """Issue one batch that verifies a Save response or scans the page around a UI Check."""
     from report_helpers import decision, record, start
@@ -1360,7 +1367,7 @@ async def passive_check(
     )
     body = f"""<button onclick="{save}">Save</button><iframe id="outer" srcdoc="{inner}"></iframe>"""
     script = f"() => {{document.body.innerHTML = `{body}`}}"
-    assert (await app.act([HOME, Step("eval", value=script)])).ok
+    assert (await app.act([Step("goto", path), Step("eval", value=script)])).ok
     await app.page.frame_locator("iframe").get_by_role("button").wait_for()
     tree = await app.snapshot()
     api = kind == "api"
@@ -1378,6 +1385,42 @@ async def passive_check(
     control = target if ":" in target else ref(tree, f"button {target or 'Save'}")
     step = Step("click", control) if api else Step("check", control, "visible")
     return Act([step], capsys.readouterr().out.strip(), screenshot=True)
+
+
+@pytest.mark.parametrize(
+    "page,path,evidence",
+    [
+        ("/catalog/:id/step/1", "/catalog/blue/step/1", None),
+        ("/step/1", "/step/1", None),
+        ("/catalog/:id/step/:id", "/catalog/blue/step/1", None),
+        ("/catalog/:id/step/2", "/catalog/1/step/2", ApiResult(200)),
+        ("/catalog/:id/step/1", "/catalog/2/step/1", ApiResult(gap="incomplete")),
+    ],
+)
+async def test_api_record_comes_from_the_mapped_page_before_save(
+    app: Harness, capsys: pytest.CaptureFixture[str], page: str, path: str, evidence: ApiResult | None
+) -> None:
+    from dokimos.core.report import load_run
+    from dokimos.store import navigation
+    from test_verified import mapped
+
+    mapped(app.conn)
+    app.conn.execute("INSERT INTO page_nodes VALUES(?,1)", (navigation.ensure_page(app.conn, page),))
+    cmd = await passive_check(app, capsys, "api", page=page, path=path)
+    await app.page.evaluate("() => {window.clicks = 0; window.onclick = () => clicks++}")
+    result = (await app.browser.execute(cmd)).result
+    assert result
+    saved = load_run("trial").observations("C0")
+    if evidence:
+        assert result.ok and len(saved) == 1 and saved[0].api == evidence
+    else:
+        assert not saved and not result.ok and result.steps_completed == 0
+        assert "record ID" in str(result.error) and "blue" not in str(result.error)
+    sent = int(evidence is not None)
+    assert await app.page.evaluate("clicks") == sent
+    assert (
+        await app.page.evaluate("performance.getEntriesByName(location.origin + '/orders/1').length") == sent
+    )
 
 
 def page_listeners(app: Harness) -> list[int]:
