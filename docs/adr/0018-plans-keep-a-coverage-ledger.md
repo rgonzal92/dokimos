@@ -11,7 +11,8 @@ which cases were left.
 
 Save each plan as `<plan>.plan.json`, the Coverage Ledger, and derive
 `<plan>.md` from it. `core/plan` holds the rules as pure functions.
-`surface/_plans.py` owns the files, the map lookup and the run journals.
+`store/plan_files.py` owns the files, and `surface/_plans.py` owns the map
+lookup and the run journals.
 
 - **Seed from the map.** Every entry of the Obligation Inventory becomes a row
   marked `unknown`. Whatever a lookup limit left out becomes a Gap.

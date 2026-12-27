@@ -1,4 +1,4 @@
-"""Private storage for saved Test Plans: one JSON ledger and one Markdown copy for each plan."""
+"""Crash-safe private storage for saved Test Plans: one JSON ledger and one Markdown copy for each plan."""
 
 import fcntl
 import os
@@ -49,15 +49,16 @@ def _generated(data: bytes) -> bool:
     return not data or bool(seal and sha256(data[: seal.start()]).hexdigest().encode() == seal[1])
 
 
-def _open_dir(parent_fd: int | None, name: str, *, create: bool = False) -> int:
+def _open_dir(parent_fd: int | None, path: Path, *, create: bool = False) -> int:
+    name = path.name
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
-        fd = os.open(name, flags, dir_fd=parent_fd)
+        fd = os.open(path, flags, dir_fd=parent_fd)
     except FileNotFoundError:
         if not create:
             raise MissingPlanFolder(f"Missing {name} directory.") from None
-        os.mkdir(name, 0o700, dir_fd=parent_fd)
-        fd = os.open(name, flags, dir_fd=parent_fd)
+        os.mkdir(path, 0o700, dir_fd=parent_fd)
+        fd = os.open(path, flags, dir_fd=parent_fd)
     except OSError as exc:
         raise SettingsError(f"Unsafe or unavailable {name} directory.") from exc
     info = os.fstat(fd)
@@ -465,11 +466,11 @@ class PlanFolder:
 
 
 @contextmanager
-def plan_folder(*, create: bool = False, write: bool = False) -> Iterator[PlanFolder]:
-    """Open the folder. A writer holds its lock from the first read to the last write."""
-    dot_fd = _open_dir(None, ".dokimos")
+def plan_folder(*, create: bool = False, write: bool = False, root: Path = Path()) -> Iterator[PlanFolder]:
+    """Open the folder in Workspace `root`. A writer holds its lock from the first read to the last write."""
+    dot_fd = _open_dir(None, root / ".dokimos")
     try:
-        fd = _open_dir(dot_fd, "plans", create=create)
+        fd = _open_dir(dot_fd, Path("plans"), create=create)
     finally:
         os.close(dot_fd)
     try:
