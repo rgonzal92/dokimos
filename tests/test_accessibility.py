@@ -27,6 +27,8 @@ pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 _INNER = "<dialog open><button></button><button></button></dialog>"
 _NESTED = f'<iframe id="inner" srcdoc="{escape(_INNER)}"></iframe>'
+_CART = '<section id="cart"><button>Save</button></section>'
+_OPAQUE = '<iframe sandbox srcdoc="<iframe></iframe>"></iframe>'
 _SHADOW_FRAMES = {
     name: f"""
     <div id="host"></div>
@@ -48,7 +50,7 @@ _SCENES = pytest.mark.parametrize(
         ("<button>Test</button>", dict(region=""), "cancel", ""),
         ("<button>Test</button>", dict(region=""), "reset", ""),
         (
-            '<button></button><section id="cart"><button>Save</button></section>',
+            "<button></button>" + _CART,
             dict(region="#cart"),
             "PASS",
             "button-name passed",
@@ -71,29 +73,34 @@ _SCENES = pytest.mark.parametrize(
             "BLOCKED",
             "frames omitted",
         ),
-        *(
-            pytest.param(
-                (
-                    f'<section id="cart"><button>Save</button>{frame}</section>',
-                    dict(region="#cart"),
-                    "BLOCKED",
-                    "Gap: frames omitted",
-                ),
-                id=f"{name}-shadow-frame",
-            )
-            for name, frame in _SHADOW_FRAMES.items()
+        pytest.param(
+            (_CART + _OPAQUE, dict(region="#cart"), "PASS", "Required button-name passed"),
+            id="nested-opaque-frame-outside",
+        ),
+        pytest.param(
+            (
+                f'<iframe id="outer" srcdoc="{escape(_CART + _OPAQUE)}"></iframe>',
+                dict(frames=["#outer"], region="#cart"),
+                "PASS",
+                "Required button-name passed",
+            ),
+            id="nested-opaque-frame-outside-in-frame",
         ),
         *(
             pytest.param(
-                (
-                    f'<section id="cart"><button>Save</button></section>{frame}',
-                    dict(region="#cart"),
-                    "PASS",
-                    "Required button-name passed",
-                ),
-                id=f"{name}-shadow-frame-outside",
+                (html, dict(region="#cart"), verdict, detail),
+                id=f"{name}-shadow-frame-{position}",
             )
             for name, frame in _SHADOW_FRAMES.items()
+            for position, html, verdict, detail in (
+                (
+                    "inside",
+                    f'<section id="cart"><button>Save</button>{frame}</section>',
+                    "BLOCKED",
+                    "Gap: frames omitted",
+                ),
+                ("outside", _CART + frame, "PASS", "Required button-name passed"),
+            )
         ),
         (
             """

@@ -1307,13 +1307,19 @@ async def passive_check(
     from report_helpers import decision, record, start
 
     save = "fetch('/orders/1', {method: 'PATCH'})"
-    body = f"""<button onclick="{save}">Save</button><iframe srcdoc="<button>Inner</button>"></iframe>"""
+    inner = "<button id=cart>Inner</button>" + (
+        "<iframe sandbox srcdoc='x'></iframe>" if kind == "frame" else ""
+    )
+    body = f"""<button onclick="{save}">Save</button><iframe id="outer" srcdoc="{inner}"></iframe>"""
     script = f"() => {{document.body.innerHTML = `{body}`}}"
     assert (await app.act([HOME, Step("eval", value=script)])).ok
     await app.page.frame_locator("iframe").get_by_role("button").wait_for()
     tree = await app.snapshot()
     api = kind == "api"
-    check = dict(api=dict(method="PATCH", path="/orders/:id", status=200)) if api else dict(accessibility={})
+    scan = dict(frames=["#outer"], region="#cart") if kind == "frame" else {}
+    check = (
+        dict(api=dict(method="PATCH", path="/orders/:id", status=200)) if api else dict(accessibility=scan)
+    )
     case = dict(id="C0", intent="CHECK BEHAVIOR", criteria=["AC1"], pages=[page], prerequisites=[], **check)
     assert record(start("run", page) | dict(cases=[case], selected=["C0"])) == 0
     assert record(decision("C0") | dict(source="User", expected="API PATCH /orders/:id 200")) == 0
@@ -1331,23 +1337,31 @@ def page_listeners(app: Harness) -> list[int]:
     return [len(app.page._impl_obj.listeners(event)) for event in events]
 
 
-@pytest.mark.parametrize("stage", ["CDPSession.send", "CDPSession.detach"])
-@pytest.mark.parametrize("kind", ["scan", "api"])
+@pytest.mark.parametrize(
+    "kind,stages",
+    [
+        *((kind, (stage,)) for kind in ("scan", "api") for stage in ("CDPSession.send", "CDPSession.detach")),
+        ("frame", ("ElementHandle.content_frame",)),
+        ("frame", ("ElementHandle.content_frame", "JSHandle.dispose")),
+        ("frame", ("BrowserContext.new_cdp_session", "CDPSession.send")),
+        ("frame", ("BrowserContext.new_cdp_session", "CDPSession.detach")),
+    ],
+)
 async def test_cancelling_a_passive_check_keeps_the_completed_action(
-    app: Harness, capsys: pytest.CaptureFixture[str], kind: str, stage: str
+    app: Harness, capsys: pytest.CaptureFixture[str], kind: str, stages: tuple[str, ...]
 ) -> None:
     from dokimos.core.report import load_run
 
     before = page_listeners(app)
     call = asyncio.create_task(app.browser.execute(await passive_check(app, capsys, kind)))
-    later = await cancel_in(call, "Page.screenshot", stage)
+    later = await cancel_in(call, "Page.screenshot", *stages)
     with pytest.raises(asyncio.CancelledError):
         await call
-    assert stage == "CDPSession.detach" or "CDPSession.detach" in later
+    assert stages[-1] == "CDPSession.detach" or "CDPSession.detach" in later
     assert page_listeners(app) == before
     (saved,) = load_run("trial").observations("C0")
     assert saved.completed == 1 and saved.error is None and saved.screenshot
-    evidence = saved.scan if kind == "scan" else saved.api
+    evidence = saved.api if kind == "api" else saved.scan
     assert evidence and evidence.gap == "unavailable"
 
 
