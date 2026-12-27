@@ -22,6 +22,20 @@ _DECLARED = (
 )
 
 
+def _optional_chain(node: SgNode | None) -> bool:
+    """Follow only the receiver of a call or subscript. Parentheses end an optional chain."""
+    while node and node.kind() in (
+        "call_expression",
+        "member_expression",
+        "subscript_expression",
+        "non_null_expression",
+    ):
+        if any(child.kind() in ("optional_chain", "?.") for child in node.children()):
+            return True
+        node = node.child(0)
+    return False
+
+
 def scope(node: SgNode) -> SgNode | None:
     boundaries = (
         "statement_block",
@@ -33,8 +47,24 @@ def scope(node: SgNode) -> SgNode | None:
         "for_in_statement",
         "while_statement",
         "switch_case",
+        "switch_default",
     )
-    return next((a for a in node.ancestors() if a.kind() in boundaries), None)
+    if node.kind() == "call_expression" and _optional_chain(node):
+        return node
+    for parent in node.ancestors():
+        if parent.kind() in boundaries:
+            return parent
+        if (
+            parent.kind() == "augmented_assignment_expression"
+            and parent.field("right") == node
+            and (operator := parent.field("operator"))
+            and operator.text() in ("||=", "&&=", "??=")
+        ):
+            return parent
+        if (node.kind() == "arguments" or parent.field("index") == node) and _optional_chain(parent):
+            return parent
+        node = parent
+    return None
 
 
 def nodes(call: SgNode) -> list[SgNode]:
