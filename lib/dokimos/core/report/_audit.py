@@ -171,9 +171,7 @@ def _summarize(state: RunState, interrupted: bool, env: ReportEnv) -> RunAudit:
         steps_completed=sum(event.completed for event in observed),
         steps_sent=sum(began.values()),
         counts=_passive(observed),
-        checks=_checks(state, observed)
-        if any(c.api or c.accessibility for c in state.cases.values())
-        else {},
+        checks=_checks(state, observed),
         diagnostics=dict(Counter(_diagnostic(row) for event in observed for row in event.diagnostics)),
         diagnostics_dropped=sum(max(0, event.dropped) for event in observed),
         faults=dict(Counter(event.category for event in events if isinstance(event, Fault))),
