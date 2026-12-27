@@ -10,7 +10,25 @@ from dokimos.browser._errors import CheckFailed
 from dokimos.browser._field_state import FieldTracker
 from dokimos.browser._handles import FIELDS
 from dokimos.browser._locators import EXPLICIT, ROWS, LocatorResolver, in_frame
+from dokimos.browser._roles import ROLES
 from dokimos.core.models import MacroStep, absence
+
+_CHECKED = """(el, roles) => {
+    if (!el.matches('input, textarea, select') && !el.isContentEditable) {
+        const control = el.closest('button, [role=button], [role=checkbox], [role=radio]');
+        if (control) el = control;
+        else if (!el.matches('a, option, optgroup, [role=link]')) el = el.closest('label')?.control || el;
+    }
+    if (el instanceof HTMLInputElement && ['checkbox', 'radio'].includes(el.type))
+        return el.indeterminate ? 'mixed' : el.checked;
+    const role = el.getAttribute('role')?.toLowerCase().split(' ').find(r => roles.includes(r))
+        || (el.matches('option') ? 'option' : null);
+    const checkable = ['checkbox', 'menuitemcheckbox', 'option', 'radio', 'switch',
+                       'menuitemradio', 'treeitem'];
+    if (!checkable.includes(role)) throw new Error();
+    const checked = el.getAttribute('aria-checked')?.toLowerCase();
+    return checked === 'mixed' ? 'mixed' : checked === 'true';
+}"""
 
 
 async def check_targets(locators: LocatorResolver, steps: list[MacroStep]) -> None:
@@ -63,7 +81,7 @@ async def _matches(fields: FieldTracker, element: Element, value: str) -> bool:
         )"""
         return bool(await element.evaluate(script))
     if value in ("checked", "unchecked"):
-        return await element.is_checked() == (value == "checked")
+        return await element.evaluate(_CHECKED, sorted(ROLES)) is (value == "checked")
     if value in ("pressed", "expanded"):
         return await element.get_attribute("aria-" + value) == "true"
     if value.startswith("count="):
