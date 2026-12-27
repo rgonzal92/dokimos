@@ -1161,6 +1161,41 @@ def test_automated_needs_the_exact_current_assertion(capsys: pytest.CaptureFixtu
     assert "1 automated" in plans(capsys, "check", "pay")
 
 
+@pytest.mark.parametrize("change", ["removed", "changed", "skipped"])
+def test_final_save_rechecks_automated_rules_and_claims(
+    capsys: pytest.CaptureFixture[str], change: str
+) -> None:
+    old, current = sorted(specs(2).values(), key=lambda cite: cite["file"])
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    seats = ids("seats max 8")[0]
+    claims = [CLAIM | {"id": key, "page": "/checkout"} for key in ("R1", "R2")]
+    rule = {"ids": [seats, "R1"], "disposition": "automated", "citation": old}
+    kept = rule | {"ids": ["R2"], "citation": current}
+    save(capsys, obligations=claims, dispositions=[rule, kept], rest=REST)
+    draft = PLAN.read_bytes(), NOTE.read_bytes()
+    spec = Path("specs/pay00.spec.ts")
+    source = spec.read_text()
+    spec.write_text(
+        {
+            "removed": "test('pays', async () => {})\n",
+            "changed": source.replace("toBeVisible", "toBeHidden"),
+            "skipped": source.replace("test(", "test.skip("),
+        }[change]
+    )
+    for update in ({}, {"dispositions": [rule]}):
+        refused = save(capsys, final=True, code=1, **update)
+        assert seats in refused and "R1" in refused and "R2" not in refused
+        assert "current assertion" in refused
+        assert (PLAN.read_bytes(), NOTE.read_bytes()) == draft
+
+    replacement = kept | {"ids": [seats]}
+    changed = REST[0] | {"ids": ["R1"]}
+    record = json.dumps({"final": True, "dispositions": [replacement, changed]})
+    output, reads = command_reads(".spec.ts", "plans", "save", "pay", "--record", record)
+    assert "(final)" in output and "automated 2" in output
+    assert len(reads) == 1 and reads[0].endswith("pay01.spec.ts")
+
+
 @pytest.mark.parametrize(
     "modifier",
     [
@@ -1308,17 +1343,27 @@ def test_moving_a_claim_reopens_its_automated_decision(capsys: pytest.CaptureFix
 
 
 def test_an_unopened_citation_is_reported_and_never_verified(capsys: pytest.CaptureFixture[str]) -> None:
-    cited = {key: Citation(**value) for key, value in specs(21).items()}
+    files = specs(21)
+    cited = {key: Citation(**value) for key, value in files.items()}
     found = pwtest.verify_citations(Path(".dokimos/state.db"), cited)
     assert sorted(map(str, found.values())) == ["None"] + ["True"] * 20
     plans(capsys, "seed", "/checkout", "--name", "pay")
     names = [row["id"] for row in ledger()["obligations"]][:21]
     rulings = [
-        {"ids": [name], "disposition": "automated", "citation": cite}
-        for name, cite in zip(names, specs(21).values(), strict=True)
+        {"ids": [name], "disposition": "automated", "citation": files[file]}
+        for name, file in zip(names, sorted(files), strict=True)
     ]
     shown = save(capsys, dispositions=rulings)
     assert "automated 20" in shown and "1 citation" in shown and "20 test files" in shown
+    save(capsys, dispositions=rulings[-1:], rest=REST)
+    over_limit = save(capsys, final=True, code=1)
+    assert f"not checked for {names[-1]}" in over_limit and "current assertion" not in over_limit
+    Path("specs/pay00.spec.ts").write_text("test('pays', async () => {})\n")
+    refused = save(capsys, final=True, code=1)
+    assert f"current assertion for {names[0]}" in refused
+    assert f"not checked for {names[-1]}" in refused and "20 test files" in refused
+    replace = rulings[1] | {"ids": [names[0], names[-1]]}
+    assert "automated 21" in save(capsys, final=True, dispositions=[replace])
 
 
 def context(capsys: pytest.CaptureFixture[str], *args: str, code: int = 0) -> tuple[str, str]:

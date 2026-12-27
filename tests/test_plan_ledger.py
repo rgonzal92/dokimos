@@ -244,7 +244,7 @@ def test_every_disposition_is_reachable_and_counted_exactly() -> None:
         "unknown": 1,
     }
     assert summary.cases == {"PLANNED": 2, "UNCONFIRMED": 1, "BLOCKED": 1}
-    left, summary = save(kept, rest=[LEAVE], final=True)
+    left, summary = save(kept, rest=[LEAVE], final=True, verified={ids[2]: True})
     assert (summary.counts["uncovered"], summary.counts["unknown"]) == (2, 0)
     assert rows(left)[SEATS.id].reason == LEAVE["reason"]
 

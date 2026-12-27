@@ -1,7 +1,7 @@
 """Merge an agent's planning decisions into a Coverage Ledger, or refuse the whole update."""
 
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Sequence
 from typing import Literal
 
 import msgspec
@@ -22,10 +22,12 @@ from dokimos.core.plan._model import (
     cleaned,
     from_cases,
     links,
+    one_line,
     settle,
     wording,
 )
-from dokimos.core.report import ID
+from dokimos.core.plan._stale import Results, citation_failures
+from dokimos.core.report import CITED_FILE_CAP, ID
 from dokimos.core.sanitize import shown
 
 _replace = msgspec.structs.replace
@@ -83,9 +85,14 @@ class PlanUpdate(Record, frozen=True):
     notes: tuple[str, ...] = ()
     final: bool = False
 
-    def citations(self) -> dict[str, Citation]:
-        """The cited assertion for each Obligation, to verify before the save."""
-        return {key: rule.citation for rule in self.dispositions if rule.citation for key in rule.ids}
+    def citations(self, ledger: CoverageLedger | None = None) -> dict[str, Citation]:
+        """New citations and, on finalization, the ledger's retained automated citations."""
+        cited = {one_line(key): rule.citation for rule in self.dispositions for key in rule.ids}
+        if self.final and ledger:
+            for row in ledger.obligations:
+                if row.disposition == "automated":
+                    cited.setdefault(row.id, row.citation)
+        return {key: citation for key, citation in cited.items() if citation}
 
 
 class SaveSummary(msgspec.Struct, frozen=True):
@@ -226,35 +233,58 @@ def _elsewhere(row: LedgerObligation, citation: Citation) -> bool:
 
 
 def _rulings(
-    ledger: CoverageLedger, rules: tuple[Ruling, ...], verified: Mapping[str, bool | None]
+    ledger: CoverageLedger, update: PlanUpdate, verified: Results
 ) -> tuple[CoverageLedger, tuple[str, ...]]:
     rows = {row.id: row for row in ledger.obligations}
     linked = links(ledger.cases)
-    named = [key for rule in rules for key in rule.ids]
+    named = [key for rule in update.dispositions for key in rule.ids]
     if len(set(named)) != len(named):
         raise SettingsError("Name each Obligation in only one dispositions[] entry.")
     unopened = []
-    for i, rule in enumerate(rules):
+    for i, rule in enumerate(update.dispositions):
         label = f"dispositions[{i}]"
         _check_ruling(rule, label)
+        check_now = rule.citation and not (update.final and rule.disposition == "automated")
         for key in rule.ids:
             if key not in rows:
                 raise SettingsError(f"{label}.ids holds an ID that is not in this plan.")
             chosen = rule
             if rule.citation and _elsewhere(rows[key], rule.citation):
                 raise SettingsError(f"{label}.citation tests another Page than the Obligation is on.")
-            if rule.citation and verified.get(key, False) is None:
+            if check_now and verified.get(key, False) is None:
                 unopened.append(key)
                 if rule.disposition == "automated":
                     continue
                 chosen = _replace(rule, citation=None)
-            elif rule.citation and not verified.get(key):
+            elif check_now and not verified.get(key):
                 raise SettingsError(
                     f"{label}.citation is not a current assertion in that test. "
                     "Check its page, file, line, revision, declaration and check."
                 )
             rows[key] = _ruled(rows[key], chosen, linked.get(key, []), label)
     return _replace(ledger, obligations=tuple(rows.values())), tuple(unopened)
+
+
+def _named(ids: Sequence[str]) -> str:
+    more = f" and {len(ids) - _NAMED} more" if len(ids) > _NAMED else ""
+    return ", ".join(ids[:_NAMED]) + more
+
+
+def _check_automated(ledger: CoverageLedger, verified: Results) -> None:
+    automated = [row.id for row in ledger.obligations if row.disposition == "automated"]
+    stale, unopened = citation_failures(automated, verified)
+    problems = []
+    if stale:
+        problems.append(f"The automated citation is not a current assertion for {_named(stale)}.")
+    if unopened:
+        problems.append(
+            f"Automated citations were not checked for {_named(unopened)}. "
+            f"One save opens at most {CITED_FILE_CAP} test files."
+        )
+    if problems:
+        raise SettingsError(
+            " ".join(problems) + " Update the citation or change the Disposition. Nothing was saved."
+        )
 
 
 def _swept(ledger: CoverageLedger, sweeps: tuple[Sweep, ...]) -> CoverageLedger:
@@ -282,9 +312,8 @@ def _swept(ledger: CoverageLedger, sweeps: tuple[Sweep, ...]) -> CoverageLedger:
 def _check_complete(ledger: CoverageLedger) -> None:
     left = [row.id for row in ledger.obligations if row.disposition == "unknown"]
     if ledger.final and left:
-        more = f" and {len(left) - _NAMED} more" if len(left) > _NAMED else ""
         raise SettingsError(
-            f"{len(left)} Obligations have no decision: {', '.join(left[:_NAMED])}{more}. Link a case, "
+            f"{len(left)} Obligations have no decision: {_named(left)}. Link a case, "
             "name them in dispositions, or leave mapped rules open with rest and a reason. Nothing was saved."
         )
 
@@ -293,7 +322,7 @@ def apply_save(
     ledger: CoverageLedger,
     update: PlanUpdate,
     *,
-    verified: Mapping[str, bool | None] | None = None,
+    verified: Results | None = None,
     format_check: Callable[[str], str] = str.strip,
 ) -> tuple[CoverageLedger, SaveSummary]:
     """Return the merged ledger. `verified` gives each cited Obligation's result, None when never opened.
@@ -302,7 +331,10 @@ def apply_save(
     """
     update = cleaned(update, format_check)
     result, merged = _cases(_claims(ledger, update.obligations), update.cases)
-    result, unopened = _rulings(result, update.dispositions, verified or {})
+    verified = verified or {}
+    result, unopened = _rulings(result, update, verified)
+    if update.final:
+        _check_automated(result, verified)
     result = _swept(result, update.rest)
     gaps = {gap.text: gap for gap in (*result.gaps, *update.gaps) if gap.text}
     result = _replace(
