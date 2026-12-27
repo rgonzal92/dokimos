@@ -45,6 +45,9 @@ def test_hosted_workers_cover_the_local_suite_once() -> None:
         assert parallel[group] == (*runner.BROWSER_FILES, f"--dokimos-browser-group={group}")
     assert mcp[-1] == {"M": (runner.MCP,)}
     assert remaining[-1] == serial == {"C": runner.TIMED}
+    accessibility = "tests/test_accessibility.py"
+    assert any((accessibility,) in batch.values() for batch in extra)
+    assert f"--ignore={accessibility}" in parallel["U"]
     with pytest.raises(ValueError, match="disjoint"):
         runner.selections(runner.ROOT, {"B": (runner.BROWSER_FILES[-1],)})
 
