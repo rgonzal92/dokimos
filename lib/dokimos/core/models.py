@@ -107,12 +107,13 @@ class FrameMessage(msgspec.Struct, omit_defaults=True):
 
 
 class ControlRules(msgspec.Struct, array_like=True, frozen=True):
-    """One field's slice of rules, with length offsets and any declared schema type."""
+    """One field's slice of rules, with length offsets, schema type and known form owner."""
 
     start: int
     end: int
     lengths: tuple[int, ...] = ()
     field_type: str = ""
+    form_id: str = ""
 
 
 class Symbol(msgspec.Struct, omit_defaults=True):

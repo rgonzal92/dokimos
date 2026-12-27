@@ -894,6 +894,23 @@ def test_check_flags_only_cases_whose_rule_changed(capsys: pytest.CaptureFixture
     assert PLAN.read_bytes() == before
 
 
+def pass_first_case(capsys: pytest.CaptureFixture[str], **update: Any) -> str:
+    record = json.dumps({"rest": REST, "final": True, **update})
+    plans(capsys, "save", "pay", "--record", record)
+    plans(capsys, "start", "pay", "--run", "one", "--cases", "C1")
+    finish("one", "C1")
+    assert main(argv=["report", "one", "--finish"]) == 0
+    return record
+
+
+def resume_checkout(capsys: pytest.CaptureFixture[str], name: str, record: str) -> list[str]:
+    plans(capsys, "seed", "/checkout", "--name", name)
+    plans(capsys, "save", name, "--record", record)
+    shown = plans(capsys, "start", name, "--emit-only", "--prior-runs", "one")
+    selected: list[str] = json.loads(shown.splitlines()[1])["selected"]
+    return selected
+
+
 @pytest.mark.parametrize(
     ("bound", "before", "after"),
     [
@@ -912,21 +929,73 @@ def test_resume_rechecks_a_limit_only_when_its_measure_changes(
     plans(capsys, "seed", "/checkout", "--name", "pay")
     parent = ids(f"seats {bound} 8")[0]
     seats = case("C1", parent, steps="Enter 12 seats", expected="Reject the value")
-    update = {"obligations": [CLAIM], "cases": [seats, case("C2", "R1")], "rest": REST, "final": True}
-    record = json.dumps(update)
-    plans(capsys, "save", "pay", "--record", record)
-    plans(capsys, "start", "pay", "--run", "one", "--cases", "C1")
-    finish("one", "C1")
-    assert main(argv=["report", "one", "--finish"]) == 0
+    record = pass_first_case(capsys, obligations=[CLAIM], cases=[seats, case("C2", "R1")])
     for name, attributes, remaining in (("moved", before, ["C2"]), ("other", after, ["C1", "C2"])):
         checkout(f"\n  {attributes}")
-        plans(capsys, "seed", "/checkout", "--name", name)
-        plans(capsys, "save", name, "--record", record)
+        assert resume_checkout(capsys, name, record) == remaining
         check = plans(capsys, "check", "pay")
-        shown = plans(capsys, "start", name, "--emit-only", "--prior-runs", "one")
-        assert json.loads(shown.splitlines()[1])["selected"] == remaining
         assert ("Stale Case C1" in check) == ("C1" in remaining)
     assert load_run("one").verdict("C1") == "PASS"
+
+
+def test_check_tracks_seat_limits_and_suggestions_by_form(capsys: pytest.CaptureFixture[str]) -> None:
+    def checkout(*shows: tuple[str, int]) -> None:
+        forms = "".join(
+            f'<form id="{show}"><input type="number" name="seats" max="{limit}"/></form>'
+            for show, limit in shows
+        )
+        Path("web/Checkout.tsx").write_text(f"export function Checkout() {{ return <>{forms}</> }}")
+
+    checkout(("matinee", 3), ("evening", 5))
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    matinee, evening = ids("seats max 3")[0], ids("seats max 5")[0]
+    cases = [
+        case("C1", matinee, matinee + ":above", expected="Reject four matinee seats"),
+        case("C2", evening, expected="Accept four evening seats"),
+        case("Above", matinee + ":above"),
+        case("At", evening + ":max"),
+    ]
+    record = pass_first_case(capsys, cases=cases)
+    checkout(("evening", 5), ("matinee", 3))
+    assert "Stale Case" not in plans(capsys, "check", "pay")
+    assert set(resume_checkout(capsys, "moved", record)) == {"C2", "Above", "At"}
+    Path("web/Checkout.tsx").write_text(
+        'export function Checkout() { return <><form id="matinee"/><form id="evening">'
+        '<input form="matinee" name="seats" type="number" max="3"/>'
+        '<input name="seats" type="number" max="5"/></form></> }'
+    )
+    assert "Stale Case" not in plans(capsys, "check", "pay")
+    for limit in (4, 5):
+        checkout(("matinee", limit), ("evening", 5))
+        assert set(re.findall(r"Stale Case (\w+)", plans(capsys, "check", "pay"))) == {"C1", "Above"}
+    swapped = (("matinee", 5), ("evening", 3))
+    for shows in (swapped, swapped[::-1]):
+        checkout(*shows)
+        shown = plans(capsys, "check", "pay")
+        assert set(re.findall(r"Stale Case (\w+)", shown)) == {"C1", "C2", "Above", "At"}
+    assert set(resume_checkout(capsys, "swapped", record)) == {"C1", "C2", "Above", "At"}
+
+
+def test_check_uses_only_known_form_owners(capsys: pytest.CaptureFixture[str]) -> None:
+    def checkout(form: str, field: str = "") -> None:
+        control = f'<form {form}><input {field} name="seats" max="3"/></form>'
+        Path("web/Checkout.tsx").write_text(f"export function Checkout() {{ return {control} }}")
+
+    checkout("")
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    save(capsys, cases=[case("C1", ids("seats max 3")[0])], rest=REST, final=True)
+    for attributes in (
+        ('id="private-token"', ""),
+        ("id={slot}", ""),
+        ('id="matinee" {...props}', ""),
+        ('id="matinee"', "{...props}"),
+        ('id="matinee"', "form={slot}"),
+    ):
+        checkout(*attributes)
+        check = plans(capsys, "check", "pay")
+        assert "Stale Case" not in check and "private-token" not in check
+    checkout('id="matinee"')
+    assert "Stale Case C1" in plans(capsys, "check", "pay")
 
 
 def test_check_keeps_the_suggestions_for_a_moved_limit(capsys: pytest.CaptureFixture[str]) -> None:

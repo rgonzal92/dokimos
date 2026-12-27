@@ -20,6 +20,7 @@ from dokimos.core.obligations import (
     arrange,
     derive_seeds,
     distinct,
+    in_form,
     obligation,
     with_hidden,
 )
@@ -39,6 +40,7 @@ _CHANGES = frozenset({"transition", "throws", "sets"})
 _SHOWS = frozenset({"binds", "displays"})
 _UNREACHED = 1_000
 type _Found = Iterator[tuple[int, Obligation]]
+type _Siblings = dict[tuple[int, str, str, str], list[tuple[str, dict[str, str]]]]
 
 
 class _Reach:
@@ -72,9 +74,9 @@ def _declared(scope: Scope, claims: Sequence[tuple[Entry, str]]) -> _Found:
         yield places.get(entry.fact.subject, -1), found
 
 
-def _siblings(scope: Scope) -> dict[tuple[int, str, str, str], list[dict[str, str]]]:
+def _siblings(scope: Scope) -> _Siblings:
     """Each control's slice of the saved rules, including repeated limits the index stores only once."""
-    found: dict[tuple[int, str, str, str], list[dict[str, str]]] = defaultdict(list)
+    found: _Siblings = defaultdict(list)
     for node, symbol in scope.symbols.items():
         positions = range(len(symbol.rules))
         owners = {
@@ -90,7 +92,7 @@ def _siblings(scope: Scope) -> dict[tuple[int, str, str, str], list[dict[str, st
                 group.setdefault(rule, value)
             if control and i - control.start in control.lengths:
                 group = {"type": "text"}
-            found[node, field, rule, value].append(group)
+            found[node, field, rule, value].append((control.form_id if control else "", group))
     return found
 
 
@@ -105,10 +107,12 @@ def _rules(scope: Scope) -> _Found:
             source=shown(f"{file}:{line}"),
             subject=f"{field} {rule}",
         )
-        groups = siblings.get((node, field, rule, value), [{}])
-        for seeds in dict.fromkeys(derive_seeds(rule, value, group) for group in groups):
+        groups = siblings.get((node, field, rule, value), [("", {})])
+        variants = ((form, derive_seeds(rule, value, group)) for form, group in groups)
+        for form, seeds in dict.fromkeys(variants):
             measure = next((seed.measure for seed in seeds if seed.case == rule), "")
-            yield node, msgspec.structs.replace(with_hidden(found, measure), seeds=seeds)
+            item = with_hidden(in_form(found, form), measure)
+            yield node, msgspec.structs.replace(item, seeds=seeds)
 
 
 def _behavior(scope: Scope, details: bool) -> _Found:

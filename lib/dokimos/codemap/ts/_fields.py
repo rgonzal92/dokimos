@@ -5,7 +5,7 @@ import re
 from ast_grep_py import SgNode
 
 from dokimos.codemap.ts import _behavior as behavior
-from dokimos.codemap.ts import _guards
+from dokimos.codemap.ts import _controls, _guards
 from dokimos.codemap.ts._modules import expression_value
 from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import ControlRules, Symbol
@@ -133,7 +133,8 @@ def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:
             if literal := _literal_bound(attr, value, date_input):
                 owner.rules.append((field, attr, literal))
     if len(owner.rules) > start:
-        owner.control_rules.append(ControlRules(start, len(owner.rules), tuple(lengths)))
+        form_id = _controls.form_id(node, props) if tag in {"input", "select", "textarea"} else ""
+        owner.control_rules.append(ControlRules(start, len(owner.rules), tuple(lengths), form_id=form_id))
 
 
 def _literal_bound(attr: str, value: SgNode, date_input: bool) -> str:
