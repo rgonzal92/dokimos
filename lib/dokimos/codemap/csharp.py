@@ -36,15 +36,24 @@ def _chain(statement: SgNode) -> list[tuple[str, str]]:
     return found[::-1]
 
 
+def _annotation_arguments(attr: SgNode) -> tuple[list[str], dict[str, str]]:
+    given, named = [], {}
+    for arg in attr.find_all(kind="attribute_argument"):
+        parts = arg.children()
+        if (name := arg.field("name")) and any(part.kind() == "=" for part in parts):
+            named[name.text()] = parts[-1].text()
+        else:
+            given.append(arg.text())
+    return given, named
+
+
 def _annotations(fields: list[SgNode]) -> list[tuple[str, str, str]]:
     """DataAnnotations Constraints on properties, such as `[Range(1, 10)]`."""
     found = []
     for prop in fields:
         field = (prop.field("name") or prop).text()
         for attr in prop.find_all(kind="attribute"):
-            args = [a.text() for a in attr.find_all(kind="attribute_argument")]
-            given = [a for a in args if "=" not in a]
-            named = dict(re.findall(r"(\w+)\s*=\s*(\S+)", " ".join(args)))
+            given, named = _annotation_arguments(attr)
             match (attr.field("name") or attr).text(), given:
                 case "RegularExpression", [pattern]:
                     found.append((field, "regex", pattern.strip('"')))
