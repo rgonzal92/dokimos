@@ -87,7 +87,8 @@ def prose(site: str, key: str, description: str, comments: str) -> dict[str, str
 
 
 def _normalize(text: str) -> str:
-    return _LIST_PREFIX.sub("", fold_spaces(text))
+    text = _LIST_PREFIX.sub("", fold_spaces(text))
+    return text[:1].lower() + text[1:]
 
 
 def _statement(line: str) -> str:
