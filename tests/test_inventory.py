@@ -151,24 +151,71 @@ def test_checkout_length_limits_seed_four_unconfirmed_checks(tmp_path: Path, lim
     shop(tmp_path, f'export function Checkout() {{ return <input name="amount" {limits}/> }}')
     packet = command(tmp_path, "context", "/checkout")
     assert "amount min 2" in packet and "amount max 5" in packet
-    inventory = fenced(command(tmp_path, "context", "/checkout", "--inventory"))
     expected = {
         "amount min 2": [("below", "1"), ("min", "2")],
         "amount max 5": [("max", "5"), ("above", "6")],
     }
+    _check_suggestions(tmp_path, expected, "length")
+
+
+@pytest.mark.parametrize(
+    ("body", "measure"),
+    [
+        ("return <input {...register('title', {minLength: 0, maxLength: 8})}/>", "length"),
+        (
+            "return <input {...register('title', {minLength: {value: 0, message: 'Ok'}, "
+            "maxLength: {value: 8, message: 'Too long'}})}/>",
+            "length",
+        ),
+        ("const fields = z.object({title: z.string().min(0).max(8)})", "length"),
+        ("const fields = z.object({title: z.number().min(0).max(8)})", "value"),
+    ],
+    ids=["register", "wrapped", "string", "number"],
+)
+def test_register_and_zod_bounds_only_suggest_negative_numbers_for_values(
+    tmp_path: Path, body: str, measure: str
+) -> None:
+    shop(tmp_path, f"export function Checkout() {{ {body} }}")
+    expected = {"title min 0": [("min", "0")], "title max 8": [("max", "8"), ("above", "9")]}
+    if measure == "value":
+        expected["title min 0"].insert(0, ("below", "-1"))
+    _check_suggestions(tmp_path, expected, measure)
+
+
+def _check_suggestions(tmp_path: Path, expected: dict[str, list[tuple[str, str]]], measure: str) -> None:
+    inventory = fenced(command(tmp_path, "context", "/checkout", "--inventory"))
     rules = {item["text"]: item for item in inventory["pages"][0]["obligations"]}
     command(tmp_path, "plans", "seed", "/checkout", "--name", "pay")
     plan = json.loads((tmp_path / ".dokimos/plans/pay.plan.json").read_text())
     for text, checks in expected.items():
         rule = rules[text]
-        assert [(s["case"], s["value"], s["status"]) for s in rule["seeds"]] == [
-            (case, value, "UNCONFIRMED") for case, value in checks
+        assert [(s["case"], s["value"], s["measure"], s["status"]) for s in rule["seeds"]] == [
+            (case, value, measure, "UNCONFIRMED") for case, value in checks
         ]
         rows = [row for row in plan["obligations"] if row.get("parent") == rule["id"]]
         assert len(rows) == len(checks)
         for row, (case, value) in zip(rows, checks, strict=True):
             assert row["disposition"] == "needs_confirmation"
-            assert f"try {case} {value} " in row["text"]
+            assert f"try {case} {value} ({measure})" in row["text"]
+
+
+def test_matching_zod_field_names_do_not_share_a_number_type_with_arrays_or_text(tmp_path: Path) -> None:
+    source = """export function Checkout() {
+      const fields = z.object({
+        seats: z.number().int().max(8),
+        label: z.object({seats: z.coerce.string().max(8)}),
+        rows: z.object({seats: z.number().array().max(8)}),
+      })
+    }"""
+    page = read(tmp_path, shop(tmp_path, source)).pages[0]
+    limits = [
+        s.measure
+        for item in page.obligations
+        if item.text == "seats max 8"
+        for s in item.seeds
+        if s.case == "max"
+    ]
+    assert sorted(limits) == ["length", "value", "value or length"]
 
 
 @pytest.mark.parametrize("length", ['"0"', "{0}"])
