@@ -29,6 +29,14 @@ def _required(value: SgNode) -> str:
     return "" if always else "if " + " ".join(behavior.unwrap(value).text().split())
 
 
+def _length(field: str, value: SgNode) -> str:
+    text = value.text()
+    if value.kind() != "string" or private(field) or private(text):
+        return text
+    literal = text[1:-1]
+    return literal if re.fullmatch(r"[0-9]+", literal) else text
+
+
 def _form_value(option: SgNode) -> str:
     value = behavior.properties(option).get("value") if option.kind() == "object" else option
     return value.text() if value and value.kind() not in {"false", "object"} else ""
@@ -90,7 +98,7 @@ def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:
     start = len(owner.rules)
     for attr, value in props.items():
         if attr in {"required", "minLength", "maxLength"} and value.kind() != "false":
-            text = _required(value) if attr == "required" else value.text()
+            text = _required(value) if attr == "required" else _length(field, value)
             owner.rules.append((field, _REGISTER_RULES[attr], text))
         elif tag == "input" and not private(field):
             if literal := _literal_bound(attr, value, date_input):
