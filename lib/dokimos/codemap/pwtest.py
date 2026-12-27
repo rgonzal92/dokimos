@@ -13,7 +13,7 @@ from ast_grep_py import SgNode, SgRoot
 from dokimos.codemap import _addresses as _addr
 from dokimos.codemap import _files, ts
 from dokimos.codemap._addresses import Bindings, Constants, Methods
-from dokimos.codemap._assertions import body, checks, one_line, summarize
+from dokimos.codemap._assertions import body, checks, one_line, reachable_calls, summarize
 from dokimos.core.config import load_config
 from dokimos.core.models import Locator
 from dokimos.core.plan import Citation
@@ -255,7 +255,7 @@ class _Test:
         callback = block.parent()
         params = callback.field("parameters") if callback else None
         self.shadow = set(re.findall(r"\w+", params.text())) if params else set()
-        calls = block.find_all(kind="call_expression")
+        calls = list(reachable_calls(block))
         self.direct = {
             fn.text().partition(".")[0]
             for call in calls
@@ -309,7 +309,7 @@ def _simple_step(call: SgNode) -> SgNode | None:
 
 def _skip(block: SgNode) -> str:
     status = ""
-    for step in block.find_all(kind="call_expression"):
+    for step in reachable_calls(block, include_conditional=True):
         fn = step.field("function")
         if fn and fn.text() in ("test.skip", "test.fixme"):
             arg = (_addr.args(step) or ["true"])[0]
