@@ -401,6 +401,20 @@ def test_ids_survive_moved_lines_and_edited_thresholds_across_syncs(tmp_path: Pa
     assert edited["seats min 1"].digest == before["seats min 1"].digest
 
 
+def test_enum_suggestions_preserve_literal_spaces_without_showing_private_values(tmp_path: Path) -> None:
+    source = """export function Checkout({ plan }: {
+      plan: "North Gate" | "North  Gate" | "North   Gate" | "password"
+    }) { return <p>{plan}</p> }"""
+    inventory = read(tmp_path, shop(tmp_path, source))
+    rule = listed(inventory)["plan enum North Gate|North  Gate|North   Gate|?"]
+    assert [(seed.case, seed.value) for seed in rule.seeds] == [
+        ("valid:North Gate", "North Gate"),
+        ("valid:North  Gate", "North  Gate"),
+        ("valid:North   Gate", "North   Gate"),
+    ]
+    assert "password" not in render_inventory(inventory)
+
+
 @pytest.mark.parametrize(
     ("before", "after", "shown"),
     [
