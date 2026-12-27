@@ -255,8 +255,11 @@ def cleaned[T: msgspec.Struct](value: T, format_check: Callable[[str], str] = st
     fields = each_text(
         msgspec.to_builtins(value),
         _bounded,
+        text=quoted,
+        prerequisites=quoted,
         steps=quoted,
         expected=quoted,
+        proof=quoted,
         check=lambda s: _bounded(s, format_check),
     )
     return msgspec.convert(fields, type(value))
