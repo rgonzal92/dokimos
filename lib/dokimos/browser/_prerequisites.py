@@ -11,35 +11,40 @@ from playwright.async_api import TimeoutError as BrowserTimeout
 from dokimos.browser._act import parse_selector
 from dokimos.browser._env import PageEnv
 from dokimos.browser._errors import Refused, Unavailable, UnsafeSession, WaitTimeout
-from dokimos.browser._handles import FIELDS
+from dokimos.browser._handles import FIELDS, disposed
 from dokimos.core.models import MacroStep, opt_str
 from dokimos.core.report import AttemptRequest, Batch, Live, Marker
 
 _READY = r"""async (el, [wanted, limit]) => {
     const select = el.matches('select') ? el : el.closest('label')?.control;
-    if (!select?.matches('select')) return {problem: 'custom'};
+    if (!select?.matches('select')) return 'custom';
     const clean = text => text.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
-    const found = () => [...select.options].find(
-        option => [option.value, option.label].includes(wanted) || clean(option.label) === clean(wanted));
-    for (const end = performance.now() + limit; !found();) {
-        if (performance.now() > end) return {problem: 'missing'};
+    const label = clean(wanted);
+    for (const end = performance.now() + limit;;) {
+        const matches = [...select.options].filter(
+            option => option.value === wanted || clean(option.label) === label);
+        if (matches.length > 1) return 'ambiguous';
+        if (matches.length) return matches[0];
+        if (performance.now() > end) return 'missing';
         await new Promise(done => setTimeout(done, 50));
     }
-    return {label: found().label};
 }"""
 _REFUSALS = {
+    "ambiguous": "This choice matches multiple options. Take a snapshot and use a unique label or value.",
     "custom": "Not a native select. Click it to open it, take a snapshot, then click the option's ref.",
     "missing": "This select has no such option. Take a snapshot and use a listed option.",
 }
 
 
 async def select(target: Locator | ElementHandle, value: str, wait_seconds: float) -> str:
-    """Return the chosen label. Match as Playwright does and give late options its usual wait."""
-    found = await target.evaluate(_READY, [value, wait_seconds * 1000])
-    if problem := found.get("problem"):
-        raise Refused(_REFUSALS[problem])
-    await target.select_option(value)
-    return str(found["label"])
+    """Wait for one matching option and select that same element even if the list reorders."""
+    async with disposed(await target.evaluate_handle(_READY, [value, wait_seconds * 1000])) as found:
+        option = found.as_element()
+        if option is None:
+            raise Refused(_REFUSALS[await found.json_value()])
+        label = await option.evaluate("option => option.label")
+        await target.select_option(element=option)
+        return str(label)
 
 
 async def _match(root: Locator, *markers: Marker, record: bool = False) -> bool:

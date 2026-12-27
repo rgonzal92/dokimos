@@ -916,14 +916,62 @@ async def test_an_open_custom_select_is_refused_and_its_option_can_be_clicked(ap
     assert (await app.act([Step("click", ref(str(opened.snapshot), "option P-A"))])).ok
 
 
-async def test_select_waits_for_a_late_option_through_its_label(app: Harness) -> None:
+@pytest.mark.parametrize("by_ref", [True, False])
+@pytest.mark.parametrize(
+    "options",
+    [
+        '<option value="North">South</option><option value="n">North</option>',
+        '<option value="n">North</option><option value="North">South</option>',
+        '<option value="n">North</option><option value="other">North</option>',
+        '<option value="North">South</option><option value="North">East</option>',
+    ],
+)
+async def test_ambiguous_select_stops_before_selection_or_save(
+    app: Harness, by_ref: bool, options: str
+) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content(
-        """<label id="label">Region <select></select></label><script>setTimeout(() => {
-            document.querySelector('select').innerHTML = '<option value="n">North   East</option>';
+        f"""<select id="region" aria-label="Region" onchange="window.changed=true">
+            <option value="">Choose</option>{options}</select>
+        <button onclick="window.saved=region.selectedOptions[0].label">Save</button>"""
+    )
+    tree = await app.snapshot()
+    region = ref(tree, "combobox Region") if by_ref else "role:combobox:Region"
+    result = await app.act([Step("select", region, "North"), Step("click", "role:button:Save")])
+    observed = await app.page.evaluate("[region.selectedIndex, window.changed, window.saved]")
+    assert observed == [0, None, None]
+    assert not result.ok and result.steps_completed == 0
+    assert "multiple options" in str(result.error) and "North" not in str(result.error)
+
+
+async def test_select_does_not_follow_a_new_match_after_reading_the_choice(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <select id="region"><option>Choose</option><option id="north" value="n">North</option></select>
+        <script>
+        Object.defineProperty(north, 'label', {get() {
+            delete this.label;
+            queueMicrotask(() => region.add(new Option('South', 'North'), this));
+            return this.label;
+        }, configurable: true});
+        </script>
+    """)
+    result = await app.act([Step("select", "css:#region", "North")])
+    assert result.ok, result.error
+    assert await app.page.evaluate("[region.options.length, region.value]") == [3, "n"]
+
+
+@pytest.mark.parametrize("label", ["North   East", "North East", "West"])
+async def test_select_waits_for_a_late_option_through_its_label(app: Harness, label: str) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(
+        """<label id="label">Region <select><option>Choose</option></select></label><script>setTimeout(() => {
+            document.querySelector('select').insertAdjacentHTML(
+                'beforeend', '<option value="n">North   East</option><option>West</option>');
         }, 300)</script>"""
     )
-    assert (await app.act([Step("select", "css:#label", "North   East")])).ok
+    assert (await app.act([Step("select", "css:#label", label)])).ok
+    assert await app.page.locator("select").input_value() == ("West" if label == "West" else "n")
 
 
 async def test_partial_table_check_needs_new_read_only_proof(
