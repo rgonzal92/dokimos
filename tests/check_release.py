@@ -32,6 +32,7 @@ GUARD_ASSETS = (
 SHIPPED = (
     *NODE_FILES,
     *GUARD_ASSETS,
+    "dist/map",
     "src",
     "scripts/node-runtime.mjs",
     "scripts/dokimos",

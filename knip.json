@@ -3,6 +3,7 @@
     "src/hooks/guard.ts",
     "tests/**/*.test.ts",
     "scripts/build-guard.mjs",
+    "scripts/build-readers.mjs",
     "scripts/check-source.ts",
     "scripts/node-runtime.mjs"
   ],

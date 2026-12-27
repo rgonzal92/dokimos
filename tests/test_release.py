@@ -84,6 +84,7 @@ def test_build_hash_of_shipped_files(tmp_path: Path) -> None:
         (SERVER, 'tool("browser_snapshot", cursor=INTEGER)'),
         (SERVER, 'tool("snapshot", cursor=STRING)'),
         ("scripts/dokimos", "new launcher"),
+        ("dist/map/map-report.mjs", "new bundled reader"),
         (".mcp.json", "{}"),
         ("skills/setup/SKILL.md", "setup"),
         ("hooks/guard.py", "# guard"),

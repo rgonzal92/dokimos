@@ -32,8 +32,9 @@
     "web-tree-sitter": "0.27.3"
   },
   "scripts": {
+    "build:readers": "node scripts/build-readers.mjs",
     "build:guard": "node scripts/build-guard.mjs",
-    "check": "biome check --error-on-warnings && tsc --noEmit && knip && depcruise --config dependency-cruiser.mjs src tests/*.test.ts && node scripts/check-source.ts && jscpd src --min-lines 8 --min-tokens 16 --threshold 0 && node scripts/build-guard.mjs --check",
-    "test": "vitest run"
+    "check": "biome check --error-on-warnings && tsc --noEmit && knip && depcruise --config dependency-cruiser.mjs src tests/*.test.ts && node scripts/check-source.ts && jscpd src --min-lines 8 --min-tokens 16 --threshold 0 && node scripts/build-guard.mjs --check && node scripts/build-readers.mjs --check",
+    "test": "node scripts/build-readers.mjs --check && vitest run"
   }
 }
