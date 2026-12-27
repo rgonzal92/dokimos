@@ -27,6 +27,8 @@ _CHECKED = """el => {
                        'menuitemradio', 'treeitem'];
     if (!checkable.includes(role)) throw new Error();
     const checked = el.getAttribute('aria-checked')?.toLowerCase();
+    if (['option', 'treeitem'].includes(role) && !['true', 'false', 'mixed'].includes(checked))
+        throw new Error();
     return checked === 'mixed' ? 'mixed' : checked === 'true';
 }""".replace("EXPLICIT_ROLE", EXPLICIT_ROLE)
 
