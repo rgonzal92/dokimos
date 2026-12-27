@@ -4,7 +4,7 @@ from collections import Counter
 
 from ast_grep_py import SgNode
 
-from dokimos.codemap.ts._behavior import expression, identifier, properties, unwrap
+from dokimos.codemap.ts._behavior import ROUTE_KEYS, destinations, expression, identifier, properties, unwrap
 from dokimos.codemap.ts._modules import names
 from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import Effect, Input, Symbol
@@ -90,6 +90,24 @@ def _overridden(child: SgNode, prop: str) -> bool:
     return keys.count(prop) != 1 or any(c.kind() == "jsx_expression" for c in child.children())
 
 
+def _layout(opening: SgNode) -> str:
+    props = properties(opening)
+    if "path" in props:
+        return ""
+    keys = [key for key in ROUTE_KEYS if key in props]
+    if not keys:
+        return "?" if any(c.kind() == "jsx_expression" for c in opening.children()) else ""
+    if len(keys) != 1 or _overridden(opening, keys[0]):
+        return "?"
+    element = props[keys[0]]
+    if keys[0] == "element":
+        if element.kind() not in {"jsx_element", "jsx_self_closing_element"}:
+            return "?"
+    elif element.kind() != "identifier":
+        return "?"
+    return next((name for name, _ in destinations(element)), "?")
+
+
 def _uses(item: Symbol, body: SgNode, imports: dict[str, str], bindings: dict[str, str]) -> None:
     for expr in body.find_all(kind="jsx_expression"):
         local = unwrap(expr).text()
@@ -165,15 +183,42 @@ class RouteInputs:
 
     def render(self, node: SgNode, route: Symbol, owner: Symbol) -> None:
         block = next((n for n in node.ancestors() if n.kind() == "statement_block"), None)
+        self._layouts(node, route)
         if block and (element := properties(node).get("element")):
-            if block not in self.writes:
-                self.writes[block] = _writes(block.parent() or block)
             if element.kind() == "ternary_expression":
                 for field in ("consequence", "alternative"):
                     if branch := element.field(field):
                         self._child(unwrap(branch), route, owner, block)
             else:
                 self._child(element, route, owner, block)
+
+    def _changes(self, block: SgNode) -> Counter[str]:
+        if block not in self.writes:
+            self.writes[block] = _writes(block.parent() or block)
+        return self.writes[block]
+
+    def _layouts(self, node: SgNode, route: Symbol) -> None:
+        """Bind enclosing JSX layouts independently of the child's URL and rendered component."""
+        if node.kind() == "jsx_opening_element":
+            node = node.parent() or node
+        depth = 0
+        while (parent := node.parent()) and parent.kind() == "jsx_element":
+            node = parent
+            opening = node.children()[0]
+            tag = opening.field("name")
+            if tag and tag.text() != "Route":
+                return
+            if depth == 6:
+                route.issues.append("limit: route parents nested past 6")
+                return
+            depth += 1
+            if not tag:
+                continue
+            if name := _layout(opening):
+                scopes = {"statement_block", "arrow_function"}
+                scope = next((p for p in node.ancestors() if p.kind() in scopes), None)
+                shadowed = scope and self._changes(scope)[name]
+                route.refs.append(("layout", "?" if shadowed else self.imports.get(name, name)))
 
     def _child(self, child: SgNode, route: Symbol, owner: Symbol, block: SgNode) -> None:
         if child.kind() == "jsx_element":
@@ -189,7 +234,7 @@ class RouteInputs:
             key = block, name
             line = value.range().start.line + 1
             item = Input(field, name, line, target, prop, owner.name, state)
-            writes = self.writes[block]
+            writes = self._changes(block)
             item.uncertain = (
                 key in self.mutable
                 or writes[state or name] > 1

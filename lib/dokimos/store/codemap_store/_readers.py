@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 
 from dokimos.core.models import FrameMessage, Input
-from dokimos.core.sanitize import readable, shown
+from dokimos.core.sanitize import readable, shown, shown_pattern
 from dokimos.store.codemap_store import _lookup
 
 
@@ -22,6 +22,14 @@ def _resolve(state: _lookup.LinkState, src: int, ref: str, kind: str) -> int | N
 def _at(state: _lookup.LinkState, src: int, line: int) -> str:
     repo, path = state.files[src]
     return shown(f"{repo}:{path}:{line}")
+
+
+def layout(state: _lookup.LinkState, idx: int, target: str) -> set[int] | None:
+    route = state.nodes[idx]
+    if not route.ambiguous and (parent := _resolve(state, idx, target, "render")) is not None:
+        return {parent}
+    state.links[idx].issues.append(f"unresolved route parent for {shown_pattern(route.name)}")
+    return None
 
 
 def _reader(state: _lookup.LinkState, route_id: int, item: Input) -> tuple[str, str]:
