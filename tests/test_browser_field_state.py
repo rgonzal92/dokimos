@@ -390,6 +390,42 @@ async def test_field_fast_change_and_timeout(numbers: Harness) -> None:
     assert not unknown.ok and "unknown" in str(unknown.error) and not unknown.screenshot_path
 
 
+@pytest.mark.parametrize(
+    ("attributes", "key"),
+    [("type=checkbox", "Space"), ("type=range value=3 max=5", "ArrowRight")],
+)
+async def test_readonly_rejects_changeable_inputs(app: Harness, attributes: str, key: str) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(f'<input {attributes} readonly oninput="window.edited=true">')
+    result = await app.act([Step("check", "css:input", "readonly")], screenshot=True)
+    assert result.check_failed is True
+    assert not await app.page.evaluate("window.edited")
+    await app.page.locator("input").press(key)
+    assert await app.page.evaluate("window.edited")
+
+
+@pytest.mark.parametrize(
+    ("field", "readonly"),
+    [
+        ("<input aria-readonly=true>", False),
+        ("<input readonly>", True),
+        ("<input type=number readonly>", True),
+        ("<textarea readonly></textarea>", True),
+    ],
+)
+async def test_readonly_and_editable_are_exclusive(app: Harness, field: str, readonly: bool) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(f'<form oninput="window.edited=true">{field}</form>')
+    target = "css:form > *"
+    fixed = await app.act([Step("check", target, "readonly")])
+    editable = await app.act([Step("check", target, "editable")])
+    assert fixed.ok is readonly
+    assert editable.ok is not readonly
+    assert not await app.page.evaluate("window.edited")
+    await app.page.locator("form > *").press("1")
+    assert bool(await app.page.evaluate("window.edited")) is not readonly
+
+
 async def test_fill_checks_follow_the_exact_control(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content("""
