@@ -13,7 +13,7 @@ from ast_grep_py import SgNode, SgRoot
 from dokimos.codemap import _addresses as _addr
 from dokimos.codemap import _files, ts
 from dokimos.codemap._addresses import Bindings, Constants, Methods
-from dokimos.codemap._assertions import body, checks, one_line, reachable_calls, summarize
+from dokimos.codemap._assertions import body, checks, one_line, reachable_calls, step_body, summarize
 from dokimos.core.config import load_config
 from dokimos.core.models import Locator
 from dokimos.core.plan import Citation
@@ -271,7 +271,7 @@ class _Test:
                 continue
             if not (fn := call.field("function")):
                 continue
-            if fn.text() == "test.step" and (step := _simple_step(call)):
+            if step := _simple_step(call):
                 scopes.add(step)
                 continue
             args = _addr.args(call)
@@ -299,7 +299,7 @@ def _callee(call: SgNode) -> tuple[str, str]:
 
 
 def _simple_step(call: SgNode) -> SgNode | None:
-    block = body(call)
+    block = step_body(call)
     callback = block.parent() if block else None
     params = callback.field("parameters") if callback else None
     if not block or not params or params.text() != "()" or block.find(kind="variable_declarator"):

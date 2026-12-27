@@ -8,9 +8,9 @@ import msgspec
 from ast_grep_py import SgNode, SgRoot
 
 from dokimos.codemap.ts import _frames
-from dokimos.codemap.ts._behavior import direct_exit
 from dokimos.codemap.ts._extract import _OWNER_KINDS, extract_root
-from dokimos.codemap.ts._modules import Bindings, Module, describe_root
+from dokimos.codemap.ts._guards import escapes
+from dokimos.codemap.ts._modules import Bindings, Module, describe_root, expression_value
 from dokimos.codemap.ts._projects import Projects, config_file
 from dokimos.codemap.ts._resolve import Resolver
 from dokimos.core.models import Symbol
@@ -20,7 +20,8 @@ __all__ = [
     "Projects",
     "config_file",
     "describe_root",
-    "direct_exit",
+    "escapes",
+    "expression_value",
     "RepoExtraction",
     "RepoInputs",
     "analyze_repo",
