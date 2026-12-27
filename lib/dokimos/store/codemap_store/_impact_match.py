@@ -7,7 +7,6 @@ from collections.abc import Iterable
 import msgspec
 
 from dokimos.core.endpoints import declared_page_route
-from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Symbol
 from dokimos.core.sanitize import describe_rule, shown
 from dokimos.store import db, navigation
@@ -92,16 +91,10 @@ class Matches:
     def _match_endpoints(self) -> None:
         if not (paths := [x for x in self.targets if x.startswith("/")]):
             return
-        for node, name, prefix in self.cur.execute(
-            """SELECT node_id,name,
-               CASE WHEN length(attrs) BETWEEN 1 AND ? THEN json_extract(attrs,'$.owner') END
-               FROM code_nodes WHERE kind='api'""",
-            (_base.MAX_SUMMARY,),
-        ):
-            if any(endpoint_matches(name, x) or prefix and endpoint_matches(prefix, x) for x in paths):
-                self.endpoints.add(node)
-                self.start.add(node)
-                self.labels[node] = name
+        for node, name in _base.matching_endpoints(self.cur, paths, owners=True):
+            self.endpoints.add(node)
+            self.start.add(node)
+            self.labels[node] = name
 
     def _match(self) -> None:
         definitions: dict[str, set[int]] = defaultdict(set)

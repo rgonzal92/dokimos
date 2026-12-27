@@ -34,7 +34,7 @@ def route(run: Run, g: store.SourceGraph, target: str, focus: str | None) -> tup
             "Trace expects a route beginning with /. For a symbol use find -- NAME or impact -- NAME.",
             "To follow a definition on a known route, use trace --focus NAME -- /route.",
         ], True
-    roots, notes = find_route(run, target)
+    roots, notes = find_route(run, g, target)
     if len(roots) == 1:
         return _route(run, g, roots.pop(), notes, focus)
     if not roots and not focus and (lines := endpoint_lines(run, g, target)):

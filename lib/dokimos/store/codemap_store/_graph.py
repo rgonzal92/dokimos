@@ -13,10 +13,8 @@ from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Effect, Symbol, package_import
 from dokimos.store import db
 from dokimos.store.codemap_store import _base
+from dokimos.store.codemap_store._trace_queries import TraceQueries
 
-EXCLUDED = {"guard", "query_param", "storage_key", "flag", "unresolved"}
-# Bind as `kind NOT IN (SELECT value FROM json_each(?))`.
-UNLINKED_JSON = msgspec.json.encode(sorted(EXCLUDED | _base.SEARCH_ONLY_KINDS)).decode()
 _NON_EDGE = "e.kind NOT IN ('guard','flag','storage_key','query_param','import','inner')"
 _WALK = (
     "WITH RECURSIVE walk(id) AS (SELECT value FROM json_each(?) "
@@ -109,6 +107,7 @@ class SourceGraph:
         self.max_nodes = max_nodes
         self.max_links = max_links
         self.check = check
+        self.queries = TraceQueries(conn, check)
         self.compress = compress
         self.headers, self.loaded, self.contested = (set[int]() for _ in range(3))
         self.unavailable: dict[int, str] = {}
@@ -159,7 +158,7 @@ class SourceGraph:
 
     def _decode(self, row: Iterable[Any], headers: bool) -> Node:
         idx, repo, path, kind, name, line, size, data, methods = row
-        if kind in EXCLUDED:
+        if kind in _base.EXCLUDED:
             raise ValueError("Invalid node")
         if not data:
             item = Symbol(kind, name, line or 1, ambiguous=True)
@@ -240,7 +239,7 @@ class SourceGraph:
         chosen.update(("fragment", i) for i in links.get("fragment", ()))
         targets = self._targets(links)
         for kind, ref in set(owner.item.refs):
-            if kind in EXCLUDED or kind in {"import", "inner"} or kind == "resolver" and facts.resolvers:
+            if kind in _base.EXCLUDED | {"import", "inner"} or kind == "resolver" and facts.resolvers:
                 continue
             self.check()
             chosen.update((kind, dst) for dst in self._referenced(owner, kind, ref, targets))
@@ -451,6 +450,6 @@ class SourceGraph:
             for r in self._conn.execute(
                 "SELECT node_id FROM code_nodes WHERE repo_id=? AND rel_path=? AND name=?"
                 " AND kind NOT IN (SELECT value FROM json_each(?))",
-                (repo, path, name, UNLINKED_JSON),
+                (repo, path, name, _base.UNLINKED_JSON),
             )
         }

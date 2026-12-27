@@ -3,7 +3,7 @@
 import posixpath
 import re
 import sqlite3
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Callable, Iterable, Mapping, Set
 from typing import Any
 
 import msgspec
@@ -19,8 +19,10 @@ TENTATIVE = "[tentative: name-only binding]"
 UNVERIFIED = "resolver binding unverified"
 # Rows that only help keyword search and never link to code.
 SEARCH_ONLY_KINDS: frozenset[str] = frozenset({"unresolved", "ui_text"})
+EXCLUDED = {"guard", "query_param", "storage_key", "flag", "unresolved"}
 # Bind as `kind NOT IN (SELECT value FROM json_each(?))`.
 SEARCH_ONLY_JSON = msgspec.json.encode(sorted(SEARCH_ONLY_KINDS)).decode()
+UNLINKED_JSON = msgspec.json.encode(sorted(EXCLUDED | SEARCH_ONLY_KINDS)).decode()
 SYM_DECODER = msgspec.json.Decoder(Symbol)
 REASONS = {
     "nonliteral import": "The import path is calculated at runtime.",
@@ -90,6 +92,25 @@ def load_links(conn: sqlite3.Connection, keys: set[int]) -> dict[int, Links]:
     for (idx,) in conn.execute(sql, (wanted,)):
         links.setdefault(int(idx), Links()).issues.append("ambiguous control")
     return links
+
+
+def matching_endpoints(
+    cur: sqlite3.Cursor, paths: list[str], *, owners: bool = False, check: Callable[[], None] | None = None
+) -> list[tuple[int, str]]:
+    """Find saved endpoints by URL path. `owners` also matches the route prefix of the class around one."""
+    rows = cur.execute(
+        """SELECT node_id,name,
+           CASE WHEN ? AND length(attrs) BETWEEN 1 AND ? THEN json_extract(attrs,'$.owner') END
+           FROM code_nodes WHERE kind='api' ORDER BY name,repo_id,rel_path,line""",
+        (owners, MAX_SUMMARY),
+    )
+    found = []
+    for node, name, prefix in rows:
+        if check:
+            check()
+        if any(endpoint_matches(name, x) or prefix and endpoint_matches(prefix, x) for x in paths):
+            found.append((node, name))
+    return found
 
 
 def api_name(endpoint: Symbol) -> str:

@@ -29,7 +29,6 @@ class Run:
         self.kept: list[str] = []
         self.gaps: dict[str, Gap] = {}
         self.entries: list[tuple[store.Entry, str]] = []
-        self._guards: dict[int, dict[str, int]] = {}
 
     def open(self, *, compress: bool) -> store.SourceGraph:
         """Check the saved Workspace, then load its evidence entries and known gaps."""
@@ -86,13 +85,3 @@ class Run:
                 "Route and conditions unverified, conflict checks incomplete. Check source.",
                 tier=0,
             )
-
-    def guard_lines(self, node: store.Node) -> dict[str, int]:
-        """Saved condition text and source line of each `if` inside one definition."""
-        if not any(kind == "guard" for kind, _ in node.item.refs):
-            return {}
-        sql = """SELECT n.name, min(n.line) FROM code_edges e JOIN code_nodes n ON n.node_id=e.dst
-            WHERE e.src=? AND e.kind='guard' GROUP BY n.name"""
-        if node.id not in self._guards:
-            self._guards[node.id] = dict(self.conn.execute(sql, (node.id,)))
-        return self._guards[node.id]

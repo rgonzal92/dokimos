@@ -6,13 +6,11 @@ import msgspec
 
 from dokimos.codemap.trace._run import Run
 from dokimos.core.endpoints import OPTIONAL_PARAMETER, declared_page_route
-from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.sanitize import shown as safe
 from dokimos.store import codemap_store as store
 from dokimos.store import navigation as nav
 
 _FOCUS = ("component", "store", "operation", "fragment", "symbol", "function")
-_FOCUS_JSON = msgspec.json.encode(_FOCUS).decode()
 _PROBE_LIMIT = 64
 
 
@@ -37,14 +35,12 @@ def compatible_route(a: str, b: str) -> bool:
     )
 
 
-def find_route(run: Run, path: str) -> tuple[set[int], list[str]]:
+def find_route(run: Run, g: store.SourceGraph, path: str) -> tuple[set[int], list[str]]:
     plain = OPTIONAL_PARAMETER.sub(r"\1!", path)
     if not re.fullmatch(r"/(?!/)[^?\\\s\x00-\x1f\x7f]{0,511}", plain):
         raise ValueError("Expected a local pattern")
     notes: list[str] = []
-    roots = "SELECT DISTINCT node_id FROM pages JOIN page_nodes USING(page_id) WHERE route_pattern"
-    found = {r[0] for r in run.conn.execute(roots + "=? LIMIT 101", (path,))}
-    if found:
+    if found := g.queries.route_roots(path):
         return found, notes
     if "#" in path:
         notes.append("Fragment not mapped separately.")
@@ -52,15 +48,13 @@ def find_route(run: Run, path: str) -> tuple[set[int], list[str]]:
     normalized = nav.mapped_route(run.conn, path, ignore_case=True)
     if normalized is None:
         return set(), [*notes, nav.AMBIGUOUS_PAGE]
-    candidates = """ IN (SELECT route_pattern FROM route_samples WHERE sample_path=?
-                         UNION ALL SELECT ? UNION ALL SELECT ?) LIMIT 101"""
-    found = {r[0] for r in run.conn.execute(roots + candidates, (path, path, normalized))}
-    return found, notes if found else [*notes, *_related_pages(run, path, normalized)]
+    found = g.queries.sample_roots(path, normalized)
+    return found, notes if found else [*notes, *_related_pages(run, g, path, normalized)]
 
 
-def _related_pages(run: Run, path: str, normalized: str) -> list[str]:
+def _related_pages(run: Run, g: store.SourceGraph, path: str, normalized: str) -> list[str]:
     notes: list[str] = []
-    rows = list(run.conn.execute("SELECT route_pattern,page_id FROM pages ORDER BY route_pattern LIMIT 2001"))
+    rows = g.queries.pages(2001)
     if len(rows) > 2000:
         run.add_gap("partial pattern scan")
     for p, page_id in rows:
@@ -77,13 +71,7 @@ def _related_pages(run: Run, path: str, normalized: str) -> list[str]:
 
 
 def endpoint_lines(run: Run, g: store.SourceGraph, target: str) -> list[str]:
-    matched: list[int] = []
-    for idx, name in run.conn.execute(
-        "SELECT node_id,name FROM code_nodes WHERE kind='api' ORDER BY name,repo_id,rel_path,line"
-    ):
-        run.check()
-        if endpoint_matches(name, target):
-            matched.append(idx)
+    matched = g.queries.endpoints(target)
     g.get(matched)
     lines: list[str] = []
     for idx in matched:
@@ -122,14 +110,7 @@ def _focus_candidates(run: Run, g: store.SourceGraph, focus: str, first: Probe) 
         kind, _, key = focus.partition(":")
         options = g.named(key if kind in _FOCUS and ":" in key.partition("#")[0] else focus)
     else:
-        # Punctuation and Unicode names may not produce a searchable token.
-        sql = """SELECT n.node_id FROM code_nodes n WHERE n.name=?1
-                 AND n.kind IN (SELECT value FROM json_each(?2)) LIMIT 101"""
-        if re.fullmatch(r"[A-Za-z0-9]+", focus):
-            sql = """SELECT n.node_id FROM code_fts JOIN code_nodes n ON n.node_id=code_fts.rowid
-                     WHERE code_fts MATCH 'name:"' || ?1 || '"' AND n.name=?1
-                     AND n.kind IN (SELECT value FROM json_each(?2)) LIMIT 101"""
-        options = {row[0] for row in run.conn.execute(sql, (focus, _FOCUS_JSON))}
+        options = g.queries.definitions_named(focus, _FOCUS, 101)
         if len(options) > 100:
             raise store.Partial("more than 100 names. Qualify the definition")
     g.get(options, headers=True)

@@ -1,6 +1,5 @@
 """Deep Source Map store: atomic sync commit, typed Page impact, and read-only queries."""
 
-from dokimos.store.codemap_store._base import MAX_SUMMARY as MAX_SUMMARY
 from dokimos.store.codemap_store._base import REASONS as REASONS
 from dokimos.store.codemap_store._base import MapChanged as MapChanged
 from dokimos.store.codemap_store._base import MapRefreshRequired as MapRefreshRequired
@@ -37,7 +36,6 @@ from dokimos.store.codemap_store._evidence import WorkspaceEnv as WorkspaceEnv
 from dokimos.store.codemap_store._evidence import check_label as check_label
 from dokimos.store.codemap_store._evidence import format_claim as format_claim
 from dokimos.store.codemap_store._evidence import read_entries as read_entries
-from dokimos.store.codemap_store._graph import UNLINKED_JSON as UNLINKED_JSON
 from dokimos.store.codemap_store._graph import VARIANTS as VARIANTS
 from dokimos.store.codemap_store._graph import Node as Node
 from dokimos.store.codemap_store._graph import Partial as Partial
