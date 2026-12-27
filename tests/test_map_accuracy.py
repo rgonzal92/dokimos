@@ -301,6 +301,35 @@ def test_controller_keeps_absolute_action_ownership(tmp_path: Path, command: Cal
     assert "No matches" in command(tmp_path, "impact", "/banners/banners/groups/{group}")
 
 
+def test_controller_and_action_routes_survive_reordering(tmp_path: Path, command: Callable[..., str]) -> None:
+    workspace(tmp_path)
+    (tmp_path / "web/routes.tsx").write_text("""function Edit(){axios.post('/api/v2/bookings/save',{})}
+function View(){fetch('/api/v1/bookings/active')}
+function Miss(){fetch('/api/v1/bookings/save'); fetch('/api/v2/bookings/top')}
+const app=<Route path="/edit" component={Edit}/>
+const view=<Route path="/view" component={View}/>
+const other=<Route path="/miss" component={Miss}/>""")
+    controller = tmp_path / "api/Bookings.cs"
+    for first, second, a, b in (("v1", "v2", "live", "active"), ("v2", "v1", "active", "live")):
+        controller.write_text(f"""[Route("api/{first}/bookings")][Route("api/{second}/bookings")]
+public class BookingsController : ControllerBase {{
+    [HttpPost("save")] public void Save() {{}}
+    [HttpGet, Route("{a}"), Route("{b}")] public void List() {{}}
+    [HttpGet("/top")] public void Absolute() {{}}
+}}""")
+        command(tmp_path, "map", "sync", "--full")
+        for prefix in ("/api/v1/bookings", "/api/v2/bookings"):
+            for method, verb, line in (("save", "POST", 3), ("active", "GET", 4), ("live", "GET", 4)):
+                path = f"{prefix}/{method}"
+                assert f"api {path} {verb} (api:Bookings.cs:{line})" in command(tmp_path, "impact", path)
+            owned = command(tmp_path, "impact", prefix)
+            assert owned.count("Bookings.cs:") == 4 and "api /top GET" in owned, owned
+        assert command(tmp_path, "impact", "/top").count("Bookings.cs:5") == 1
+        assert "handles Save POST" in command(tmp_path, "trace", "/edit")
+        assert "handles List GET" in command(tmp_path, "trace", "/view")
+        assert "handles" not in command(tmp_path, "trace", "/miss")
+
+
 def test_http_methods_templates_and_callers(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     site = tmp_path / "api/wwwroot"

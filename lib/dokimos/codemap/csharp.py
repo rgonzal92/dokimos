@@ -72,9 +72,8 @@ def _annotations(fields: list[SgNode]) -> list[tuple[str, str, str]]:
     return found
 
 
-def template(attrs: str) -> str:
-    match = re.search(r'\bRoute\s*\(\s*"([^"]*)"', attrs)
-    return match[1] if match else ""
+def _templates(attrs: str) -> list[str]:
+    return re.findall(r'\bRoute\s*\(\s*"([^"]*)"', attrs) or [""]
 
 
 _MARKER = re.compile(
@@ -198,22 +197,38 @@ def _service(cls: SgNode, name: str, line: int) -> Symbol | None:
     return item
 
 
-def _endpoint(controller: str, prefix: str, action: str, line: int, verb: str, suffix: str) -> Symbol:
-    if suffix.startswith(("/", "~/")):
-        path = suffix.removeprefix("~").strip("/")
-    else:
-        path = "/".join(filter(None, (prefix, suffix.strip("/"))))
-    path = path.replace("[controller]", controller).replace("[action]", action)
-    node = Symbol(
-        "api",
-        "/" + path,
-        line,
-        aliases=[action],
-        owner="/" + prefix if prefix else "",
-        category=verb,
+def _endpoints(
+    class_attrs: str, controller: str, action: str, line: int, endpoints: list[tuple[str, str]], attrs: str
+) -> list[Symbol]:
+    prefixes = sorted({t.replace("[controller]", controller).strip("/") for t in _templates(class_attrs)})
+    alternatives = sorted(set(_templates(attrs)))
+    combinations = (
+        (verb.upper(), prefix, suffix)
+        for verb, template in dict.fromkeys(endpoints)
+        for suffix in ([template] if template else alternatives)
+        for prefix in prefixes
     )
-    node.effects.append(Effect(node.line, "handles", action, verb))
-    return node
+    owners: dict[tuple[str, str], set[str]] = defaultdict(set)
+    partial = False
+    for index, (verb, prefix, suffix) in enumerate(combinations):
+        if index == 128:
+            partial = True
+            break
+        if suffix.startswith(("/", "~/")):
+            path = suffix.removeprefix("~").strip("/")
+        else:
+            path = "/".join(filter(None, (prefix, suffix.strip("/"))))
+        path = path.replace("[controller]", controller).replace("[action]", action)
+        owners[verb, "/" + path].add("/" + prefix if prefix else "")
+    nodes = []
+    for (verb, path), routes in owners.items():
+        node = Symbol("api", path, line, aliases=[action], category=verb)
+        node.owner = next(iter(routes)) if len(routes) == 1 else tuple(sorted(routes))
+        node.effects.append(Effect(line, "handles", action, verb))
+        nodes.append(node)
+    if partial:
+        nodes[0].issues.append("limit: route combinations exceed 128")
+    return nodes
 
 
 def _actions(class_attrs: str, method: SgNode, attrs: str, name: str, category: str) -> list[Symbol]:
@@ -223,14 +238,8 @@ def _actions(class_attrs: str, method: SgNode, attrs: str, name: str, category: 
         return []
     action = (method.field("name") or method).text().removesuffix("Async")
     line = method.range().start.line + 1
-    if endpoints := list(_HTTP.finditer(attrs)):
-        controller = name.removesuffix("Controller")
-        prefix = template(class_attrs).replace("[controller]", controller).strip("/")
-        fallback = template(attrs)
-        return [
-            _endpoint(controller, prefix, action, line, endpoint[1].upper(), endpoint[2] or fallback)
-            for endpoint in endpoints
-        ]
+    if endpoints := _HTTP.findall(attrs):
+        return _endpoints(class_attrs, name.removesuffix("Controller"), action, line, endpoints, attrs)
     if category and category != "conflict":
         alias = re.search(r'GraphQLName\("(\w+)"', attrs)
         if re.search(r"\bSubscribe\b", attrs):

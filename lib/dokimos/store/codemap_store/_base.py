@@ -99,18 +99,18 @@ def matching_endpoints(
 ) -> list[tuple[int, str]]:
     """Find saved endpoints by URL path. `owners` also matches the route prefix of the class around one."""
     rows = cur.execute(
-        """SELECT node_id,name,
-           CASE WHEN ? AND length(attrs) BETWEEN 1 AND ? THEN json_extract(attrs,'$.owner') END
-           FROM code_nodes WHERE kind='api' ORDER BY name,repo_id,rel_path,line""",
+        """SELECT node_id,name,prefix.value FROM code_nodes
+           LEFT JOIN json_each(CASE WHEN ? AND length(attrs) BETWEEN 1 AND ? THEN attrs END,'$.owner') prefix
+           WHERE kind='api' ORDER BY name,repo_id,rel_path,line""",
         (owners, MAX_SUMMARY),
     )
-    found = []
+    found = {}
     for node, name, prefix in rows:
         if check:
             check()
         if any(endpoint_matches(name, x) or prefix and endpoint_matches(prefix, x) for x in paths):
-            found.append((node, name))
-    return found
+            found[node] = name
+    return list(found.items())
 
 
 def api_name(endpoint: Symbol) -> str:

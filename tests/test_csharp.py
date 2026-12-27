@@ -93,6 +93,16 @@ def test_public_action_in_a_restricted_controller() -> None:
     }
 
 
+def test_large_controller_and_action_route_product_reports_partial_map() -> None:
+    prefixes = "".join(f'[Route("api/v{i}")]' for i in range(16))
+    paths = "".join(f'[Route("list{i}")]' for i in range(16))
+    endpoints = csharp.extract(
+        f"{prefixes} class OrdersController {{ [HttpGet]{paths} public void Read(){{}} }}"
+    )
+    assert len(endpoints) == 128
+    assert any("limit: route combinations exceed 128" in endpoint.issues for endpoint in endpoints)
+
+
 def test_action_with_several_addresses() -> None:
     data = csharp.extract("""
     [Route("floe")] class IceController {
