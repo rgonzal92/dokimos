@@ -271,18 +271,23 @@ def test_only_a_current_matching_assertion_can_change_priority(
 def test_navigation_only_is_different_from_an_unverified_file(capsys: pytest.CaptureFixture[str]) -> None:
     proof = cited()
     file = Path("src/returns.spec.ts")
-    file.write_text("test('visit',async({page})=>{await page.goto('/devices')})")
+    file.write_text(
+        "test('visit',async({page})=>{await page.goto('/devices')})\n"
+        "test('other',async({page})=>page.goto('/devices')); test('empty',async()=>{})"
+    )
     with closing(db.connect(Path(".dokimos/state.db"))) as conn:
         sync_repos(conn, load_config().repos)
     proof.update(check="", line=0, declaration=1, revision=blake3(file.read_bytes()).hexdigest()[:16])
     cases = [
         dict(BASE, id="Visit", assertion=proof),
         dict(BASE, id="Unread", assertion=dict(proof, revision="abc")),
+        dict(BASE, id="Ambiguous", assertion=dict(proof, declaration=2)),
     ]
     assert record(dict(kind="plan", mode="smoke", cases=cases)) == 0
     preview = capsys.readouterr().out
     assert "Visit | CHECK BEHAVIOR | unknown | selected | No direct assertion in cited test" in preview
     assert "Unread | CHECK BEHAVIOR | unknown | duplicate Visit | Unverified citation" in preview
+    assert "Ambiguous | CHECK BEHAVIOR | unknown | duplicate Visit | Unverified citation" in preview
 
 
 def test_preview_checks_twenty_cited_files_and_counts_the_rest(capsys: pytest.CaptureFixture[str]) -> None:

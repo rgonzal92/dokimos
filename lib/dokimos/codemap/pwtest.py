@@ -388,14 +388,28 @@ def extract(root: SgNode, imports: Methods, issues: Issues) -> tuple[store.Seeds
     return seeds, skipped
 
 
-def assertions(source: str) -> set[tuple[int, int, str]]:
-    """List each enabled test's direct matcher calls: test line, call line and the call on one line."""
+def assertions(source: str, *, for_citation: bool = False) -> set[tuple[int, int, str]]:
+    """List each enabled test's direct checks by declaration line, matcher line and text.
+
+    Citations require a unique declaration line. Line zero and empty text cite a test without checks.
+    """
     root = SgRoot(source, "tsx").root()
-    return {
-        (test.range().start.line + 1, call.range().start.line + 1, one_line(call.text()))
-        for test, block, _ in _cases(root.find_all(kind="call_expression"), defaultdict(Counter))
-        for call, _ in checks(block)
-    }
+    blocks: defaultdict[int, list[SgNode]] = defaultdict(list)
+    for test, block, _ in _cases(root.find_all(kind="call_expression"), defaultdict(Counter)):
+        blocks[test.range().start.line + 1].append(block)
+    found: set[tuple[int, int, str]] = set()
+    for line, bodies in blocks.items():
+        if for_citation and len(bodies) != 1:
+            continue
+        direct = {
+            (line, call.range().start.line + 1, one_line(call.text()))
+            for block in bodies
+            for call, _ in checks(block)
+        }
+        if for_citation and not direct:
+            direct.add((line, 0, ""))
+        found.update(direct)
+    return found
 
 
 def verify_citations(database: Path, citations: Mapping[str, Citation]) -> dict[str, bool | None]:
@@ -416,7 +430,7 @@ def verify_citations(database: Path, citations: Mapping[str, Citation]) -> dict[
             fresh = store.read_fresh_specs(conn, load_config(), sites, max_files=CITED_FILE_CAP)
     except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, IndexError):
         return {}
-    calls = {text: assertions(text) for text in fresh.texts.values()}
+    calls = {text: assertions(text, for_citation=True) for text in set(fresh.texts.values())}
     verified: dict[str, bool | None] = {}
     for key, (proof, site) in cited.items():
         if site in fresh.omitted:
@@ -424,10 +438,9 @@ def verify_citations(database: Path, citations: Mapping[str, Citation]) -> dict[
         if site not in fresh.texts:
             continue
         found = calls[fresh.texts[site]]
-        if (proof.declaration, proof.line, one_line(proof.check)) in found:
-            verified[key] = True
-        elif not proof.line and not proof.check and all(test != proof.declaration for test, _, _ in found):
-            verified[key] = False
+        check = one_line(proof.check) if proof.line else proof.check
+        if (proof.declaration, proof.line, check) in found:
+            verified[key] = bool(proof.line)
     return verified
 
 
