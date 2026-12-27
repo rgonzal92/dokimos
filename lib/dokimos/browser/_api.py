@@ -1,19 +1,16 @@
 """Attribute one completed request to a trusted click in the current document."""
 
-import asyncio
 import json
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from urllib.parse import urlsplit
 
 import msgspec
-from playwright.async_api import CDPSession, Error, Page, Request, Response
+from playwright.async_api import CDPSession, Page, Request, Response
 
-from dokimos.browser._handles import disposed
-from dokimos.browser._snapshot import Snapshot
+from dokimos.browser import _observer
+from dokimos.browser._env import PageEnv
 from dokimos.core.api import ApiCheck, ApiResult
 from dokimos.core.config import App
-from dokimos.core.endpoints import normalize_route, page_route
+from dokimos.core.endpoints import normalize_route
 from dokimos.core.report import AttemptOutcome, AttemptRequest
 
 _LISTEN = """(() => {
@@ -64,22 +61,15 @@ def _path(app: App, url: str, check: ApiCheck) -> str:
     return path
 
 
-async def admit(view: Snapshot, app: App, request: AttemptRequest, route: str | None) -> None:
-    if not request.batch or not request.api or not _path(app, view.page.url, request.api):
+def admit(env: PageEnv, request: AttemptRequest, check: ApiCheck) -> None:
+    if not _path(env.cfg.app, env.page.url, check):
         raise ValueError("Use a supported API path on the application origin.")
-    if not route or page_route(route) not in {page_route(page) for page in request.pages}:
-        raise ValueError("Verify the API check on a Page from this case.")
-    view.require_current(request.batch.snapshot_id)
-    target = view.page.get_by_ref((request.cmd.steps[0].target or "").split(":")[-1])
-    async with disposed(await target.element_handle(timeout=500)) as handle:
-        if await handle.owner_frame() != view.page.main_frame:
-            raise ValueError("Verify API status with a click in the main frame.")
+    _observer.admit(env, request, "Verify the API check", "Verify API status with a click")
 
 
 class _Traffic:
     def __init__(self, page: Page, app: App, check: ApiCheck):
         self.page, self.app, self.check = page, app, check
-        self.url = page.url
         self.path = _path(app, page.url, check)
         self.first: Request | None = None
         self.status = 0
@@ -101,7 +91,7 @@ class _Traffic:
         if req is self.first:
             self.finished = True
 
-    def result(self, attributed: bool) -> ApiResult:
+    def result(self, attributed: bool, moved: bool) -> ApiResult:
         req = self.first
         if self.duplicate:
             return ApiResult(gap="ambiguous")
@@ -109,69 +99,39 @@ class _Traffic:
             return ApiResult(gap="incomplete")
         if req.redirected_from or req.redirected_to or 300 <= self.status < 400:
             return ApiResult(gap="redirect")
-        if (
-            not attributed
-            or self.page.url != self.url
-            or req.frame != self.page.main_frame
-            or urlsplit(req.url).query
-        ):
+        if not attributed or moved or req.frame != self.page.main_frame or urlsplit(req.url).query:
             return ApiResult(gap="unattributed")
         return ApiResult(self.status)
 
 
-async def _listen(session: CDPSession) -> int:
-    tree = await session.send("Page.getFrameTree")
-    world = await session.send("Page.createIsolatedWorld", {"frameId": tree["frameTree"]["frame"]["id"]})
-    context = int(world["executionContextId"])
-    await session.send("Runtime.evaluate", dict(expression=_LISTEN, contextId=context))
-    return context
-
-
 async def observe(
-    page: Page,
-    app: App,
-    request: AttemptRequest,
-    action: Callable[[AttemptRequest], Awaitable[AttemptOutcome]],
+    env: PageEnv, request: AttemptRequest, check: ApiCheck, action: _observer.Action
 ) -> AttemptOutcome:
-    if not request.api:
-        return await action(request)
-    traffic = _Traffic(page, app, request.api)
-    result = ApiResult(gap="unavailable")
-    cancelled = False
-    session = None
-    context = 0
-    try:
-        if traffic.path:
-            with suppress(Error, TimeoutError):
-                async with asyncio.timeout(2):
-                    session = await page.context.new_cdp_session(page)
-                    context = await _listen(session)
+    page = env.page
+    observer, traffic = _observer.Observer(env, request), _Traffic(page, env.cfg.app, check)
+
+    async def prepare(cdp: CDPSession) -> _observer.Read[ApiResult]:
+        if not traffic.path:
+            raise ValueError("Unsupported API path.")
+        _, context = await _observer.world(cdp)
+        await _observer.evaluate(cdp, context, _LISTEN)
+
+        async def read(_: AttemptOutcome | None) -> ApiResult:
+            clicked = await _observer.evaluate(cdp, context, f"finish({json.dumps(traffic.path)})")
+            return traffic.result(clicked.get("value") is True, observer.moved)
+
+        return read
+
+    async def watched(admitted: AttemptRequest) -> AttemptOutcome:
         page.on("request", traffic.start)
         page.on("response", traffic.response)
         page.on("requestfinished", traffic.end)
-        outcome = await action(request)
-    finally:
-        page.remove_listener("request", traffic.start)
-        page.remove_listener("response", traffic.response)
-        page.remove_listener("requestfinished", traffic.end)
-        if session:
-            try:
-                result = await _finish(session, context, traffic)
-            except asyncio.CancelledError:
-                cancelled = True
-    return msgspec.structs.replace(outcome, api=result, cancelled=cancelled)
+        try:
+            return await action(admitted)
+        finally:
+            page.remove_listener("request", traffic.start)
+            page.remove_listener("response", traffic.response)
+            page.remove_listener("requestfinished", traffic.end)
 
-
-async def _finish(session: CDPSession, context: int, traffic: _Traffic) -> ApiResult:
-    try:
-        if context:
-            with suppress(Error, TimeoutError):
-                query = dict(expression=f"finish({json.dumps(traffic.path)})", contextId=context)
-                async with asyncio.timeout(2):
-                    answer = await session.send("Runtime.evaluate", query)
-                return traffic.result(answer["result"].get("value") is True)
-        return ApiResult(gap="unavailable")
-    finally:
-        with suppress(Error, TimeoutError):
-            async with asyncio.timeout(2):
-                await session.detach()
+    outcome, result = await observer.run(watched, prepare, lambda _: ApiResult(gap="unavailable"), 2)
+    return msgspec.structs.replace(outcome, api=result)

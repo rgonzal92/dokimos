@@ -235,3 +235,27 @@ async def limited(app: Harness, **limits: Any) -> AsyncIterator[LivePage]:
     finally:
         await live.close()
         app.page.set_default_timeout(4000)
+
+
+def _awaits(task: "asyncio.Task[Any]") -> set[str]:
+    """Name each coroutine the task is suspended in, such as `CDPSession.detach`."""
+    names, inner = set[str](), task.get_coro()
+    while inner:
+        names.add(getattr(inner, "__qualname__", ""))
+        inner = getattr(inner, "cr_await", None)
+    return names
+
+
+async def cancel_in(task: "asyncio.Task[Any]", *stages: str) -> set[str]:
+    """Cancel once the task has waited in each stage in turn. Return where it waited afterwards."""
+    async with asyncio.timeout(20):
+        for stage in stages:
+            while stage not in _awaits(task):
+                assert not task.done(), f"Finished before {stage}"
+                await asyncio.sleep(0)
+        task.cancel()
+        later = set[str]()
+        while not task.done():
+            await asyncio.sleep(0)
+            later |= _awaits(task)
+    return later

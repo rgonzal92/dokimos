@@ -13,7 +13,7 @@ from playwright.async_api import (
     Route,
 )
 
-from browser_harness import HOME, Harness, frame_scopes, home_snapshot, ref
+from browser_harness import HOME, Harness, cancel_in, frame_scopes, home_snapshot, ref
 from browser_harness import app as app
 from browser_harness import browser as browser
 from browser_harness import empty_database as empty_database
@@ -1298,3 +1298,109 @@ async def test_torn_api_observation_never_confirms_a_save(
     assert "Interrupted" in report and "Uncertain action" in report and "## C0 BLOCKED" in report
     assert "observed 200" not in report
     assert journal.read_bytes() == torn
+
+
+async def passive_check(
+    app: Harness, capsys: pytest.CaptureFixture[str], kind: str, *, page: str = "/items/:id", target: str = ""
+) -> Act:
+    """Issue one batch that verifies a Save response or scans the page around a UI Check."""
+    from report_helpers import decision, record, start
+
+    save = "fetch('/orders/1', {method: 'PATCH'})"
+    body = f"""<button onclick="{save}">Save</button><iframe srcdoc="<button>Inner</button>"></iframe>"""
+    script = f"() => {{document.body.innerHTML = `{body}`}}"
+    assert (await app.act([HOME, Step("eval", value=script)])).ok
+    await app.page.frame_locator("iframe").get_by_role("button").wait_for()
+    tree = await app.snapshot()
+    api = kind == "api"
+    check = dict(api=dict(method="PATCH", path="/orders/:id", status=200)) if api else dict(accessibility={})
+    case = dict(id="C0", intent="CHECK BEHAVIOR", criteria=["AC1"], pages=[page], prerequisites=[], **check)
+    assert record(start("run", page) | dict(cases=[case], selected=["C0"])) == 0
+    assert record(decision("C0") | dict(source="User", expected="API PATCH /orders/:id 200")) == 0
+    capsys.readouterr()
+    batch = dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")
+    selected = {"verify_api" if api else "scan": True}
+    assert record(batch | selected | dict(snapshot_id=snapshot_id_of(tree))) == 0
+    control = target if ":" in target else ref(tree, f"button {target or 'Save'}")
+    step = Step("click", control) if api else Step("check", control, "visible")
+    return Act([step], capsys.readouterr().out.strip(), screenshot=True)
+
+
+def page_listeners(app: Harness) -> list[int]:
+    events = ("request", "response", "requestfinished")
+    return [len(app.page._impl_obj.listeners(event)) for event in events]
+
+
+@pytest.mark.parametrize("stage", ["CDPSession.send", "CDPSession.detach"])
+@pytest.mark.parametrize("kind", ["scan", "api"])
+async def test_cancelling_a_passive_check_keeps_the_completed_action(
+    app: Harness, capsys: pytest.CaptureFixture[str], kind: str, stage: str
+) -> None:
+    from dokimos.core.report import load_run
+
+    before = page_listeners(app)
+    call = asyncio.create_task(app.browser.execute(await passive_check(app, capsys, kind)))
+    later = await cancel_in(call, "Page.screenshot", stage)
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert stage == "CDPSession.detach" or "CDPSession.detach" in later
+    assert page_listeners(app) == before
+    (saved,) = load_run("trial").observations("C0")
+    assert saved.completed == 1 and saved.error is None and saved.screenshot
+    evidence = saved.scan if kind == "scan" else saved.api
+    assert evidence and evidence.gap == "unavailable"
+
+
+@pytest.mark.parametrize("kind", ["scan", "api"])
+async def test_cancelling_the_action_of_a_passive_check_leaves_it_uncertain(
+    app: Harness, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    from dokimos.core.report import load_run
+
+    before = page_listeners(app)
+    call = asyncio.create_task(app.browser.execute(await passive_check(app, capsys, kind)))
+    assert "CDPSession.detach" in await cancel_in(call, "Page.screenshot")
+    assert page_listeners(app) == before
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert load_run("trial").observations("C0") == []
+    assert '"kind":"began"' in Path(".dokimos/runs/trial/report.jsonl").read_text()
+
+
+@pytest.mark.parametrize(
+    ("kind", "wrong", "reason"),
+    [
+        ("scan", dict(page="/orders"), "on a Page from this case"),
+        ("scan", dict(target="Inner"), "in the main frame"),
+        ("scan", dict(target="text:Save"), "in the main frame"),
+        ("scan", dict(), "Stale reference"),
+        ("api", dict(page="/orders"), "on a Page from this case"),
+        ("api", dict(target="Inner"), "in the main frame"),
+    ],
+)
+async def test_a_misplaced_passive_check_is_refused_before_it_starts(
+    app: Harness, capsys: pytest.CaptureFixture[str], kind: str, wrong: dict[str, str], reason: str
+) -> None:
+    cmd = await passive_check(app, capsys, kind, **wrong)
+    if not wrong:
+        cmd = msgspec.structs.replace(
+            cmd, steps=[Step("check", ref(await app.snapshot(), "button Save"), "visible")]
+        )
+    journal = Path(".dokimos/runs/trial/report.jsonl")
+    issued = journal.read_bytes()
+    refused = (await app.browser.execute(cmd)).result
+    assert refused and not refused.ok and refused.steps_completed == 0
+    assert "No step of this call ran" in str(refused.error) and reason in str(refused.error), refused.error
+    assert journal.read_bytes() == issued
+
+
+async def test_a_scan_covers_the_main_page_after_it_navigated_again(
+    app: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.core.report import load_run
+
+    assert (await app.act([HOME])).ok
+    result = (await app.browser.execute(await passive_check(app, capsys, "scan"))).result
+    assert result and result.ok, result
+    (saved,) = load_run("trial").observations("C0")
+    assert saved.scan and saved.scan.gap == "frames omitted" and len(saved.scan.rules) >= 4

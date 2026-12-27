@@ -41,6 +41,14 @@ def _path(nodes: list[Any], raw: str) -> list[dict[str, Any]]:
     return []
 
 
+def first_ref(nodes: list[Any]) -> str:
+    """Return the first ref in reading order. The main frame lists its own before any frame's."""
+    found = (
+        node.get("ref") or first_ref(node.get("children", [])) for node in nodes if isinstance(node, dict)
+    )
+    return next(filter(None, found), "")
+
+
 def _options(node: Any) -> Iterator[dict[str, Any]]:
     for child in node.get("children", ()):
         if isinstance(child, dict):

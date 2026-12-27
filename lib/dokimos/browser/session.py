@@ -135,10 +135,12 @@ class LivePage:
 
     async def _attempt(self, request: AttemptRequest) -> AttemptOutcome:
         try:
-            if request.accessibility:
-                outcome = await _accessibility.observe(self._env, request, self._act)
+            if scan := request.accessibility:
+                outcome = await _accessibility.observe(self._env, request, scan, self._act)
+            elif api := request.api:
+                outcome = await _api.observe(self._env, request, api, self._act)
             else:
-                outcome = await _api.observe(self.page, self._env.cfg.app, request, self._act)
+                outcome = await self._act(request)
         finally:
             await self._checkpoint.release()
             late = self._monitor.take_diagnostics()
@@ -178,7 +180,9 @@ class LivePage:
         cmd = await self._view.qualify(request.cmd)
         await env.validate(cmd.steps, cmd.scope)
         if request.api:
-            await _api.admit(self._view, env.cfg.app, request, locators.location()[1])
+            _api.admit(env, request, request.api)
+        if request.accessibility:
+            _accessibility.admit(env, request)
         locators.arrive()
         if live:
             locators.page_id = 0
