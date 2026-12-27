@@ -40,7 +40,8 @@ def _merge(first: Symbol, item: Symbol) -> None:
     first.refs.extend(item.refs)
     offset = len(first.rules)
     first.control_rules.extend(
-        (offset + start, offset + end, lengths) for start, end, lengths in item.control_rules
+        msgspec.structs.replace(control, start=offset + control.start, end=offset + control.end)
+        for control in item.control_rules
     )
     first.rules.extend(item.rules)
     first.aliases.extend(item.aliases)

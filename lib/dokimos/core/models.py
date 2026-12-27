@@ -106,13 +106,22 @@ class FrameMessage(msgspec.Struct, omit_defaults=True):
     issue: str = ""
 
 
+class ControlRules(msgspec.Struct, array_like=True, frozen=True):
+    """One field's slice of rules, with length offsets and any declared schema type."""
+
+    start: int
+    end: int
+    lengths: tuple[int, ...] = ()
+    field_type: str = ""
+
+
 class Symbol(msgspec.Struct, omit_defaults=True):
     kind: str
     name: str
     line: int
     refs: list[tuple[str, str]] = []
     rules: list[tuple[str, str, str]] = []
-    control_rules: list[tuple[int, int, tuple[int, ...]]] = []
+    control_rules: list[ControlRules] = []
     aliases: list[str] = []
     effects: list[Effect] = []
     inputs: list[Input] = []

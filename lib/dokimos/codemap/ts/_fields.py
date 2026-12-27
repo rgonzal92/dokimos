@@ -8,7 +8,7 @@ from dokimos.codemap.ts import _behavior as behavior
 from dokimos.codemap.ts import _guards
 from dokimos.codemap.ts._modules import expression_value
 from dokimos.codemap.ts._requests import arguments
-from dokimos.core.models import Symbol
+from dokimos.core.models import ControlRules, Symbol
 from dokimos.core.obligations import calendar_day, stated_limit
 from dokimos.core.sanitize import NUMERIC_LITERAL, private
 
@@ -39,9 +39,9 @@ def _length(field: str, value: SgNode) -> str:
     return literal if re.fullmatch(r"[0-9]+", literal) else text
 
 
-def _form_value(option: SgNode) -> str:
+def _form_value(option: SgNode) -> SgNode | None:
     value = behavior.properties(option).get("value") if option.kind() == "object" else option
-    return value.text() if value and value.kind() not in {"false", "object"} else ""
+    return value if value and value.kind() not in {"false", "object"} else None
 
 
 def pair_rules(owner: Symbol, field: str, value: SgNode) -> None:
@@ -49,11 +49,17 @@ def pair_rules(owner: Symbol, field: str, value: SgNode) -> None:
     value = expression_value(value)
     if value.kind() == "object":
         for key, option in behavior.properties(value).items():
-            if key in {"required", "min", "max", "pattern"} and (text := _form_value(option)):
-                owner.rules.append((field, _REGISTER_RULES[key], text))
+            if key in {"required", "min", "max", "pattern"} and (bound := _form_value(option)):
+                owner.rules.append((field, _REGISTER_RULES[key], bound.text()))
         return
+    _zod_rules(owner, field, value)
+
+
+def _zod_rules(owner: Symbol, field: str, value: SgNode) -> None:
+    """Walk back to the constructor. Bounds after a transformation can measure a different type."""
     rules = []
     implied = True
+    after_transform = 0
     while value.kind() == "call_expression" and (fn := value.field("function")):
         receiver, method = fn.field("object"), fn.field("property")
         if not receiver or not method:
@@ -67,21 +73,39 @@ def pair_rules(owner: Symbol, field: str, value: SgNode) -> None:
             implied = False
         value = expression_value(receiver)
         if value.kind() in {"identifier", "member_expression"} and value.text() in {"z", "z.coerce"}:
+            start = len(owner.rules)
             owner.rules.extend(reversed(rules))
+            end = len(owner.rules) - after_transform
+            if start < end:
+                kind = name if name in {"number", "string"} else ""
+                owner.control_rules.append(ControlRules(start, end, field_type=kind))
+            if after_transform:
+                owner.control_rules.append(ControlRules(end, len(owner.rules)))
             if implied:
                 owner.rules.append((field, "required", ""))
             return
+        if name in {"array", "pipe", "transform", "or", "and"}:
+            after_transform = len(rules)
 
 
 def register_rules(owner: Symbol, args: list[SgNode]) -> None:
     """Form-library rules such as `register("email", {required: true, maxLength: 80})`."""
     if len(args) < 2 or args[0].kind() != "string" or args[1].kind() != "object":
         return
-    for key, value in behavior.properties(args[1]).items():
-        if (rule := _REGISTER_RULES.get(key)) and (text := _form_value(value)):
+    field = args[0].text()[1:-1]
+    start = len(owner.rules)
+    lengths: list[int] = []
+    for key, option in behavior.properties(args[1]).items():
+        if (rule := _REGISTER_RULES.get(key)) and (value := _form_value(option)):
+            text = value.text()
             if rule == "required":
-                text = _required(behavior.properties(value).get("value", value))
-            owner.rules.append((args[0].text()[1:-1], rule, text))
+                text = _required(value)
+            elif key in {"minLength", "maxLength"}:
+                text = _length(field, value)
+                lengths.append(len(owner.rules) - start)
+            owner.rules.append((field, rule, text))
+    if len(owner.rules) > start:
+        owner.control_rules.append(ControlRules(start, len(owner.rules), tuple(lengths)))
 
 
 def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:
@@ -109,7 +133,7 @@ def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:
             if literal := _literal_bound(attr, value, date_input):
                 owner.rules.append((field, attr, literal))
     if len(owner.rules) > start:
-        owner.control_rules.append((start, len(owner.rules), tuple(lengths)))
+        owner.control_rules.append(ControlRules(start, len(owner.rules), tuple(lengths)))
 
 
 def _literal_bound(attr: str, value: SgNode, date_input: bool) -> str:
