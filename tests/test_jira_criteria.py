@@ -330,6 +330,12 @@ _OPPOSITE_PAIRS = [
     ("Balance must be −1", "Balance must be 1"),
     ("Balance must be +1.5", "Balance must be -1.5"),
     ("Balance must be -.5", "Balance must be +.5"),
+    ("Show at least 6 rows", "Show at most 5 rows"),
+    ("The row count must be >= 5", "The row count must be < 5"),
+    ("When online, show <= 5 rows", "When online, show > 5 rows"),
+    ("If stock < 10, show ≥ 6 rows", "If stock < 10, show ≤ 5 rows"),
+    ("Show more than 5 rows if saved", "Show at most 5 rows if saved"),
+    ("The balance must be at least $1,500.01", "The balance must be <= $1500"),
     ("The balance must be $1,500.00", "The balance must be $500.00"),
     ("The balance must be $1500.00", "The balance must be $500.00"),
     ("When the balance is $1,500, show tax", "When the balance is $1500, hide tax"),
@@ -383,16 +389,23 @@ def test_disputed_rules_are_blocked_while_others_can_proceed(
     assert citation("Keep the route").startswith(f"jira {SITE} {ISSUE} section ")
 
 
-_EQUIVALENT_AMOUNTS = [
+_COMPATIBLE_AMOUNTS = [
     ("The balance must be $1,500.00", "The balance must be $1500.00"),
     ("Balance must be −1,500,000", "Balance must be -1500000"),
+    ("Show at least 3 rows", "Show at most 5 rows"),
+    ("Show at least 5 rows", "Show at most 5 rows"),
+    ("The row count must be >= 5", "The row count must be <= 5"),
+    ("Show at least 6 rows", "Show at most 5 columns"),
+    ("When online, show > 5 rows", "When offline, show <= 5 rows"),
+    ("Show at least 6 rows if saved", "Show at most 5 rows if pending"),
+    ("When the row count is > 5, show tax", "When the row count is <= 5, show tax"),
 ]
 
 
 @pytest.mark.parametrize(
     ("first", "second"),
     [
-        *_EQUIVALENT_AMOUNTS,
+        *_COMPATIBLE_AMOUNTS,
         ("Show route A-1", "Show route A-2"),
         ("Show route A-1,500", "Show route A-1,600"),
         ("When the balance is $1,500, show tax", "When the balance is $1,600, hide tax"),
@@ -799,7 +812,7 @@ def test_inline_content_never_leaves_a_partial_rule(connection: Path, source: st
 @pytest.mark.parametrize(
     ("short", "long"),
     [
-        *_EQUIVALENT_AMOUNTS,
+        *_COMPATIBLE_AMOUNTS,
         ('Show "AB  CD"', 'Display "AB  CD"'),
         ("Balance must be -1", "Balance must be −1"),
         ("Balance must be 1", "Balance must be +1"),
@@ -809,7 +822,7 @@ def test_inline_content_never_leaves_a_partial_rule(connection: Path, source: st
         ("Don't save", "Do not save"),
     ],
 )
-def test_equivalent_statements_keep_their_citations(connection: Path, short: str, long: str) -> None:
+def test_compatible_statements_keep_their_citations(connection: Path, short: str, long: str) -> None:
     from dokimos.core.config import load_config
     from dokimos.jira.client import read_ticket
 

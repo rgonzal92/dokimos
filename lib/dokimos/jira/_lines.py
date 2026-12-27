@@ -2,7 +2,8 @@
 
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from decimal import Decimal
 
 from dokimos.core.sanitize import fold_spaces, mask, quoted_parts
 
@@ -20,6 +21,16 @@ _UNCLEAR = re.compile(
 
 _LIST_PREFIX = re.compile(r"^(?:[-*•]|[0-9]+[.)])\s+")
 _NUMBER = re.compile(r"(?<![\w+−-])(?<!\d,)[+−-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)\b")
+_COMPARISONS = {
+    "at least": ">=",
+    "at most": "<=",
+    "greater than": ">",
+    "more than": ">",
+    "less than": "<",
+    "fewer than": "<",
+}
+_BOUND = re.compile(rf"(\b(?:{'|'.join(_COMPARISONS)})|[<>]=?) *([$£€]?)({_NUMBER.pattern})")
+type _Endpoints = dict[str, tuple[Decimal, int]]
 
 
 def starts_section(summary: str) -> bool:
@@ -92,10 +103,44 @@ def conflicts(lines: Iterable[str]) -> set[str]:
     statements = {line: _statement(line) for line in lines}
     subjects = {text: _subject(text) for text in set(statements.values())}
     counts = Counter(subjects.values())
-    return {line for line, text in statements.items() if counts[subjects[text]] > 1}
+    impossible = _incompatible_bounds(subjects)
+    return {line for line, text in statements.items() if counts[subjects[text]] > 1 or text in impossible}
+
+
+def _outcome_bound(prose: str) -> re.Match[str] | None:
+    start = 0
+    for begin, end in _conditions(prose):
+        if match := _BOUND.search(prose, start, begin):
+            return match
+        start = end
+    return _BOUND.search(prose, start)
+
+
+def _incompatible_bounds(statements: Iterable[str]) -> set[str]:
+    """Compare each bound against the tightest opposing limit, ordering < x before x before > x."""
+    groups: dict[tuple[str, str, str], tuple[_Endpoints, _Endpoints]] = {}
+    for statement in statements:
+        parts = quoted_parts(statement)
+        parts[::2] = map(str.casefold, parts[::2])
+        if not (match := _outcome_bound(_unquoted(parts))):
+            continue
+        text = "".join(parts)
+        key = text[: match.start()].rstrip(), match[2], text[match.end() :]
+        lower, upper = groups.setdefault(key, ({}, {}))
+        op = _COMPARISONS.get(match[1], match[1])
+        limits = lower if op.startswith(">") else upper
+        limits[statement] = Decimal(match[3]), {">": 1, "<": -1}.get(op, 0)
+    disputed = set[str]()
+    for lower, upper in groups.values():
+        if lower and upper:
+            minimum, maximum = max(lower.values()), min(upper.values())
+            disputed.update(line for line, value in lower.items() if value > maximum)
+            disputed.update(line for line, value in upper.items() if value < minimum)
+    return disputed
 
 
 def _expand(text: str) -> str:
+    text = text.replace("≥", ">=").replace("≤", "<=")
     text = _NUMBER.sub(lambda m: m[0].replace(",", "").replace("−", "-").removeprefix("+"), text)
     text = re.sub(r"\b(can)(?:not|['’]t)\b", r"\1 not", text, flags=re.I)
     text = re.sub(r"\b(w)on['’]t\b", r"\1ill not", text, flags=re.I)
@@ -107,21 +152,28 @@ def _expand(text: str) -> str:
     )
 
 
+def _conditions(prose: str) -> Iterator[tuple[int, int]]:
+    for condition in re.finditer(r"\b(?:if|when|unless|while)\b[^,]*", prose):
+        if condition.span() == (0, len(prose)):
+            state = re.search(r"\b(?:is|are|be) (?:not )?(?!not )\S+ ", prose)
+            yield 0, state.end() if state else 0
+        else:
+            yield condition.span()
+
+
+def _unquoted(parts: list[str]) -> str:
+    return "".join("_" * len(part) if i % 2 else part for i, part in enumerate(parts))
+
+
 def _subject(text: str) -> str:
     values = quoted_parts(text.casefold())
     values[1::2] = [part[0] + " ".join(part[1:-1].split()) + part[-1] for part in values[1::2]]
     text = "".join(values)
-    values[1::2] = ["_" * len(part) for part in values[1::2]]
-    prose = "".join(values)
     start = 0
     parts: list[str] = []
-    for condition in re.finditer(r"\b(?:if|when|unless|while)\b[^,]*", prose):
-        if condition.span() == (0, len(text)):
-            state = re.search(r"\b(?:is|are|be) (?:not )?(?!not )\S+ ", prose)
-            end = state.end() if state else 0
-            return text[:end] + _outcome(text[end:])
-        parts.extend((_outcome(text[start : condition.start()]), text[condition.start() : condition.end()]))
-        start = condition.end()
+    for begin, end in _conditions(_unquoted(values)):
+        parts.extend((_outcome(text[start:begin]), text[begin:end]))
+        start = end
     return "".join(parts) + _outcome(text[start:])
 
 
