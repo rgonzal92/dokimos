@@ -16,8 +16,8 @@ from dokimos.core.plan import PlanAudit, summarize_ledgers
 from dokimos.core.report import DEFAULT_ENV, ReportEnv, RunAudit, newest_run, summarize_run
 from dokimos.store import db
 from dokimos.store.audit import DatabaseAudit, read_database
+from dokimos.store.plan_files import MissingPlanFolder, RecoveryNeeded, plan_folder
 from dokimos.surface import build_info
-from dokimos.surface._plan_files import MissingPlanFolder, RecoveryNeeded, plan_folder
 
 
 class ConfigAudit(msgspec.Struct, frozen=True):

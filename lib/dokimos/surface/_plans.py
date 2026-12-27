@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from dokimos.core.plan import BatchSelection, CoverageLedger, PriorRun, StaleReport
     from dokimos.core.report import Start
     from dokimos.jira.client import Ticket
-    from dokimos.surface._plan_files import PlanFolder
+    from dokimos.store.plan_files import PlanFolder
     from dokimos.surface.context_packet import Briefing
 
 ACTIONS = ("seed", "save", "confirm", "check", "start")
@@ -84,7 +84,7 @@ def _start_options(start: argparse.ArgumentParser) -> None:
 
 def _legacy(args: argparse.Namespace) -> None:
     from dokimos.core.sanitize import mask
-    from dokimos.surface._plan_files import plan_folder
+    from dokimos.store.plan_files import plan_folder
 
     if args.init and args.path:
         raise SettingsError("Use --init without a plan path.")
@@ -165,7 +165,7 @@ def _fresh_name(target: str) -> str:
 def _free_name(given: str, name: str | None) -> str:
     """Refuse an unsafe target or a used name before any lookup starts."""
     from dokimos.core.sanitize import evidence_text
-    from dokimos.surface._plan_files import plan_folder, plan_name
+    from dokimos.store.plan_files import plan_folder, plan_name
 
     if not given or evidence_text(given) != given or not given.isprintable():
         raise SettingsError("Supply one short target without private values.")
@@ -189,8 +189,8 @@ def _create(
     from dokimos import __version__
     from dokimos.core.plan import seed_ledger
     from dokimos.jira.client import ticket_key
+    from dokimos.store.plan_files import plan_folder
     from dokimos.surface._intent import ticket_goal
-    from dokimos.surface._plan_files import plan_folder
     from dokimos.surface.context_packet import Briefing
 
     target, base = (args.target or "").strip(), (args.diff or "").strip()
@@ -277,7 +277,7 @@ def _save(args: argparse.Namespace, database: Path) -> None:
     from dokimos.codemap.pwtest import verify_citations
     from dokimos.core.plan import PlanUpdate, apply_save
     from dokimos.core.report import CITED_FILE_CAP
-    from dokimos.surface._plan_files import plan_folder, plan_name
+    from dokimos.store.plan_files import plan_folder, plan_name
 
     name, update = plan_name(args.plan), _decode(args.record, PlanUpdate)
     with plan_folder(write=True) as folder:
@@ -299,7 +299,7 @@ def _save(args: argparse.Namespace, database: Path) -> None:
 def _confirm(args: argparse.Namespace) -> None:
     from dokimos.core.plan import Confirmation, apply_confirm
     from dokimos.core.sanitize import shown
-    from dokimos.surface._plan_files import plan_folder, plan_name
+    from dokimos.store.plan_files import plan_folder, plan_name
 
     name, answers = plan_name(args.plan), _decode(args.record, tuple[Confirmation, ...])
     with plan_folder(write=True) as folder:
@@ -341,7 +341,7 @@ def _check(args: argparse.Namespace, database: Path) -> None:
     from dokimos.codemap.pwtest import verify_citations
     from dokimos.core.config import load_config
     from dokimos.core.plan import check_stale
-    from dokimos.surface._plan_files import plan_folder, plan_name
+    from dokimos.store.plan_files import plan_folder, plan_name
 
     with plan_folder(write=not args.no_sync) as folder:
         if folder.notice:
@@ -431,8 +431,8 @@ def _start(args: argparse.Namespace, database: Path) -> None:
     from dokimos.core.plan import BatchRequest, completed, select_batch
     from dokimos.core.report import record_event
     from dokimos.core.sanitize import fence, fence_json
+    from dokimos.store.plan_files import plan_folder, plan_name
     from dokimos.surface._inference import evidence
-    from dokimos.surface._plan_files import plan_folder, plan_name
     from dokimos.surface._report import authority, gitlab_history
 
     notice = kept = revision = ""

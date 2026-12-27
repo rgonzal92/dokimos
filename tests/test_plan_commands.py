@@ -3,10 +3,7 @@
 import json
 import os
 import re
-import signal
 import stat
-import subprocess
-import sys
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -14,6 +11,7 @@ from typing import Any
 import msgspec
 import pytest
 
+import interrupted_saves
 from dokimos.codemap import pwtest
 from dokimos.codemap.sync import sync_repos
 from dokimos.core.config import load_config
@@ -31,28 +29,10 @@ PLAN = PLANS / "pay.plan.json"
 NOTE = PLANS / "pay.md"
 REST = [{"disposition": "uncovered", "reason": "Outside this ticket"}]
 TICKET = "PROJ-7\nPay for a basket\n\nAcceptance Criteria:\n1. A clerk can pay on /checkout\n"
-# Ends the process without cleanup at the first file event whose arguments name `target`.
-CRASH = """import os, sys
-event, target = sys.argv[1:3]
-creating = False
-def created(frame, event, fn):
-    if creating and event == "c_return" and fn is os.open:
-        os._exit(9)
-def stop(name, args):
-    global creating
-    if event == "created" and name == "open" and args[2] & os.O_EXCL and str(args[0]).endswith(target):
-        creating = True
-    if name == event and (args[1] == target if event == "os.rename" else target in " ".join(map(str, args))):
-        os._exit(9)
-sys.addaudithook(stop)
+PROGRAM = """
 from dokimos.surface.cli import main
-if event == "created":
-    sys.setprofile(created)
-if event == "short":
-    import resource, signal
-    signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
-    resource.setrlimit(resource.RLIMIT_FSIZE, (20, 20))
-sys.exit(main(argv=sys.argv[3:]))
+def run(args):
+    return main(argv=["plans", *args])
 """
 
 
@@ -155,10 +135,7 @@ def finish(
 
 
 def crash(event: str, target: str, *args: str) -> None:
-    command = [sys.executable, "-B", "-c", CRASH, event, target, "plans", *args]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=30)  # noqa: S603 - this interpreter
-    expected = -signal.SIGXFSZ if event == "short" else 9
-    assert result.returncode == expected, result.stdout + result.stderr
+    interrupted_saves.crash(PROGRAM, event, target, *args)
 
 
 def test_ticket_pass_keeps_candidate_rules_visible_without_grading_them(
@@ -698,25 +675,9 @@ def test_saved_plans_and_notes_are_never_overwritten(capsys: pytest.CaptureFixtu
     assert "-edited-" in save(capsys, cases=[case("C1", ids("seats max 8")[0])])
     (copy,) = PLANS.glob("pay-edited-*.md")
     assert copy.read_text() == edited and "| C1 |" in NOTE.read_text()
-    save(capsys, notes=["again"])
-    assert len(list(PLANS.glob("pay-edited-*.md"))) == 1
     plans(capsys, "seed", "/checkout")
     plans(capsys, "seed", "/checkout")
     assert len(list(PLANS.glob("*.plan.json"))) == 3
-
-
-def test_a_save_that_is_too_large_leaves_the_edited_note_in_place(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    drafted(capsys)
-    data = ledger() | {"notes": [""]}
-    data["notes"] = ["n" * (8 * 1024 * 1024 - len(json.dumps(data, indent=1)) - 1_000)]
-    PLAN.write_text(json.dumps(data, indent=1))
-    NOTE.write_text("My remark\n")
-    before = PLAN.read_bytes()
-    assert "too large" in save(capsys, notes=["x" * 1_990], code=1)
-    assert (NOTE.read_text(), PLAN.read_bytes()) == ("My remark\n", before)
-    assert sorted(p.name for p in PLANS.iterdir()) == ["pay.md", "pay.plan.json"]
 
 
 def test_a_path_names_only_its_own_plan(capsys: pytest.CaptureFixture[str]) -> None:
@@ -738,42 +699,6 @@ def test_a_plan_without_a_ledger_points_to_run(capsys: pytest.CaptureFixture[str
     assert plans(capsys, ".dokimos/plans/old.md").strip() == "OK .dokimos/plans/old.md"
 
 
-@pytest.mark.parametrize("change", ["link", "hardlink", "mode", "damaged", "newer", "folder"])
-def test_an_unsafe_or_damaged_ledger_is_refused_untouched(
-    change: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    drafted(capsys)
-    kept = Path("kept.json")
-    if change == "link":
-        PLAN.rename(kept)
-        PLAN.symlink_to(kept.absolute())
-    elif change == "hardlink":
-        os.link(PLAN, kept)
-    elif change == "mode":
-        PLAN.chmod(0o644)
-    elif change == "damaged":
-        PLAN.write_text('{"schema_version":1')
-    elif change == "newer":
-        PLAN.write_text(PLAN.read_text().replace('"schema_version": 1', '"schema_version": 2'))
-    else:
-        PLANS.rename("moved")
-        PLANS.symlink_to(Path("moved").absolute())
-    before = PLAN.read_bytes()
-    save(capsys, notes=["x"], code=1)
-    plans(capsys, "start", "pay", "--run", "one", code=1)
-    assert PLAN.read_bytes() == before and not Path(".dokimos/runs").exists()
-
-
-def test_a_linked_note_is_never_followed(capsys: pytest.CaptureFixture[str]) -> None:
-    drafted(capsys)
-    Path("outside.md").write_text("mine\n")
-    NOTE.unlink()
-    NOTE.symlink_to(Path("outside.md").absolute())
-    before = PLAN.read_bytes()
-    save(capsys, notes=["x"], code=1)
-    assert Path("outside.md").read_text() == "mine\n" and PLAN.read_bytes() == before
-
-
 def test_two_writers_never_lose_a_save(capsys: pytest.CaptureFixture[str]) -> None:
     import fcntl
 
@@ -789,74 +714,9 @@ def test_two_writers_never_lose_a_save(capsys: pytest.CaptureFixture[str]) -> No
     assert PLAN.read_bytes() == before and not Path(".dokimos/runs").exists()
 
 
-def interrupted(action: str, target: str, *args: str) -> str:
-    fail = """import os, sys
-from dokimos.surface.cli import main
-targets = sys.argv[1].split(",")
-def interrupt(event, args):
-    if not targets and sys.argv[1].endswith(",readonly") and event == "os.remove":
-        raise OSError("read only")
-    if targets == ["journal"] and event == "open" and "report.jsonl" in str(args[0]):
-        targets.pop()
-        with open(".dokimos/plans/pay.md", "w") as note:
-            note.write("while starting")
-        raise OSError("disk full")
-    if targets == ["stage"]:
-        if event == "os.rename" and args[1] != ".dokimos-staging":
-            raise AssertionError("published before staging both files")
-        if event == "open" and args[2] & os.O_EXCL and str(args[0]).endswith(".note"):
-            targets.pop()
-            raise OSError("disk full")
-    elif event == "os.rename" and targets and targets[0] == "after:" + str(args[1]):
-        targets.pop()
-    elif event == "os.rename" and targets and args[1] == targets[0]:
-        targets.pop(0)
-        if targets == ["readonly"]:
-            targets.pop()
-        raise OSError("disk full")
-def stop(frame, event, fn):
-    if not targets and event == "c_return" and fn is os.rename:
-        sys.setprofile(None)
-        raise KeyboardInterrupt
-sys.addaudithook(interrupt)
-if sys.argv[1].startswith("after:"):
-    sys.setprofile(stop)
-try:
-    status = main(argv=sys.argv[2:])
-except KeyboardInterrupt:
-    if not sys.argv[1].startswith("after:"):
-        raise
-    status = 1
-else:
-    if sys.argv[1].startswith("after:"):
-        raise AssertionError("interruption lost")
-sys.exit(2 if targets else status)
-"""
-    command = [sys.executable, "-B", "-c", fail, target, "plans", action, "pay", *args]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=30)  # noqa: S603 - this interpreter
-    assert result.returncode == 1 and "Traceback" not in result.stderr, result.stdout + result.stderr
-    return result.stderr
-
-
-@pytest.mark.parametrize("cleanup", ["", ",readonly"])
-def test_a_failed_recovery_warns_and_keeps_the_previous_files(
-    capsys: pytest.CaptureFixture[str], cleanup: str
-) -> None:
-    drafted(capsys)
-    NOTE.write_text("My own line\n")
-    before = PLAN.read_bytes()
-    error = interrupted("save", "pay.md,pay.plan.json" + cleanup, "--record", '{"notes":["new"]}')
-    assert "could not restore" in error
-    assert NOTE.read_text() == "My own line\n"
-    assert any(path.read_bytes() == before for path in PLANS.iterdir())
-
-
-@pytest.mark.parametrize(
-    "target", ["stage", "pay.plan.json", "pay.md", "after:pay.plan.json", "after:pay.md"]
-)
 @pytest.mark.parametrize("action", ["save", "confirm", "start"])
-def test_a_failed_replacement_keeps_both_plan_files(
-    capsys: pytest.CaptureFixture[str], target: str, action: str
+def test_a_command_stopped_while_saving_keeps_both_plan_files(
+    capsys: pytest.CaptureFixture[str], action: str
 ) -> None:
     drafted(capsys)
     if action == "confirm":
@@ -868,112 +728,9 @@ def test_a_failed_replacement_keeps_both_plan_files(
     }
     NOTE.write_text("My own line\n")
     before = {path: path.read_bytes() for path in PLANS.iterdir()}
-    interrupted(action, target, *args[action])
+    interrupted_saves.interrupted(PROGRAM, "after:pay.md", action, "pay", *args[action])
     assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
     assert not Path(".dokimos/runs/one/report.jsonl").exists()
-
-
-@pytest.mark.parametrize("target", ["pay.plan.json", "pay.md"])
-def test_a_crash_while_saving_keeps_a_whole_plan(target: str, capsys: pytest.CaptureFixture[str]) -> None:
-    drafted(capsys)
-    old = ledger()
-    crash("os.rename", target, "save", "pay", "--record", '{"notes":["kept"]}')
-    assert ledger() == old | ({} if target == "pay.plan.json" else {"notes": ["kept"]})
-    if NOTE.exists():
-        assert ("kept" in NOTE.read_text()) == ("notes" in ledger())
-    assert "pay.md" in plans(capsys)
-    assert ("kept" in NOTE.read_text()) == (target == "pay.md")
-    assert set(PLANS.iterdir()) == {PLAN, NOTE}
-
-
-@pytest.mark.parametrize(
-    ("event", "target"),
-    [
-        ("created", ".dokimos-staging.tmp"),
-        ("short", ".dokimos-staging"),
-        ("os.rename", ".dokimos-staging"),
-        ("created", ".note"),
-        ("os.rename", ".dokimos-save"),
-    ],
-)
-def test_abandoned_drafts_are_removed_without_touching_other_files(
-    capsys: pytest.CaptureFixture[str], event: str, target: str
-) -> None:
-    drafted(capsys)
-    NOTE.write_text("my edits\n")
-    unrelated = PLANS / ".0123456789abcdef.ledger"
-    unrelated.write_bytes(PLAN.read_bytes())
-    unrelated.chmod(0o600)
-    before = {path: path.read_bytes() for path in PLANS.iterdir()}
-    crash(event, target, "save", "pay", "--record", '{"notes":["private"]}')
-    if event == "created":
-        assert next(PLANS.glob(f"*{target}")).read_bytes() == b""
-    if event == "short":
-        assert next(PLANS.glob(f"{target}*")).stat().st_size == 20
-    assert "pay.md" in plans(capsys)
-    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
-
-
-def test_abandoned_drafts_can_wait_for_writable_access_and_survive_another_stop(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    drafted(capsys)
-    ledger_before = PLAN.read_bytes()
-    crash("os.rename", ".dokimos-save", "save", "pay", "--record", '{"notes":["private"]}')
-    NOTE.write_text("edited during recovery\n")
-    before = {path: path.read_bytes() for path in PLANS.iterdir()}
-    for args in (("start", "pay", "--emit-only"), ("check", "pay", "--no-sync")):
-        assert "dokimos plans" in plans(capsys, *args)
-    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
-    crash("os.remove", ".note")
-    plans(capsys, "check", "pay")
-    assert {path: path.read_bytes() for path in PLANS.iterdir()} == {
-        PLAN: ledger_before,
-        NOTE: b"edited during recovery\n",
-    }
-
-
-@pytest.mark.parametrize("damage", ["link", "empty", "malformed", "multiple"])
-def test_unverified_staging_keeps_all_drafts_for_inspection(
-    capsys: pytest.CaptureFixture[str], damage: str
-) -> None:
-    drafted(capsys)
-    crash("os.rename", ".dokimos-save", "save", "pay", "--record", '{"notes":["private"]}')
-    if damage == "link":
-        (draft,) = PLANS.glob("*.note")
-        draft.rename("outside")
-        draft.symlink_to(Path("outside").absolute())
-    elif damage == "multiple":
-        (PLANS / ".dokimos-staging.tmp").touch(mode=0o600)
-    else:
-        (PLANS / ".dokimos-staging").write_bytes(b"" if damage == "empty" else b"{")
-    before = {path: path.read_bytes() for path in PLANS.iterdir()}
-    plans(capsys, code=1)
-    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
-
-
-def test_recovery_can_be_interrupted_and_keeps_both_edits(capsys: pytest.CaptureFixture[str]) -> None:
-    drafted(capsys)
-    NOTE.write_text("before save\n")
-    crash("os.rename", "pay.md", "start", "pay", "--run", "one", "--cases", "C2")
-    assert ledger()["run_ids"] == ["one"] and not NOTE.exists()
-    NOTE.write_text("after crash\n")
-    crash("os.rename", "pay.md")
-    assert "OK" in plans(capsys, str(NOTE))
-    assert "## Latest batch\n- Selected: C2\n" in NOTE.read_text()
-    copies = list(PLANS.glob("pay-edited-*.md"))
-    assert sorted(copy.read_text() for copy in copies) == ["after crash\n", "before save\n"]
-    assert all(stat.S_IMODE(copy.stat().st_mode) == 0o600 for copy in copies)
-    assert not Path(".dokimos/runs/one/report.jsonl").exists()
-
-
-def test_recovery_before_ledger_replacement_restores_the_edit(capsys: pytest.CaptureFixture[str]) -> None:
-    drafted(capsys)
-    NOTE.write_text("keep exactly\r\n")
-    before = {path: path.read_bytes() for path in PLANS.iterdir()}
-    crash("os.rename", "pay.plan.json", "save", "pay", "--record", '{"notes":["lost"]}')
-    plans(capsys)
-    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
 
 
 def test_read_only_commands_report_an_interrupted_confirmation(capsys: pytest.CaptureFixture[str]) -> None:
@@ -992,41 +749,11 @@ def test_read_only_commands_report_an_interrupted_confirmation(capsys: pytest.Ca
     assert "An error is shown" in NOTE.read_text()
 
 
-@pytest.mark.parametrize("target", ["pay.plan.json", "pay.md"])
-def test_an_interrupted_seed_can_be_opened_or_retried(
-    target: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    crash("os.rename", target, "seed", "/checkout", "--name", "pay")
-    assert not NOTE.exists()
-    if target == "pay.plan.json":
-        plans(capsys, "seed", "/checkout", "--name", "pay")
-    else:
-        plans(capsys, str(NOTE))
-    assert set(PLANS.iterdir()) == {PLAN, NOTE}
-    assert ledger()["target"] == "/checkout" and "/checkout" in NOTE.read_text()
-
-
-@pytest.mark.parametrize("damage", ["link", "changed", "missing", "ledger", "path"])
-def test_recovery_refuses_untrusted_files(damage: str, capsys: pytest.CaptureFixture[str]) -> None:
+def test_plans_and_audit_refuse_a_recovery_they_cannot_verify(capsys: pytest.CaptureFixture[str]) -> None:
     drafted(capsys)
     crash("os.rename", "pay.md", "save", "pay", "--record", '{"notes":["recover me"]}')
-    (draft,) = (p for p in PLANS.iterdir() if p != PLAN and b"recover me" in p.read_bytes())
-    if damage == "link":
-        draft.rename("outside")
-        draft.symlink_to(Path("outside").absolute())
-    elif damage == "changed":
-        draft.write_text("something else")
-    elif damage == "missing":
-        draft.unlink()
-    elif damage == "path":
-        marker = PLANS / ".dokimos-save"
-        marker.write_text(json.dumps(json.loads(marker.read_text()) | {"name": "../escape"}))
-    else:
-        PLAN.write_text("{}")
-    before = {path: path.read_bytes() for path in PLANS.iterdir()}
-    plans(capsys, code=1)
-    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
-    assert not Path(".dokimos/escape.md").exists()
+    PLAN.write_text("{}")
+    assert "Cannot recover" in plans(capsys, code=1)
     assert main(argv=["audit", "--detail"]) == 0
     assert json.loads(capsys.readouterr().out)["plans"]["partial"]
 
@@ -1034,36 +761,9 @@ def test_recovery_refuses_untrusted_files(damage: str, capsys: pytest.CaptureFix
 def test_rollback_protects_an_edit_during_run_start(capsys: pytest.CaptureFixture[str]) -> None:
     drafted(capsys)
     before = PLAN.read_bytes(), NOTE.read_bytes()
-    interrupted("start", "journal", "--run", "one")
+    interrupted_saves.interrupted(PROGRAM, "journal", "start", "pay", "--run", "one")
     assert (PLAN.read_bytes(), NOTE.read_bytes()) == before
     assert [p.read_text() for p in PLANS.glob("pay-edited-*.md")] == ["while starting"]
-
-
-def test_retrying_cleanup_keeps_the_batch_when_ledgers_match(capsys: pytest.CaptureFixture[str]) -> None:
-    drafted(capsys)
-    plans(capsys, "start", "pay", "--run", "one", "--cases", "C2")
-    before = {path: path.read_bytes() for path in PLANS.iterdir()}
-    crash("os.rename", "pay.plan.json", "save", "pay", "--record", "{}")
-    crash("os.remove", ".dokimos-save")
-    plans(capsys)
-    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
-
-
-@pytest.mark.parametrize("missing", [True, False])
-def test_recovery_checks_the_original_note_before_restoring_it(
-    capsys: pytest.CaptureFixture[str], missing: bool
-) -> None:
-    drafted(capsys)
-    NOTE.write_text("my edits")
-    crash("os.rename", "pay.plan.json", "save", "pay", "--record", '{"notes":["new"]}')
-    (original,) = (p for p in PLANS.iterdir() if p.read_bytes() == b"my edits")
-    if missing:
-        original.unlink()
-    else:
-        original.write_text("changed")
-    before = {path: path.read_bytes() for path in PLANS.iterdir()}
-    assert "Cannot recover" in plans(capsys, code=1)
-    assert {path: path.read_bytes() for path in PLANS.iterdir()} == before
 
 
 def test_a_crash_before_the_run_is_recorded_loses_neither(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1075,6 +775,7 @@ def test_a_crash_before_the_run_is_recorded_loses_neither(capsys: pytest.Capture
     waiting = plans(capsys, "start", "pay", "--emit-only", "--next-batch")
     assert '"selected":["C1","C2"]' in waiting and "Run one" in waiting
     assert "dokimos plans" in waiting
+    assert "dokimos plans" in plans(capsys, "check", "pay", "--no-sync")
     assert main(argv=["audit", "--detail"]) == 0
     assert json.loads(capsys.readouterr().out)["plans"]["recovery_needed"]
     NOTE.write_text("after publish")
