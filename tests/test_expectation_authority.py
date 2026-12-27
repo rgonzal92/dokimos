@@ -20,12 +20,14 @@ from dokimos.core.report import (
     Batch,
     Case,
     Decision,
+    DeploymentHistory,
     ExpectationAuthority,
     GeneralQA,
     Input,
     JiraCriterion,
     JiraTicketCriteria,
     Live,
+    RefreshJira,
     ReportEnv,
     Review,
     ScreenshotCapture,
@@ -480,14 +482,63 @@ def test_interrupted_jira_read_leaves_the_run_id_available(env: ReportEnv) -> No
     assert record_event("trial", opening, env=env, authority=APPROVED["jira"]).entry == 1
 
 
+def test_a_start_with_evidence_never_reads_the_ticket_again(env: ReportEnv) -> None:
+    """New criteria beside old matches would pair a changed ticket with evidence it no longer supports."""
+    reads: list[str] = []
+
+    def newer(key: str) -> JiraTicketCriteria:
+        reads.append(key)
+        return JiraTicketCriteria(JIRA, (JiraCriterion("Approved", CITED, "Newer rule"),))
+
+    matches = {"C1": (RULE, "Ticket + Code · INV-1 description line 3 · web:Panel.tsx:10")}
+    claims = [("Approved", CITED, RULE), ("Lead", CITED, RULE), ("Approved", CITED, "Another case")]
+    read = JiraTicketCriteria(JIRA, tuple(JiraCriterion(*c) for c in claims), matches)
+    case = Case("C1", "CHECK BEHAVIOR", [RULE], ["/orders"], [])
+    start = Start("test", "INV-1", [RULE], case.pages, [case], ["C1"])
+    lookup = ExpectationAuthority(jira_criteria=newer)
+    record_event("trial", start, env=env, authority=lookup, evidence=read)
+    recorded = load_run("trial", env=env).start.jira
+    assert not reads and recorded == JiraTicketCriteria(JIRA, read.claims[:1], matches)
+    record_event("trial", RefreshJira(), env=env, authority=lookup)
+    assert reads == ["INV-1"] and "inferred" not in str(saved(env)[-1])
+    rule = decision("jira", rule="Ticket + Code", source=matches["C1"][1], expected=RULE)
+    with pytest.raises(SettingsError, match="matching ticket and map evidence"):
+        record_group("trial", (rule, batch()), env=env)
+
+
+@pytest.mark.parametrize("given", [None, JiraTicketCriteria(JIRA)])
+@pytest.mark.parametrize(
+    ("selected", "criterion", "message"),
+    [("C2", RULE, "one or more declared case IDs"), ("C1", "x" * 1_000_000, "Shorten the report record")],
+)
+def test_an_invalid_start_is_refused_before_any_lookup(
+    env: ReportEnv, given: JiraTicketCriteria | None, selected: str, criterion: str, message: str
+) -> None:
+    calls: list[str] = []
+
+    def read(_: str) -> JiraTicketCriteria:
+        calls.append("jira")
+        return JiraTicketCriteria()
+
+    def history() -> DeploymentHistory:
+        calls.append("gitlab")
+        return DeploymentHistory()
+
+    case = Case("C1", "CHECK BEHAVIOR", [RULE], ["/orders"], [])
+    lookup = ExpectationAuthority(jira_criteria=read)
+    start = Start("test", "INV-1", [RULE, criterion], case.pages, [case], [selected])
+    with pytest.raises(SettingsError, match=message):
+        record_event("trial", start, env=env, authority=lookup, history=history, evidence=given)
+    assert not calls and not (env.runs / "trial").exists()
+
+
 def test_inferred_rules_require_the_recorded_pair_and_never_authorize_a_write(env: ReportEnv) -> None:
     source = "Ticket + Code · INV-1 description line 3 · web:Panel.tsx:10"
     expected = "Show basket summary"
     case = Case("C1", "CHECK BEHAVIOR", [expected], ["/orders"], [])
-    snapshot = JiraTicketCriteria(JIRA, inferred={"C1": (expected, source)})
-    lookup = ExpectationAuthority(jira_criteria=lambda _: snapshot)
+    read = JiraTicketCriteria(JIRA, inferred={"C1": (expected, source)})
     start = Start("test", "INV-1", case.criteria, case.pages, [case], ["C1"])
-    record_event("trial", start, env=env, authority=lookup)
+    record_event("trial", start, env=env, evidence=read)
     rule = decision("jira", rule="Ticket + Code", source=source, expected=expected)
     visit = arrival().visit
     assert visit

@@ -16,6 +16,7 @@ from dokimos.core.obligations import (
     ObligationInventory,
 )
 from dokimos.core.plan._model import TEXT_LIMIT, CoverageLedger, LedgerGap, LedgerObligation, one_line
+from dokimos.core.report import Intent
 
 _ROUTES = 40
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
@@ -115,9 +116,21 @@ def _omitted(inventory: ObligationInventory) -> Iterator[LedgerGap]:
         yield LedgerGap(f"The inventory limit left out {lost.findings} Findings.")
 
 
-def seed_ledger(
-    inventory: ObligationInventory, *, plan_id: str, ticket: str, target: str, dokimos_build: str
-) -> CoverageLedger:
+class PlanOrigin(msgspec.Struct, frozen=True):
+    """What a plan was made for, when, and the goal chosen for its cases."""
+
+    plan_id: str
+    ticket: str
+    target: str
+    dokimos_build: str
+    created_ms: int = 0
+    base: str = ""
+    pasted: bool = False
+    default_goal: tuple[Intent, str] | None = None
+    explicit_goal: bool = False
+
+
+def seed_ledger(inventory: ObligationInventory, origin: PlanOrigin) -> CoverageLedger:
     """List every Obligation as `unknown` and every suggested value as `needs_confirmation`."""
     lines = dict.fromkeys(filter(None, map(_short, inventory.gaps)))
     notes = tuple(line for line in lines if line.startswith(("Note:", "Notice:")))
@@ -130,11 +143,16 @@ def seed_ledger(
         *_omitted(inventory),
     )
     return CoverageLedger(
-        plan_id,
-        _short(ticket),
-        _short(target),
-        _short(dokimos_build),
+        origin.plan_id,
+        _short(origin.ticket),
+        _short(origin.target),
+        _short(origin.dokimos_build),
         generation=inventory.generation,
+        created_ms=origin.created_ms,
+        base=origin.base,
+        pasted=origin.pasted,
+        default_goal=origin.default_goal,
+        explicit_goal=origin.explicit_goal,
         pages=tuple(
             msgspec.structs.replace(
                 page,

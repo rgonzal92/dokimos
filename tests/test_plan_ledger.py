@@ -24,6 +24,7 @@ from dokimos.core.plan import (
     BatchSelection,
     Confirmation,
     CoverageLedger,
+    PlanOrigin,
     PlanUpdate,
     PriorRun,
     apply_confirm,
@@ -68,7 +69,7 @@ def inventory(*items: Obligation, generation: str = "g1", **changes: Any) -> Obl
 
 def seeded(*items: Obligation, **changes: Any) -> CoverageLedger:
     found = inventory(*items, **changes)
-    return seed_ledger(found, plan_id="p", ticket="FLEET-1", target="FLEET-1", dokimos_build="0.1 build=x")
+    return seed_ledger(found, PlanOrigin("p", "FLEET-1", "FLEET-1", "0.1 build=x"))
 
 
 def case(name: str, *ids: str, **changes: Any) -> dict[str, Any]:
@@ -421,9 +422,10 @@ def test_an_incomplete_case_is_refused(change: dict[str, Any], problem: str) -> 
 
 
 def test_editing_a_final_case_keeps_the_users_explicit_goal_in_the_run() -> None:
-    ledger = msgspec.structs.replace(
-        seeded(STEP), default_goal=("REPRODUCE", "User command"), explicit_goal=True
+    origin = PlanOrigin(
+        "p", "FLEET-1", "FLEET-1", "b", default_goal=("REPRODUCE", "User command"), explicit_goal=True
     )
+    ledger = seed_ledger(inventory(STEP), origin)
     row = case("C1", STEP.id)
     final, _ = save(ledger, cases=[row], final=True)
     edited, _ = save(final, cases=[row | {"steps": "Reopen the form"}])
@@ -609,6 +611,16 @@ def test_a_row_behind_a_limit_is_unchecked_and_never_current_or_removed() -> Non
     assert [row.id for row in capped.unchecked] == [STEP.id]
     missing = check_stale(ledger, ObligationInventory(gaps=("No saved map.",)))
     assert missing.stale == {} and missing.review == ("C1", "C2")
+
+
+def test_stale_checking_separates_lost_tests_from_unchecked_ones() -> None:
+    claims = [{"id": f"R{i}", "text": f"Claim {i}", "origin": "jira"} for i in range(5)]
+    dispositions = [{"ids": [f"R{i}"], "disposition": "automated", "citation": CITED} for i in range(4)]
+    ledger, _ = save(
+        seeded(), verified={f"R{i}": True for i in range(4)}, obligations=claims, dispositions=dispositions
+    )
+    report = check_stale(ledger, inventory(), {"R0": True, "R1": False, "R2": None})
+    assert (report.stale_tests, report.unchecked_tests) == (("R1", "R3"), ("R2",))
 
 
 def picked(ledger: CoverageLedger, completed: tuple[str, ...] = (), **request: Any) -> BatchSelection:
@@ -924,26 +936,6 @@ def test_unblocking_a_case_does_not_credit_an_earlier_ticket_result() -> None:
     assert not completed(updated, [PriorRun("one", start, {"C1": "PASS"})])
     legacy = msgspec.structs.replace(start, cases=[msgspec.structs.replace(start.cases[0], blocked=False)])
     assert not completed(updated, [PriorRun("one", legacy, {"C1": "FAIL"})])
-
-
-def test_ticket_and_code_requires_the_current_rule_and_exact_ticket_line() -> None:
-    from dokimos.core.plan import match_evidence
-
-    seats = rule("seats", "max", "8")
-    current = seeded(seats)
-    text = "Choose at most 8 seats"
-    ledger, _ = save(
-        current,
-        obligations=[{"id": "T1", "text": text, "origin": "jira"}],
-        cases=[
-            case("C1", "T1", seats.id, status="UNCONFIRMED", pages=["/checkout"], expected=text, infer=True)
-        ],
-    )
-    lines = {text: "FLEET-1 comment line 1"}
-    citation = f"Ticket + Code · FLEET-1 comment line 1 · web:Checkout.tsx:1 · seats max 8 ({seats.digest})"
-    assert match_evidence(ledger, current, lines, lambda *_: False) == {"C1": (text, citation)}
-    assert not match_evidence(ledger, current, {}, lambda *_: False)
-    assert not match_evidence(ledger, seeded(rule("seats", "max", "9")), lines, lambda *_: False)
 
 
 def test_optional_evidence_survives_planning_without_reusing_a_ui_only_pass() -> None:

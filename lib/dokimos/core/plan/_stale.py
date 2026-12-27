@@ -1,7 +1,8 @@
 """Compare a saved plan with today's Source Map."""
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from types import MappingProxyType
 
 import msgspec
 
@@ -9,6 +10,8 @@ from dokimos.core.endpoints import page_route
 from dokimos.core.obligations import ObligationInventory, numbered
 from dokimos.core.plan._model import CoverageLedger, LedgerObligation, links
 from dokimos.core.plan._seed import inventory_rows
+
+type Results = Mapping[str, bool | None]
 
 
 class Change(msgspec.Struct, frozen=True):
@@ -22,6 +25,7 @@ class StaleReport(msgspec.Struct, frozen=True):
     """`stale` maps each Stale Case to the Obligations behind it.
 
     `unchecked` rows may sit behind a lookup limit, so they are neither current nor stale.
+    `stale_tests` and `unchecked_tests` name the rows whose cited test changed or was never opened.
     """
 
     generation: str
@@ -32,6 +36,8 @@ class StaleReport(msgspec.Struct, frozen=True):
     stale: dict[str, tuple[str, ...]] = {}
     review: tuple[str, ...] = ()
     claims: int = 0
+    stale_tests: tuple[str, ...] = ()
+    unchecked_tests: tuple[str, ...] = ()
 
 
 def _families(ids: Iterable[str]) -> dict[str, str]:
@@ -83,6 +89,15 @@ def _values(
     return now, tuple(today.values())
 
 
+def _today(
+    saved: list[LedgerObligation], fresh: list[LedgerObligation]
+) -> tuple[dict[str, LedgerObligation], tuple[LedgerObligation, ...]]:
+    """What each saved rule and suggested value is now, and the rows that are new."""
+    rules = _Rules([r for r in saved if not r.parent], [r for r in fresh if not r.parent])
+    values, new_values = _values(rules, [r for r in saved if r.parent], [r for r in fresh if r.parent])
+    return rules.now | values, (*rules.added, *new_values)
+
+
 def _hidden(row: LedgerObligation, inventory: ObligationInventory, omitted: set[str]) -> bool:
     """Whether a limit or a missing map can explain why the row was not found."""
     return bool(
@@ -94,13 +109,23 @@ def _hidden(row: LedgerObligation, inventory: ObligationInventory, omitted: set[
     )
 
 
-def check_stale(ledger: CoverageLedger, fresh_inventory: ObligationInventory) -> StaleReport:
-    """Find saved cases whose rule changed. A moved line or a renumbered ID alone changes nothing."""
+def _tests(ledger: CoverageLedger, citations: Results) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The cited rows whose test no longer matches, and those whose test was never opened."""
+    cited = [row.id for row in ledger.obligations if row.citation]
+    unopened = tuple(key for key in cited if key in citations and citations[key] is None)
+    return tuple(key for key in cited if key not in unopened and not citations.get(key)), unopened
+
+
+def check_stale(
+    ledger: CoverageLedger, fresh_inventory: ObligationInventory, citations: Results = MappingProxyType({})
+) -> StaleReport:
+    """Find saved cases whose rule changed. A moved line or a renumbered ID alone changes nothing.
+
+    `citations` says whether each cited test still matches, or None when a limit kept it closed.
+    """
     saved = [row for row in ledger.obligations if row.origin == "map"]
     fresh = list(inventory_rows(fresh_inventory))
-    rules = _Rules([r for r in saved if not r.parent], [r for r in fresh if not r.parent])
-    values, new_values = _values(rules, [r for r in saved if r.parent], [r for r in fresh if r.parent])
-    now = rules.now | values
+    now, added = _today(saved, fresh)
     changed, unchecked = [], []
     linked = links(ledger.cases)
     stale: dict[str, list[str]] = defaultdict(list)
@@ -130,9 +155,10 @@ def check_stale(ledger: CoverageLedger, fresh_inventory: ObligationInventory) ->
         fresh_inventory.generation,
         fresh_inventory.generation == ledger.generation,
         tuple(changed),
-        (*rules.added, *new_values),
+        added,
         tuple(unchecked),
         {key: tuple(rows) for key, rows in stale.items()},
         tuple(key for key in review if key not in stale),
         len(ledger.obligations) - len(saved),
+        *_tests(ledger, citations),
     )

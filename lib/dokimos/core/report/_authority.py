@@ -133,8 +133,9 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
         except (OSError, ValueError):
             return False
 
-    def snapshot(self, start: Start) -> JiraTicketCriteria:
-        ticket = self._read(start.ticket) or JiraTicketCriteria()
+    def snapshot(self, start: Start, read: JiraTicketCriteria | None = None) -> JiraTicketCriteria:
+        """The criteria of this start, from an earlier `read` of its ticket or a new one."""
+        ticket = read or self._read(start.ticket) or JiraTicketCriteria()
         criteria = set(start.criteria)
         claims = tuple(c for c in ticket.claims if c.expected in criteria and c.status != "Lead")
         return replace(ticket, claims=claims)

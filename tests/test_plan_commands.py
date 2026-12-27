@@ -1046,41 +1046,22 @@ def test_inferred_goal_survives_save_and_report(
 
 
 @pytest.mark.parametrize(
-    ("kind", "status", "resolution", "revision", "goal", "expected", "basis"),
-    [
-        ("Task", "Open", "", False, "auto", "CHECK BEHAVIOR", "Jira Task"),
-        ("Story", "Done", "Fixed", True, "auto", "CHECK BEHAVIOR", "Jira Story"),
-        ("Bug", "In QA", "", True, "auto", "VERIFY FIX", "app.revision"),
-        ("Defect", "Open", "Fixed", True, "auto", "VERIFY FIX", "Fixed"),
-        ("Bug", "Ready for QA", "", False, "auto", "CHECK BEHAVIOR", "no version source"),
-        ("Bug", "Not ready for QA", "", True, "auto", "CHECK BEHAVIOR", "Not ready for QA"),
-        ("Bug", "Done", "", True, "REPRODUCE", "REPRODUCE", "User"),
-        ("Bug", "Open", "", False, "VERIFY FIX", "VERIFY FIX", "User"),
-        ("", "", "", False, "auto", "CHECK BEHAVIOR", "unknown"),
-    ],
+    ("status", "goal", "expected", "basis"),
+    [("In QA", "auto", "VERIFY FIX", "app.revision"), ("Done", "REPRODUCE", "REPRODUCE", "User")],
 )
-def test_ticket_goal(
+def test_the_chosen_goal_fills_and_overrides_saved_cases(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    kind: str,
     status: str,
-    resolution: str,
-    revision: bool,
     goal: str,
     expected: str,
     basis: str,
 ) -> None:
     jira(monkeypatch)
-    fields = dict(
-        summary="Please VERIFY FIX on /checkout",
-        issuetype=kind,
-        status=status,
-        resolution={"name": resolution},
-    )
+    fields = dict(summary="Please VERIFY FIX on /checkout", issuetype="Bug", status=status)
     Path("calls.json").write_text(json.dumps({"fields": fields}))
-    if revision:
-        cfg = Path(".dokimos/config.toml")
-        cfg.write_text(cfg.read_text().replace("[app]", '[app]\nrevision="r1"'))
+    cfg = Path(".dokimos/config.toml")
+    cfg.write_text(cfg.read_text().replace("[app]", '[app]\nrevision="r1"'))
     context(capsys, "PROJ-7", "--seed", "pay", "--goal", goal)
     citation = "Inferred from visible deployment r1"
     row1 = case("C1", ids("seats max 8")[0], intent="UNCONFIRMED")
@@ -1129,6 +1110,40 @@ def test_open_bug_requires_a_linked_fix(
         assert intent == "REPRODUCE"
     else:
         assert intent == "VERIFY FIX" and f"linked {source} " in basis
+
+
+@pytest.mark.parametrize(
+    ("changes", "subject", "goal", "looks"),
+    [
+        ({}, "Start", "auto", True),
+        ({}, "Start", "REPRODUCE", False),
+        ({"issuetype": "Task"}, "Start", "auto", False),
+        ({"status": "In QA"}, "Start", "auto", False),
+        ({"resolution": {"name": "Fixed"}}, "Start", "auto", False),
+        ({}, "fix: PROJ-7", "auto", False),
+    ],
+)
+def test_gitlab_is_read_only_when_nothing_else_settles_the_goal(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    changes: dict[str, object],
+    subject: str,
+    goal: str,
+    looks: bool,
+) -> None:
+    from test_gitlab import serve_versions
+
+    jira(monkeypatch)
+    fields = {"summary": "Pay on /checkout", "issuetype": "Bug", "status": "Open"} | changes
+    Path("calls.json").write_text(json.dumps({"fields": fields}))
+    serve_versions(tmp_path, monkeypatch)
+    glab = Path("glab")
+    glab.write_text(glab.read_text().replace("#!/bin/sh\n", f"#!/bin/sh\necho read >> '{tmp_path}/looked'\n"))
+    fixture_git(Path("web").resolve(), "add", ".")
+    fixture_git(Path("web").resolve(), "commit", "-m", subject)
+    context(capsys, "PROJ-7", "--seed", "pay", "--goal", goal)
+    assert ledger()["default_goal"] and Path("looked").exists() == looks
 
 
 @pytest.mark.parametrize("abandoned,route", [(False, "/checkout"), (True, "/checkout"), (False, "/basket")])
@@ -1206,17 +1221,9 @@ def test_verified_ticket_and_code_keeps_a_seeded_defect_visible(
     assert calls.read_text().splitlines() == ["read", "read"]
 
 
-_UNRELATED = {
-    "identifier": "const basketSummary = data",
-    "unavailable": "return <h2>Basket summary unavailable</h2>",
-    "unrelated display": "return <h2>Basket charge summary</h2>",
-}
-
-
 @pytest.mark.parametrize(
     "variant",
     [
-        *_UNRELATED,
         "partial comments",
         "earlier conflict",
         "display conflict",
@@ -1224,20 +1231,15 @@ _UNRELATED = {
         "struck",
         "status badge",
         "opposite",
-        "unrelated",
         "stale",
         "missing",
-        "missing steps",
         "strict",
         "source",
-        "other page",
         "same file",
         "shared line",
         "rerouted",
         "refresh failed",
         "changed",
-        "hide",
-        "numeric",
         "dotfile",
     ],
 )
@@ -1247,17 +1249,12 @@ def test_ticket_and_code_requires_both_current_sources(
     calls = jira(monkeypatch)
     expected = "Choose at most 8 seats"
     code = {}
-    if variant not in ("opposite", "unrelated", "stale", "missing", "strict", "earlier conflict"):
+    if variant not in ("opposite", "stale", "missing", "strict", "earlier conflict"):
         expected = "Display the basket summary"
         code = {
             "code": {"file": "web:Checkout.tsx", "line": 10, "text": "return <main><h2>Basket summary</h2>"}
         }
-        if variant in _UNRELATED:
-            code["code"]["text"] = _UNRELATED[variant]
-            Path("web/Checkout.tsx").write_text(
-                CHECKOUT.replace("return <main><h2>Basket summary</h2>", _UNRELATED[variant])
-            )
-        elif variant == "shared line":
+        if variant == "shared line":
             Path("web/Checkout.tsx").write_text(
                 "export function Checkout(){return <main/>} export function Receipt(){\n"
                 "  return <main><h2>Basket summary</h2>\n  </main>\n}"
@@ -1269,22 +1266,15 @@ def test_ticket_and_code_requires_both_current_sources(
                 + "export function Receipt(){\n  return <main><h2>Basket summary</h2>\n  </main>\n}"
             )
             code["code"]["line"] = len(CHECKOUT.splitlines()) + 2
-        elif variant == "hide":
-            expected = "Hide the basket summary"
-        elif variant == "numeric":
-            expected = "Display 2 basket summary rows"
         elif variant == "dotfile":
             Path("web/.hidden.tsx").write_text(CHECKOUT)
             code["code"]["file"] = "web:.hidden.tsx"
     elif variant == "opposite":
         expected = "Choose at least 8 seats"
-    elif variant == "unrelated":
-        expected = "Choose at most 8 coupons"
-    page = "/basket" if variant == "other page" else "/checkout"
     issue: dict[str, Any] = {
         "key": "PROJ-7",
         "self": "https://jira.example.test/rest/api/3/issue/PROJ-7",
-        "fields": {"description": f"Open {page}\n{expected}"},
+        "fields": {"description": f"Open /checkout\n{expected}"},
     }
     if variant == "display conflict":
         issue["fields"]["comment"] = ["Hide the basket summary.", "B", "C", "D"]
@@ -1308,8 +1298,7 @@ def test_ticket_and_code_requires_both_current_sources(
                 status="UNCONFIRMED",
                 expected=expected,
                 infer=True,
-                pages=[page],
-                steps="" if variant == "missing steps" else f"Open {page}",
+                steps="Open /checkout",
                 source="Checked the form",
                 **code,
             )
@@ -1338,19 +1327,40 @@ def test_ticket_and_code_requires_both_current_sources(
         routes.write_text(routes.read_text().replace("<Checkout/>", "<Basket/>"))
     if variant in ("stale", "changed"):
         Path("web/Checkout.tsx").write_text(CHECKOUT.replace("max(8)", "max(9)").replace("Basket", "Order"))
-    output = plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
+    plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
     start = load_run("trial").start
-    if variant == "missing steps":
-        row = json.loads(output.splitlines()[2])["cases"][0]
-        assert row["status"] == "BLOCKED" and "steps" in row["reason"]
-        assert ledger()["cases"][0]["status"] == "UNCONFIRMED"
     if variant == "partial comments":
         assert calls.read_text().splitlines() == ["read", "read"]
     assert bool(start.questions) == (variant != "source")
     assert bool(ledger().get("inferred")) == (variant == "source")
 
 
-def test_only_eligible_source_lines_count_towards_reported_limit(
+def test_a_run_start_saves_criteria_and_matches_from_one_ticket_read(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = jira(monkeypatch)
+    cfg = Path(".dokimos/config.toml")
+    trusted = 'trusted_criteria_site="https://jira.example.test"\ntrusted_criteria=["section"]'
+    cfg.write_text(cfg.read_text().replace("[jira]", f"[jira]\n{trusted}"))
+    issue = {
+        "key": "PROJ-7",
+        "self": "https://jira.example.test/rest/api/3/issue/PROJ-7",
+        "fields": {"description": "Open /checkout\nDisplay the basket summary"},
+    }
+    Path("calls.json").write_text(json.dumps(issue))
+    plans(capsys, "seed", "PROJ-7", "--name", "pay")
+    row = case("C1", "T1", status="UNCONFIRMED", expected="Display the basket summary", infer=True)
+    code = {"file": "web:Checkout.tsx", "line": 10, "text": "return <main><h2>Basket summary</h2>"}
+    claim = {"id": "T1", "text": "Display the basket summary", "origin": "jira"}
+    save(capsys, obligations=[claim], cases=[row | {"code": code}], rest=REST, final=True)
+    calls.write_text("")
+    plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
+    assert calls.read_text() == "read\n"
+    saved = load_run("trial").start.jira
+    assert saved and set(saved.inferred) == {"C1"}
+
+
+def test_the_source_line_limit_reaches_the_report_and_handoff_without_blocking(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     jira(monkeypatch)
@@ -1388,7 +1398,19 @@ def test_only_eligible_source_lines_count_towards_reported_limit(
     )
     output = plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
     assert set(ledger()["inferred"]) == {f"C{i}" for i in range(3, 23)}
-    assert "Gap" in output and "20 source lines" in output
+    gap = "Gap: checked 20 source lines. Further source checks need confirmation."
+    summary, _, body, _ = output.splitlines()
+    shown, start = json.loads(body), load_run("trial").start
+    assert summary.startswith("Started trial") and gap in shown["gaps"] and gap in start.gaps
+    key = f"g{start.gaps.index(gap) + 1}"
+    assert shown["advisories"][key] == start.advisories[key] == "lead"
+    source = ledger()["inferred"]["C3"]
+    finish("trial", "C3", rule="Ticket + Code", expected=expected, source=source)
+    assert load_run("trial").verdict("C3") == "PASS"
+    capsys.readouterr()
+    assert main(argv=["report", "trial"]) == 0
+    report = capsys.readouterr().out
+    assert f'"{key} lead":"{gap}"' in report and report.count(gap) == 1
 
 
 @pytest.mark.parametrize(

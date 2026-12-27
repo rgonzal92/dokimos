@@ -8,6 +8,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.plan._inference import Inference
 from dokimos.core.plan._model import (
     CoverageLedger,
     LedgerGap,
@@ -300,13 +301,14 @@ def select_batch(
     request: BatchRequest,
     *,
     completed: frozenset[str] = frozenset(),
-    inferred: dict[str, str] | None = None,
+    inferred: Inference = Inference(),  # noqa: B008 - frozen and empty
 ) -> BatchSelection:
     """Pick the cases to run now. `completed` holds those with a live PASS or FAIL.
 
     The start grants no approval. Each case that waits is deferred in the returned ledger and named in a Gap.
     """
-    ledger = msgspec.structs.replace(ledger, inferred=inferred or {})
+    citations = {key: citation for key, (_, citation) in inferred.matches.items()}
+    ledger = msgspec.structs.replace(ledger, inferred=citations)
     leads = _leads(ledger, request)
     chosen = _chosen(ledger, request, completed, leads)
     if leads and not chosen:
@@ -317,7 +319,7 @@ def select_batch(
     cases = tuple(msgspec.structs.replace(c, deferred=deferred.get(c.id, "")) for c in ledger.cases)
     ledger = settle(ledger, cases)
     notices = _notices(ledger, deferred, leads)
-    optional = list(leads.values())
+    optional = [*leads.values(), *inferred.leads]
     if request.cases:
         optional.extend(LedgerGap(gap.text, "lead") for gap in notices)
         notices = []
