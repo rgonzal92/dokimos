@@ -144,6 +144,11 @@ def with_hidden(item: Obligation, hidden: str) -> Obligation:
     return msgspec.structs.replace(item, digest=_hash(item.digest, hidden)) if hidden else item
 
 
+def in_form(item: Obligation, form_id: str) -> Obligation:
+    """Keep a named form's rule and its suggestions together when controls move."""
+    return msgspec.structs.replace(item, id=_hash(item.id, form_id)) if form_id else item
+
+
 def numbered(base: str, position: int) -> str:
     """The ID of one of several Obligations that share `base`, by source order. The first keeps it."""
     return _hash(base, position) if position else base

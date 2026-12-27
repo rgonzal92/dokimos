@@ -113,6 +113,23 @@ def _ancestor(node: SgNode, tag: str) -> SgNode | None:
     return None
 
 
+def _has_spread(node: SgNode) -> bool:
+    return any(child.kind() == "jsx_expression" for child in node.children())
+
+
+def form_id(node: SgNode, props: Props) -> str:
+    """A literal form reference takes precedence over the enclosing form."""
+    if _has_spread(node):
+        return ""
+    if "form" in props:
+        value = _literal(props, "form")
+    elif (form := _ancestor(node, "form")) and not _has_spread(form):
+        value = _literal(behavior.properties(form), "id")
+    else:
+        return ""
+    return value if shown(value) == value and mask(value) == value else ""
+
+
 def handler(value: SgNode | None) -> str:
     if value and value.kind() == "arrow_function" and (body := value.field("body")):
         if fn := body.field("function"):
@@ -202,7 +219,7 @@ class Controls:
             self.items.append((owner, node, tag, props))
 
     def name(self, owner: Symbol, node: SgNode, tag: str, props: Props) -> str | None:
-        if "aria-labelledby" in props or any(c.kind() == "jsx_expression" for c in node.children()):
+        if "aria-labelledby" in props or _has_spread(node):
             return None
         if "aria-label" in props:
             return _literal(props, "aria-label") or None
