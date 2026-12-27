@@ -772,7 +772,17 @@ test('active', async () => {})
     assert navigation_gaps(tmp_path, source) == ["Gap: Source 1 conditionally skipped tests=2."]
 
 
-@pytest.mark.parametrize("modifier", ["test.skip(true, 'later')", "test.fixme()", "test.skip(pending)"])
+@pytest.mark.parametrize(
+    "modifier",
+    [
+        "test.skip(true, 'later')",
+        "test.fixme()",
+        "test.skip(pending)",
+        "test . skip(true)",
+        "test/*note*/.fixme(true)",
+        "test['skip'](true)",
+    ],
+)
 def test_file_modifiers_reach_earlier_tests_but_skipped_declarations_do_not(
     tmp_path: Path, modifier: str
 ) -> None:
@@ -927,6 +937,8 @@ def test_sync_and_citations_exclude_unreachable_test_steps(
         "let seen = true; seen ||= await CHECK",
         "let seen = false; seen &&= await CHECK",
         "let seen = true; seen ??= await CHECK",
+        "const {ok = await CHECK} = {ok: true}",
+        "const [ok = await CHECK] = [true]",
         "let optional = null; optional?.add(await CHECK)",
         "let optional = null; optional?.(await CHECK)",
         "let optional = null; optional?.make().add(await CHECK)",

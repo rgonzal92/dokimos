@@ -14,7 +14,15 @@ from dokimos.codemap import _addresses as _addr
 from dokimos.codemap import _files, ts
 from dokimos.codemap._addresses import Bindings, Constants, Methods
 from dokimos.codemap._assertions import assertion_line as assertion_line
-from dokimos.codemap._assertions import body, checks, reachable_calls, skipped_scopes, step_body, summarize
+from dokimos.codemap._assertions import (
+    body,
+    checks,
+    reachable_calls,
+    skip_modifier,
+    skipped_scopes,
+    step_body,
+    summarize,
+)
 from dokimos.core.config import load_config
 from dokimos.core.models import Locator
 from dokimos.core.plan import Citation
@@ -277,7 +285,7 @@ class _Test:
                 continue
             args = _addr.args(call)
             if (
-                fn.text() in ("test.skip", "test.fixme")
+                skip_modifier(fn)
                 or method == "frameLocator"
                 or receiver in self.routes
                 and method in ("waitForTimeout", "waitForSelector", "waitForLoadState")
