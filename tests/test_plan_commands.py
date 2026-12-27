@@ -21,7 +21,7 @@ from dokimos.store import db
 from dokimos.surface.cli import main
 from recorded_checks import clock, run_check
 from sample_code import command_reads, fixture_git, read_inventory
-from test_inventory import CHECKOUT, shop
+from test_inventory import CHECKOUT, ROUTES, shop
 
 PLANS = Path(".dokimos/plans")
 PLAN = PLANS / "pay.plan.json"
@@ -356,6 +356,45 @@ def test_a_passed_case_runs_again_once_its_meaning_changes(
     for prior in ((), ("--prior-runs", "one")):
         shown = plans(capsys, "start", "pay", "--emit-only", "--next-batch", *prior)
         assert ('"selected":["C1","C2"]' in shown) == again, shown
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_a_planned_case_must_name_a_page_with_the_mapped_rule(
+    capsys: pytest.CaptureFixture[str], duplicate: bool
+) -> None:
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    coupon = ids("coupon required")[0]
+    wrong = case("C1", coupon, pages=["/basket"], steps="Open /basket", expected="Basket is shown")
+    if duplicate:
+        claim = {"id": "R1", "origin": "jira", "text": "Basket is shown", "page": "/basket"}
+        save(capsys, obligations=[claim], cases=[wrong | {"id": "C2", "obligation_ids": ["R1"]}])
+    error = save(capsys, cases=[wrong], rest=REST, final=True, code=1)
+    assert all(part in error for part in ("C1", coupon, "coupon required", "/checkout"))
+    expected = "covered 2" if duplicate else "covered 1"
+    assert expected in save(capsys, cases=[case("C1", coupon)], rest=REST, final=True)
+    assert "| coupon required | /checkout | web:Checkout.tsx:2 | C1 |" in NOTE.read_text()
+
+
+def test_confirming_a_mismatched_map_lead_keeps_it_unconfirmed(capsys: pytest.CaptureFixture[str]) -> None:
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    coupon = ids("coupon required")[0]
+    lead = case("C1", coupon, status="UNCONFIRMED", pages=["/basket"])
+    assert "covered 0" in save(capsys, cases=[lead], rest=REST, final=True)
+    answer = [{"id": "C1", "source": "User", "expected": "Enter a coupon"}]
+    error = plans(capsys, "confirm", "pay", "--record", json.dumps(answer), code=1)
+    assert "C1" in error and coupon in error and "Page" in error
+    assert ledger()["cases"][0]["status"] == "UNCONFIRMED"
+
+
+def test_a_shared_rule_counts_on_its_other_page_with_a_renamed_id(capsys: pytest.CaptureFixture[str]) -> None:
+    Path("web/shop_routes.tsx").write_text(ROUTES.replace("/checkout", "/checkout/:id"))
+    plans(capsys, "seed", "web:Panel.tsx", "--name", "pay")
+    owner = ids("Panel displays owner")[0]
+    secondary = case("C1", owner, pages=["/checkout/:order/"])
+    assert "covered 1" in save(capsys, cases=[secondary], rest=REST, final=True)
+    note = NOTE.read_text()
+    assert "| Panel displays owner | /basket | web:Panel.tsx:1 | None |" in note
+    assert "| Panel displays owner | /checkout/:id | web:Panel.tsx:1 | C1 |" in note
 
 
 PAGE_MOVES = [("/checkout", "/basket"), ("/step/1", "/step/2"), ("/step/:id", "/step/:id?")]

@@ -172,21 +172,16 @@ def _cases(ledger: CoverageLedger, new: tuple[PlannedCase, ...]) -> tuple[Covera
             if case.intent == old.intent and not case.intent_basis:
                 case = _replace(case, intent_basis=old.intent_basis)
         kept[case.id] = _replace(case, deferred=old.deferred if old else "")
-    claims = {r.id: page_route(r.page) for r in ledger.obligations if r.origin != "map" and r.page}
     distinct: dict[tuple[str, ...], str] = {}
     merged = {}
-    for case in list(kept.values()):
-        for claim_id in case.obligation_ids:
-            if claim_id in claims and claims[claim_id] not in case.routes():
-                raise SettingsError(
-                    f"Add the Page of {shown(claim_id)} to case {shown(case.id)} or remove that link."
-                )
+    unmerged = tuple(kept.values())
+    for case in unmerged:
         key = tuple(v if v.endswith("..") else v.removesuffix(".").rstrip() for v in wording(case))
         first = distinct.setdefault(key, case.id)
         if first != case.id:
             kept[first] = _merge(kept[first], kept.pop(case.id))
             merged[case.id] = first
-    return settle(ledger, tuple(kept.values())), merged
+    return settle(ledger, tuple(kept.values()), unmerged=unmerged if merged else ()), merged
 
 
 def _check_ruling(rule: Ruling, label: str) -> None:
