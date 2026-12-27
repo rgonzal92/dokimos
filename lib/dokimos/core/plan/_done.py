@@ -6,7 +6,7 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.plan._batch import start_case
-from dokimos.core.plan._model import CoverageLedger, PlannedCase, case_digest
+from dokimos.core.plan._model import CoverageLedger, PlannedCase, case_digest, case_pages
 from dokimos.core.report import Start, case_blocked
 
 
@@ -55,7 +55,7 @@ def _same(ledger: CoverageLedger, case: PlannedCase, run: PriorRun) -> bool:
     tested = next((c for c in plan.cases if c.id == case.id), None)
     return bool(
         tested
-        and tuple(recorded.pages) == tested.pages
+        and case_pages(recorded.pages) == case_pages(tested.pages)
         and recorded.api == case.api
         and recorded.accessibility == case.accessibility
         and plan.owns(run.run, run.start.plan_link, tested.after_runs)

@@ -495,6 +495,20 @@ def test_resume_rechecks_only_the_claim_that_moved_between_pages(
     assert json.loads(shown.splitlines()[1])["selected"] == ["C1"]
 
 
+def test_resume_keeps_a_pass_after_only_a_mapped_id_rename(capsys: pytest.CaptureFixture[str]) -> None:
+    Path("web/shop_routes.tsx").write_text(ROUTES.replace("/checkout", "/checkout/:id"))
+    plans(capsys, "seed", "web:Panel.tsx", "--name", "pay")
+    owner = ids("Panel displays owner")[0]
+    first = case("C1", owner, pages=["/checkout/:id"])
+    cases = [first, case("C2", owner, pages=["/basket"])]
+    save(capsys, cases=cases, rest=REST, final=True)
+    plans(capsys, "start", "pay", "--run", "one", "--cases", "C1")
+    finish("one", "C1", route="/checkout/:id")
+    save(capsys, cases=[first | {"pages": ["/checkout/:order/"]}])
+    shown = plans(capsys, "start", "pay", "--emit-only", "--next-batch")
+    assert json.loads(shown.splitlines()[1])["selected"] == ["C2"]
+
+
 def test_resume_rechecks_a_mapped_rule_that_changed_pages(capsys: pytest.CaptureFixture[str]) -> None:
     Path("ticket.md").write_text(TICKET + "2. Open /basket\n")
     paste = "--paste", "@ticket.md"
