@@ -114,9 +114,11 @@ def test_seeds_sit_on_each_side_of_a_rule_and_stay_unconfirmed(
 
 
 def test_long_enum_seeds_say_how_many_values_they_leave_out() -> None:
-    seeds = derive_seeds("enum", "|".join(f"V{i}" for i in range(30)), {})
-    assert len(seeds) == 22
-    assert (seeds[20].case, seeds[20].value) == ("valid:more", "10 more listed values")
+    labels = ["more", "overflow", *(f"V{i}" for i in range(28))]
+    seeds = derive_seeds("enum", "|".join(labels), {})
+    assert len({seed.case for seed in seeds}) == len(seeds) == 22
+    assert [seed.case for seed in seeds[:2]] == ["valid:more", "valid:overflow"]
+    assert (seeds[20].case, seeds[20].value) == ("overflow", "10 more listed values")
 
 
 def rule(value: str, place: str = "web:Checkout.tsx#Checkout", check: str = "max") -> Obligation:

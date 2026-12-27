@@ -200,6 +200,51 @@ def test_browser_verdict_keeps_settled_claims_visible(capsys: pytest.CaptureFixt
         assert all(row["text"] in report for row in outside)
 
 
+def seed_choices(capsys: pytest.CaptureFixture[str], count: int) -> None:
+    labels = ["more", *"abcdefghijklmnopqrstu"][:count]
+    options = "".join(f"<option>{value}</option>" for value in labels)
+    Path("web/Checkout.tsx").write_text(
+        'export function Checkout(){ return <select name="tab">' + options + "</select> }"
+    )
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+
+
+@pytest.mark.parametrize("count", [20, 21, 22])
+def test_saving_notes_keeps_the_more_choice_and_its_case_separate_from_overflow(
+    capsys: pytest.CaptureFixture[str], count: int
+) -> None:
+    seed_choices(capsys, count)
+    rows = ledger()["obligations"]
+    assert len(rows) == (22 if count == 20 else 23)
+    save(capsys, notes=["Review values"])
+    assert ledger()["obligations"] == rows
+    more = next(row["id"] for row in rows if row["text"].endswith("valid:more more"))
+    assert more.endswith(":valid:more")
+    overflow = [row["id"] for row in rows if row["text"].endswith("more listed values")]
+    assert len(overflow) == int(count > 20)
+    decision = {"ids": overflow, "disposition": "deferred", "reason": "Review later"}
+    save(capsys, cases=[case("C1", more)], dispositions=[decision] if overflow else [])
+    decided = ledger()
+    save(capsys, notes=["Reviewed"])
+    saved = ledger()
+    assert saved["obligations"] == decided["obligations"]
+    assert saved["cases"][0]["obligation_ids"] == [more]
+    assert [r["id"] for r in saved["obligations"] if r.get("disposition") == "covered"] == [more]
+    assert [r["id"] for r in saved["obligations"] if r.get("disposition") == "deferred"] == overflow
+
+
+def test_save_refuses_a_legacy_draft_with_colliding_more_ids(capsys: pytest.CaptureFixture[str]) -> None:
+    seed_choices(capsys, 21)
+    draft = ledger()
+    summary = next(row for row in draft["obligations"] if row["text"].endswith("more listed values"))
+    summary["id"] = summary["parent"] + ":valid:more"
+    summary["text"] = summary["text"].replace("try overflow", "try valid:more")
+    PLAN.write_text(json.dumps(draft))
+    before = PLAN.read_bytes(), NOTE.read_bytes()
+    assert "same ID" in save(capsys, code=1, notes=["Review values"])
+    assert (PLAN.read_bytes(), NOTE.read_bytes()) == before
+
+
 def test_a_plan_goes_from_the_map_to_a_recorded_run(capsys: pytest.CaptureFixture[str]) -> None:
     shown = plans(capsys, "seed", "PROJ-7", "--paste", "@ticket.md", "--name", "pay")
     assert ".dokimos/plans/pay.plan.json" in shown and "unknown" in shown
