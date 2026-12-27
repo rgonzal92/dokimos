@@ -761,16 +761,32 @@ def test_cited_tests_are_read_only_while_current_and_within_the_file_cap(tmp_pat
         assert (fresh.texts, fresh.omitted) == ({}, ())
 
 
-@pytest.mark.parametrize("exit_statement", ["return", "throw new Error()"])
+@pytest.mark.parametrize(
+    ("exit_statement", "continues"),
+    [
+        ("return", ""),
+        ("throw new Error()", "try { throw 'handled' } catch {}"),
+        ("try { throw 'stop' } catch (error) { throw error }", "try { throw 'handled' } catch {}"),
+        ("try { throw 'stop' } catch { return }", "try { throw 'handled' } catch {}"),
+        (
+            "await test.step('danger', async () => { throw new Error() })",
+            "try { await test.step('danger', async () => { throw new Error() }) } catch {}",
+        ),
+        (
+            "await test.step('outer', async () => { await test.step('inner', async () => { throw err }) })",
+            "await test.step('outer', async () => { await test.step('inner', async () => { return }) })",
+        ),
+    ],
+)
 def test_sync_and_citations_exclude_unreachable_test_steps(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_statement: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_statement: str, continues: str
 ) -> None:
     cfg = workspace(tmp_path)
     monkeypatch.chdir(tmp_path)
     path = tmp_path / ".dokimos/state.db"
     check = "expect(page.getByText('Total')).toBeVisible()"
     with closing(db.connect(path)) as conn:
-        for statement in (exit_statement, ""):
+        for statement in (exit_statement, continues):
             source = f"""test('total', async ({{page}}) => {{
   await page.goto('/orders')
   {statement}
@@ -785,9 +801,10 @@ def test_sync_and_citations_exclude_unreachable_test_steps(
             (order,) = pages["/orders"]
             citation = Citation("web:/orders", order.file, 4, order.revision, 1, check)
             verified = pwtest.verify_citations(path, {"total": citation})
-            assert verified == ({} if statement else {"total": True})
-            assert order.checks == (() if statement else (check,))
-            assert pages["/invoices"] == (() if statement else (order,))
+            stopped = statement == exit_statement
+            assert verified == ({} if stopped else {"total": True})
+            assert order.checks == (() if stopped else (check,))
+            assert pages["/invoices"] == (() if stopped else (order,))
 
 
 @pytest.mark.parametrize(
@@ -796,6 +813,8 @@ def test_sync_and_citations_exclude_unreachable_test_steps(
         ("()", "return"),
         ("()", "if (late) { return }"),
         ("(step)", "step.skip()"),
+        ("(info)", "(info).skip()"),
+        ("(info)", "info!.skip()"),
         ("info", "info.skip(true)"),
         ("(info: TestStepInfo)", "info.skip(late, 'later')"),
     ],
@@ -808,7 +827,7 @@ def test_exit_in_a_step_leaves_the_enclosing_test_and_other_steps_reachable(
   await test.step('outer', async (step) => {{
     step.skip(false)
     await test.step('inner', async {parameter} => {{
-      await expect(before).toBeVisible()
+      await expect(before).toBeVisible();
       {exit_statement}
       await expect(bypassed).toBeVisible()
     }})

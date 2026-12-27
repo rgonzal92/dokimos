@@ -22,18 +22,45 @@ def body(call: SgNode) -> SgNode | None:
     return None
 
 
+def _callback(node: SgNode) -> SgNode | None:
+    return next((a for a in node.ancestors() if a.kind() == "arrow_function" or a.field("parameters")), None)
+
+
+def step_body(call: SgNode) -> SgNode | None:
+    fn = call.field("function")
+    return body(call) if fn and fn.text() == "test.step" else None
+
+
+def _step_call(callback: SgNode) -> SgNode | None:
+    args = callback.parent()
+    call = args.parent() if args else None
+    return call if call and step_body(call) == callback.field("body") else None
+
+
+def _exited(node: SgNode, *, include_conditional: bool) -> Iterator[SgNode]:
+    """A return ends its own callback. An uncaught throw also exits each awaiting step or test."""
+    thrown = node.kind() == "throw_statement"
+    while (callback := _callback(node)) and (block := callback.field("body")):
+        if include_conditional and _addr.scope(node) != block:
+            return
+        if thrown and not ts.escapes(node, block):
+            return
+        yield block
+        if not thrown or not (call := _step_call(callback)):
+            return
+        parent = call.parent()
+        if not parent or parent.kind() != "await_expression":
+            return
+        node = call
+
+
 def _skipped_step(call: SgNode, fn: SgNode, *, include_conditional: bool) -> SgNode | None:
     """Recognize skip on the step callback's own first parameter."""
     receiver = fn.field("object")
     guard = (_addr.args(call) or ["true"])[0]
     if not receiver or guard == "false":
         return None
-    callback = next(
-        (a for a in call.ancestors() if a.kind() == "arrow_function" or a.field("parameters")), None
-    )
-    args = callback.parent() if callback else None
-    outer = args.parent() if args else None
-    if not callback or not outer or not (method := outer.field("function")) or method.text() != "test.step":
+    if not (callback := _callback(call)) or not _step_call(callback):
         return None
     step = callback.field("body")
     if include_conditional and (guard != "true" or _addr.scope(call) != step):
@@ -43,7 +70,7 @@ def _skipped_step(call: SgNode, fn: SgNode, *, include_conditional: bool) -> SgN
         parameter = next(
             (p.field("pattern") for p in params.children() if p.kind() == "required_parameter"), None
         )
-    return step if parameter and parameter.text() == receiver.text() else None
+    return step if parameter and parameter.text() == ts.expression_value(receiver).text() else None
 
 
 def reachable_calls(block: SgNode, *, include_conditional: bool = False) -> Iterator[SgNode]:
@@ -53,29 +80,23 @@ def reachable_calls(block: SgNode, *, include_conditional: bool = False) -> Iter
     """
     ends: dict[SgNode, int] = {}
 
-    def enter(callback_body: SgNode) -> None:
-        for statement in callback_body.children():
-            if include_conditional and statement.kind() not in {"return_statement", "throw_statement"}:
-                continue
-            if ts.direct_exit(statement):
-                ends[callback_body] = statement.range().end.index
-                break
-
-    enter(block)
-    for call in block.find_all(kind="call_expression"):
-        if ends and any(a in ends and call.range().start.index >= ends[a] for a in call.ancestors()):
+    events = ("call_expression", "return_statement", "throw_statement")
+    for node in block.find_all(any=[{"kind": kind} for kind in events]):
+        if ends and any(a in ends and node.range().start.index >= ends[a] for a in node.ancestors()):
             continue
-        fn = call.field("function")
-        if fn and fn.text() == "test.step" and (step := body(call)):
-            enter(step)
-        elif (
+        if node.kind() != "call_expression":
+            for scope in _exited(node, include_conditional=include_conditional):
+                ends[scope] = node.range().end.index
+            continue
+        fn = node.field("function")
+        if (
             fn
             and (prop := fn.field("property"))
             and prop.text() == "skip"
-            and (step := _skipped_step(call, fn, include_conditional=include_conditional))
+            and (step := _skipped_step(node, fn, include_conditional=include_conditional))
         ):
-            ends[step] = call.range().end.index
-        yield call
+            ends[step] = node.range().end.index
+        yield node
 
 
 def _matcher(call: SgNode) -> str:
@@ -101,8 +122,7 @@ def checks(block: SgNode) -> Iterator[tuple[SgNode, str]]:
     for call in reachable_calls(block):
         if _addr.scope(call) not in scopes:
             continue
-        fn = call.field("function")
-        if fn and fn.text() == "test.step" and (step := body(call)):
+        if step := step_body(call):
             scopes.append(home(step))
         elif matcher := _matcher(call):
             yield call, matcher

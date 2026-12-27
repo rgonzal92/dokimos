@@ -114,7 +114,7 @@ def _written(value: SgNode) -> bool:
     return bool(parts) and all(part and _SENTENCE.fullmatch(part.text()) for part in parts)
 
 
-def _escapes(thrown: SgNode, body: SgNode) -> bool:
+def escapes(thrown: SgNode, body: SgNode) -> bool:
     """Whether an error leaves the function. Each `catch` on its way must throw again at its end."""
     inner = thrown
     for parent in thrown.ancestors():
@@ -232,7 +232,7 @@ class _Checks:
         if not steps or exits != steps[-1:]:
             return False
         if steps[-1].kind() == "throw_statement":
-            return bool(_NEW_ERROR.match(steps[-1].text())) and _escapes(steps[-1], self._body)
+            return bool(_NEW_ERROR.match(steps[-1].text())) and escapes(steps[-1], self._body)
         value = _returned(steps[-1])
         nothing = not value or value.text() in _NOTHING | {"false"}
         shown = _message(steps[-1]) or nothing and len(steps) > 1 and _message(steps[-2])
