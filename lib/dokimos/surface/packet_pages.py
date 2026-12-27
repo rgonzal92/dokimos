@@ -228,7 +228,7 @@ def keywords(ticket: Ticket) -> TicketTerms:
     """Keep literal names and phrases separate from the ranked file search and from ordinary words."""
     text = mask("\n".join((ticket.summary, ticket.criteria, ticket.description)))
     routes = re.compile(
-        r"(?<![\w:/.])((?:/(?:\*|:\w+\?(?!\w)|[\w:-]+(?:\.[\w-]+)*))+)"
+        r"(?<![\w:/.])((?:/(?:\*|:[\w-]+\?(?!\w)|[\w:-]+(?:\.[\w-]+)*))+)"
         r"""/?(?:\?[^\s"“”‘’'`,;)\]}]+)?"""
     )
     named = [

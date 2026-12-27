@@ -585,7 +585,7 @@ def file_browser(root: Path, route: str = "/files/:file?/*") -> None:
     )
 
 
-@pytest.mark.parametrize("route", ["/files/:file?/*", "/files/:file?", "/files/*"])
+@pytest.mark.parametrize("route", ["/files/:file?/*", "/files/:file-id?/*", "/files/:file?", "/files/*"])
 def test_ticket_route_keeps_optional_and_catch_all_parts_through_plan_seed(
     tmp_path: Path, route: str
 ) -> None:
