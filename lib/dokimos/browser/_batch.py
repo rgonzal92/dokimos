@@ -186,7 +186,7 @@ class BatchRunner:
         if not await self._checkpoint.verified():
             if not self._error or self._failure is _errors.CheckFailed:
                 self._failure = _errors.Cropped
-                self._error = "Checkpoint cropped or obscured. For cells, check the row. Never replay."
+                self._error = str(_errors.Cropped())
             else:
                 self._failure = None
 

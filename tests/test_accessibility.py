@@ -164,12 +164,18 @@ _SCENES = pytest.mark.parametrize(
         ("<dialog></dialog>", dict(region="dialog"), "BLOCKED", "Gap:"),
         *(
             pytest.param((_DIALOG + extra, dict(region="dialog"), "BLOCKED", "Gap: unavailable"), id=name)
-            for name, extra in (("dialog-space", _OTHER), ("dialog-shadow", _SHADOW_DIALOG))
+            for name, extra in (
+                ("dialog-space", _OTHER),
+                ("dialog-tab", _OTHER.replace("dialog ", "unknown\tdialog")),
+                ("dialog-newline", _OTHER.replace("dialog ", "unknown\ndialog")),
+                ("dialog-shadow", _SHADOW_DIALOG),
+            )
         ),
         pytest.param(
             (
                 '<div role="unknown DIALOG\t"><button>Continue</button></div>'
-                '<div role="mark dialog"><button></button></div><dialog hidden open></dialog>',
+                '<div role="mark dialog"><button></button></div>'
+                '<div role="mark\tdialog"><button></button></div><dialog hidden open></dialog>',
                 dict(region="dialog"),
                 "PASS",
                 "Required button-name passed (1",

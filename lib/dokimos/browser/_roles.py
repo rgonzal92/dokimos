@@ -14,11 +14,11 @@ ROLES = frozenset(
     """.split()
 )
 
-EXPLICIT_ROLE = """el => {
+EXPLICIT_ROLE = r"""el => {
     const rawRole = el.getAttribute('role');
     if (!rawRole) return;
     if (rawRole.length > 2048) throw new Error();
-    return rawRole.toLowerCase().split(' ').map(r => r.trim()).find(r => ROLES.includes(r));
+    return rawRole.toLowerCase().split(/[\t\n\f\r ]+/).find(r => ROLES.includes(r));
 }""".replace("ROLES", json.dumps(sorted(ROLES | {"mark"})))
 
 
