@@ -481,6 +481,42 @@ async def test_binary_checks_require_a_checkable_control(app: Harness) -> None:
 
 
 @pytest.mark.parametrize(
+    ("markup", "screenshot"),
+    [
+        ("<input inert>", False),
+        ("<fieldset inert><input></fieldset>", True),
+        ("<div inert><template shadowrootmode=open><input></template></div>", True),
+    ],
+)
+async def test_inert_field_fails_editable_before_save(app: Harness, markup: str, screenshot: bool) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(markup + '<button onclick="window.saved=true">Save</button>')
+    field = app.page.locator("input")
+    steps = [Step("check", "css:input", "editable"), Step("click", "role:button:Save")]
+    await field.press("b")
+    assert await field.input_value() == ""
+    result = await app.act(steps, screenshot=screenshot)
+    assert result.check_failed is True and not result.steps_completed
+    assert not await app.page.evaluate("window.saved")
+
+    await app.page.locator("[inert]").evaluate("el => el.inert = false")
+    await field.press("b")
+    assert await field.input_value() == "b"
+    assert (await app.act(steps, screenshot=screenshot)).ok
+    assert await app.page.evaluate("window.saved")
+
+
+async def test_modal_field_can_escape_an_inert_ancestor(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("<div inert><dialog><input></dialog></div>")
+    await app.page.locator("dialog").evaluate("el => el.showModal()")
+    field = app.page.locator("input")
+    await field.press("b")
+    assert await field.input_value() == "b"
+    assert (await app.act([Step("check", "css:input", "editable")])).ok
+
+
+@pytest.mark.parametrize(
     ("attributes", "key"),
     [("type=checkbox", "Space"), ("type=range value=3 max=5", "ArrowRight")],
 )
