@@ -7,6 +7,22 @@ from typing import Any
 from playwright.async_api import Error, JSHandle, Locator, Page
 
 FIELDS = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]"
+ELEMENT_PATH = """el => {
+    const path = [];
+    while (el && path.length <= 128) {
+        if (el.parentNode) {
+            path.push(Array.prototype.indexOf.call(el.parentNode.children,el));
+            el = el.parentNode;
+        } else if (el.host) {
+            path.push(-1);
+            el = el.host;
+        } else if (el.defaultView?.frameElement) {
+            path.push(-2);
+            el = el.defaultView.frameElement;
+        } else break;
+    }
+    return path.reverse();
+}"""
 
 
 @asynccontextmanager

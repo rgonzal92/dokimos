@@ -4,15 +4,16 @@ import asyncio
 from contextlib import suppress
 
 import msgspec
-from playwright.async_api import ElementHandle, Error, Locator
+from playwright.async_api import ElementHandle, Error, Locator, Page
 
 from dokimos.browser._env import PageEnv
-from dokimos.browser._handles import FIELDS, control_snapshot
+from dokimos.browser._handles import ELEMENT_PATH, FIELDS, control_snapshot
+from dokimos.browser._observer import cleanup
 from dokimos.browser._snapshot import Snapshot
 from dokimos.core.models import Act, MacroStep
 from dokimos.core.report import Batch
 
-_VISIBLE = """(el, text) => new Promise(resolve => {
+_VISIBLE = """async (el, text) => {
     const textFits = () => {
         const walk = document.createTreeWalker(el), seen = new Set();
         let remaining = 1000;
@@ -29,14 +30,71 @@ _VISIBLE = """(el, text) => new Promise(resolve => {
         }
         return true;
     };
-    const observer = new IntersectionObserver(([entry]) => {
-        observer.disconnect();
-        const {width, height} = entry.boundingClientRect;
-        resolve(entry.isVisible && entry.intersectionRatio === 1 && width > 0 && height > 0 &&
-            (!text || textFits()));
-    }, {trackVisibility:true, delay:100});
-    observer.observe(el);
-})"""
+    const observe = target => new Promise(resolve => {
+        const observer = new IntersectionObserver(([entry]) => {
+            observer.disconnect();
+            resolve(entry);
+        }, {trackVisibility:true, delay:100});
+        observer.observe(target);
+    });
+    const clearInFrame = box => {
+        const walk = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT);
+        let remaining = 1000;
+        for (let node; (node = walk.nextNode());) {
+            if (!remaining-- || node.shadowRoot) return false;
+            const style = getComputedStyle(node);
+            if (style.filter !== 'none' || style.transform !== 'none' || style.clipPath !== 'none' ||
+                style.maskImage !== 'none' || style.boxShadow !== 'none' || style.clip !== 'auto' ||
+                ['::before','::after'].some(p => getComputedStyle(node,p).content !== 'none')) return false;
+            if (node.contains(el)) {
+                if (style.opacity !== '1') return false;
+                continue;
+            }
+            const other = node.getBoundingClientRect();
+            if (other.left < box.right && other.right > box.left &&
+                other.top < box.bottom && other.bottom > box.top) return false;
+        }
+        return true;
+    };
+    const entry = await observe(el);
+    const box = entry.boundingClientRect, clip = entry.intersectionRect;
+    if (entry.intersectionRatio !== 1 || !box.width || !box.height || (text && !textFits())) return false;
+    if (entry.isVisible) return true;
+    const frame = window.frameElement;
+    const offset = Math.max(Math.abs(box.x - clip.x), Math.abs(box.y - clip.y));
+    if (!frame || !offset || offset > 0.5 || !document.contains(el)) return false;
+    if (!el.checkVisibility({opacityProperty:true, visibilityProperty:true}) || !clearInFrame(box))
+        return false;
+    const owner = await observe(frame);
+    return owner.isVisible && owner.intersectionRatio === 1 && 'fractional';
+}"""
+
+
+async def _uncovered(page: Page, node: ElementHandle) -> bool:
+    """Check the painted target through closed shadow roots when Chromium rounds a frame edge."""
+    box = await node.bounding_box()
+    path = await node.evaluate(ELEMENT_PATH)
+    if not box or not path or len(path) > 128:
+        return False
+    w, h = box["width"] / 2, box["height"] / 2
+    x, y = box["x"] + w, box["y"] + h
+    dx, dy = max(0, w - 2), max(0, h - 2)
+    cdp = await page.context.new_cdp_session(page)
+    try:
+        hits: set[int] = set()
+        for a, b in ((x, y), (x - dx, y), (x + dx, y), (x, y - dy), (x, y + dy)):
+            point = dict(x=int(a), y=int(b), ignorePointerEventsNone=True)
+            hit = await cdp.send("DOM.getNodeForLocation", point)
+            hits.add(hit["backendNodeId"])
+        if len(hits) != 1:
+            return False
+        node_id = await cdp.send("DOM.resolveNode", dict(backendNodeId=hits.pop()))
+        script = "function() {return (" + ELEMENT_PATH + ")(this)}"
+        call = dict(objectId=node_id["object"]["objectId"], functionDeclaration=script, returnByValue=True)
+        result = await cdp.send("Runtime.callFunctionOn", call)
+        return bool(result["result"].get("value") == path)
+    finally:
+        await cleanup(cdp.detach())
 
 
 async def _visible(node: ElementHandle, *, text: bool = False) -> bool:
@@ -47,7 +105,13 @@ async def _visible(node: ElementHandle, *, text: bool = False) -> bool:
                 if not frame or not frame.parent_frame:
                     break
                 frame = frame.parent_frame
-            return bool(frame and not frame.parent_frame and await node.evaluate(_VISIBLE, text))
+            if not frame or frame.parent_frame:
+                return False
+            shown = await node.evaluate(_VISIBLE, text)
+            if shown != "fractional":
+                return shown is True
+            with suppress(Error, KeyError):
+                return await _uncovered(frame.page, node)
     return False
 
 

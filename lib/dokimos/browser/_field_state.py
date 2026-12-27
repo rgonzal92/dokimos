@@ -9,28 +9,12 @@ import msgspec
 from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
 
 from dokimos.browser._documents import DocumentWatch
-from dokimos.browser._handles import disposed
+from dokimos.browser._handles import ELEMENT_PATH, disposed
 from dokimos.browser._refs import MOVED
 from dokimos.core.config import FieldRule
 from dokimos.core.models import FieldState, split_ref
 from dokimos.core.sanitize import PRIVATE, mask, private
 
-_INPUT_PATH = """el => {
-    const path = [];
-    while (el && path.length <= 128) {
-        if (el.parentNode) {
-            path.push(Array.prototype.indexOf.call(el.parentNode.children,el));
-            el = el.parentNode;
-        } else if (el.host) {
-            path.push(-1);
-            el = el.host;
-        } else if (el.defaultView?.frameElement) {
-            path.push(-2);
-            el = el.defaultView.frameElement;
-        } else break;
-    }
-    return path.reverse();
-}"""
 _LISTENS = """path => {
     let el = document;
     for (const i of path) {
@@ -48,7 +32,7 @@ _REJECTED = "The field did not accept the edit. Check the value before continuin
 
 async def _listens(element: ElementHandle) -> bool:
     """Ask Chrome about input validation without triggering a page event or reading handler code."""
-    path = msgspec.convert(await element.evaluate(_INPUT_PATH), list[int])
+    path = msgspec.convert(await element.evaluate(ELEMENT_PATH), list[int])
     frame = await element.owner_frame()
     for _ in range(path.count(-2)):
         frame = frame.parent_frame if frame else None

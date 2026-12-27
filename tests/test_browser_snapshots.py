@@ -232,6 +232,46 @@ async def test_checkpoint_keeps_visible_text_beside_a_cropped_icon(app: Harness)
     assert result.ok and result.screenshot_path
 
 
+@pytest.mark.parametrize("cover", ["outside", "inside", "pseudo", "open", "closed", "clipped", "edge"])
+async def test_checkpoint_in_a_fractionally_positioned_frame(app: Harness, cover: str) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    await page.set_content('<iframe style="position:absolute;top:137.4375px"></iframe>')
+    frame = page.frames[1]
+    await frame.set_content('<button style="pointer-events:none">Submit</button><iframe></iframe>')
+    scope = frame_scopes(await app.snapshot())[0]
+    steps = [Step("wait", "role:button:Submit", scope=scope)]
+    clear = await app.act(steps, screenshot=True)
+    assert clear.ok and clear.screenshot_path
+    style = "position:fixed;inset:0;background:red;pointer-events:none"
+    if cover == "edge":
+        cover, style = "closed", style + ";width:15px"
+    if cover == "clipped":
+        await frame.locator("button").evaluate("el => el.style.clipPath = 'inset(100%)'")
+    elif cover == "pseudo":
+        await frame.evaluate(
+            """style => {
+            document.head.appendChild(document.createElement('style')).textContent =
+                'body::after {content:"";' + style + '}';
+        }""",
+            style,
+        )
+    else:
+        host = page if cover == "outside" else frame
+        await host.evaluate(
+            """([cover,style]) => {
+            const root = ['open','closed'].includes(cover)
+                ? document.body.appendChild(document.createElement('div')).attachShadow({mode:cover})
+                : document.body;
+            root.appendChild(document.createElement('div')).style.cssText = style;
+        }""",
+            [cover, style],
+        )
+    blocked = await app.act(steps, screenshot=True)
+    assert not blocked.ok and blocked.screenshot_path and "obscured" in str(blocked.error)
+    assert blocked.check_failed is msgspec.UNSET
+
+
 async def test_checkpoint_cannot_skip_deep_ancestors(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.evaluate("""() => {
