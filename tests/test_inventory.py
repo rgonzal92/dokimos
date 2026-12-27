@@ -113,12 +113,37 @@ def test_checkout_length_limits_seed_four_unconfirmed_checks(tmp_path: Path, lim
             assert f"try {case} {value} " in row["text"]
 
 
+@pytest.mark.parametrize("length", ['"0"', "{0}"])
+def test_zero_length_has_no_negative_neighbor_beside_numeric_and_generic_bounds(
+    tmp_path: Path, length: str
+) -> None:
+    source = f"""export function Checkout() {{
+      return <>
+        <input name="title" minLength={length}/>
+        <input name="title" min="0" type="number" step="2"/>
+        <input name="other" min="0"/>
+      </>
+    }}"""
+    page = read(tmp_path, shop(tmp_path, source)).pages[0]
+    bounds = sorted(
+        [(s.case, s.value, s.measure) for s in item.seeds]
+        for item in page.obligations
+        if " min " in item.text
+    )
+    assert bounds == [
+        [("below", "-1", "value"), ("min", "0", "value or length")],
+        [("below", "-2", "value"), ("min", "0", "value")],
+        [("min", "0", "length")],
+    ]
+
+
 def test_private_dynamic_and_invalid_lengths_suggest_no_values(tmp_path: Path) -> None:
     source = """export function Checkout() {
       return <>
         <input name="amount" minLength={secretFloor} maxLength="123456789012"/>
         <input name="invalid" minLength="2.5" maxLength="-3"/>
         <input name="password" minLength="4" maxLength="9"/>
+        <input name="password" minLength={0} maxLength={9}/>
         <input name="code" minLength="token=demo" maxLength={runtimeLimit}/>
       </>
     }"""

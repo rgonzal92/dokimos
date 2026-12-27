@@ -31,7 +31,9 @@ def _required(value: SgNode) -> str:
 
 def _length(field: str, value: SgNode) -> str:
     text = value.text()
-    if value.kind() != "string" or private(field) or private(text):
+    if private(field) or private(text):
+        return "?"
+    if value.kind() != "string":
         return text
     literal = text[1:-1]
     return literal if re.fullmatch(r"[0-9]+", literal) else text
@@ -96,15 +98,18 @@ def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:
         input_type is not None and input_type.kind() == "string" and input_type.text()[1:-1].lower() == "date"
     )
     start = len(owner.rules)
+    lengths: list[int] = []
     for attr, value in props.items():
         if attr in {"required", "minLength", "maxLength"} and value.kind() != "false":
             text = _required(value) if attr == "required" else _length(field, value)
+            if attr != "required":
+                lengths.append(len(owner.rules) - start)
             owner.rules.append((field, _REGISTER_RULES[attr], text))
         elif tag == "input" and not private(field):
             if literal := _literal_bound(attr, value, date_input):
                 owner.rules.append((field, attr, literal))
     if len(owner.rules) > start:
-        owner.control_rules.append((start, len(owner.rules)))
+        owner.control_rules.append((start, len(owner.rules), tuple(lengths)))
 
 
 def _literal_bound(attr: str, value: SgNode, date_input: bool) -> str:

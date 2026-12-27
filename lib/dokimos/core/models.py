@@ -112,7 +112,7 @@ class Symbol(msgspec.Struct, omit_defaults=True):
     line: int
     refs: list[tuple[str, str]] = []
     rules: list[tuple[str, str, str]] = []
-    control_rules: list[tuple[int, int]] = []
+    control_rules: list[tuple[int, int, tuple[int, ...]]] = []
     aliases: list[str] = []
     effects: list[Effect] = []
     inputs: list[Input] = []
