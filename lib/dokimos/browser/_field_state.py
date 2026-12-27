@@ -282,17 +282,18 @@ class FieldTracker:
     ) -> None:
         self._page, self._load_rule = page, load_rule
         self._documents, self._wait_seconds = documents, wait
-        self._run: str | None = None
+        self._run: tuple[str, bool] | None = None
         self._fills: list[tuple[Frame, JSHandle]] = []
         self._pin: _FieldPin | None = None
         self._delivered: set[str] = set()
         self._cleanup: set[asyncio.Task[None]] = set()
 
-    def begin_batch(self, run_id: str) -> None:
-        """Keep fill checks only within one Run Report batch."""
-        if run_id == "local" or run_id != self._run:
+    def begin_batch(self, run_id: str, *, recorded: bool) -> None:
+        """Keep fill checks across batches in one run. Plain default calls stand alone."""
+        run = run_id, recorded
+        if run == ("local", False) or run != self._run:
             self.reset()
-        self._run = run_id
+        self._run = run
 
     async def check_input(self, element: ElementHandle, value: str) -> None:
         """A field with its own beforeinput handler needs the browser's ordinary native fill."""

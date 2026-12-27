@@ -552,6 +552,82 @@ async def test_readonly_and_editable_are_exclusive(app: Harness, field: str, rea
     assert bool(await app.page.evaluate("window.edited")) is not readonly
 
 
+@pytest.mark.parametrize("run", ["local", "trial"])
+async def test_issued_batches_keep_fill_evidence(
+    app: Harness, capsys: pytest.CaptureFixture[str], run: str
+) -> None:
+    from dokimos.core.report import read_report
+    from report_helpers import issue, record, start
+
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <input id="city" aria-label="City" required pattern="[0-9]+" oninput="writes++">
+        <script>let writes = 0</script>
+    """)
+    assert record(start("run", "/items/:id"), run) == 0
+    first = issue(capsys, run=run, expected="City keeps the entry and flags it as invalid")
+    filled = await app.act([Step("fill", "css:#city", "Bristol")], first)
+    assert filled.ok, filled.error
+    key = dict(case="C0", attempt=1)
+    assert record(dict(kind="batch", **key, revision="abc", record="item1"), run) == 0
+    second = capsys.readouterr().out.strip()
+    checks = [Step("check", "css:#city", state) for state in ("retained", "invalid")]
+    result = await app.act(checks, second, screenshot=True)
+    assert result.ok and result.screenshot_path, result.error
+    assert await app.page.evaluate("writes") == 1
+    claim = dict(kind="assessment", **key, batch=second, actual="Kept and invalid")
+    assert record(claim | dict(decisive=True, conclusion="match"), run) == 0
+    report = read_report(run).text
+    assert "## C0 PASS" in report
+    assert "Bristol" not in str(filled) + str(result) + report
+
+
+@pytest.mark.parametrize(
+    ("source", "destination"),
+    [(None, None), (None, "local"), ("local", None), (None, "trial"), ("trial", None), ("local", "trial")],
+)
+async def test_fill_checks_cannot_borrow_evidence(
+    app: Harness, capsys: pytest.CaptureFixture[str], source: str | None, destination: str | None
+) -> None:
+    """Plain calls use the same name as the report, or the default when neither call is recorded."""
+    from dokimos.core.report import finish_run
+    from report_helpers import issue, record, start
+
+    def batch(run: str | None) -> str:
+        if run is None:
+            return source or destination or "local"
+        assert record(start("run", "/items/:id"), run) == 0
+        return issue(capsys, run=run)
+
+    assert (await app.act([HOME, Step("fill", "css:#note", "Bristol")], batch(source))).ok
+    if source and destination:
+        finish_run(source)
+    result = await app.act([Step("check", "css:#note", "retained")], batch(destination))
+    assert "unavailable" in str(result.error)
+    assert "Bristol" not in str(result)
+
+
+@pytest.mark.parametrize("boundary", ["reload", "reset", "close"])
+async def test_recorded_fill_expires_with_the_document(
+    app: Harness, capsys: pytest.CaptureFixture[str], boundary: str
+) -> None:
+    from report_helpers import issue, record, start
+
+    assert record(start("run", "/items/:id"), "local") == 0
+    first = issue(capsys, run="local")
+    check = Step("check", "css:#note", "retained")
+    assert (await app.act([HOME, Step("fill", "css:#note", "Bristol"), check], first)).ok
+    if boundary == "close":
+        await app.close()
+    if boundary != "reload":
+        await app.reset(reload_auth=False)
+    batch = dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")
+    assert record(batch, "local") == 0
+    navigate = Step("reload") if boundary == "reload" else HOME
+    result = await app.act([navigate, check], capsys.readouterr().out.strip())
+    assert result.steps_completed == 1 and "unavailable" in str(result.error)
+
+
 @pytest.mark.parametrize(("flag", "invalid"), [("false", False), ("False", False), ("TRUE", True)])
 async def test_aria_validity_after_fill(app: Harness, flag: str, invalid: bool) -> None:
     assert (await app.act([HOME])).ok
