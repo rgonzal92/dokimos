@@ -91,6 +91,8 @@ _PATTERN = re.compile(r"[\w .?+*^$|(){}\\[\],/-]{1,120}")
 _LOCAL_PATH = re.compile(r"(?:^|[\s=(\"'])(?:~|[A-Za-z]:|\.\.?)?/[^/\s]+/")
 _PARAMETER = re.compile(r"\(\w+(?:\|\w+)+\)|\{\w+(?::\w+)?\}")
 _DELIMITER = re.compile(r"[()|{}]")
+EXPONENT = r"[eE][+-]?"
+NUMERIC_LITERAL = re.compile(rf"-?(?:\d+|\d*\.\d+)(?:{EXPONENT}\d+)?")
 NUMBER = re.compile(r"^[0-9]+\s+")
 
 
@@ -272,6 +274,12 @@ def _shows(value: str) -> bool:
 
 def describe_rule(field: str, kind: str, value: str) -> str:
     """One Constraint as Trace and the Context Packet both print it."""
+    if (
+        kind in {"min", "max", "step"}
+        and NUMERIC_LITERAL.fullmatch(value)
+        and readable(value.replace("+", ""))
+    ):
+        return f"{_field(field)} {kind} {value}"
     if kind in {"pattern", "regex"}:
         plain = value.removeprefix("@").strip('"') if value.endswith('"') else value
         return f"{_field(field)} {kind} {_pattern(field, plain)}"

@@ -10,7 +10,7 @@ from dokimos.codemap.ts._modules import expression_value
 from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import Symbol
 from dokimos.core.obligations import calendar_day, stated_limit
-from dokimos.core.sanitize import private
+from dokimos.core.sanitize import NUMERIC_LITERAL, private
 
 _REGISTER_RULES = {
     "required": "required",
@@ -119,6 +119,6 @@ def _literal_bound(attr: str, value: SgNode, date_input: bool) -> str:
         return text if string and not private(text) else ""
     if attr == "step" and string and text == "any":
         return text
-    if attr in {"min", "max", "step"} and re.fullmatch(r"-?(?:\d+|\d*\.\d+)(?:[eE]-?\d+)?", text):
+    if attr in {"min", "max", "step"} and NUMERIC_LITERAL.fullmatch(text):
         return text
     return ""
