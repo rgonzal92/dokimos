@@ -1,6 +1,7 @@
 """Check each new or saved record against the entries before it."""
 
 from collections import Counter
+from unicodedata import category
 
 import msgspec
 
@@ -123,6 +124,11 @@ def validate_batch(state: RunState, event: Batch) -> None:
     check_id(event.revision, "batch.revision")
 
 
+def _plan_line(text: str) -> bool:
+    """Expected values may include tabs and Unicode spaces, but still occupy one line."""
+    return bool(text.strip()) and all(c.isprintable() or c == "\t" or category(c) == "Zs" for c in text)
+
+
 def check_scope(start: Start) -> None:
     if start.advisories:
         required = set(start.criteria + start.pages + start.questions)
@@ -134,9 +140,10 @@ def check_scope(start: Start) -> None:
         counts = Counter(map(normalize, start.gaps))
         counts.update(map(normalize, required))
         indexed = {f"g{i}": text for i, text in enumerate(start.gaps, 1)}
-        for key in start.advisories:
+        for key, kind in start.advisories.items():
             text = indexed.get(key, "")
-            if not printable(text) or counts[normalize(text)] != 1:
+            valid = _plan_line if kind == "lead" else printable
+            if not valid(text) or counts[normalize(text)] != 1:
                 raise SettingsError("Use a distinct, non-required gap ID for each advisory.")
     opening = opening_items(start)
     if start.observations.keys() & start.requirements.keys():
@@ -170,12 +177,12 @@ def validate_start(state: RunState, event: Start) -> None:
     if event.command == "test" and selected != ids:
         raise SettingsError("Include every case ID in start.selected for ticket verification.")
     check_scope(event)
-    criteria = unique(event.criteria, "start.criteria")
+    criteria = unique(event.criteria, "start.criteria", valid=_plan_line)
     pages = unique(event.pages, "start.pages")
     for i, c in enumerate(event.cases):
         label = f"start.cases[{i}]"
         unique(c.prerequisites, label + ".prerequisites")
-        if not unique(c.criteria, label + ".criteria") <= criteria:
+        if not unique(c.criteria, label + ".criteria", valid=_plan_line) <= criteria:
             raise SettingsError(f"Copy {label}.criteria exactly from start.criteria.")
         if not unique(c.pages, label + ".pages") <= pages:
             raise SettingsError(f"Copy {label}.pages exactly from start.pages.")

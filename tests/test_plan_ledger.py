@@ -675,7 +675,7 @@ def test_ticket_verification_can_report_when_every_case_is_blocked() -> None:
 
 @pytest.mark.parametrize("steps", ["Open the form", ""])
 def test_ticket_verification_keeps_unconfirmed_map_cases_as_leads(steps: str) -> None:
-    note = case("C2", STEP.id, status="UNCONFIRMED", pages=["/lead"], steps=steps)
+    note = case("C2", STEP.id, status="UNCONFIRMED", pages=["/lead"], steps=steps, expected='Show "A\tB"')
     ticket = {"id": "AC1", "text": "Checkout is shown", "origin": "jira"}
     ledger, _ = save(
         seeded(STEP),
