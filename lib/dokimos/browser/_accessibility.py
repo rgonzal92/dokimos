@@ -43,7 +43,8 @@ _PREPARE = """
        const style = getComputedStyle(node), box = node.getBoundingClientRect();
        yield* [node.checkVisibility({visibilityProperty:true,opacityProperty:true}),
          box.width, box.height, box.width && box.left + scrollX, box.height && box.top + scrollY,
-         style.color, style.backgroundColor, style.opacity,
+         style.color, style.backgroundColor, style.opacity, style.clip, style.clipPath,
+         style.overflowX, style.overflowY, style.maskImage,
          style.fontSize, style.fontWeight, getComputedStyle(node,'::before').content,
          getComputedStyle(node,'::after').content];
        if(node instanceof HTMLInputElement) yield* [node.checked, node.indeterminate, node.value];
