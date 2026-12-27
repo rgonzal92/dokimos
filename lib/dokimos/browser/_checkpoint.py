@@ -6,7 +6,7 @@ from contextlib import suppress
 import msgspec
 from playwright.async_api import ElementHandle, Error, Locator
 
-from dokimos.browser._refs import control_snapshot, disposed
+from dokimos.browser._handles import control_snapshot, disposed
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.models import Act, MacroStep
 from dokimos.core.report import Batch

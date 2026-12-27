@@ -1,24 +1,22 @@
-"""Refuse a change that could reach another record after an entry moved the page's records."""
+"""Refuse a change that could reach another record after an entry moved the page's records.
+
+This module and everything it imports stay free of Playwright (test_record_guard_loads_without_playwright).
+"""
 
 import asyncio
 import re
-import sqlite3
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
-from functools import partial
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from typing import Any, NamedTuple, Protocol
 
 import msgspec
-from playwright.async_api import ElementHandle, Error, Locator
 
-from dokimos.browser._act import named_role
-from dokimos.browser._prerequisites import Refused, select
-from dokimos.browser._records import Label, Records, control, labels
-from dokimos.browser._refs import FIELDS, MOVED
-from dokimos.browser.field_state import FieldTracker
-from dokimos.browser.locators import resolve
-from dokimos.browser.snapshot import Snapshot
+from dokimos.browser._errors import PageError as PageError
+from dokimos.browser._errors import Refused
+from dokimos.browser._records import Label, Records, control
+from dokimos.browser._refs import MOVED
+from dokimos.browser._roles import named_role
 from dokimos.core.models import REF_TOKEN, MacroStep, opt_str, split_ref
 
 _ELSEWHERE = (
@@ -28,30 +26,69 @@ _ALONE = (
     "The page may move the focus before this key. Give the key a target, or end the batch before the key "
     "with snapshot=true and use a Ref from that Snapshot."
 )
-type _Call = Callable[[], Awaitable[None]]
-_ENTRIES = "input,textarea,[contenteditable]," + ",".join(f"[role={role}]" for role in sorted(FIELDS))
-_ENTERED = "(el, entries) => el.matches(entries) || !el.matches('button,a,summary,[role]')"
-_FOCUSED = """el => {
-    for (let at = el; at?.isConnected;) {
-        const root = at.getRootNode(), now = root.activeElement;
-        if (!now || !at.contains(now)) return false;
-        at = root.host;
-        if (!at) try { at = root.defaultView.frameElement; } catch { return true; }
-        if (!at) return true;
-    }
-    return false;
-}"""
-_OWNER = (
-    "xpath=ancestor-or-self::*[self::button or self::a or self::input or self::select"
-    " or self::textarea or @role][1]"
-)
+
+
+class LiveElement(Protocol):
+    """One element of the page itself. A read may raise `PageError` or `TimeoutError`."""
+
+    async def has_focus(self) -> bool: ...
+
+    async def is_connected(self) -> bool: ...
+
+    async def is_select(self) -> bool: ...
+
+    async def takes_entries(self) -> bool: ...
+
+    async def wait_editable(self) -> None: ...
+
+
+class PreparedStep(NamedTuple):
+    """A step that found its target and only needs `send`. `element` is what a fill or key will reach."""
+
+    send: Callable[[], Awaitable[None]]
+    element: LiveElement | None = None
+
+
+class RecordPort(Protocol):
+    """What the guard needs from a page.
+
+    Every read reaches `RecordGuard.sync`. Preparing or sending raises `Refused` only when nothing was sent.
+    Only a step prepared with `pin` must go to exactly the returned element.
+    """
+
+    async def settle(self) -> None: ...
+
+    async def read(self) -> None: ...
+
+    async def validate(self, steps: list[MacroStep]) -> None: ...
+
+    async def find(self, step: MacroStep, limit: int) -> Label | None: ...
+
+    async def pin(self, ref: str, value: str | None) -> LiveElement: ...
+
+    async def prepare(self, step: MacroStep, *, pin: bool) -> PreparedStep: ...
+
+
+class StepHooks(NamedTuple):
+    """What a host does around each step. An error from either one ends the batch."""
+
+    before: Callable[[MacroStep], Awaitable[None]]
+    after: Callable[[MacroStep], Awaitable[None]]
 
 
 class _Plan(NamedTuple):
     label: Label | None = None
     field: MacroStep | None = None
     ref: str = ""
-    element: ElementHandle | None = None
+    element: LiveElement | None = None
+
+
+class _Progress(NamedTuple):
+    """How far a plan got: the field that keeps the focus and the control of the last change."""
+
+    entered: bool
+    held: _Plan = _Plan()
+    before: Label | None = None
 
 
 def _scripted(step: MacroStep) -> bool:
@@ -72,6 +109,10 @@ def _enters(step: MacroStep) -> bool:
     return key or step.op in ("fill", "select") or _scripted(step)
 
 
+def _alone(step: MacroStep) -> bool:
+    return step.op == "press" and not step.target
+
+
 def _tabs(step: MacroStep) -> bool:
     return step.op == "press" and str(step.value).rpartition("+")[2] == "Tab"
 
@@ -82,7 +123,7 @@ def _raw(step: MacroStep) -> str:
 
 def _focus(step: MacroStep, now: _Plan, held: _Plan) -> _Plan:
     """Say which field keeps the focus. A click, a choice, a visit or a script can move it anywhere."""
-    if step.op in ("hover", "wait", "check") or step.op == "press" and not step.target and not _tabs(step):
+    if step.op in ("hover", "wait", "check") or _alone(step) and not _tabs(step):
         return held
     if step.op == "press" and held.field and now.label and now.label != held.label:
         raise ValueError("A key would move to a different control. Take a fresh Snapshot first.")
@@ -109,92 +150,43 @@ def _leaves(step: MacroStep, held: _Plan, records: Records) -> bool:
     return step.target is None or (step.target, step.scope) == (field.target, field.scope)
 
 
-async def _swapped(now: _Plan) -> bool:
-    """A page may rebuild its Submit button while somebody types, which leaves no planned element."""
-    try:
-        return not now.element or bool(await _ask(now.element, "el => el.isConnected"))
-    except Error:
-        return True
-
-
 def _opened(before: Label | None, now: Label | None, records: Records) -> bool:
     return bool(
         before and now and (before.role, now.role) == ("combobox", "option") and now not in records.refs
     )
 
 
-async def _ask(handle: ElementHandle, script: str, given: Any = None) -> Any:
-    async with asyncio.timeout(2):
-        return await handle.evaluate(script, given)
-
-
-class RecordPort(Protocol):
-    """What the guard needs from a page.
-
-    Every read reaches `RecordGuard.sync`. `send` raises `Refused` only when nothing was sent.
-    """
-
-    def settle(self) -> Awaitable[None]: ...
-
-    async def read(self) -> None: ...
-
-    async def validate(self, steps: list[MacroStep]) -> None: ...
-
-    async def find(self, step: MacroStep, page_id: int, limit: int) -> Label | None: ...
-
-    async def pin(self, ref: str, value: str | None) -> ElementHandle: ...
-
-    async def send(self, step: MacroStep, element: Locator | ElementHandle | None) -> None: ...
-
-
-class PlaywrightRecordPort:
-    def __init__(
-        self,
-        view: Snapshot,
-        conn: sqlite3.Connection,
-        fields: FieldTracker,
-        settle: _Call,
-        wait_seconds: float,
-    ) -> None:
-        self._view, self._conn, self._fields = view, conn, fields
-        self._wait_seconds = wait_seconds
-        self.settle, self.read, self.validate = settle, view.read, view.validate
-
-    async def find(self, step: MacroStep, page_id: int, limit: int) -> Label | None:
-        """Name what a selector or intent matches now. A Ref is only resolved, since the tree names it.
-
-        Reading one element ends every Ref until the page is read again.
-        """
-        element, *_ = await resolve(self._view, self._conn, step, page_id, planning=True)
-        if _raw(step):
-            return None
-        if named := named_role(step.target or ""):
-            await element.wait_for(state="attached", timeout=limit)
-            return control(*named)
-        tree = await element.locator(_OWNER).aria_snapshot_json(mode="ai", timeout=limit)
-        return labels(tree[0])[0] if tree and isinstance(tree[0], dict) else None
-
-    async def pin(self, ref: str, value: str | None) -> ElementHandle:
-        """Hold one element. Given the value a later fill enters, refuse a field that would check it."""
-        element = await self._view.page.get_by_ref(ref).element_handle(timeout=1000)
-        if value is not None:
-            await self._fields.check_input(element, value)
-        return element
-
-    async def send(self, step: MacroStep, element: Locator | ElementHandle | None) -> None:
-        value = opt_str(step.value) or ""
-        if element is None:
-            await self._view.page.keyboard.press(value)
-        elif step.op == "click":
-            await element.click()
-        elif step.op == "hover":
-            await element.hover()
-        elif step.op == "press":
-            await element.press(value)
+def advance_plan(
+    step: MacroStep, found: Label | None, at: _Progress, records: Records, *, locked: bool
+) -> tuple[_Plan, _Progress]:
+    """Plan one step from the control its target matches. `locked` means an earlier batch entered a value."""
+    now, before = _Plan(), at.before
+    if _leaves(step, at.held, records):
+        now, before = _Plan(field=at.held.field), None
+    elif _changes(step):
+        if _alone(step):
+            now = at.held
+            _require_focus(step, at.held, at.entered and not locked)
         else:
-            choose = partial(select, wait_seconds=self._wait_seconds)
-            write = partial(self._fields.fill if step.op == "fill" else choose, element, value)
-            await self._view.enter(step.target or "", value, write)
+            now = _Plan(found, step, records.refs.get(found, ""))
+        if at.entered and not _opened(before, now.label, records):
+            records.require(now.label, repeated=bool(step.target and now.ref == at.held.ref))
+        before = now.label
+    return now, _Progress(at.entered or _enters(step), _focus(step, now, at.held), before)
+
+
+def verify_confirmed(found: Label | None, now: _Plan, records: Records) -> bool:
+    """Accept only the control that was planned, and say whether another element now carries its name."""
+    records.require(found)
+    if found != now.label:
+        raise ValueError(MOVED)
+    return bool(now.ref) and records.refs.get(found) != now.ref
+
+
+def require_target_focus(step: MacroStep, *, focused: bool, select: bool) -> None:
+    """Refuse a key whose target lost the focus. Tab may still leave a choice, which never held it."""
+    if not focused and not (_tabs(step) and select):
+        raise Refused(_ELSEWHERE)
 
 
 class RecordGuard:
@@ -205,20 +197,9 @@ class RecordGuard:
 
     def __init__(self, port: RecordPort, wait_seconds: float = 4.0) -> None:
         self._port, self._wait_seconds = port, wait_seconds
-        self._entered = self._recheck = False
+        self._entered = False
         self._records, self._plans = Records(), deque[_Plan]()
-        self._field: ElementHandle | None = None
-
-    @classmethod
-    def for_page(
-        cls,
-        view: Snapshot,
-        conn: sqlite3.Connection,
-        fields: FieldTracker,
-        settle: _Call,
-        wait_seconds: float,
-    ) -> "RecordGuard":
-        return cls(PlaywrightRecordPort(view, conn, fields, settle, wait_seconds), wait_seconds)
+        self._field: LiveElement | None = None
 
     def sync(self, tree: list[Any], fresh: bool) -> None:
         """Take in a page that was just read. A fresh Snapshot also forgets the last entry."""
@@ -230,141 +211,143 @@ class RecordGuard:
     def forget_focus(self) -> None:
         self._field = None
 
-    def close(self) -> None:
-        self.forget_focus()
-        self._plans.clear()
-
-    async def plan(self, steps: list[MacroStep], page_id: int, limit: int = 100) -> None:
+    async def plan(self, steps: list[MacroStep], limit: int = 100) -> None:
         """Refuse a batch before its entry when a later change could reach another record.
 
         Every control that a step after an entry uses must be on the page now, so a visit ends the plan.
         A list option may appear once its list is clicked open. When a visit comes before the entry,
-        `step` plans the rest on the page it reached.
+        `run` plans the rest on the page it reached.
         """
         self._plans.clear()
         if not self._entered and not any(map(_enters, steps)):
             return
         await self._port.read()
-        records, entered, visited = self._records, self._entered, False
-        held, before, plans = _Plan(), None, list[_Plan]()
+        records, visited = self._records, False
+        at, plans = _Progress(self._entered), list[_Plan]()
         for step in steps:
             visited = visited or step.op in ("goto", "back", "reload")
-            if visited and not entered:
+            if visited and not at.entered:
                 break
-            now = _Plan()
-            if _leaves(step, held, records):
-                now, before = _Plan(field=held.field), None
-            elif _changes(step):
-                if step.op == "press" and not step.target:
-                    now = held
-                    _require_focus(step, held, entered and not self._entered)
-                elif not visited:
-                    found = await self._planned(step, page_id, limit)
-                    now = _Plan(found, step, records.refs.get(found, ""))
-                if entered and not _opened(before, now.label, records):
-                    records.require(now.label, repeated=bool(step.target and now.ref == held.ref))
-                before = now.label
-            held = _focus(step, now, held)
-            entered = entered or _enters(step)
+            found = None
+            if not visited and _changes(step) and not _alone(step) and not _leaves(step, at.held, records):
+                found = await self._planned(step, limit)
+            now, at = advance_plan(step, found, at, records, locked=self._entered)
             plans.append(now)
             limit = min(limit, 1000)
         self._plans = deque(await self._pins(plans))
 
-    async def recheck(self, step: MacroStep) -> None:
-        """Refuse a Ref that an earlier step changed. After an entry, `step` checks a change itself."""
-        if not (self._entered and _changes(step)):
-            await self._port.validate([step])
+    async def run(
+        self, steps: list[MacroStep], *, planned: bool = False, hooks: StepHooks | None = None
+    ) -> None:
+        """Run a batch, and raise the first error. Pass `planned` when `plan` already accepted these steps.
 
-    @asynccontextmanager
-    async def step(self, steps: list[MacroStep], page_id: int, *, first: bool) -> AsyncIterator[MacroStep]:
-        """Check the first of the remaining steps, yield it as it may run, and hold it while it runs.
+        Later steps recheck their Refs before the host's own checks, in case an earlier step changed them.
+        """
+        if not planned:
+            await self.plan(steps)
+        for position, step in enumerate(steps):
+            if position and not (self._entered and _changes(step)):
+                await self._port.validate([step])
+            if hooks:
+                await hooks.before(step)
+            ran = await self._step(steps[position:], first=not position)
+            if hooks:
+                await hooks.after(ran)
+
+    async def _step(self, steps: list[MacroStep], *, first: bool) -> MacroStep:
+        """Check and send the first of the remaining steps, and return it as it ran.
 
         A first step refused before dispatch changed nothing, so it leaves the record as it was.
         """
         before = self._entered
         try:
-            yield await self._admit(steps, page_id, first)
+            step, pin = await self._admit(steps, first)
+            if _alone(step):
+                await self._press_key(step)
+            else:
+                await self._dispatch(step, pin)
         except Refused:
             if first:
                 self._entered = before
             raise
+        return step
 
-    async def _admit(self, steps: list[MacroStep], page_id: int, first: bool) -> MacroStep:
-        """Check the first step just before it runs, and return it.
+    async def _admit(self, steps: list[MacroStep], first: bool) -> tuple[MacroStep, bool]:
+        """Check the first step just before it runs. Say whether it must reach the checked element.
 
         After an entry the page settles first, even in a burst, since it may move records a moment later
         (test_a_stale_field_is_refused_before_focus_can_lock_its_record).
         """
-        step, self._recheck = steps[0], False
+        step, pin = steps[0], False
         guarded = self._entered and _changes(step)
         if not first and not self._entered and _enters(step):
-            await self.plan(steps, page_id, round(self._wait_seconds * 1000))
+            await self.plan(steps, round(self._wait_seconds * 1000))
         now = self._plans.popleft() if self._plans else _Plan()
         if guarded:
             await self._port.settle()
             if now.field and not now.label:
                 if not await self._held():
                     raise ValueError(_ELSEWHERE)
-                return msgspec.structs.replace(step, target=None)
-            await self._confirm(step, page_id, now)
-            self._recheck = step.op in ("fill", "press") and bool(step.target)
+                return msgspec.structs.replace(step, target=None), False
+            await self._confirm(step, now)
+            pin = step.op in ("fill", "press") and bool(step.target)
         self._entered = self._entered or _enters(step)
-        return step
+        return step, pin
 
-    async def dispatch(self, target: Locator, step: MacroStep, path: str | None = None) -> None:
+    async def _dispatch(self, step: MacroStep, pin: bool) -> None:
         """Check the move locally and send to that same element before a picker can reopen.
 
         A click must stay one gesture, so it can still reach a record that moves as it leaves a field
         (test_a_click_that_leaves_a_field_can_reach_a_moved_record).
         """
-        pinned = await _navigation(target, step, path) if path is not None else None
-        if step.op in ("hover", "select"):
-            await self._port.send(step, pinned or target)
+        prepared = await self._port.prepare(step, pin=pin)
+        element = prepared.element if step.op in ("fill", "press") else None
+        if element and pin and step.op == "press":
+            focused = await element.has_focus()
+            select = not focused and _tabs(step) and await element.is_select()
+            require_target_focus(step, focused=focused, select=select)
+        await prepared.send()
+        if step.op not in ("click", "fill", "press"):
             return
-        element = None if step.op == "click" else pinned or await target.element_handle()
-        if element and self._recheck and step.op == "press" and not await _ask(element, _FOCUSED):
-            if not _tabs(step) or not await _ask(element, "el => el.matches('select')"):
-                raise Refused(_ELSEWHERE)
-        await self._port.send(step, element if element and self._recheck else pinned or target)
         if element or not await self._held():
             self.forget_focus()
         if element and not _tabs(step):
-            with suppress(Error, TimeoutError):
-                if await _ask(element, _ENTERED, _ENTRIES):
+            with suppress(PageError, TimeoutError):
+                if await element.takes_entries():
                     self._field = element
 
-    async def press_key(self, step: MacroStep) -> None:
+    async def _press_key(self, step: MacroStep) -> None:
         """Refuse a key that would no longer reach the entered field."""
         if self._field and not await self._held():
             raise Refused(_ELSEWHERE)
         if _tabs(step):
             self.forget_focus()
-        await self._port.send(step, None)
+        await (await self._port.prepare(step, pin=False)).send()
 
     async def _held(self) -> bool:
         """Say whether the entered field still has the focus. A new document ends the question."""
         try:
-            return bool(self._field and await _ask(self._field, _FOCUSED))
-        except (Error, TimeoutError):
+            return bool(self._field and await self._field.has_focus())
+        except (PageError, TimeoutError):
             self.forget_focus()
             return False
 
-    async def _label(self, step: MacroStep, page_id: int, limit: int) -> Label | None:
+    async def _label(self, step: MacroStep, limit: int) -> Label | None:
         """Find what a target matches now."""
         if opt_str(step.scope):
             await self._port.read()
-        found = await self._port.find(step, page_id, limit)
+        found = await self._port.find(step, limit)
         return self._records.controls.get(raw) if (raw := _raw(step)) else found
 
-    async def _planned(self, step: MacroStep, page_id: int, limit: int) -> Label | None:
+    async def _planned(self, step: MacroStep, limit: int) -> Label | None:
         named = named_role(step.target or "")
         wanted = control(*named) if named else None
         known = named and (not wanted or wanted in self._records.refs)
         if step.op == "eval" or known or self._entered and not _raw(step):
             return wanted
-        with suppress(Error, TimeoutError, ValueError):
+        with suppress(PageError, TimeoutError, ValueError):
             async with asyncio.timeout(limit / 1000 + 0.5):
-                wanted = await self._label(step, page_id, limit)
+                wanted = await self._label(step, limit)
                 if named:
                     await self._port.read()
         return wanted
@@ -387,46 +370,29 @@ class RecordGuard:
         value = (opt_str(now.field.value) or "") if following and now.field else None
         try:
             return now._replace(element=await self._port.pin(now.ref, value))
-        except (Error, TimeoutError) as exc:
+        except (PageError, TimeoutError) as exc:
             if following:
                 raise ValueError(MOVED) from exc
             return now
 
-    async def _confirm(self, step: MacroStep, page_id: int, now: _Plan) -> None:
+    async def _confirm(self, step: MacroStep, now: _Plan) -> None:
         """Accept only the control that was planned, and for a key alone only while it has the focus."""
         field, records = now.field or step, self._records
         if step.op == "fill" and now.element:
             async with asyncio.timeout(self._wait_seconds):
-                await now.element.wait_for_element_state("visible")
-                await now.element.wait_for_element_state("editable")
+                await now.element.wait_editable()
         await self._port.validate([field])
-        found = await self._label(field, page_id, round(self._wait_seconds * 1000))
+        found = await self._label(field, round(self._wait_seconds * 1000))
         if not _raw(field):
             await self._port.read()
-        records.require(found)
-        if found != now.label or now.ref and records.refs.get(found) != now.ref and await _swapped(now):
+        if verify_confirmed(found, now, records) and await self._swapped(now):
             raise ValueError(MOVED)
-        if not step.target and step.op == "press" and not await self._held():
+        if _alone(step) and not await self._held():
             raise ValueError(_ELSEWHERE)
 
-
-async def _navigation(target: Locator, step: MacroStep, path: str) -> ElementHandle:
-    element = await target.element_handle(timeout=1000)
-    valid = await _ask(
-        element,
-        """(el, [path, op]) => {
-        if (location.pathname !== path || el.form || el.closest("form,a,[contenteditable]") ||
-            el.querySelector("button,a,input,select,textarea,[contenteditable]") ||
-            [...el.attributes].some(a => a.name.startsWith("on"))) return false;
-        const tab = el.matches('button[type=button][role=tab]');
-        const search = el.matches('input[type=search]');
-        if (op === "click") return tab || el.matches('button[type=button][aria-haspopup=dialog]');
-        if (op === "press") return tab || search;
-        if (op === "fill") return search;
-        return op === "select" && el.matches("select") && !!el.closest("search,[role=search]");
-    }""",
-        [path, step.op],
-    )
-    if not valid:
-        raise Refused("Navigation requires the reviewed tab, dialog opener or search filter.")
-    return element
+    async def _swapped(self, now: _Plan) -> bool:
+        """A page may rebuild its Submit button while somebody types, which leaves no planned element."""
+        try:
+            return not now.element or await now.element.is_connected()
+        except PageError:
+            return True

@@ -1,29 +1,9 @@
 """Compare accessible identities within a document."""
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager, suppress
+from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
-from playwright.async_api import ElementHandle, Error, Locator, Page
-
 from dokimos.core.models import split_ref
-
-
-@asynccontextmanager
-async def disposed(handle: ElementHandle) -> AsyncIterator[ElementHandle]:
-    try:
-        yield handle
-    finally:
-        with suppress(Error):
-            await handle.dispose()
-
-
-async def control_snapshot(page: Page, element: Locator) -> list[Any]:
-    """Restore Playwright's page-wide references after reading one control."""
-    tree: list[Any] = await element.aria_snapshot_json(mode="ai", timeout=500)
-    await page.aria_snapshot_json(mode="ai")
-    return tree
-
 
 MOVED = (
     "An earlier entry may have moved the records, so this action could reach another one. Take a fresh "

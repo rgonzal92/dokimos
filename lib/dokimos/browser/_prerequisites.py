@@ -11,42 +11,12 @@ from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser._act import parse_selector
 from dokimos.browser._checkpoint import FIELDS
+from dokimos.browser._errors import Refused, Unavailable, UnsafeSession, WaitTimeout
 from dokimos.browser.locators import ready_to_click
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import MacroStep, opt_str
-from dokimos.core.report import AttemptFailure, AttemptRequest, Batch, Live, Marker
-
-
-class AttemptStop(ValueError):
-    failure: AttemptFailure
-
-
-class UnsafeSession(AttemptStop):
-    failure = AttemptFailure.SAFETY
-
-
-class Unavailable(AttemptStop):
-    failure = AttemptFailure.PREREQUISITE
-
-
-class WaitTimeout(AttemptStop):
-    failure = AttemptFailure.WAIT_TIMEOUT
-
-    def __init__(self, reason: str, step: MacroStep | None = None) -> None:
-        super().__init__(reason)
-        self.step = step
-
-
-class Cropped(AttemptStop):
-    failure = AttemptFailure.CROPPED
-
-
-class Refused(AttemptStop):
-    """A step stopped before dispatch. As the first step it leaves the record unlocked."""
-
-    failure = AttemptFailure.PREFLIGHT
-
+from dokimos.core.report import AttemptRequest, Batch, Live, Marker
 
 _READY = r"""async (el, [wanted, limit]) => {
     const select = el.matches('select') ? el : el.closest('label')?.control;

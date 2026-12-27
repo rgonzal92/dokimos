@@ -8,7 +8,8 @@ from urllib.parse import urlsplit
 import msgspec
 from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
 
-from dokimos.browser._refs import MOVED, disposed
+from dokimos.browser._handles import disposed
+from dokimos.browser._refs import MOVED
 from dokimos.core.config import FieldRule
 from dokimos.core.models import FieldState, split_ref
 from dokimos.core.sanitize import PRIVATE, mask, private

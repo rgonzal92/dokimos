@@ -13,10 +13,12 @@ import msgspec
 from playwright.async_api import Error, FrameLocator, Page
 from playwright.async_api import Locator as Element
 
-from dokimos.browser._act import check_value, named_role, parse_selector, safe_identity
+from dokimos.browser._act import check_value, parse_selector, safe_identity
 from dokimos.browser._check_result import matches
 from dokimos.browser._checkpoint import FIELDS, Checkpoint
-from dokimos.browser._refs import control_snapshot, disposed
+from dokimos.browser._errors import CheckFailed
+from dokimos.browser._handles import control_snapshot, disposed
+from dokimos.browser._roles import named_role
 from dokimos.browser.field_state import FieldTracker
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
@@ -448,10 +450,6 @@ async def _explain_wait(view: Snapshot, conn: sqlite3.Connection, step: MacroSte
             if not exposed and await concealed.count():
                 hint = " The control is visible but hidden from role selectors."
     return hint + view.ref_hint(*role)
-
-
-class CheckFailed(ValueError):
-    pass
 
 
 async def check_targets(
