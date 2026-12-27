@@ -84,6 +84,7 @@ def _links(links: object) -> dict[str, str]:
 class _Comments(NamedTuple):
     rows: list[tuple[str, str]]
     total: int
+    changed: bool = False
 
     def text(self) -> str:
         return mask("\n".join(body for _, body in self.rows)).strip()
@@ -95,16 +96,20 @@ class _Comments(NamedTuple):
             for i, (ident, body) in enumerate(self.rows, 1)
         ]
         prefix = "Gap. Possible conflicting comments.\n" if conflict else ""
+        if self.changed:
+            prefix += "Gap. Jira returned different versions of the same comment.\n"
         return prefix + mask("\n".join(rows))
 
     def partial(self) -> bool:
-        return len(self.rows) < self.total
+        return self.changed or len(self.rows) < self.total
 
     def merge(self, reply: "_Comments") -> "_Comments":
         total = max(self.total, reply.total)
-        if len(reply.rows) >= total:
+        ids = {ident: body for ident, body in self.rows if ident}
+        listed = {ident: body for ident, body in reply.rows if ident}
+        changed = self.changed or reply.changed or any(ids[key] != listed[key] for key in ids.keys() & listed)
+        if len(reply.rows) >= total and not changed and (not listed or ids.keys() <= listed.keys()):
             return reply
-        ids = {ident for ident, _ in self.rows if ident}
         bodies = {body for _, body in self.rows}
         unnamed = {body for ident, body in self.rows if not ident}
         extra = [
@@ -112,7 +117,7 @@ class _Comments(NamedTuple):
             for ident, body in reply.rows
             if ident not in ids and body not in (unnamed if ident else bodies)
         ]
-        return _Comments(self.rows + extra, total)
+        return _Comments(self.rows + extra, total, changed)
 
 
 def _comments(data: object) -> _Comments:
@@ -120,12 +125,19 @@ def _comments(data: object) -> _Comments:
     rows = data.get("comments") if isinstance(data, dict) else data
     if not isinstance(rows, list):
         return _Comments([], 1)
-    items = [
-        (str(c.get("id", "")), flatten(c.get("body", c))) if isinstance(c, dict) else ("", flatten(c))
-        for c in rows
-    ]
-    expected = max(total, len(rows)) if isinstance(total, int) and not isinstance(total, bool) else len(rows)
-    return _Comments(items, expected)
+    items = []
+    seen: dict[str, str] = {}
+    changed = False
+    for row in rows:
+        ident = str(row["id"]) if isinstance(row, dict) and row.get("id") is not None else ""
+        body = flatten(row.get("body", row) if isinstance(row, dict) else row)
+        if ident and ident in seen:
+            changed |= seen[ident] != body
+            continue
+        seen[ident] = body
+        items.append((ident, body))
+    expected = total if isinstance(total, int) and not isinstance(total, bool) else len(items)
+    return _Comments(items, expected, changed)
 
 
 def _name(value: object) -> str:
