@@ -851,6 +851,27 @@ def test_check_flags_only_cases_whose_rule_changed(capsys: pytest.CaptureFixture
     assert PLAN.read_bytes() == before
 
 
+def test_check_keeps_the_suggestions_for_a_moved_limit(capsys: pytest.CaptureFixture[str]) -> None:
+    def checkout(*limits: int) -> None:
+        inputs = "\n".join(f'<input name="seats" type="number" max={{{limit}}}/>' for limit in limits)
+        Path("web/Checkout.tsx").write_text(f"export function Checkout() {{ return <>{inputs}</> }}")
+
+    checkout(8, 12)
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    cases = []
+    for limit in (8, 12):
+        parent = ids(f"seats max {limit}")[0]
+        for i, suffix in enumerate(("", ":max", ":above")):
+            cases.append(case(f"C{limit}_{i}", parent + suffix))
+    save(capsys, cases=cases, rest=REST, final=True)
+    checkout(12, 14)
+    shown = plans(capsys, "check", "pay")
+    assert set(re.findall(r"Stale Case (\w+)", shown)) == {"C8_0", "C8_1", "C8_2"}
+    assert shown.count("→ removed") == 3
+    assert "New since the plan (3)" in shown
+    assert "seats max 14 → try max 14" in shown and "seats max 14 → try above 15" in shown
+
+
 def test_check_needs_the_same_ticket_text(capsys: pytest.CaptureFixture[str]) -> None:
     plans(capsys, "seed", "PROJ-7", "--paste", "@ticket.md", "--name", "pay")
     save(capsys, cases=[case("C1", ids("seats max 8")[0])], rest=REST, final=True)
