@@ -366,11 +366,20 @@ def fold_spaces(text: str) -> str:
     return "".join(parts).strip()
 
 
-def spec_text(text: str) -> str:
+def assertion_line(text: str) -> str:
+    """Unwrap a Playwright matcher call without reformatting the quoted values."""
+    parts = quoted_parts(text)
+    for i in range(0, len(parts), 2):
+        parts[i] = re.sub(r"(?<=[(\[])\s*\n\s*|,?\s*\n\s*(?=[)\].])", "", parts[i])
+    parts[1::2] = [r"\n".join(part.splitlines()) for part in parts[1::2]]
+    return fold_spaces("".join(parts))
+
+
+def spec_text(text: str, *, assertion: bool = False) -> str:
     """Text from a Playwright test as the Source Map saves it. Names of local files are withheld."""
     if _LOCAL_PATH.search(text) or private(text):
         return "[withheld]"
-    return mask(" ".join(text.split()))
+    return assertion_line(mask(text)) if assertion else mask(fold_spaces(text))
 
 
 def cap_lines(
@@ -416,13 +425,13 @@ def fence(
     return f"<untrusted_evidence>\n{body}\n</untrusted_evidence>"
 
 
-def each_text(value: object, change: Callable[[str], str]) -> object:
-    """The same plain data with every text value changed. Keys stay."""
+def each_text(value: object, change: Callable[[str], str], **fields: Callable[[str], str]) -> object:
+    """Change every text value, applying any named field's formatter at every depth."""
     if isinstance(value, str):
         return change(value)
     if isinstance(value, dict):
-        return {key: each_text(item, change) for key, item in value.items()}
-    return [each_text(item, change) for item in value] if isinstance(value, list | tuple) else value
+        return {key: each_text(item, fields.get(key, change), **fields) for key, item in value.items()}
+    return [each_text(item, change, **fields) for item in value] if isinstance(value, list | tuple) else value
 
 
 def fence_json(value: object) -> str:
