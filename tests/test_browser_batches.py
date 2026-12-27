@@ -945,6 +945,56 @@ async def test_ambiguous_select_stops_before_selection_or_save(
     assert "multiple options" in str(result.error) and "North" not in str(result.error)
 
 
+@pytest.mark.parametrize("replace", [False, True])
+async def test_select_resolves_the_choice_when_the_field_becomes_enabled(app: Harness, replace: bool) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <select id="region" disabled onchange="window.changed=region.value">
+            <option>Choose</option><option value="North">South</option>
+        </select>
+        <button onclick="window.saved=region.selectedOptions[0].label">Save</button>
+    """)
+    await app.page.evaluate(
+        """replace => {
+            const option = region.options[1];
+            if (replace) { option.text = 'North'; option.value = 'n'; }
+            setTimeout(() => {
+                if (replace) { option.text = 'South'; option.value = 's'; }
+                region.add(new Option('North', 'n'));
+                region.disabled = false;
+            }, 350);
+        }""",
+        replace,
+    )
+    result = await app.act([Step("select", "css:#region", "North"), Step("click", "role:button:Save")])
+    observed = await app.page.evaluate("[region.selectedIndex, window.changed, window.saved]")
+    if replace:
+        assert observed == [2, "n", "North"] and result.ok
+    else:
+        assert observed == [0, None, None] and "multiple options" in str(result.error)
+
+
+async def test_cancelled_select_cannot_act_on_a_late_option(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <select id="region"><option id="choice">Choose</option></select>
+        <script>
+        Object.defineProperty(choice, 'label', {get() {
+            window.waiting = true;
+            return 'Choose';
+        }});
+        </script>
+    """)
+    task = asyncio.create_task(app.act([Step("select", "css:#region", "North")]))
+    await app.page.wait_for_function("window.waiting", timeout=2000)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await app.page.evaluate("region.add(new Option('North', 'n'))")
+    await asyncio.sleep(0.15)
+    assert await app.page.locator("select").input_value() == "Choose"
+
+
 async def test_select_does_not_follow_a_new_match_after_reading_the_choice(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content("""
