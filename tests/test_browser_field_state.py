@@ -391,6 +391,57 @@ async def test_field_fast_change_and_timeout(numbers: Harness) -> None:
 
 
 @pytest.mark.parametrize(
+    "control",
+    [
+        '<div role="checkbox" aria-checked="mixed">All</div>',
+        '<div role="checkbox" aria-checked="MiXeD">All</div>',
+        '<input type="checkbox" aria-label="All">',
+        '<input type="checkbox" aria-label="All" checked>',
+    ],
+)
+async def test_mixed_checkbox_rejects_binary_checks(app: Harness, control: str) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(control + '<button onclick="window.saved=true">Save</button>')
+    await app.page.evaluate("document.querySelectorAll('input').forEach(el => el.indeterminate = true)")
+    snapshot = await app.snapshot()
+    assert "checkbox All [checked=mixed]" in snapshot
+    for target in ("role:checkbox:All", ref(snapshot, "checkbox All")):
+        for value in ("unchecked", "checked"):
+            result = await app.act([Step("check", target, value), Step("click", "text:Save")])
+            assert not result.ok and result.check_failed is True and not result.steps_completed
+            assert not await app.page.evaluate("window.saved")
+
+
+async def test_binary_checks_require_a_checkable_control(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <label><input type=checkbox checked>All</label>
+        <div role=checkbox aria-checked=false>Some</div>
+        <button role=switch aria-checked=true>Alerts</button>
+        <button aria-checked=false>Save</button>
+    """)
+    snapshot = await app.snapshot()
+    for target, state in [
+        (ref(snapshot, "checkbox All"), "checked"),
+        ("css:label", "checked"),
+        ("role:checkbox:Some", "unchecked"),
+        ("role:switch:Alerts", "checked"),
+    ]:
+        assert (await app.act([Step("check", target, state)])).ok
+    await app.page.evaluate("""() => {
+        document.querySelector('input').checked = false;
+        document.querySelector('[role=checkbox]').ariaChecked = 'true';
+    }""")
+    changed = [
+        Step("check", "role:checkbox:All", "unchecked"),
+        Step("check", ref(snapshot, "checkbox Some"), "checked"),
+    ]
+    assert (await app.act(changed)).ok
+    unavailable = await app.act([Step("check", "role:button:Save", "unchecked")])
+    assert unavailable.error and "unavailable" in unavailable.error
+
+
+@pytest.mark.parametrize(
     ("attributes", "key"),
     [("type=checkbox", "Space"), ("type=range value=3 max=5", "ArrowRight")],
 )
