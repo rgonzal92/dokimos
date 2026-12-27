@@ -1204,15 +1204,19 @@ def test_api_batch_requires_confirmation_and_snapshot(
 
 
 @pytest.mark.parametrize(
-    ("requires", "label"),
+    ("requires", "status", "label"),
     [
-        ("json", "JSON values"),
-        ("graphql", "GraphQL outcomes"),
-        ("readback", "Independent API reads are disabled"),
+        ("json", 200, "JSON values"),
+        ("graphql", 200, "GraphQL outcomes"),
+        ("readback", 200, "Independent API reads are disabled"),
+        ("status", 400, "HTTP 400"),
+        ("status", 409, "HTTP 409"),
+        ("status", 422, "HTTP 422"),
+        ("status", 500, "HTTP 500"),
     ],
 )
 def test_unsupported_api_check_is_a_gap_before_dispatch(
-    requires: str, label: str, capsys: pytest.CaptureFixture[str]
+    requires: str, status: int, label: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     case = dict(
         id="C0",
@@ -1220,19 +1224,20 @@ def test_unsupported_api_check_is_a_gap_before_dispatch(
         criteria=["AC1"],
         pages=["/items"],
         prerequisites=[],
-        api=dict(method="POST", path="/orders", status=200, requires=requires),
+        api=dict(method="POST", path="/orders", status=status, requires=requires),
     )
     assert record(start("run") | dict(cases=[case], selected=["C0"])) == 0
     key = dict(case="C0", attempt=1)
     decision = dict(kind="decision", **key, note="Save", rule="Current", source="User")
-    assert record(decision | dict(authorized=True, verified=True, expected="API POST /orders 200")) == 0
+    expected = f"API POST /orders {status}"
+    assert record(decision | dict(authorized=True, verified=True, expected=expected)) == 0
     for verify in (False, True):
         batch = dict(kind="batch", **key, revision="abc", record="order", verify_api=verify, snapshot_id="s1")
         assert record(batch) == 1
         assert label in capsys.readouterr().err
     assert main(argv=["report", "trial"]) == 0
     report = capsys.readouterr().out
-    assert "API POST /orders 200 · Gap" in report and label in report
+    assert f"{expected} · Gap" in report and label in report
     assert "## C0 PASS" not in report
 
 

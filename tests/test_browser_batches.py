@@ -1317,6 +1317,21 @@ async def test_api_result_cannot_be_overruled_by_a_claim(
     assert f"## C0 {verdict}" in text and f"API PATCH /orders/:id {status} · {observation}" in text
 
 
+async def test_unrelated_http_error_still_blocks_a_matching_api_check(
+    app: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from report_helpers import api_click
+
+    async def reject(route: Route) -> None:
+        await route.fulfill(status=422)
+
+    await app.act([HOME])
+    await app.page.route("**/invalid", reject)
+    text = await api_click(app.browser.execute, capsys, "send(); fetch('/invalid')")
+    assert "API PATCH /orders/:id 200 · observed 200" in text
+    assert "## C0 BLOCKED" in text and "http in " in text
+
+
 async def test_api_redirect_keeps_the_case_blocked(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from report_helpers import api_click
 
@@ -1421,6 +1436,24 @@ async def test_api_record_comes_from_the_mapped_page_before_save(
     assert (
         await app.page.evaluate("performance.getEntriesByName(location.origin + '/orders/1').length") == sent
     )
+
+
+async def test_older_expected_error_batch_remains_readable_but_cannot_send_a_write(
+    app: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+
+    cmd = await passive_check(app, capsys, "api")
+    journal = Path(".dokimos/runs/trial/report.jsonl")
+    legacy = journal.read_text().replace('"status":200', '"status":422')
+    legacy = legacy.replace("/orders/:id 200", "/orders/:id 422")
+    journal.write_text(legacy)
+    assert main(argv=["report", "trial"]) == 0
+    assert "HTTP 422" in capsys.readouterr().out
+    refused = await app.browser.execute(cmd)
+    assert refused.error and "HTTP 422" in refused.error and "No step" in refused.error
+    assert await app.page.evaluate("performance.getEntriesByName(location.origin + '/orders/1').length") == 0
+    assert journal.read_text() == legacy
 
 
 def page_listeners(app: Harness) -> list[int]:
