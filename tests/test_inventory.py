@@ -85,6 +85,26 @@ def test_inventory_lists_rules_gates_effects_and_seeds_behind_a_page(tmp_path: P
     assert inventory.omitted_routes == () and inventory.generation
 
 
+def test_checkout_date_limits_reach_trace_and_suggest_adjacent_days(tmp_path: Path) -> None:
+    source = """export function Checkout() {
+      return <>
+        <input type="date" name="arrival" required min="2024-02-28" max="2024-03-01"/>
+        <input name="booking" max={"2024-02-28"} type="date"/>
+      </>
+    }"""
+    items = listed(read(tmp_path, shop(tmp_path, source)))
+    trace = command(tmp_path, "trace", "/checkout")
+    expected = {
+        "arrival required": [("empty", "", "")],
+        "arrival min 2024-02-28": [("below", "2024-02-27", "date"), ("min", "2024-02-28", "date")],
+        "arrival max 2024-03-01": [("max", "2024-03-01", "date"), ("above", "2024-03-02", "date")],
+        "booking max 2024-02-28": [("max", "2024-02-28", "date"), ("above", "2024-02-29", "date")],
+    }
+    for rule, seeds in expected.items():
+        assert rule in trace
+        assert [(s.case, s.value, s.measure) for s in items[rule].seeds] == seeds
+
+
 @pytest.mark.parametrize(
     ("first", "second", "expected"),
     [

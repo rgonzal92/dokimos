@@ -170,6 +170,14 @@ def stated_limit(text: str) -> str:
     return text if _NUMBER.fullmatch(text) or _DAY.fullmatch(text) else ""
 
 
+def calendar_day(text: str) -> date | None:
+    """Accept a real YYYY-MM-DD date, excluding compact and week dates."""
+    try:
+        return date.fromisoformat(text) if _DAY.fullmatch(text) else None
+    except ValueError:
+        return None
+
+
 def _limit(text: str) -> Decimal | None:
     return Decimal(text) if _NUMBER.fullmatch(text := text.strip()) else None
 
@@ -184,8 +192,8 @@ def _measure(limit: Decimal, siblings: Mapping[str, str]) -> str:
 
 def _bound(value: str, siblings: Mapping[str, str], outside: int, measure: str = "") -> list[EdgeSeed]:
     """The limit itself and the nearest value past it, below for -1 and above for 1."""
-    if _DAY.fullmatch(value):
-        return _days(value, outside)
+    if day := calendar_day(value):
+        return _days(day, outside)
     if (limit := _limit(value)) is None:
         return []
     measure = measure or _measure(limit, siblings)
@@ -200,12 +208,8 @@ def _bound(value: str, siblings: Mapping[str, str], outside: int, measure: str =
     return [beyond, at] if outside < 0 else [at, beyond]
 
 
-def _days(value: str, outside: int) -> list[EdgeSeed]:
-    try:
-        limit = date.fromisoformat(value)
-    except ValueError:
-        return []
-    at = EdgeSeed("min" if outside < 0 else "max", value, "date")
+def _days(limit: date, outside: int) -> list[EdgeSeed]:
+    at = EdgeSeed("min" if outside < 0 else "max", limit.isoformat(), "date")
     if limit in {date.min, date.max}:
         return [at]
     past = (limit + timedelta(days=outside)).isoformat()

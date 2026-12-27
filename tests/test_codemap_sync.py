@@ -1899,6 +1899,21 @@ def test_component_fields_keep_required_and_length_attributes() -> None:
     assert rules == {("email", "required", ""), ("code", "max", "8"), ("code", "min", "2")}
 
 
+def test_date_bounds_require_literal_calendar_days_on_date_inputs() -> None:
+    rules, _ = _rules(
+        "Form.tsx",
+        """export function Form({ earliest }) {
+          return <>
+            <input type="date" name="bad" min="2023-02-29" max="20240229"/>
+            <input type="date" name="dynamic" min={earliest} max={2024-12-11}/>
+            <input type="number" name="count" min="2024-02-29"/>
+            <input type="date" name="valid" min="2024-02-29" max="2024-03-01 "/>
+          </>
+        }""",
+    )
+    assert rules == {("count", "type", "number"), ("valid", "min", "2024-02-29")}
+
+
 def test_register_rules_from_the_form_library() -> None:
     rules, _ = _rules(
         "Signup.tsx",
@@ -2208,21 +2223,29 @@ def test_symbols_saved_twice_by_an_earlier_build_are_rebuilt(tmp_path: Path) -> 
         assert effects(conn) == expected
 
 
-def test_sync_restores_missing_element_rules_once_and_keeps_a_browser_locator(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("revision", "element", "rule"),
+    [
+        ("17", '<input name="code" required/>', "code required"),
+        ("19", '<input type="date" name="arrival" min="2024-02-28"/>', "arrival min 2024-02-28"),
+    ],
+)
+def test_sync_restores_missing_element_rules_once_and_keeps_a_browser_locator(
+    tmp_path: Path, revision: str, element: str, rule: str
+) -> None:
     cfg = workspace(tmp_path)
-    (tmp_path / "web/Orders.tsx").write_text(
-        'export const Orders = () => ({element: <input name="code" required/>})'
-    )
+    (tmp_path / "web/Orders.tsx").write_text(f"export const Orders = () => ({{element: {element}}})")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync.sync_repos(conn, cfg.repos)
         page = navigation.ensure_page(conn, "/orders")
         saved = Locator(page, "note", test_id="verified")
         navigation.upsert_locator(conn, saved)
-        # Revision 17 omitted rules inside ordinary element properties.
-        db.put(conn, "knowledge:revision", "17")
-        conn.execute("UPDATE code_nodes SET attrs=json_remove(attrs,'$.rules') WHERE name='Orders'")
+        db.put(conn, "knowledge:revision", revision)
+        conn.execute(
+            "UPDATE code_nodes SET attrs=json_remove(attrs,'$.rules','$.control_rules') WHERE name='Orders'"
+        )
         refreshed = sync.sync_repos(conn, cfg.repos)
-        assert "code required" in explain(conn, cfg, "/orders")
+        assert rule in explain(conn, cfg, "/orders")
         assert refreshed.parsed == refreshed.files - refreshed.test_files > 0
         assert navigation.get_locator(conn, page, "note") == saved
         repeat = sync.sync_repos(conn, cfg.repos)
