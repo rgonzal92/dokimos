@@ -5,7 +5,8 @@ from urllib.parse import urlsplit
 
 OPTIONAL_PARAMETER = re.compile(r"(/:\w+)\?(?=/|$)")
 _NAMED = re.compile(r":[a-z_]\w*", re.I)
-_ID = re.compile(rf"\d+|[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}|{_NAMED.pattern}", re.I)
+_RECORD = re.compile(r"\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+_ID = re.compile(rf"{_RECORD.pattern}|{_NAMED.pattern}", re.I)
 _PARAM = re.compile(r"\{\w+\}")
 _VERSION_PARAM = re.compile(r"v\{\w+:apiversion\}")
 _VERSION = re.compile(r"v\d+(?:\.\d+)?")
@@ -29,6 +30,16 @@ def page_route(page: str) -> str:
 def normalize_route(value: str) -> str:
     url = urlsplit(value)
     return _page_path(url.path, _ID) + (f"#{url.fragment}" if url.fragment else "")
+
+
+def record_id(route: str, path: str) -> str:
+    """Read a single concrete record ID from its position on the mapped Page."""
+    pattern, parts = route.split("/"), path.split("/")
+    if pattern.count(":id") != 1 or len(pattern) != len(parts):
+        return ""
+    index = pattern.index(":id")
+    pattern[index] = record = parts[index]
+    return record if pattern == parts and _RECORD.fullmatch(record) else ""
 
 
 def matches(template: str, path: str) -> bool:

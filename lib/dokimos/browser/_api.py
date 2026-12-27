@@ -4,13 +4,12 @@ import json
 from urllib.parse import urlsplit
 
 import msgspec
-from playwright.async_api import CDPSession, Page, Request, Response
+from playwright.async_api import CDPSession, Request, Response
 
 from dokimos.browser import _observer
 from dokimos.browser._env import PageEnv
 from dokimos.core.api import ApiCheck, ApiResult
-from dokimos.core.config import App
-from dokimos.core.endpoints import normalize_route
+from dokimos.core.endpoints import record_id
 from dokimos.core.report import AttemptOutcome, AttemptRequest
 
 _LISTEN = """(() => {
@@ -42,18 +41,13 @@ _LISTEN = """(() => {
 })()"""
 
 
-def _path(app: App, url: str, check: ApiCheck) -> str:
+def _path(env: PageEnv, check: ApiCheck) -> str:
+    app, url = env.cfg.app, env.page.url
     if not app.allowed(url, base_only=True) or app.sign_in_url(url):
         return ""
     path = check.path
     if ":id" in path:
-        source = urlsplit(url).path
-        pattern = normalize_route(source)
-        if pattern.count(":id") != 1:
-            return ""
-        before, after = pattern.split(":id")
-        record = source.removeprefix(before).removesuffix(after)
-        if not record or "/" in record or pattern.replace(":id", record) != source:
+        if not (record := record_id(env.locators.location()[1] or "", urlsplit(url).path)):
             return ""
         path = path.replace(":id", record)
     if path in app.graphql_paths or "graphql" in path.lower():
@@ -62,15 +56,18 @@ def _path(app: App, url: str, check: ApiCheck) -> str:
 
 
 def admit(env: PageEnv, request: AttemptRequest, check: ApiCheck) -> None:
-    if not _path(env.cfg.app, env.page.url, check):
-        raise ValueError("Use a supported API path on the application origin.")
     _observer.admit(env, request, "Verify the API check", "Verify API status with a click")
+    if not _path(env, check):
+        raise ValueError(
+            "Use a supported API path on the application origin. "
+            "For :id, open a Page with one numeric or UUID record ID."
+        )
 
 
 class _Traffic:
-    def __init__(self, page: Page, app: App, check: ApiCheck):
-        self.page, self.app, self.check = page, app, check
-        self.path = _path(app, page.url, check)
+    def __init__(self, env: PageEnv, check: ApiCheck):
+        self.page, self.app, self.check = env.page, env.cfg.app, check
+        self.path = _path(env, check)
         self.first: Request | None = None
         self.status = 0
         self.finished = self.duplicate = False
@@ -108,7 +105,7 @@ async def observe(
     env: PageEnv, request: AttemptRequest, check: ApiCheck, action: _observer.Action
 ) -> AttemptOutcome:
     page = env.page
-    observer, traffic = _observer.Observer(env, request), _Traffic(page, env.cfg.app, check)
+    observer, traffic = _observer.Observer(env, request), _Traffic(env, check)
 
     async def prepare(cdp: CDPSession) -> _observer.Read[ApiResult]:
         if not traffic.path:
