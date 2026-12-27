@@ -1831,6 +1831,53 @@ def test_ticket_and_code_requires_a_current_numeric_seat_limit(
     assert not ledger().get("inferred")
 
 
+@pytest.mark.parametrize("source", ["description", "comment"])
+@pytest.mark.parametrize(
+    "opening,closing",
+    [("", ""), ("```", "```"), ("~~~text", "~~~~"), ("{code}", "{code}"), ("Log: {code:json}", "end{code}")],
+)
+def test_ticket_and_code_needs_prose_outside_a_code_block(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    opening: str,
+    closing: str,
+) -> None:
+    jira(monkeypatch)
+    expected = "Choose at most 8 seats"
+    route = "Open /checkout"
+
+    def ticket(before: str, after: str) -> None:
+        sample = f"Sample output\n{expected}"
+        body: object
+        if opening:
+            body = f"{before}\n{opening}\n{sample}\n{closing}\n{after}".replace("\n", "\r\n")
+        else:
+            blocks = [("paragraph", before), ("codeBlock", sample), ("paragraph", after)]
+            content = [dict(type=kind, content=[dict(type="text", text=text)]) for kind, text in blocks]
+            body = dict(type="doc", version=1, content=content)
+        fields: dict[str, object] = {"description": route}
+        fields[source] = body if source == "description" else [dict(body=body)]
+        issue = dict(key="PROJ-7", self="https://jira.example.test/rest/api/3/issue/PROJ-7", fields=fields)
+        Path("calls.json").write_text(json.dumps(issue))
+
+    ticket(route, "Continue to payment")
+    packet, _ = context(capsys, "PROJ-7", "--seed", "pay")
+    assert all(text in packet for text in (route, "Sample output", expected, "Continue to payment"))
+    claim = {"id": "T1", "text": expected, "origin": "jira"}
+    row = case("C1", "T1", ids("seats max 8")[0], status="UNCONFIRMED", expected=expected, infer=True)
+    save(capsys, obligations=[claim], cases=[row], rest=REST, final=True)
+    plans(capsys, "start", "pay", "--run", "example", "--command", "test")
+    assert load_run("example").start.questions and not ledger().get("inferred")
+
+    for before, after, line in [(expected, route, 1), (route, expected, 6 if opening else 4)]:
+        ticket(before, after)
+        run = f"prose-{line}"
+        plans(capsys, "start", "pay", "--run", run, "--command", "test")
+        assert not load_run(run).start.questions
+        assert f"{source} line {line}" in ledger()["inferred"]["C1"]
+
+
 @pytest.mark.parametrize("abandoned,route", [(False, "/checkout"), (True, "/checkout"), (False, "/basket")])
 def test_verified_ticket_and_code_keeps_a_seeded_defect_visible(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, abandoned: bool, route: str

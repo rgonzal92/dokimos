@@ -33,7 +33,32 @@ def origin(doc: dict[str, Any], key: str) -> str:
     return ""
 
 
-_INLINE_MARKERS = re.compile(r"~~|\[jira status\] |\[jira unsupported\]")
+_INLINE_MARKERS = re.compile(r"~~|\[jira (?:status|code)\] |\[jira unsupported\]")
+_FENCE = re.compile(r"`{3,}|~{3,}|\{code[}:]", re.I)
+
+
+def _mark_code(text: str, *, block: bool = False) -> str:
+    if not block and not _FENCE.search(text):
+        return text
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines(keepends=True)
+    closing = ""
+    for i, line in enumerate(lines):
+        stripped = line.strip().lower()
+        if closing == "{code}":
+            if stripped.endswith(closing):
+                closing = ""
+        elif closing:
+            if stripped.startswith(closing) and not stripped.strip(closing[0]):
+                closing = ""
+        elif not block:
+            opening = _FENCE.search(stripped)
+            if not opening or (opening.start() and not opening[0].startswith("{")):
+                continue
+            closing = "{code}" if opening[0].startswith("{") else opening[0]
+            if stripped[opening.end() :].endswith(closing):
+                closing = ""
+        lines[i] = "[jira code] " + line
+    return "".join(lines)
 
 
 def flatten(node: Any) -> str:
@@ -52,14 +77,12 @@ def flatten(node: Any) -> str:
 
 def _flatten(node: Any) -> str:
     if isinstance(node, str):
-        return node
+        return _mark_code(node)
     if isinstance(node, list):
         return "".join(map(_flatten, node))
     if not isinstance(node, dict):
         return ""
     kind = node.get("type")
-    if not isinstance(kind, str):
-        kind = ""
     if kind in ("paragraph", "heading", "taskItem", "decisionItem") and isinstance(
         children := node.get("content"), list
     ):
@@ -76,7 +99,9 @@ def _flatten(node: Any) -> str:
     body = _flatten(node.get("content"))
     if kind == "listItem":
         return "- " + body
-    return body + "\n" if kind in {"paragraph", "codeBlock", "tableRow"} else body
+    if kind == "codeBlock":
+        return _mark_code(body, block=True) + "\n"
+    return body + "\n" if kind in ("paragraph", "tableRow") else body
 
 
 def _inline(node: Any) -> str:
@@ -96,7 +121,7 @@ def _inline(node: Any) -> str:
     return "[jira unsupported]" + (text if isinstance(text, str) and text.isprintable() else "")
 
 
-def _section(description: Any) -> tuple[str, str, bool]:
+def _section(description: Any, text: str) -> tuple[str, str, bool]:
     if isinstance(description, dict) and isinstance(blocks := description.get("content"), list):
         heads = [i for i, b in enumerate(blocks) if isinstance(b, dict) and b.get("type") == "heading"]
         matches = [i for i in heads if _lines.is_heading(flatten(blocks[i]))]
@@ -105,17 +130,15 @@ def _section(description: Any) -> tuple[str, str, bool]:
             end = next((i for i in heads if i > start), len(blocks))
             valid = _valid(description | {"content": blocks[start:end]})
             return flatten(blocks[:start] + blocks[end:]), flatten(blocks[start + 1 : end]), valid
-    if isinstance(description, str):
-        description = description.replace("\r\n", "\n")
-        if bounds := _lines.section(description):
-            start, body, end = bounds
-            return description[:start] + description[end:], description[body:end], _valid(description[:end])
-    return flatten(description), "", False
+    if isinstance(description, str) and (bounds := _lines.section(text)):
+        start, body, end = bounds
+        return text[:start] + text[end:], text[body:end], _valid(text[:end])
+    return text, "", False
 
 
 def _valid(node: Any, root: bool = True) -> bool:
     if not isinstance(node, dict):
-        return root and isinstance(node, str) and not re.search(r"```|~~~|\{code[}:]", node)
+        return root and isinstance(node, str) and not _FENCE.search(node)
     kind = node.get("type")
     if root:
         if kind != "doc":
@@ -159,7 +182,7 @@ def extract(
     description = fields.get("description")
     text = flatten(description).replace("\r\n", "\n")
     ambiguous = _lines.ambiguous(text)
-    details, section, valid = ("", text, False) if ambiguous else _section(description)
+    details, section, valid = ("", text, False) if ambiguous else _section(description, text)
     sources = {
         field: (flatten(raw).strip(), not ambiguous and _valid(raw)),
         "section": (section.strip(), valid),
