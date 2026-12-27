@@ -71,10 +71,23 @@ def _declared(scope: Scope, claims: Sequence[tuple[Entry, str]]) -> _Found:
         yield places.get(entry.fact.subject, -1), found
 
 
+def _siblings(scope: Scope) -> dict[tuple[int, str, str, str], list[dict[str, str]]]:
+    """Each control's slice of the saved rules, including repeated limits the index stores only once."""
+    found: dict[tuple[int, str, str, str], list[dict[str, str]]] = defaultdict(list)
+    for node, symbol in scope.symbols.items():
+        positions = range(len(symbol.rules))
+        owners = {i: start for start, end in symbol.control_rules for i in positions[start:end]}
+        fields: dict[tuple[str, int | None], dict[str, str]] = defaultdict(dict)
+        for i, (field, rule, value) in enumerate(symbol.rules):
+            group = fields[field, owners.get(i)]
+            if i in owners or rule not in {"type", "step", "pattern"}:
+                group.setdefault(rule, value)
+            found[node, field, rule, value].append(group)
+    return found
+
+
 def _rules(scope: Scope) -> _Found:
-    fields: dict[tuple[int, str], dict[str, str]] = defaultdict(dict)
-    for node, _, _, field, rule, value in scope.fields:
-        fields[node, field].setdefault(rule, value)
+    siblings = _siblings(scope)
     for node, file, line, field, rule, value in scope.fields:
         found = obligation(
             "prerequisite" if rule == "authorize" else "rule",
@@ -84,8 +97,11 @@ def _rules(scope: Scope) -> _Found:
             source=shown(f"{file}:{line}"),
             subject=f"{field} {rule}",
         )
-        seeds = derive_seeds(rule, value, fields[node, field])
-        yield node, msgspec.structs.replace(found, seeds=seeds)
+        groups = siblings.get((node, field, rule, value), [{}])
+        choices = dict.fromkeys(derive_seeds(rule, value, group) for group in groups)
+        for seeds in choices:
+            item = with_hidden(found, msgspec.json.encode(seeds).decode()) if len(choices) > 1 else found
+            yield node, msgspec.structs.replace(item, seeds=seeds)
 
 
 def _behavior(scope: Scope, details: bool) -> _Found:
