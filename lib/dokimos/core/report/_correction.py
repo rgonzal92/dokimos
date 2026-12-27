@@ -158,6 +158,11 @@ def _same_live(old: CaseEvidence, new: CaseEvidence) -> bool:
 def verifies_fix(old: CaseEvidence, new: CaseEvidence) -> bool:
     """Require the original failure's conditions on a changed deployed revision, within or across runs."""
     failed, d = old.decision, new.decision
+    if old.case.api and old.case.api != new.case.api:
+        return False
+    scan = old.case.accessibility
+    if scan and scan.required and scan != new.case.accessibility:
+        return False
     if not new.start.started_ms:
         return bool(d.deployment_fix.strip())
     before, now = old.proof[-1].began.binding, new.proof[0].began.binding
