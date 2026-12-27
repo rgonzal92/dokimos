@@ -148,6 +148,25 @@ def test_checkout_date_limits_reach_trace_and_suggest_adjacent_days(tmp_path: Pa
         assert [(s.case, s.value, s.measure) for s in items[rule].seeds] == seeds
 
 
+@pytest.mark.parametrize(("low", "high", "step"), [("1e-3", "2E4", "1e-3"), ("0.001", "20000", "0.001")])
+def test_exponents_and_decimals_suggest_the_same_values_and_keep_the_trace(
+    tmp_path: Path, low: str, high: str, step: str
+) -> None:
+    field = f'<input type="number" name="mass" min="{low}" max="{high}" step="{step}"/>'
+    items = listed(read(tmp_path, shop(tmp_path, f"export function Checkout() {{ return {field} }}")))
+    trace = command(tmp_path, "trace", "/checkout")
+    assert f"mass step {step}" in trace
+    expected = {
+        f"mass min {low}": [("below", "0.000"), ("min", "0.001")],
+        f"mass max {high}": [("max", "20000"), ("above", "20000.001")],
+    }
+    for rule, checks in expected.items():
+        assert rule in trace
+        assert [(s.case, s.value, s.status) for s in items[rule].seeds] == [
+            (case, value, "UNCONFIRMED") for case, value in checks
+        ]
+
+
 @pytest.mark.parametrize(
     ("step", "below", "above"),
     [
@@ -156,6 +175,9 @@ def test_checkout_date_limits_reach_trace_and_suggest_adjacent_days(tmp_path: Pa
         ("0", "-1", "13"),
         ("0.25", "-0.25", "12.25"),
         ("2", "-2", "14"),
+        ("1e-3", "-0.001", "12.001"),
+        ("1e-99", "-1", "13"),
+        ("1e99", "-1", "13"),
     ],
 )
 def test_numeric_steps_keep_suggestions_outside_both_limits(

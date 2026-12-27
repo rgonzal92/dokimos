@@ -10,7 +10,7 @@ from typing import Literal, get_args
 import msgspec
 from blake3 import blake3
 
-from dokimos.core.sanitize import choices, fence_json, readable
+from dokimos.core.sanitize import choices, fence_json, private, readable
 
 DYNAMIC_CONTROL = "dynamic control or unsafe identity"
 KEYWORD_GAP = "Gap: additional keyword matches omitted"
@@ -21,6 +21,7 @@ _KINDS: tuple[Kind, ...] = get_args(Kind.__value__)
 _LINE_MARK = re.compile(r"_L\d+_C\d+\b|(?<=\binput):\d+\b")
 _THRESHOLD = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])|[<>]=?")
 _NUMBER = re.compile(r"-?\d{1,15}(?:\.\d{1,9})?")
+_SCIENTIFIC = re.compile(rf"(?:{_NUMBER.pattern}|-?\.\d{{1,9}})[eE][+-]?\d{{1,2}}")
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
 _NAMED_CHECK = re.compile(rf"[\w.]+(?: [-+] [\w.]+)* ([<>]=?) ({_NUMBER.pattern}|{_DAY.pattern})")
 _NUMERIC = {"step", "int", "positive"}
@@ -179,7 +180,13 @@ def calendar_day(text: str) -> date | None:
 
 
 def _limit(text: str) -> Decimal | None:
-    return Decimal(text) if _NUMBER.fullmatch(text := text.strip()) else None
+    """Bound the exponent before expanding, then apply the same precision limits as plain decimals."""
+    if _NUMBER.fullmatch(text := text.strip()):
+        return Decimal(text)
+    if not _SCIENTIFIC.fullmatch(text) or private(text):
+        return None
+    value = Decimal(text)
+    return value if _NUMBER.fullmatch(f"{value:f}") else None
 
 
 def _measure(limit: Decimal, siblings: Mapping[str, str]) -> str:

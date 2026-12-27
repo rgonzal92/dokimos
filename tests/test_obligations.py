@@ -47,6 +47,9 @@ def fenced(text: str) -> dict[str, Any]:
         ),
         ("max", "MAX_SEATS", {}, []),
         ("max", "1e999999999", {}, []),
+        ("max", "1e15", {}, []),
+        ("min", "1e-10", {}, []),
+        ("max", "1234567e-4", {}, []),
         (
             "InclusiveBetween",
             "5, 250",
