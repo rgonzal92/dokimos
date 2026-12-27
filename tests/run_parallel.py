@@ -77,8 +77,9 @@ GROUPS: dict[str, Args] = {
         "tests/test_e2e_workflow.py",
         "tests/test_deployment.py",
     ),
+    "G": ("tests/test_accessibility.py",),
 }
-HOSTED_ORDER = ("B", "A1", "A2", "A3", "D", "A4", "E", "A5", "F", "U")
+HOSTED_ORDER = ("B", "A1", "A2", "A3", "D", "A4", "E", "A5", "F", "G", "U")
 RESULTS = "results.xml"
 TIMEOUT = 180.0
 GRACE = (10.0, 5.0)
