@@ -1,21 +1,22 @@
-import asyncio
 import re
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from itertools import count
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import msgspec
 import pytest
 import pytest_asyncio
-from playwright.async_api import (
-    Error,
-    Locator,
-)
+from playwright.async_api import ElementHandle, Error, Locator, Page
 
-from browser_harness import HOME, Harness, long_refs, ref
+from browser_harness import HOME, Harness, frame_scopes, long_refs, ref
 from browser_harness import app as app
 from browser_harness import browser as browser
 from browser_harness import empty_database as empty_database
-from dokimos.browser.field_state import FieldTracker
+from dokimos.browser.session import LivePage
+from dokimos.core.models import Act, StepResult
 from dokimos.core.models import Locator as SavedLocator
 from dokimos.core.models import MacroStep as Step
 from dokimos.store import navigation as nav
@@ -433,70 +434,108 @@ async def test_fill_checks_follow_the_exact_control(app: Harness) -> None:
     assert sensitive.error and "unavailable" in sensitive.error and "example" not in str(sensitive)
 
 
-def fill_tracker(app: Harness) -> FieldTracker:
-    return FieldTracker(app.page, lambda: None, watch_frame=AsyncMock())
-
-
 @pytest.mark.parametrize("stale", [False, True])
 async def test_fill_checks_keep_latest_result_across_frames(app: Harness, stale: bool) -> None:
-    main = app.page.locator("#note")
-    nested = app.page.frame_locator("iframe").locator("#note")
-    fields = fill_tracker(app)
+    """Both fields match the same selector, so only the element itself tells their fills apart."""
+    assert (await app.act([HOME])).ok
+    run = "fills"
+    if stale:
+        await app.page.set_content('<input id="note">')
+        assert (await app.act([Step("fill", "css:#note", "first")], run_id=run)).ok
+        await app.page.reload()
+    await app.page.set_content(
+        '<main><input id="note" aria-label="Note"></main>'
+        '<iframe srcdoc="<input id=note aria-label=Other>"></iframe>'
+    )
+    await app.page.frame_locator("iframe").locator("#note").wait_for()
+
+    async def scopes() -> tuple[str, str]:
+        tree = await app.snapshot()
+        return ref(tree, "main"), frame_scopes(tree)[0]
+
+    main, nested = await scopes()
+
+    def fill(scope: str, value: str) -> Step:
+        return Step("fill", "css:#note", value, scope=scope)
+
+    async def check(scope: str, state: str = "retained") -> StepResult:
+        return await app.act([Step("check", "css:#note", state, scope=scope)], run_id=run)
+
+    field = app.page.locator("#note")
+    if stale:
+        await field.fill("first")
+        assert "unavailable" in str((await check(main)).error)
+    filled = await app.act([fill(main, "first"), fill(nested, "other"), fill(main, "second")], run_id=run)
+    assert filled.ok, filled.error
+    await field.fill("first")
+    assert (await check(main)).check_failed is True
+    main, nested = await scopes()
+    assert (await app.act([fill(nested, "another")], run_id=run)).ok
+    assert (await check(nested)).ok
+    assert (await check(main)).check_failed is True
+    await field.evaluate("""el => Object.defineProperty(el, 'value', {
+        configurable: true, get() { delete this.value; throw Error(); }
+    })""")
+    assert (await check(main)).ok
+    await field.evaluate("el => el.setAttribute('data-private', '')")
+    private = await check(main, "valid")
+    assert "unavailable" in str(private.error) and private.check_failed is msgspec.UNSET
+
+
+class HeldPage(Page):
+    """Hand out one prepared control for each CSS selector, to watch or break how it is held."""
+
+    def __init__(self, page: Page, **controls: Locator) -> None:
+        super().__init__(page._impl_obj)
+        self.controls = controls
+
+    def locator(self, selector: str, **options: Any) -> Locator:
+        return self.controls.get(selector.removeprefix("#")) or super().locator(selector, **options)
+
+
+@asynccontextmanager
+async def held(app: Harness, **controls: Locator) -> AsyncIterator[Callable[..., Awaitable[StepResult]]]:
+    live = LivePage(app.cfg, app.conn, HeldPage(app.page, **controls), count(1))
+
+    async def act(*steps: Step) -> StepResult:
+        outcome = await live.execute(Act(list(steps), "held"))
+        assert outcome.result
+        return outcome.result
+
     try:
-        if stale:
-            await app.page.set_content('<input id="note">')
-            await fields.fill(main, "old")
-            await app.page.reload()
-        await app.page.set_content('<input id="note"><iframe srcdoc="<input id=note>"></iframe>')
-        await fields.fill(main, "first")
-        await fields.fill(nested, "other")
-        await fields.fill(main, "second")
-        await main.fill("first")
-        assert not await fields.check(main, "retained")
-        await fields.fill(nested, "another")
-        assert await fields.check(nested, "retained")
-        assert not await fields.check(main, "retained")
-        await main.evaluate("""el => Object.defineProperty(el, 'value', {
-            configurable: true, get() { delete this.value; throw Error(); }
-        })""")
-        assert await fields.check(main, "retained")
-        await main.evaluate("el => el.setAttribute('data-private', '')")
-        with pytest.raises(ValueError, match="unavailable"):
-            await fields.check(main, "valid")
+        yield act
     finally:
-        await fields.close()
+        await live.close()
 
 
 async def test_fill_and_check_survive_disposal_error(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
     await app.page.set_content('<input id="note">')
-    fields = fill_tracker(app)
-    element = await app.page.locator("#note").element_handle()
-    target = Mock(spec=Locator)
-    target.element_handle.return_value = Mock(wraps=element, dispose=AsyncMock(side_effect=Error("unloaded")))
+    field = app.page.locator("#note")
+    element = await field.element_handle()
+    disposal = AsyncMock(side_effect=Error("unloaded"))
+    target = Mock(spec=Locator, wraps=field)
+    target.element_handle.return_value = Mock(spec=ElementHandle, wraps=element, dispose=disposal)
     try:
-        await fields.fill(target, "value")
-        assert await fields.check(target, "retained")
+        async with held(app, note=target) as act:
+            result = await act(Step("fill", "css:#note", "value"), Step("check", "css:#note", "retained"))
+        assert result.ok and result.steps_completed == 2, result.error
+        assert disposal.await_count == 2 and await field.input_value() == "value"
     finally:
         await element.dispose()
-        await fields.close()
 
 
 async def test_missing_fill_check_resolves_once(app: Harness) -> None:
     assert (await app.act([HOME])).ok
-    await app.page.set_content('<input id="note">')
-    fields = fill_tracker(app)
-    target = app.page.locator("#note")
-    try:
-        async with asyncio.timeout(0.2):
-            with pytest.raises(ValueError, match="unavailable"):
-                await fields.check(app.page.locator("#absent"), "retained")
-        for _ in range(20):
-            await fields.fill(target, "value")
-        await target.evaluate("el => el.remove()")
-        missing = Mock(spec=Locator)
-        missing.element_handle = AsyncMock(wraps=target.element_handle)
-        with pytest.raises(ValueError, match="unavailable"):
-            await fields.check(missing, "retained")
-        missing.element_handle.assert_awaited_once_with(timeout=500)
-    finally:
-        await fields.close()
+    await app.page.set_content('<input id="note" aria-label="Note">')
+    absent, note = (Mock(spec=Locator, wraps=app.page.locator(css)) for css in ("#absent", "#note"))
+    async with held(app, absent=absent, note=note) as act:
+        never_filled = await act(Step("check", "css:#absent", "retained"))
+        assert "unavailable" in str(never_filled.error) and absent.element_handle.await_count == 0
+        filled = await act(*[Step("fill", "css:#note", "value")] * 20)
+        assert filled.ok, filled.error
+        await app.page.evaluate("document.querySelector('#note').remove()")
+        note.element_handle.reset_mock()
+        removed = await act(Step("check", "css:#note", "retained"))
+        assert "unavailable" in str(removed.error)
+        note.element_handle.assert_awaited_once_with(timeout=500)

@@ -521,6 +521,19 @@ async def test_explicit_wait_follows_late_mounts_with_a_saved_frame(app: Harness
         assert "snapshot=" in str(result.snapshot)
 
 
+async def test_a_timed_out_wait_is_explained_in_the_stored_frame_of_its_page(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    page = nav.ensure_page(app.conn, "/items/:id")
+    nav.learn_frame(app.conn, page, "#app")
+    await app.page.set_content(
+        """<iframe id="app" srcdoc="<div aria-hidden=true><h2>Pump status</h2></div>"></iframe>"""
+    )
+    await app.page.frame_locator("#app").locator("h2").wait_for()
+    async with limited(app, wait_timeout_seconds=0.5) as live:
+        outcome = await live.execute(Act([Step("wait", "role:heading:Pump status")]))
+    assert outcome.result and "hidden from role selectors" in str(outcome.result.error)
+
+
 async def test_source_without_frame_rejects_conflicting_page(app: Harness) -> None:
     await home_snapshot(app)
     page = nav.ensure_page(app.conn, "/items/:id")

@@ -3,7 +3,7 @@ import base64
 import re
 from itertools import count
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from unittest.mock import AsyncMock, Mock
 
 import msgspec
@@ -18,8 +18,8 @@ from browser_harness import HOME, Harness, frame_scopes, long_refs, ref
 from browser_harness import app as app
 from browser_harness import browser as browser
 from browser_harness import empty_database as empty_database
-from dokimos.browser import locators
 from dokimos.browser.monitors import Monitor
+from dokimos.browser.session import LivePage
 from dokimos.core.models import Act, Snapshot
 from dokimos.core.models import Locator as SavedLocator
 from dokimos.core.models import MacroStep as Step
@@ -514,34 +514,37 @@ async def test_timeout_diagnostics(app: Harness, monkeypatch: pytest.MonkeyPatch
     assert "button Details" in tree and "button Submit" not in tree
 
 
-async def test_generation_limit_and_filter_clipping() -> None:
-    from unittest.mock import MagicMock
-
-    from dokimos.browser.snapshot import Snapshot as View
-
-    page = MagicMock()
-    page.evaluate = AsyncMock(return_value=[])
-    page.aria_snapshot_json = AsyncMock(
-        return_value=[
-            {"ref": "e1", "role": "button", "name": "a" * 160 + "clipped"},
-            {"ref": "e2", "role": "textbox", "text": "hidden", "children": ["hidden"]},
-            "unstructured text",
-        ]
+async def test_generation_limit_and_filter_clipping(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(
+        f"<button>{'a' * 160}clipped</button>unstructured text"
+        "<input value='hidden'>"
+        "<div role='searchbox' contenteditable>hidden<p>more</p></div>"
     )
-    view = View(page, count(9_999_999_999_997))
-    for query in ("hidden", "clipped"):
-        assert "No match" in await view.capture(Snapshot(max_lines=1, find=query), ["hidden"])
-    final = await view.capture(Snapshot(max_lines=1), [])
-    assert final.startswith("snapshot=s9999999999999\n") and "next=s9999999999999:1" in final
-    assert "\ne1 button" in final
-    cursor = final.split("next=")[1].split()[0]
-    assert "hidden" not in await view.capture(Snapshot(cursor=cursor), [])
-    with pytest.raises(ValueError, match="exhausted"):
-        await view.capture(Snapshot(max_lines=1), [])
-    with pytest.raises(ValueError, match="exhausted"):
-        view.resolve_ref("s9999999999999:e1", None)
-    with pytest.raises(ValueError, match="exhausted"):
-        await view.capture(Snapshot(cursor=cursor), [])
+    page = nav.ensure_page(app.conn, "/items/:id")
+    nav.upsert_locator(app.conn, SavedLocator(page, "hidden", test_id="hidden"))
+    live = LivePage(app.cfg, app.conn, app.page, count(9_999_999_999_997))
+
+    async def capture(request: Snapshot) -> str:
+        return (await live.execute(request)).text
+
+    try:
+        for query in ("hidden", "clipped"):
+            assert "No match" in await capture(Snapshot(max_lines=1, find=query))
+        final = await capture(Snapshot(max_lines=1))
+        assert final.startswith("snapshot=s9999999999999\n") and "next=s9999999999999:1" in final
+        assert "\ne1 " in final
+        cursor = final.split("next=")[1].split()[0]
+        rest = await capture(Snapshot(cursor=cursor, max_lines=200))
+        assert all(kind in rest for kind in ("textbox", "searchbox", "unstructured text"))
+        assert "hidden" not in rest.replace("Cached (effects unknown): hidden", "")
+        for request in (Snapshot(max_lines=1), Snapshot(cursor=cursor)):
+            with pytest.raises(ValueError, match="exhausted"):
+                await capture(request)
+        spent = await live.execute(Act([Step("click", "s9999999999999:e1")]))
+        assert spent.result and spent.result.error and "exhausted" in spent.result.error
+    finally:
+        await live.close()
 
 
 async def test_act_inline_snapshot_and_live_refs(app: Harness) -> None:
@@ -681,24 +684,70 @@ async def test_short_refs_travel_with_snapshot_id(app: Harness) -> None:
     assert (await app.snapshot(cursor=cursor, snapshot_id="x")).splitlines()[0] == pages.splitlines()[0]
 
 
-async def test_main_frame_ref_shortcuts(app: Harness) -> None:
-    from dokimos.browser.snapshot import Snapshot as View
+class LookupPage(Page):
+    """Record how a step looks for its control, and answer as the real page does."""
 
-    browser = Mock(spec=Page, frames=[])
-    browser.aria_snapshot_json.return_value = [{"ref": "e1", "role": "textbox", "name": "Search"}]
-    textbox = browser.get_by_ref.return_value = Mock(spec=Locator)
-    textbox.count.return_value = 1
-    textbox.evaluate.return_value = [None, ""]
-    view = View(browser, count(1))
-    search = ref(await view.capture(Snapshot(), []), "textbox Search")
+    def __init__(self, page: Page) -> None:
+        super().__init__(page._impl_obj)
+        self.role_searches = list[str]()
+        self.found = list[Mock]()
+
+    def get_by_role(self, role: Any, **options: Any) -> Locator:
+        self.role_searches.append(role)
+        return super().get_by_role(role, **options)
+
+    def get_by_ref(self, ref: str) -> Locator:
+        self.found.append(Mock(spec=Locator, wraps=super().get_by_ref(ref)))
+        return self.found[-1]
+
+
+async def test_main_frame_ref_shortcuts(app: Harness) -> None:
+    """A Ref in the main page needs no search for its frame or for a numbered button."""
+    assert (await app.act([Step("goto", "/counts")])).ok
+    await app.page.set_content('<input aria-label="Search">')
     page = nav.ensure_page(app.conn, "/counts")
-    control = await locators.control(view, app.conn, Step("fill", search, "van"), "/counts", page)
-    textbox.element_handle.assert_not_called()
-    browser.get_by_role.assert_not_called()
-    nav.commit_locator(app.conn, control.anchor, control.cached, control.frame)
+    watched = LookupPage(app.page)
+    live = LivePage(app.cfg, app.conn, watched, count(1))
+    try:
+        search = ref((await live.execute(Snapshot())).text, "textbox Search")
+        outcome = await live.execute(Act([Step("click", search)]))
+    finally:
+        await live.close()
+    assert outcome.result and outcome.result.ok, outcome.result
+    assert await app.page.evaluate("document.activeElement.ariaLabel") == "Search"
+    assert watched.found and not any(found.element_handle.await_count for found in watched.found)
+    assert watched.role_searches == []
     assert nav.get_locator(app.conn, page, "textbox_search") == SavedLocator(
         page, "textbox_search", aria_role="textbox", aria_name="Search"
     )
+
+
+class ReloadedPage(Page):
+    """A page that loads again just after a Snapshot reads it, before the Snapshot is delivered."""
+
+    pending = False
+
+    async def aria_snapshot_json(self, **options: Any) -> list[Any]:
+        tree: list[Any] = await super().aria_snapshot_json(**options)
+        if self.pending:
+            self.pending = False
+            await self.reload()
+        return tree
+
+
+async def test_a_document_replaced_during_its_snapshot_ends_the_refs(app: Harness) -> None:
+    """The new page looks the same, so only the replaced document tells them apart."""
+    assert (await app.act([Step("goto", "/counts")])).ok
+    page = ReloadedPage(app.page._impl_obj)
+    live = LivePage(app.cfg, app.conn, page, count(1))
+    try:
+        page.pending = True
+        button = ref((await live.execute(Snapshot())).text, "button 1 New")
+        outcome = await live.execute(Act([Step("click", button)]))
+        assert outcome.result and "Stale reference (frame navigated)" in str(outcome.result.error)
+    finally:
+        await live.close()
+    assert not page.pending
 
 
 async def test_document_and_frame_lifetime(app: Harness) -> None:
