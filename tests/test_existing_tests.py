@@ -919,6 +919,65 @@ def test_sync_and_citations_exclude_unreachable_test_steps(
             assert pages["/invoices"] == (() if stopped else (order,))
 
 
+@pytest.mark.parametrize("in_step", [False, True])
+@pytest.mark.parametrize(
+    "conditional",
+    [
+        "switch ('card') { case 'card': break; default: await CHECK }",
+        "let seen = true; seen ||= await CHECK",
+        "let seen = false; seen &&= await CHECK",
+        "let seen = true; seen ??= await CHECK",
+        "let optional = null; optional?.add(await CHECK)",
+        "let optional = null; optional?.(await CHECK)",
+        "let optional = null; optional?.make().add(await CHECK)",
+        "let optional = null; optional?.[await CHECK]",
+    ],
+)
+def test_only_unconditional_checks_supply_summaries_and_citations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conditional: str, in_step: bool
+) -> None:
+    cfg = workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / ".dokimos/state.db"
+    before, skipped, after = (
+        f"expect(page.getByText('{label}')).toBeVisible()" for label in ("Cart", "Paid", "Total")
+    )
+    (tmp_path / "specs/main.spec.ts").write_text(f"""test('pay', async ({{page}}) => {{
+  await page.goto('/orders')
+  {"await test.step('pay', async () => {" if in_step else ""}
+  await {before}
+  {conditional.replace("CHECK", skipped)}
+  await {after}
+  {"})" if in_step else ""}
+}})
+""")
+    with closing(db.connect(path)) as conn:
+        sync_repos(conn, cfg.repos)
+        (page,) = read_inventory(conn, cfg, ["/orders"], pages=1).pages
+    (test,) = page.tests
+    citations = {
+        check: Citation("web:/orders", test.file, line, test.revision, 1, check)
+        for line, check in enumerate((before, skipped, after), 4)
+    }
+    assert pwtest.verify_citations(path, citations) == {before: True, after: True}
+    assert test.checks == (before, after)
+
+
+def test_optional_calls_withhold_the_matcher_or_step_but_keep_unconditional_operands() -> None:
+    source = """test('pay', async () => {
+  await expect(total).toBeVisible?.()
+  await test.step?.('pay', async () => expect(paid).toBeVisible())
+  log(details?.name, await expect(cart).toBeVisible())
+  seen[await expect(index).toBeVisible()] ||= true
+  count += await expect(amount).toBeVisible()
+})"""
+    assert pwtest.assertions(source) == {
+        (1, 4, "expect(cart).toBeVisible()"),
+        (1, 5, "expect(index).toBeVisible()"),
+        (1, 6, "expect(amount).toBeVisible()"),
+    }
+
+
 @pytest.mark.parametrize(
     ("parameter", "exit_statement"),
     [
