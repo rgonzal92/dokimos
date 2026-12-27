@@ -320,7 +320,12 @@ def test_commands_questions_and_redactions_are_not_expectations(connection: Path
     assert "hidden" not in result
 
 
-_NEGATIVE_PAIRS = [
+_OPPOSITE_PAIRS = [
+    ("The checkbox is checked", "The checkbox is unchecked"),
+    ("The switch is on", "The switch is off"),
+    ("When offline, the switch is on", "When offline, the switch is off"),
+    ("When offline the switch is on", "When offline the switch is off"),
+    ("The checkbox must be checked if saved", "The checkbox must be unchecked if saved"),
     ("Save tax", "Don’t save tax!"),
     ("The button is enabled", "The button isn't enabled"),
     ("The button is enabled", "The button isn’t enabled."),
@@ -340,7 +345,7 @@ _NEGATIVE_PAIRS = [
         ('Show exact label "OK"', 'Show exact label "ok"'),
         ("Show total", "Do not show total"),
         ("Save tax", "Don't save tax"),
-        *_NEGATIVE_PAIRS,
+        *_OPPOSITE_PAIRS,
         ("Display a balance", "Do not show the balance;"),
         ("Show the basket summary", "Hide basket summary!"),
         ("Total must be visible", "Total must not be visible"),
@@ -355,8 +360,28 @@ def test_disputed_rules_are_blocked_while_others_can_proceed(
     grant(FIELD, SECTION)
     connection.write_text(json.dumps(response(first, "Acceptance Criteria:\n" + second + "\nKeep the route")))
     ticket = command(connection.parent, "ticket", ISSUE)
-    assert ticket.count("Conflict [jira ") == 2
+    disputes = [row for row in ticket.splitlines() if row.startswith("Conflict [jira ")]
+    assert len(disputes) == 2
+    for row, source, text in zip(disputes, (FIELD, SECTION), (first, second), strict=True):
+        assert row.startswith(f"Conflict [jira {SITE} {ISSUE} {source} ") and row.endswith("] " + text)
     assert citation("Keep the route").startswith(f"jira {SITE} {ISSUE} section ")
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("The On switch is on", "The Off switch is off"),
+        ("When the switch is on, the box is checked", "When the switch is off, the box is unchecked"),
+        ("The switch is on if the box is checked", "The switch is off if the box is unchecked"),
+    ],
+)
+def test_distinct_controls_and_conditions_keep_both_citations(
+    connection: Path, first: str, second: str
+) -> None:
+    grant(FIELD, SECTION)
+    connection.write_text(json.dumps(response(first, f"Acceptance Criteria:\n{second}")))
+    assert citation(first).startswith(f"jira {SITE} {ISSUE} {FIELD} ")
+    assert citation(second).startswith(f"jira {SITE} {ISSUE} {SECTION} ")
 
 
 def test_list_format_differences_do_not_create_conflict(connection: Path) -> None:
@@ -574,7 +599,7 @@ def test_multiple_formal_sections_never_supply_prose_or_approve_a_conflicting_fi
         ("Show tax", "Hide tax…"),
         ("Hide tax", "Don't hide tax."),
         ("Save tax", "Don’t save tax"),
-        *_NEGATIVE_PAIRS,
+        *_OPPOSITE_PAIRS,
         ('Show exact label "OK"', 'Display exact label "ok"'),
         ('Show exact label "Don’t"', 'Show exact label "Do not"'),
     ],
@@ -672,17 +697,27 @@ def test_a_struck_heading_cannot_turn_formal_criteria_into_approved_or_inferred_
 
 
 @pytest.mark.parametrize("trusted", [False, True])
-@pytest.mark.parametrize("opposite", ["Hide tax.", "Don't display tax", "Don’t show the tax!"])
-def test_only_trusted_opposites_dispute_display_rules(connection: Path, trusted: bool, opposite: str) -> None:
+@pytest.mark.parametrize(
+    ("first", "opposite"),
+    [
+        ("Display tax", "Hide tax."),
+        ("Display tax", "Don't display tax"),
+        ("Display tax", "Don’t show the tax!"),
+        ("The switch is off", "The switch is on"),
+    ],
+)
+def test_only_trusted_opposites_dispute_rules(
+    connection: Path, trusted: bool, first: str, opposite: str
+) -> None:
     from dokimos.core.config import load_config
     from dokimos.jira.client import read_ticket
 
     grant(*(FIELD, SECTION) if trusted else (FIELD,))
-    copy = response("Display tax\nShow total", f"Requirements:\n{opposite}\nDisplay the total!")
+    copy = response(f"{first}\nShow total", f"Requirements:\n{opposite}\nDisplay the total!")
     connection.write_text(json.dumps(copy))
     ticket = read_ticket(ISSUE, load_config().jira)
     assert [(c.status, c.expected) for c in ticket.claims] == [
-        ("Conflict" if trusted else "Approved", "Display tax"),
+        ("Conflict" if trusted else "Approved", first),
         ("Approved", "Show total"),
         ("Conflict" if trusted else "Lead", opposite),
         ("Approved" if trusted else "Lead", "Display the total!"),
