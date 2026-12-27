@@ -159,7 +159,10 @@ def _findings(report: StaleReport) -> Iterator[str]:
     now = {change.row.id: (change.row.text, change.now or "removed") for change in report.changed}
     for case, rows in report.stale.items():
         yield f"Stale Case {case}: " + "; ".join(f"{now[key][0]} → {now[key][1]}" for key in rows)
-    if not report.stale:
+    for case, row in report.misplaced:
+        pages = ", ".join((row.page, *row.also))
+        yield f"Case {case} needs a Page for {row.id} {row.text}. Update pages ({pages}) or remove the link."
+    if not report.stale and not report.misplaced:
         yield "No case has a changed rule."
     if report.review:
         yield f"Not checked, behind a lookup limit or a missing map: {', '.join(report.review)}"
