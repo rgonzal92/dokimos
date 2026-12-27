@@ -19,7 +19,7 @@ _UNCLEAR = re.compile(
 
 
 _LIST_PREFIX = re.compile(r"^(?:[-*•]|[0-9]+[.)])\s+")
-_NUMBER = re.compile(r"(?<![\w+−-])[+−-]?(?:\d+(?:\.\d+)?|\.\d+)\b")
+_NUMBER = re.compile(r"(?<![\w+−-])(?<!\d,)[+−-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)\b")
 
 
 def starts_section(summary: str) -> bool:
@@ -96,7 +96,7 @@ def conflicts(lines: Iterable[str]) -> set[str]:
 
 
 def _expand(text: str) -> str:
-    text = _NUMBER.sub(lambda m: m[0].replace("−", "-").removeprefix("+"), text)
+    text = _NUMBER.sub(lambda m: m[0].replace(",", "").replace("−", "-").removeprefix("+"), text)
     text = re.sub(r"\b(can)(?:not|['’]t)\b", r"\1 not", text, flags=re.I)
     text = re.sub(r"\b(w)on['’]t\b", r"\1ill not", text, flags=re.I)
     return re.sub(
