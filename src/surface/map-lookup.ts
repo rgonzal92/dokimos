@@ -1,24 +1,15 @@
-import {
-  type SpawnSyncOptionsWithStringEncoding,
-  type SpawnSyncReturns,
-  spawnSync,
-} from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import * as v from "valibot";
 import { buildHash } from "../core/build.ts";
 import { mapQuery } from "../core/models.ts";
 import { fence } from "../core/sanitize.ts";
+import { type Runner, runReader } from "../store/read-process.ts";
 import { recordUsage } from "../store/usage.ts";
 import { VERSION } from "../version.ts";
 import { emptyInventory } from "./context-packet.ts";
 import type { Answer, Request } from "./map-report.ts";
 
 const schema = v.strictObject({ ...mapQuery.entries, inventory: v.optional(v.boolean(), false) });
-type Runner = (
-  command: string,
-  args: string[],
-  options: SpawnSyncOptionsWithStringEncoding,
-) => SpawnSyncReturns<string>;
 type Query = v.InferOutput<typeof schema>;
 function traceError(q: Query) {
   if (
@@ -131,13 +122,7 @@ function guarded(request: Request, run: Runner): Answer {
   const input = JSON.stringify(request);
   if (Buffer.byteLength(input) > 1048576) return { text: "Shorten this Map Lookup.", outcome: "invalid" };
   const timeout = Math.round((request.q.timeout ?? 0.25) * 1000);
-  const result = run(process.execPath, [fileURLToPath(new URL("./map-report.ts", import.meta.url))], {
-    input,
-    timeout,
-    killSignal: "SIGKILL",
-    maxBuffer: 1048576,
-    encoding: "utf8",
-  });
+  const result = runReader(run, "map-report", input, timeout);
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
     return {
       text: fence(

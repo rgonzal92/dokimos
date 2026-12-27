@@ -720,6 +720,7 @@ WASM = {
     "dist/web-tree-sitter.wasm": "b64cf74c14a04c90fd4fc8a343632fd25a29ef9d91ae0ada0fe3eaf80cdcd658",
 }
 REVIEWED_HOSTS = {
+    "dist/map/LICENSES.txt": {"paulmillr.com"},
     "package-lock.json": {
         "github.com",
         "liberapay.com",

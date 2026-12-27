@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import type { Database } from "better-sqlite3";
 import { openDatabase } from "./_open.ts";
 import type { ReadRequest } from "./_reader.ts";
 import { initialize } from "./_schema.ts";
+import { runReader } from "./read-process.ts";
 
 type Wait = { clock?: () => number; sleep?: (milliseconds: number) => void };
 
@@ -63,13 +63,7 @@ export function snapshot(
   const input = JSON.stringify({ path, kind, ...query });
   if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 60 || Buffer.byteLength(input) > 1048576)
     return { gap: "Gap: Invalid read request." };
-  const result = run(process.execPath, [fileURLToPath(new URL("./_reader.ts", import.meta.url))], {
-    input,
-    timeout: Math.ceil(seconds * 1000),
-    killSignal: "SIGKILL",
-    maxBuffer: 1048576,
-    encoding: "utf8",
-  });
+  const result = runReader(run, "_reader", input, Math.ceil(seconds * 1000));
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
     return { gap: "Gap: Read deadline exceeded." };
   if (result.status !== 0) return { gap: "Gap: Could not read the saved database." };

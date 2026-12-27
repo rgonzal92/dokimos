@@ -213,3 +213,8 @@ Run saved lookups with a read-only connection and a process deadline. Keep
 usage counters in the sidecar. A Context Packet can cite approved evidence
 and open Findings from the separate Ledger database. A declaration whose
 file digest changed needs review.
+
+Compile the lookup and snapshot readers ahead of time. The 250 ms read
+deadline includes process startup. Ship the bundles and their license
+notices with the plugin and check them against source before running
+the tests. Rebuild with `npm run build:readers` after source changes.

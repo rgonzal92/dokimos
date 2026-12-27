@@ -9,7 +9,7 @@ const migrations = [
 ] as const;
 
 function sqlFile(file: string, expected: string) {
-  const sql = readFileSync(new URL(file, import.meta.url), "utf8");
+  const sql = readFileSync(new URL(`../../src/store/${file}`, import.meta.url), "utf8");
   if (createHash("sha256").update(sql).digest("hex") !== expected)
     throw new Error("Unexpected schema. Check the Dokimos installation.");
   return sql;
