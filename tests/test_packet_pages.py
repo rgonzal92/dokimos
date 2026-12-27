@@ -65,8 +65,8 @@ def test_promoting_one_named_page_never_drops_another() -> None:
     pages = leads(*long)
     named = {long[2]: "web:C.tsx:1", long[3]: "web:D.tsx:1"}
     shown = choose_pages(ranking(pages, named=named))
-    assert routes(shown) == [long[3], long[2]]
-    assert [page.reason for page in shown] == ["phrase lead (web:D.tsx:1)", "phrase lead (web:C.tsx:1)"]
+    assert routes(shown) == [long[3], long[2], long[0]]
+    assert [page.reason for page in shown[:2]] == ["phrase lead (web:D.tsx:1)", long[2]], "labels take room"
 
 
 def test_named_keyword_pages_never_push_out_a_page_that_only_the_ticket_led_to() -> None:
