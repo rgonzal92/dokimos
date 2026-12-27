@@ -762,6 +762,81 @@ def test_cited_tests_are_read_only_while_current_and_within_the_file_cap(tmp_pat
 
 
 @pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("function register() {", "}"),
+        ("if (false) {", "}"),
+        ("if (enabled)", ""),
+        ("enabled &&", ""),
+        ("test.describe('later', () => { if (false) {", "} })"),
+        ("test.describe('later', () => { return;", "})"),
+        ("const register = () => test.describe('later', () => {", "})"),
+    ],
+)
+def test_sync_and_citations_require_test_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str, after: str
+) -> None:
+    cfg = workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / ".dokimos/state.db"
+    check = "expect(page.getByRole('main')).toBeVisible()"
+    action = f"async ({{page}}) => {{ await page.goto('/orders'); await {check} }}"
+    (tmp_path / "specs/main.spec.ts").write_text(f"""{before}
+  test('dormant', {action})
+{after}
+test('direct', {action})
+test.describe('orders', () => {{
+  test.describe.serial('list', () => test('nested', {action}))
+}})
+""")
+    with closing(db.connect(path)) as conn:
+        sync_repos(conn, cfg.repos)
+        (page,) = read_inventory(conn, cfg, ["/orders"], pages=1).pages
+        preview = packet(conn, cfg, PacketRequest("/orders"))
+    site = page.tests[0]
+    citations = {
+        name: Citation("web:/orders", site.file, line, site.revision, line, check)
+        for name, line in (("dormant", 2), ("direct", 4), ("nested", 6))
+    }
+    assert pwtest.verify_citations(path, citations) == {"direct": True, "nested": True}
+    assert {test.title for test in page.tests} == {"direct", "nested"}
+    assert "Existing Tests (2)" in preview and "dormant" not in preview
+
+
+def test_a_loop_over_unknown_data_supplies_only_a_lead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / ".dokimos/state.db"
+    check = "expect(page.getByRole('main')).toBeVisible()"
+    (tmp_path / "specs/main.spec.ts").write_text(f"""const empty = []
+for (const data of orders) {{
+  test('possible', async ({{page}}) => {{ await page.goto('/orders'); await {check} }})
+}}
+for (const data of empty) {{
+  test('never', async ({{page}}) => {{ await page.goto('/orders') }})
+}}
+""")
+    with closing(db.connect(path)) as conn:
+        sync_repos(conn, cfg.repos)
+        (page,) = read_inventory(conn, cfg, ["/orders"], pages=1).pages
+    assert [test.title for test in page.tests] == ["possible"]
+    (site,) = page.tests
+    citation = Citation("web:/orders", site.file, 3, site.revision, 3, check)
+    assert pwtest.verify_citations(path, {"possible": citation}) == {}
+
+
+def test_escaping_throw_prevents_later_registration_in_the_file() -> None:
+    source = """try { throw 'handled' } catch {}
+test('registered', () => expect(first).toBeVisible())
+if (stopped) throw 'stop'
+test('unconfirmed', () => expect(last).toBeVisible())
+"""
+    assert pwtest.assertions(source, for_citation=True) == {(2, 2, "expect(first).toBeVisible()")}
+
+
+@pytest.mark.parametrize(
     ("exit_statement", "continues"),
     [
         ("return", ""),

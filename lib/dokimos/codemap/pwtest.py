@@ -321,16 +321,42 @@ def _skip(block: SgNode) -> str:
     return status
 
 
-def _disabled(ancestors: list[SgNode]) -> bool:
-    return any(
-        a.kind() == "call_expression"
-        and (outer := a.field("function"))
-        and outer.text() in ("test.describe.skip", "describe.skip", "test.describe.fixme")
-        for a in ancestors
-    )
+def _registration_scope(call: SgNode, loop_leads: Constants | None) -> SgNode | None:
+    """A data-driven loop can suggest a test to inspect, but cannot prove that it registered."""
+    statement = call.parent()
+    if not statement or statement.kind() != "expression_statement":
+        return call
+    scope = statement.parent()
+    if loop_leads is None or not scope:
+        return scope
+    loop = scope.parent() if scope.kind() == "statement_block" else scope
+    if loop and loop.kind() == "for_in_statement" and (data := loop.field("right")):
+        items = ts.expression_value(_addr.constant(data, loop_leads) or data)
+        if items.kind() not in ("array", "object") or any(
+            c.is_named() and c.kind() != "comment" for c in items.children()
+        ):
+            return loop.parent()
+    return scope
 
 
-def _cases(calls: list[SgNode], issues: Issues) -> Iterator[tuple[SgNode, SgNode, list[SgNode]]]:
+def _registrations(root: SgNode, loop_leads: Constants | None) -> Iterator[SgNode]:
+    """Follow direct statements at file scope and in the callbacks of active suites."""
+    suites = {root}
+    for call in reachable_calls(root):
+        if _registration_scope(call, loop_leads) not in suites:
+            continue
+        fn = call.field("function")
+        if fn and re.fullmatch(r"(?:test\.)?describe(?:\.(?:serial|parallel))?(?:\.only)?", fn.text()):
+            if block := body(call):
+                suites.add(ts.expression_value(block))
+        else:
+            yield call
+
+
+def _cases(
+    root: SgNode, issues: Issues, *, loop_leads: Constants | None = None
+) -> Iterator[tuple[SgNode, SgNode, list[SgNode]]]:
+    calls = list(_registrations(root, loop_leads))
     hooks = [
         (_addr.scope(c), block, _skip(block))
         for c in calls
@@ -343,8 +369,6 @@ def _cases(calls: list[SgNode], issues: Issues) -> Iterator[tuple[SgNode, SgNode
         if not fn or fn.text() not in {"test", "it", "test.only", "it.only"}:
             continue
         ancestors = call.ancestors()
-        if _disabled(ancestors):
-            continue
         block = body(call)
         if block:
             setups = [(setup, status) for scope, setup, status in hooks if not scope or scope in ancestors]
@@ -370,10 +394,9 @@ def extract(root: SgNode, imports: Methods, issues: Issues) -> tuple[store.Seeds
     skipped = 0
     constants = _addr.declared(root)
     bindings = _addr.bindings(root)
-    calls = root.find_all(kind="call_expression")
-    _class_locators(calls, issues)
+    _class_locators(root.find_all(kind="call_expression"), issues)
     places: dict[int, str] = {}
-    for call, block, setups in _cases(calls, issues):
+    for call, block, setups in _cases(root, issues, loop_leads=constants):
         args = _addr.args(call)
         if args:
             title = _addr.quoted(args[0]) or "[dynamic title]"
@@ -396,7 +419,7 @@ def assertions(source: str, *, for_citation: bool = False) -> set[tuple[int, int
     """
     root = SgRoot(source, "tsx").root()
     blocks: defaultdict[int, list[SgNode]] = defaultdict(list)
-    for test, block, _ in _cases(root.find_all(kind="call_expression"), defaultdict(Counter)):
+    for test, block, _ in _cases(root, defaultdict(Counter)):
         blocks[test.range().start.line + 1].append(block)
     found: set[tuple[int, int, str]] = set()
     for line, bodies in blocks.items():

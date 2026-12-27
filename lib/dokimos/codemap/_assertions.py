@@ -37,16 +37,18 @@ def _step_call(callback: SgNode) -> SgNode | None:
     return call if call and step_body(call) == callback.field("body") else None
 
 
-def _exited(node: SgNode, *, include_conditional: bool) -> Iterator[SgNode]:
-    """A return ends its own callback. An uncaught throw also exits each awaiting step or test."""
+def _exited(node: SgNode, root: SgNode, *, include_conditional: bool) -> Iterator[SgNode]:
+    """A return ends its callback. An uncaught throw can also exit awaiting steps or the file."""
     thrown = node.kind() == "throw_statement"
-    while (callback := _callback(node)) and (block := callback.field("body")):
-        if include_conditional and _addr.scope(node) != block:
+    while True:
+        callback = _callback(node)
+        block = callback.field("body") if callback else root
+        if not block or (include_conditional and _addr.scope(node) != block):
             return
         if thrown and not ts.escapes(node, block):
             return
         yield block
-        if not thrown or not (call := _step_call(callback)):
+        if not thrown or not callback or not (call := _step_call(callback)):
             return
         parent = call.parent()
         if not parent or parent.kind() != "await_expression":
@@ -85,7 +87,7 @@ def reachable_calls(block: SgNode, *, include_conditional: bool = False) -> Iter
         if ends and any(a in ends and node.range().start.index >= ends[a] for a in node.ancestors()):
             continue
         if node.kind() != "call_expression":
-            for scope in _exited(node, include_conditional=include_conditional):
+            for scope in _exited(node, block, include_conditional=include_conditional):
                 ends[scope] = node.range().end.index
             continue
         fn = node.field("function")
