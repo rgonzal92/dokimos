@@ -85,17 +85,18 @@ async def recovered_transition(
           ` }"""
     search = "role:searchbox:Filter"
     setup = [MacroStep("goto", "/items/1"), MacroStep("eval", value=fixture), MacroStep("fill", search, "24")]
-    ready = (await execute(Act(setup, run_id=run, snapshot=True))).result
-    assert ready and ready.ok
     assert record(start("run", "/items/:id") | dict(cases=[case], selected=["C0"]), run) == 0
+    prepare = issue(capsys, run=run, expected="Filter by order number")
+    ready = (await execute(Act(setup, prepare, snapshot=True))).result
+    assert ready and ready.ok
     expected = "Filter and Order 24 remain on return"
 
     def batch() -> str:
-        assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 0
+        assert record(dict(kind="batch", case="C0", attempt=2, revision="abc", record="item1"), run) == 0
         return capsys.readouterr().out.strip()
 
     checks = [MacroStep("check", search, "retained"), MacroStep("check", "text:Order 24", "visible")]
-    first = issue(capsys, run=run, expected=expected)
+    first = issue(capsys, run=run, attempt=2, expected=expected)
     before = (await execute(Act(checks, first, screenshot=True))).result
     assert before and before.ok and before.screenshot_path, before and before.error
 
@@ -116,8 +117,8 @@ async def recovered_transition(
     last = batch()
     after = (await execute(Act(checks, last, screenshot=True))).result
     assert after and after.ok and after.screenshot_path and after.screenshot_path != before.screenshot_path
-    claim = dict(kind="assessment", case="C0", attempt=1, batch=last, actual=expected)
-    assert record(claim | dict(attempt=2, conclusion="match", decisive=True), run) == 1
+    claim = dict(kind="assessment", case="C0", attempt=2, batch=last, actual=expected)
+    assert record(claim | dict(attempt=3, conclusion="match", decisive=True), run) == 1
     assert "assessment.attempt" in capsys.readouterr().err
     assert record(claim | dict(batch=last[1:], conclusion="match", decisive=True), run) == 1
     error = capsys.readouterr().err

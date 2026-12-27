@@ -45,7 +45,7 @@ class BatchRunner:
 
     async def run(self, port: PlaywrightRecordPort) -> AttemptOutcome:
         port.host = Host(self._locate, self._perform, self._path)
-        self._env.fields.begin_batch(self._cmd.run_id)
+        self._env.fields.begin_batch(self._cmd.run_id, recorded=self._batch is not None)
         self._env.view.begin_batch(self._cmd.steps)
         _, seen = await self._env.monitor.run(self._steps)
         await self._finish()
