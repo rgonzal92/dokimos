@@ -9,7 +9,7 @@ from playwright.async_api import ElementHandle, Frame, Locator, Page
 from dokimos.browser._discovery import Discovery, panel
 from dokimos.browser._documents import DocumentWatch
 from dokimos.browser._field_state import FieldTracker
-from dokimos.browser._refs import FIELDS, PASSIVE, Identities, ref_hint
+from dokimos.browser._refs import FIELDS, PASSIVE, Identities, first_ref, ref_hint
 from dokimos.core.models import (
     ABSENCE_REF_HINT,
     REF_TOKEN,
@@ -223,7 +223,9 @@ class Snapshot:
                 raise self._invalid("", reason="changed", absent=not required)
 
     def main_ref(self, target: str) -> bool:
-        return target in self._refs and split_ref(target)[1].startswith("e")
+        """Tell a main-frame Ref by its prefix, which changes when that frame navigates."""
+        prefix = first_ref(self._tree).partition("e")[0]
+        return target in self._refs and split_ref(target)[1].startswith(prefix + "e")
 
     def require_current(self, snapshot_id: str) -> None:
         if not snapshot_id or snapshot_id != self._generation or self.documents.navigated:

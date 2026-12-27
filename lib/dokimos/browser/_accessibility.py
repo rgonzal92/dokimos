@@ -1,16 +1,14 @@
 """Run the bundled scanner at an explicit browser checkpoint (ADR 0021)."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from typing import get_args
 
 import msgspec
-from playwright.async_api import CDPSession, Error
+from playwright.async_api import CDPSession
 
+from dokimos.browser import _observer
 from dokimos.browser._env import PageEnv
 from dokimos.core.accessibility import AccessibilityCheck, Rule, ScanResult, scanner
-from dokimos.core.endpoints import page_route
 from dokimos.core.report import AttemptOutcome, AttemptRequest
 
 _PREPARE = """
@@ -62,9 +60,7 @@ axe.frameMessenger({open(){}, post(){return false}});
 
 
 async def _world(cdp: CDPSession, check: AccessibilityCheck) -> tuple[str, int]:
-    tree = (await cdp.send("Page.getFrameTree"))["frameTree"]
-    frame = tree["frame"]["id"]
-    world = await cdp.send("Page.createIsolatedWorld", {"frameId": frame})
+    frame, context = await _observer.world(cdp)
     for selector in check.frames:
         expression = """(() => {
          const matches = document.querySelectorAll(SELECTOR), el = matches[0];
@@ -72,91 +68,46 @@ async def _world(cdp: CDPSession, check: AccessibilityCheck) -> tuple[str, int]:
            && el.contentDocument && el.checkVisibility({visibilityProperty:true,opacityProperty:true}))
            return el;
         })()""".replace("SELECTOR", msgspec.json.encode(selector).decode())
-        owner = await cdp.send(
-            "Runtime.evaluate",
-            {
-                "contextId": world["executionContextId"],
-                "expression": expression,
-            },
-        )
-        node = await cdp.send("DOM.describeNode", {"objectId": owner["result"]["objectId"]})
-        frame = node["node"]["frameId"]
-        world = await cdp.send("Page.createIsolatedWorld", {"frameId": frame})
-    return frame, world["executionContextId"]
-
-
-async def _prepare(cdp: CDPSession, check: AccessibilityCheck) -> tuple[str, int]:
-    frame, context = await _world(cdp, check)
-    selector = 'dialog[open], [role="dialog"]' if check.region == "dialog" else check.region
-    script = _PREPARE.replace("REGION", msgspec.json.encode(selector).decode())
-    await cdp.send("Runtime.evaluate", dict(contextId=context, expression=script, timeout=1000))
+        owner = await _observer.evaluate(cdp, context, expression)
+        node = await cdp.send("DOM.describeNode", {"objectId": owner["objectId"]})
+        frame, context = await _observer.world(cdp, node["node"]["frameId"])
     return frame, context
 
 
-async def _scan(cdp: CDPSession, scope: tuple[str, int], env: PageEnv, request: AttemptRequest) -> ScanResult:
-    check = request.accessibility
-    if not check or not request.batch:
-        return ScanResult("unavailable")
-    frame, context = scope
-    env.health.require()
-    source = await asyncio.to_thread(scanner)
-    result = await cdp.send(
-        "Runtime.evaluate",
-        dict(
-            contextId=context,
-            expression=source + "\n" + _SCAN,
-            awaitPromise=True,
-            returnByValue=True,
-            timeout=1800,
-        ),
-    )
-    if check.frames and frame != (await _world(cdp, check))[0]:
-        return ScanResult("changed state")
-    await env.view.documents.check()
-    await env.validate(request.cmd.steps)
-    env.view.require_current(request.batch.snapshot_id)
-    env.health.require()
-    scan = msgspec.convert(result["result"]["value"], type=ScanResult)
-    if not check.region and not check.frames and env.page.main_frame.child_frames and not scan.gap:
-        return msgspec.structs.replace(scan, gap="frames omitted")
-    return scan
+def admit(env: PageEnv, request: AttemptRequest) -> None:
+    _observer.admit(env, request, "Run the accessibility scan", "Run the accessibility scan at a Ref")
 
 
 async def observe(
-    env: PageEnv,
-    request: AttemptRequest,
-    action: Callable[[AttemptRequest], Awaitable[AttemptOutcome]],
+    env: PageEnv, request: AttemptRequest, check: AccessibilityCheck, action: _observer.Action
 ) -> AttemptOutcome:
-    page, batch, check = env.page, request.batch, request.accessibility
-    if not check or not batch:
-        return await action(request)
-    cdp = scope = None
-    url = page.url
-    scan = ScanResult("unavailable")
-    try:
-        if env.view.main_ref(request.cmd.steps[0].target or ""):
-            with suppress(Error, KeyError, ValueError, TimeoutError):
-                async with asyncio.timeout(2):
-                    env.view.require_current(batch.snapshot_id)
-                    cdp = await page.context.new_cdp_session(page)
-                    scope = await _prepare(cdp, check)
-        outcome = await action(request)
-        result = outcome.result
-        if not result.ok or page_route(result.matched_route or "") not in map(page_route, request.pages):
-            scan = ScanResult("changed state")
-        elif cdp and scope:
-            try:
-                async with asyncio.timeout(3):
-                    scan = await _scan(cdp, scope, env, request)
-            except TimeoutError:
-                scan = ScanResult("timeout")
-            except (Error, OSError, ValueError, KeyError):
-                scan = ScanResult("unavailable")
-    finally:
-        if cdp:
-            with suppress(Error, TimeoutError):
-                async with asyncio.timeout(2):
-                    await cdp.detach()
-    if url != page.url:
+    observer = _observer.Observer(env, request)
+
+    async def prepare(cdp: CDPSession) -> _observer.Read[ScanResult]:
+        frame, context = await _world(cdp, check)
+        selector = 'dialog[open], [role="dialog"]' if check.region == "dialog" else check.region
+        script = _PREPARE.replace("REGION", msgspec.json.encode(selector).decode())
+        await _observer.evaluate(cdp, context, script, timeout=1000)
+
+        async def read(outcome: AttemptOutcome | None) -> ScanResult:
+            if not outcome or observer.stale(outcome):
+                return ScanResult("changed state")
+            env.health.require()
+            script = await asyncio.to_thread(scanner) + "\n" + _SCAN
+            options = dict[str, object](awaitPromise=True, returnByValue=True, timeout=1800)
+            result = await _observer.evaluate(cdp, context, script, **options)
+            if check.frames and frame != (await _world(cdp, check))[0]:
+                return ScanResult("changed state")
+            await observer.confirm()
+            scan = msgspec.convert(result["value"], type=ScanResult)
+            whole = not check.region and not check.frames
+            if whole and env.page.main_frame.child_frames and not scan.gap:
+                return msgspec.structs.replace(scan, gap="frames omitted")
+            return scan
+
+        return read
+
+    outcome, scan = await observer.run(action, prepare, ScanResult, 3)
+    if observer.stale(outcome):
         scan = ScanResult("changed state")
     return msgspec.structs.replace(outcome, scan=msgspec.structs.replace(scan, scope=check.scope()))
