@@ -99,6 +99,10 @@ class SaveSummary(msgspec.Struct, frozen=True):
 
 def _claims(ledger: CoverageLedger, claims: tuple[Claim, ...]) -> CoverageLedger:
     rows = {row.id: row for row in ledger.obligations}
+    if len(rows) != len(ledger.obligations):
+        raise SettingsError(
+            "Two Obligations in this plan have the same ID. Nothing was saved. Seed a plan with a new name."
+        )
     if len({claim.id for claim in claims}) != len(claims):
         raise SettingsError("Use each obligations[].id once.")
     for i, claim in enumerate(claims):

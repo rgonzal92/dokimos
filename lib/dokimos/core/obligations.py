@@ -236,7 +236,7 @@ def _enum(value: str, _: Mapping[str, str]) -> list[EdgeSeed]:
         text = _shown(item)
         seeds.append(EdgeSeed(f"valid:{n if text == '[withheld]' else text}", text))
     if len(values) > _ENUM_SEEDS:
-        seeds.append(EdgeSeed("valid:more", f"{len(values) - _ENUM_SEEDS} more listed values"))
+        seeds.append(EdgeSeed("overflow", f"{len(values) - _ENUM_SEEDS} more listed values"))
     whole = values == listed
     return [*seeds, EdgeSeed("invalid", "a value outside the list")] if seeds and whole else seeds
 
