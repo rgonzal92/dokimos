@@ -13,6 +13,7 @@ from dokimos.browser._locators import EXPLICIT, ROWS, LocatorResolver, in_frame
 from dokimos.browser._roles import ROLES
 from dokimos.core.models import MacroStep, absence
 
+_PLAYWRIGHT_ROLES = sorted(ROLES | {"mark"})
 _CHECKED = """(el, roles) => {
     if (!el.matches('input, textarea, select') && !el.isContentEditable) {
         const control = el.closest('button, [role=button], [role=checkbox], [role=radio]');
@@ -21,7 +22,10 @@ _CHECKED = """(el, roles) => {
     }
     if (el instanceof HTMLInputElement && ['checkbox', 'radio'].includes(el.type))
         return el.indeterminate ? 'mixed' : el.checked;
-    const role = el.getAttribute('role')?.toLowerCase().split(' ').find(r => roles.includes(r))
+    const rawRole = el.getAttribute('role') || '';
+    if (rawRole.length > 2048) throw new Error();
+    const role = rawRole.toLowerCase().split(' ').map(r => r.trim())
+        .find(r => roles.includes(r))
         || (el.matches('option') ? 'option' : null);
     const checkable = ['checkbox', 'menuitemcheckbox', 'option', 'radio', 'switch',
                        'menuitemradio', 'treeitem'];
@@ -81,7 +85,7 @@ async def _matches(fields: FieldTracker, element: Element, value: str) -> bool:
         )"""
         return bool(await element.evaluate(script))
     if value in ("checked", "unchecked"):
-        return await element.evaluate(_CHECKED, sorted(ROLES)) is (value == "checked")
+        return await element.evaluate(_CHECKED, _PLAYWRIGHT_ROLES) is (value == "checked")
     if value in ("pressed", "expanded"):
         return (await element.get_attribute("aria-" + value) or "").lower() == "true"
     if value.startswith("count="):
