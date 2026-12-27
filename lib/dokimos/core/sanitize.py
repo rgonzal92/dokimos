@@ -1,7 +1,7 @@
 """Prepare external text for display without trusting embedded instructions."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from fnmatch import fnmatchcase
 
 import msgspec
@@ -366,20 +366,11 @@ def fold_spaces(text: str) -> str:
     return "".join(parts).strip()
 
 
-def assertion_line(text: str) -> str:
-    """Unwrap a Playwright matcher call without reformatting the quoted values."""
-    parts = quoted_parts(text)
-    for i in range(0, len(parts), 2):
-        parts[i] = re.sub(r"(?<=[(\[])\s*\n\s*|,?\s*\n\s*(?=[)\].])", "", parts[i])
-    parts[1::2] = [r"\n".join(part.splitlines()) for part in parts[1::2]]
-    return fold_spaces("".join(parts))
-
-
-def spec_text(text: str, *, assertion: bool = False) -> str:
-    """Text from a Playwright test as the Source Map saves it. Names of local files are withheld."""
-    if _LOCAL_PATH.search(text) or private(text):
+def spec_text(text: str, *, literals: Iterable[str] | None = None) -> str:
+    """Keep local paths out of titles and formatted assertions, including multiline literals."""
+    if private(text) or any(_LOCAL_PATH.search(part) for part in ((text,) if literals is None else literals)):
         return "[withheld]"
-    return assertion_line(mask(text)) if assertion else mask(fold_spaces(text))
+    return mask(fold_spaces(text) if literals is None else text)
 
 
 def cap_lines(

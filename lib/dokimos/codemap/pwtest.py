@@ -13,12 +13,13 @@ from ast_grep_py import SgNode, SgRoot
 from dokimos.codemap import _addresses as _addr
 from dokimos.codemap import _files, ts
 from dokimos.codemap._addresses import Bindings, Constants, Methods
+from dokimos.codemap._assertions import assertion_line as assertion_line
 from dokimos.codemap._assertions import body, checks, reachable_calls, step_body, summarize
 from dokimos.core.config import load_config
 from dokimos.core.models import Locator
 from dokimos.core.plan import Citation
 from dokimos.core.report import CITED_FILE_CAP, Plan
-from dokimos.core.sanitize import NUMBER, assertion_line, mask, private, source_locator, spec_text
+from dokimos.core.sanitize import NUMBER, mask, private, source_locator, spec_text
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 
@@ -402,7 +403,7 @@ def assertions(source: str, *, for_citation: bool = False) -> set[tuple[int, int
         if for_citation and len(bodies) != 1:
             continue
         direct = {
-            (line, call.range().start.line + 1, assertion_line(call.text()))
+            (line, call.range().start.line + 1, assertion_line(call))
             for block in bodies
             for call, _ in checks(block)
         }
@@ -439,7 +440,7 @@ def verify_citations(database: Path, citations: Mapping[str, Citation]) -> dict[
             continue
         found = calls[fresh.texts[site]]
         check = assertion_line(proof.check) if proof.line else proof.check
-        if (proof.declaration, proof.line, check) in found:
+        if (check or not proof.line) and (proof.declaration, proof.line, check) in found:
             verified[key] = bool(proof.line)
     return verified
 

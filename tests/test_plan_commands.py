@@ -1125,14 +1125,9 @@ def test_automated_needs_the_exact_current_assertion(capsys: pytest.CaptureFixtu
     assert "1 automated" in plans(capsys, "check", "pay")
 
 
-@pytest.mark.parametrize(
-    "title", ["'Order  details'", '"Order\tdetails"', "`Order\u00a0details`", "`Order\ndetails`"]
-)
-def test_automated_preserves_quoted_whitespace_in_summary_and_saved_citation(
-    capsys: pytest.CaptureFixture[str], title: str
-) -> None:
-    exact = f"expect(await page.title()).toBe({title})"
-    wrapped = f"expect(\n    await  page.title(),\n  ).toBe(\n    {title},\n  )"
+def checkout_citation(
+    capsys: pytest.CaptureFixture[str], exact: str
+) -> tuple[Path, Citation, tuple[str, ...]]:
     Path("specs/main.spec.ts").write_text(
         "test('total', async ({page}) => {\n  await page.goto('/checkout')\n  " + exact + "\n})\n"
     )
@@ -1141,19 +1136,54 @@ def test_automated_preserves_quoted_whitespace_in_summary_and_saved_citation(
     with closing(db.connect(path)) as conn:
         inventory = read_inventory(conn, load_config(), ["/checkout"])
     (test,) = [t for page in inventory.pages if page.route == "/checkout" for t in page.tests]
-    citation = Citation("web:/checkout", test.file, 3, test.revision, 1, exact)
+    return path, Citation("web:/checkout", test.file, 3, test.revision, 1, exact), test.checks
+
+
+@pytest.mark.parametrize(
+    ("title", "actual"),
+    [
+        ("'Order  details'", "await page.title()"),
+        ('"Order\tdetails"', "await page.title()"),
+        ("`Order\u00a0details`", "await page.title()"),
+        ("`Order\ndetails`", "await page.title()"),
+        ('"Order  details"', """(await page.title()).replace(/"/g, '')"""),
+    ],
+)
+def test_automated_preserves_quoted_whitespace_in_summary_and_saved_citation(
+    capsys: pytest.CaptureFixture[str], title: str, actual: str
+) -> None:
+    exact = f"expect({actual}).toBe({title})"
+    wrapped = f"expect(\n    {actual.replace('await ', 'await  ')},\n  ).toBe(\n    {title},\n  )"
+    path, citation, checks = checkout_citation(capsys, exact)
     wrong = msgspec.structs.replace(citation, check=" ".join(exact.split()))
     formatted = msgspec.structs.replace(citation, check=wrapped)
     cited = {"exact": citation, "wrapped": formatted, "wrong": wrong}
     assert pwtest.verify_citations(path, cited) == {"exact": True, "wrapped": True}
     single_line = exact.replace("\n", r"\n")
-    assert test.checks == (single_line,)
+    assert checks == (single_line,)
     rule = {"ids": [ids("seats max 8")[0]], "disposition": "automated"}
     assert "citation" in save(capsys, dispositions=[rule | {"citation": msgspec.to_builtins(wrong)}], code=1)
     save(capsys, dispositions=[rule | {"citation": msgspec.to_builtins(formatted)}])
     (saved,) = [row["citation"] for row in ledger()["obligations"] if "citation" in row]
     assert saved["check"] == single_line
     assert "1 automated" not in plans(capsys, "check", "pay")
+
+
+@pytest.mark.parametrize(
+    ("value", "different"),
+    [
+        ("`Order\u2028details`", "`Order\ndetails`"),
+        ("String.raw`Order\ndetails`", r"String.raw`Order\ndetails`"),
+        (r"String.raw`Order\ndetails`", "String.raw`Order\ndetails`"),
+    ],
+)
+def test_automated_cannot_substitute_another_line_separator(
+    capsys: pytest.CaptureFixture[str], value: str, different: str
+) -> None:
+    exact = f"expect(await page.title()).toBe({value})"
+    path, citation, _ = checkout_citation(capsys, exact)
+    wrong = msgspec.structs.replace(citation, check=exact.replace(value, different))
+    assert not pwtest.verify_citations(path, {"wrong": wrong})
 
 
 @pytest.mark.parametrize(("separator", "second"), [(" ", 1), ("\n", 2)])
