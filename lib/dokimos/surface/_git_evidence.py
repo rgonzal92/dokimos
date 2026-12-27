@@ -5,7 +5,23 @@ from pathlib import Path
 
 from dokimos.codemap.sync import GitRunner, untracked_sources
 from dokimos.core.config import Repo
+from dokimos.core.revisions import UNDONE_WORK
 from dokimos.core.sanitize import shown
+
+_WRAPPER = re.compile(r'(revert|reapply)[: ]+"?', re.I)
+
+
+def _fix_state(subject: str, direct: re.Pattern[str]) -> bool | None:
+    """The newest direct fix or reversal decides. Unrelated subjects leave the question open."""
+    start, reverted = 0, False
+    while wrapper := _WRAPPER.match(subject, start):
+        if wrapper[1].lower() == "revert":
+            reverted = not reverted
+        start = wrapper.end()
+    match = direct.match(subject, start)
+    if not match:
+        return None
+    return not reverted and not UNDONE_WORK.search(subject.rstrip('"'), match.end())
 
 
 def _ticket_history(repo: Repo, key: str, git_fn: GitRunner) -> tuple[set[str], str, str]:
@@ -23,7 +39,8 @@ def _ticket_history(repo: Repo, key: str, git_fn: GitRunner) -> tuple[set[str], 
     )
     if log is None:
         return set(), "ticket history unavailable", ""
-    paths, fix = set[str](), ""
+    paths = set[str]()
+    fix: str | None = None
     ticket = rf"\[?{key}\b\]?"
     verb = r"fix(?:es|ed)?\b"
     direct = re.compile(rf"{ticket}[: -]+{verb}|{verb}(?:\([^)]*\))?!?[: -]+{ticket}", re.I)
@@ -31,11 +48,11 @@ def _ticket_history(repo: Repo, key: str, git_fn: GitRunner) -> tuple[set[str], 
         header, _, files = group.partition("\0")
         commit, _, subject = header.partition(" ")
         if re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", commit):
-            if not fix and direct.match(subject):
-                fix = f"linked Git fix {shown(repo.id)} {commit[:12]}"
+            if fix is None and (active := _fix_state(subject, direct)) is not None:
+                fix = f"linked Git fix {shown(repo.id)} {commit[:12]}" if active else ""
             group = files.removeprefix("\n")
         paths.update(f"{repo.id}:{p}" for p in group.split("\0") if p)
-    return paths, "", fix
+    return paths, "", fix or ""
 
 
 def git_paths(repo: Repo, key: str, base: str | None, git_fn: GitRunner) -> tuple[set[str], str, str]:

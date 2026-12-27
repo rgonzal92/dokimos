@@ -16,6 +16,7 @@ import msgspec
 
 from dokimos.core.config import GitLabComponent, WorkspaceConfig
 from dokimos.core.report import ID, Deployment, DeploymentHistory, known_revision
+from dokimos.core.revisions import UNDONE_WORK
 from dokimos.core.sanitize import clean, mask
 
 type Runner = Callable[[list[str], float], subprocess.CompletedProcess[bytes]]
@@ -26,14 +27,6 @@ _LINKS = 100
 _KEY = re.compile(r"(?<!\w)[A-Z][A-Z0-9_]*-[0-9]+(?!\w)")
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _UNCHECKED = re.compile(r"(?:[-+*]|[0-9]+[.)])[ \t]+\[[ \t]+\]")
-_UNDONE = re.compile(
-    r"revert|roll(?:ed|s|ing)?[ -]?back|known issue|unresolved"
-    r"|(?:\bnot|n['’]t)\s+(?:(?:yet|fully)\s+)?(?:been\s+)?"
-    r"(?:fixed|included|resolved|deployed|done|shipped)\b"
-    r"|\bdeferred(?:\s+(?:to|until|for)\b|[ \t]*(?:[.,:;!)*`\]\n]|$))"
-    r"|still (?:open|wrong|broken|fail)",
-    re.I,
-)
 _QUIET = {
     "NO_PROMPT": "1",
     "GLAB_CHECK_UPDATE": "false",
@@ -161,7 +154,7 @@ class _Project(msgspec.Struct, frozen=True):
 def _links(texts: list[str], commits: list[str | None]) -> tuple[tuple[str, ...], str]:
     """Whole ticket keys and commits in the shipped work, or none when some of it was undone."""
     text = "\n".join(map(clean, texts))
-    if _UNDONE.search(text):
+    if UNDONE_WORK.search(text):
         return (), "GitLab mentions reverted or unfinished work."
     keys = [key for key in _KEY.findall(text) if ID.fullmatch(key)]
     found = dict.fromkeys([*(c for c in commits if c and _COMMIT.fullmatch(c)), *keys])
