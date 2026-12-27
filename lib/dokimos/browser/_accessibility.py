@@ -9,24 +9,33 @@ from playwright.async_api import CDPSession, Error, Frame, Page
 from dokimos.browser import _observer
 from dokimos.browser._env import PageEnv
 from dokimos.browser._locators import in_frame
+from dokimos.browser._roles import EXPLICIT_ROLE
 from dokimos.core.accessibility import AccessibilityCheck, Rule, ScanResult, scanner
 from dokimos.core.report import AttemptOutcome, AttemptRequest
 
 _PREPARE = """
 (() => {
- const selector = REGION;
- const find = () => {
-   const roots = selector ? [...document.querySelectorAll(selector)].filter(
-     el=>el.checkVisibility({visibilityProperty:true,opacityProperty:true})) : [document];
-   if(roots.length === 1 && document.readyState === 'complete') return roots[0];
+ const selector = REGION, roleOf = EXPLICIT_ROLE;
+ const isDialog = el => {
+   const role = roleOf(el);
+   return role ? role === 'dialog' : el.matches('dialog[open]');
  };
- function* state() {
+ const find = elements => {
+   if(document.readyState !== 'complete') return;
+   if(!selector) return document;
+   const candidates = selector === 'dialog' ? elements.filter(isDialog)
+     : [...document.querySelectorAll(selector)];
+   const roots = candidates.filter(el=>el.checkVisibility({visibilityProperty:true,opacityProperty:true}));
+   if(roots.length === 1) return roots[0];
+ };
+ function* state(elements) {
    const trees = [document];
    for(const tree of trees) {
      const walk = document.createTreeWalker(tree);
      for(let node; (node = walk.nextNode());) {
        yield* [node, node.parentNode, node.nodeValue];
        if(node.nodeType !== Node.ELEMENT_NODE) continue;
+       elements.push(node);
        if(node.shadowRoot) trees.push(node.shadowRoot);
        for(const {name,value} of node.attributes) {
          if(name !== 'style' || value) yield* [name,value];
@@ -44,48 +53,50 @@ _PREPARE = """
    }
  }
  const snapshot = () => {
-   const parts = [];
+   const parts = [], elements = [];
    let remaining = 2000000;
-   for(const part of state()) {
+   for(const part of state(elements)) {
      remaining -= typeof part === 'string' ? part.length : 0;
      if(remaining < 0 || parts.length >= 300000) return null;
      parts.push(part);
    }
-   return parts;
+   return {parts, elements, root:find(elements)};
  };
- const root = find(), before = root && snapshot();
+ const before = snapshot(), root = before?.root;
  const verify = () => {
+   if(!before) return 'truncated';
    if(!root) return 'unavailable';
-   const now = before && snapshot();
+   const now = snapshot();
    if(!now) return 'truncated';
-   if(root !== find() || now.length !== before.length || now.some((v,i)=>v!==before[i]))
+   if(root !== now.root || now.parts.length !== before.parts.length
+      || now.parts.some((v,i)=>v!==before.parts[i]))
      return 'changed state';
  };
  const expire = setTimeout(()=>delete globalThis.takeScope, 30000);
  globalThis.takeScope = () => {
    delete globalThis.takeScope;
    clearTimeout(expire);
-   return {root, verify};
+   return {root, verify, elements:before?.elements};
  };
  return root;
 })()
-"""
+""".replace("EXPLICIT_ROLE", EXPLICIT_ROLE)
 
 _SCAN = """
 axe.frameMessenger({open(){}, post(){return false}});
 (async () => {
- const {root, verify} = takeScope();
+ const {root, verify, elements} = takeScope();
  const initial = verify();
  if(initial) return {gap:initial};
  const report = await axe.run(root, {iframes:false, preload:false, elementRef:true,
  runOnly:{type:'rule', values:RULES}});
- const rows = [], elements = document.querySelectorAll('*');
+ const rows = [];
  let gap = (root === document ? window.frames.length : root.matches('iframe,frame'))
     || root.querySelector('iframe,frame') ? 'frames omitted' : '';
  for(const [key,outcome] of [['violations','violation'],['incomplete','manual review'],
     ['passes','passed'],['inapplicable','inapplicable']]) {
    for(const {id, impact, nodes} of report[key]) {
-     const positions = nodes.slice(0,32).map(n=>Array.prototype.indexOf.call(elements,n.element)+1);
+     const positions = nodes.slice(0,32).map(n=>elements.indexOf(n.element)+1);
      const index = positions[0] || 0;
      const targets = positions.filter(i=>i>0 && i<=99999);
      if(outcome === 'violation' && targets.length !== nodes.length) gap = 'truncated';
@@ -203,8 +214,7 @@ async def observe(
 
     async def prepare(cdp: CDPSession) -> _observer.Read[ScanResult]:
         path, context = await _world(cdp, check)
-        selector = 'dialog[open], [role="dialog"]' if check.region == "dialog" else check.region
-        script = _PREPARE.replace("REGION", msgspec.json.encode(selector).decode())
+        script = _PREPARE.replace("REGION", msgspec.json.encode(check.region).decode())
         root = await _observer.evaluate(cdp, context, script, timeout=1000)
 
         async def read(outcome: AttemptOutcome | None) -> ScanResult:

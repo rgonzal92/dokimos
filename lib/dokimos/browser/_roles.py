@@ -1,5 +1,7 @@
 """Read an ARIA role and name from an explicit selector without loading Playwright."""
 
+import json
+
 ROLES = frozenset(
     """
     alert alertdialog application article banner blockquote button caption cell checkbox code
@@ -11,6 +13,13 @@ ROLES = frozenset(
     tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem
     """.split()
 )
+
+EXPLICIT_ROLE = """el => {
+    const rawRole = el.getAttribute('role');
+    if (!rawRole) return;
+    if (rawRole.length > 2048) throw new Error();
+    return rawRole.toLowerCase().split(' ').map(r => r.trim()).find(r => ROLES.includes(r));
+}""".replace("ROLES", json.dumps(sorted(ROLES | {"mark"})))
 
 
 def named_role(target: str) -> tuple[str, str] | None:
