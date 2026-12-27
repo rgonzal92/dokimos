@@ -70,8 +70,9 @@ def _promoted(lead: store.PageLead, site: str) -> store.PageLead:
 def choose_pages(ranking: store.PacketRanking) -> tuple[store.PageLead, ...]:
     """The Pages that fit, best first.
 
-    A Page that the ticket names goes first when the other keyword matches would push it out. A Git
-    lead is marked only when its heading fitted before the ticket's names were ranked.
+    A Page that the ticket names goes first when the other keyword matches would push it out. Named
+    Pages with no keyword match keep the top places, then those that did not fit, then the others. A
+    Git lead is marked only when its heading fitted before the ticket's names were ranked.
     """
     leads, more, first = ranking.pages.leads, ranking.pages.more, ranking.first or ranking.pages
     fitted = set(_routes(_fit(first.leads, first.more)))
@@ -79,16 +80,18 @@ def choose_pages(ranking: store.PacketRanking) -> tuple[store.PageLead, ...]:
         unmarked = (msgspec.structs.replace(lead, git_reason=None) for lead in leads)
         pairs = zip(leads, unmarked, strict=True)
         return _fit(tuple(x if x.page.route_pattern in fitted else plain for x, plain in pairs), more)
-    named = {x.page.route_pattern: x for x in first.leads if x.page.route_pattern in ranking.named}
-    lost = named.keys() - fitted
-    while True:
-        front = (_promoted(lead, ranking.named[route]) for route, lead in named.items() if route in lost)
-        rest = (lead for lead in leads if lead.page.route_pattern not in lost)
-        shown = _fit((*front, *rest), tuple(route for route in more if route not in lost))
-        dropped = named.keys() - _routes(shown) - lost
-        if not lost or not dropped:
-            return shown
-        lost |= dropped
+
+    def place(front: list[store.PageLead]) -> tuple[store.PageLead, ...]:
+        moved = set(_routes(front))
+        rest = (lead for lead in leads if lead.page.route_pattern not in moved)
+        return _fit((*front, *rest), tuple(route for route in more if route not in moved))
+
+    front, kept = [lead for lead in leads if lead.ticket_site is not None], list[store.PageLead]()
+    for lead in first.leads:
+        if (site := ranking.named.get(lead.page.route_pattern)) is not None:
+            (kept if lead.page.route_pattern in fitted else front).append(_promoted(lead, site))
+    shown = place(front)
+    return shown if set(_routes(kept)) <= set(_routes(shown)) else place(front + kept)
 
 
 def _rank_tests(
