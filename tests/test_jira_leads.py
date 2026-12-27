@@ -219,6 +219,32 @@ def test_interrupted_comment_list_keeps_evidence_with_a_gap(jira: Connection) ->
     assert len(jira.requests) == 2
 
 
+@pytest.mark.parametrize("total", [3, 4])
+def test_overlapping_page_keeps_the_latest_conflicting_comment(jira: Connection, total: int) -> None:
+    jira.issue(ISSUE, comment=dict(total=total, comments=[dict(id="30", body="Hide ETA")]))
+    middle = dict(id="20", body="Keep the route")
+    jira.replies[ISSUE + ".comments"] = json.dumps([dict(id="10", body="Show ETA"), middle, middle])
+    output = jira.ask(ISSUE)
+    assert "Comment 30 · Lead\nHide ETA" in output and "Comment 10 · Lead\nShow ETA" in output
+    assert output.count("Comment 20 · Lead\nKeep the route") == 1
+    assert "Possible conflicting comments" in output
+    assert ("comments were unavailable" in output) == (total == 4)
+    assert len(jira.requests) == 2
+
+
+@pytest.mark.parametrize("version", ["First version", "Second version"])
+def test_full_page_distinguishes_identical_bodies_and_changed_ids(jira: Connection, version: str) -> None:
+    jira.issue(ISSUE, comment=dict(total=3, comments=[dict(id="30", body="First version")]))
+    older = [dict(id=ident, body="Keep the route") for ident in ("10", "20")]
+    jira.replies[ISSUE + ".comments"] = json.dumps([*older, dict(id="30", body=version)])
+    output = jira.ask(ISSUE)
+    assert ("Gap." in output) == (version == "Second version")
+    assert ("different versions" in output) == (version == "Second version")
+    assert "Comment 30 · Lead\nFirst version" in output and output.count("Comment 30 · Lead") == 1
+    assert "Comment 10 · Lead\nKeep the route" in output and "Comment 20 · Lead\nKeep the route" in output
+    assert len(jira.requests) == 2
+
+
 def test_slow_reads_spend_the_sixty_second_budget(jira: Connection) -> None:
     jira.issue(ISSUE, "SLOW-2", "LATE-3")
     jira.issue("SLOW-2")

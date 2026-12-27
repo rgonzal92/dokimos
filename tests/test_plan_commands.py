@@ -2020,6 +2020,39 @@ def test_ticket_and_code_requires_both_current_sources(
     assert bool(ledger().get("inferred")) == (variant == "source")
 
 
+@pytest.mark.parametrize(
+    ("comments", "complete"),
+    [
+        ([("10", "A"), ("10", "A")], False),
+        ([("10", "A"), ("10", "Edited"), ("20", "A")], False),
+        ([("10", "A"), ("10", "A"), ("20", "A")], True),
+    ],
+)
+def test_plan_start_requires_distinct_consistent_jira_comments(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    comments: list[tuple[str, str]],
+    complete: bool,
+) -> None:
+    calls = jira(monkeypatch)
+    expected = "Choose at most 8 seats"
+    page = dict(total=2, comments=[dict(id=ident, body=body) for ident, body in comments])
+    issue = {
+        "key": "PROJ-7",
+        "self": "https://jira.example.test/rest/api/3/issue/PROJ-7",
+        "fields": {"description": f"Open /checkout\n{expected}", "comment": page},
+    }
+    Path("calls.json").write_text(json.dumps(issue))
+    plans(capsys, "seed", "PROJ-7", "--name", "pay")
+    claim = {"id": "T1", "text": expected, "origin": "jira"}
+    row = case("C1", "T1", ids("seats max 8")[0], status="UNCONFIRMED", expected=expected, infer=True)
+    save(capsys, obligations=[claim], cases=[row], rest=REST, final=True)
+    plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
+    assert bool(load_run("trial").start.questions) != complete
+    assert bool(ledger().get("inferred")) == complete
+    assert calls.read_text().splitlines() == ["read", "read"]
+
+
 def test_a_run_start_saves_criteria_and_matches_from_one_ticket_read(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
