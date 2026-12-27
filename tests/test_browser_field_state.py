@@ -486,6 +486,7 @@ async def test_binary_checks_require_a_checkable_control(app: Harness) -> None:
         ("<input inert>", False),
         ("<fieldset inert><input></fieldset>", True),
         ("<div inert><template shadowrootmode=open><input></template></div>", True),
+        ("<div inert><template shadowrootmode=open><input style=interactivity:auto></template></div>", True),
     ],
 )
 async def test_inert_field_fails_editable_before_save(app: Harness, markup: str, screenshot: bool) -> None:
@@ -508,12 +509,21 @@ async def test_inert_field_fails_editable_before_save(app: Harness, markup: str,
 
 async def test_modal_field_can_escape_an_inert_ancestor(app: Harness) -> None:
     assert (await app.act([HOME])).ok
-    await app.page.set_content("<div inert><dialog><input></dialog></div>")
+    await app.page.set_content("""
+        <input id="background"><div inert><dialog><input id="foreground">
+        <button onclick="window.saved=true">Save</button></dialog></div>
+    """)
     await app.page.locator("dialog").evaluate("el => el.showModal()")
-    field = app.page.locator("input")
+    background = Step("check", "css:#background", "editable")
+    result = await app.act([background, Step("click", "role:button:Save")])
+    assert result.check_failed is True and not result.steps_completed
+    assert not await app.page.evaluate("window.saved")
+    field = app.page.locator("#foreground")
     await field.press("b")
     assert await field.input_value() == "b"
-    assert (await app.act([Step("check", "css:input", "editable")])).ok
+    assert (await app.act([Step("check", "css:#foreground", "editable")])).ok
+    await app.page.locator("dialog").evaluate("el => el.close()")
+    assert (await app.act([background])).ok
 
 
 @pytest.mark.parametrize(

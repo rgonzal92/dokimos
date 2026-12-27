@@ -1,5 +1,6 @@
 """Verify visible public labels without returning any page values."""
 
+import asyncio
 import re
 import sqlite3
 from urllib.parse import urljoin
@@ -11,40 +12,56 @@ from playwright.async_api import TimeoutError as BrowserTimeout
 from dokimos.browser._act import parse_selector
 from dokimos.browser._env import PageEnv
 from dokimos.browser._errors import Refused, Unavailable, UnsafeSession, WaitTimeout
-from dokimos.browser._handles import FIELDS, disposed
+from dokimos.browser._handles import FIELDS, INTERACTIVE, disposed
 from dokimos.core.models import MacroStep, opt_str
 from dokimos.core.report import AttemptRequest, Batch, Live, Marker
 
-_READY = r"""async (el, [wanted, limit]) => {
-    const select = el.matches('select') ? el : el.closest('label')?.control;
-    if (!select?.matches('select')) return 'custom';
+_SELECT = r"""(el, wanted) => {
+    const live = () => el.matches('select') ? el : el.closest('label')?.control;
+    const select = live(), interactive = INTERACTIVE;
     const clean = text => text.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
     const label = clean(wanted);
-    for (const end = performance.now() + limit;;) {
+    return () => {
+        if (!select?.matches('select')) return 'custom';
+        if (!el.isConnected || select !== live() || select.options.length > 10000) return 'unavailable';
+        if (!interactive(select) || select.matches(':disabled') || select.closest('[aria-disabled=true i]') ||
+            !select.checkVisibility({visibilityProperty:true}) || !select.offsetWidth || !select.offsetHeight)
+            return 'waiting';
         const matches = [...select.options].filter(
             option => option.value === wanted || clean(option.label) === label);
         if (matches.length > 1) return 'ambiguous';
-        if (matches.length) return matches[0];
-        if (performance.now() > end) return 'missing';
-        await new Promise(done => setTimeout(done, 50));
-    }
-}"""
+        const option = matches[0];
+        if (!option) return 'missing';
+        if (option.matches(':disabled')) return 'waiting';
+        const chosen = option.label;
+        select.selectedIndex = option.index;
+        select.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
+        select.dispatchEvent(new Event('change', {bubbles:true}));
+        return [chosen];
+    };
+}""".replace("INTERACTIVE", INTERACTIVE)
 _REFUSALS = {
     "ambiguous": "This choice matches multiple options. Take a snapshot and use a unique label or value.",
     "custom": "Not a native select. Click it to open it, take a snapshot, then click the option's ref.",
     "missing": "This select has no such option. Take a snapshot and use a listed option.",
+    "unavailable": "Cannot verify the selection. Check the field and available choices again.",
 }
 
 
 async def select(target: Locator | ElementHandle, value: str, wait_seconds: float) -> str:
-    """Wait for one matching option and select that same element even if the list reorders."""
-    async with disposed(await target.evaluate_handle(_READY, [value, wait_seconds * 1000])) as found:
-        option = found.as_element()
-        if option is None:
-            raise Refused(_REFUSALS[await found.json_value()])
-        label = await option.evaluate("option => option.label")
-        await target.select_option(element=option)
-        return str(label)
+    """Resolve the choice and dispatch in one turn, after the live field becomes ready."""
+    async with disposed(await target.evaluate_handle(_SELECT, value)) as choose:
+        now = asyncio.get_running_loop().time
+        end, reason = now() + wait_seconds, "unavailable"
+        while now() < end:
+            result = await choose.evaluate("select => select()")
+            if not isinstance(result, str):
+                return str(result[0])
+            if result not in ("missing", "waiting"):
+                raise Refused(_REFUSALS[result])
+            reason = "missing" if result == "missing" else "unavailable"
+            await asyncio.sleep(0.05)
+        raise Refused(_REFUSALS[reason])
 
 
 async def _match(root: Locator, *markers: Marker, record: bool = False) -> bool:

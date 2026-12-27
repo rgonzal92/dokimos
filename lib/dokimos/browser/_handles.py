@@ -7,6 +7,16 @@ from typing import Any
 from playwright.async_api import Error, JSHandle, Locator, Page
 
 FIELDS = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]"
+INTERACTIVE = """el => {
+    if (!el.isConnected || getComputedStyle(el).interactivity === 'inert') return false;
+    let node = el;
+    for (let depth = 0; node && depth < 128; depth++) {
+        if (node.hasAttribute('inert')) return false;
+        if (node.matches('dialog:modal')) return true;
+        node = node.assignedSlot || node.parentElement || node.getRootNode().host;
+    }
+    return !node && !document.querySelector('dialog:modal');
+}"""
 ELEMENT_PATH = """el => {
     const path = [];
     while (el && path.length <= 128) {

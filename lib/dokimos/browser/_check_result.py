@@ -4,11 +4,11 @@ from playwright.async_api import Error, FrameLocator
 from playwright.async_api import Locator as Element
 
 from dokimos.browser._act import check_value
-from dokimos.browser._checkpoint import Checkpoint, require_visible_text
+from dokimos.browser._checkpoint import TEXT_FITS, Checkpoint
 from dokimos.browser._env import PageEnv
-from dokimos.browser._errors import CheckFailed
+from dokimos.browser._errors import CheckFailed, Cropped
 from dokimos.browser._field_state import FieldTracker
-from dokimos.browser._handles import FIELDS, disposed
+from dokimos.browser._handles import FIELDS, INTERACTIVE, disposed
 from dokimos.browser._locators import EXPLICIT, ROWS, LocatorResolver, in_frame
 from dokimos.browser._roles import EXPLICIT_ROLE
 from dokimos.core.models import MacroStep, absence
@@ -71,7 +71,8 @@ async def check(env: PageEnv, step: MacroStep, checkpoint: Checkpoint | None) ->
         if checkpoint and await element.count() == 1 and await element.is_visible():
             await checkpoint.reveal(env, element, step)
         elif not checkpoint and value.startswith("text=") and await element.is_visible():
-            await require_visible_text(element)
+            if not await element.evaluate(TEXT_FITS):
+                raise Cropped
         if await _matches(env.fields, element, value):
             return
     except Error:
@@ -87,10 +88,8 @@ async def _matches(fields: FieldTracker, element: Element, value: str) -> bool:
     if value in ("disabled", "enabled"):
         return await element.is_enabled() == (value == "enabled")
     if value == "editable":
-        script = """el => el.isConnected && getComputedStyle(el).interactivity !== 'inert' &&
-            !el.closest('[inert],dialog:modal')?.hasAttribute('inert')"""
         async with disposed(await element.element_handle()) as field:
-            return await field.is_editable() and bool(await field.evaluate(script))
+            return await field.is_editable() and bool(await field.evaluate(INTERACTIVE))
     if value == "readonly":
         script = """el => el.hasAttribute('readonly') && (
             el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement &&
