@@ -14,7 +14,7 @@ from dokimos.core.config import SourceLine
 from dokimos.core.endpoints import page_route
 from dokimos.core.obligations import Kind, PageObligations
 from dokimos.core.report import Intent
-from dokimos.core.sanitize import each_text, evidence_text
+from dokimos.core.sanitize import each_text, evidence_text, fence, shown
 
 type Disposition = Literal[
     "covered",
@@ -252,12 +252,25 @@ def from_cases(cases: list[PlannedCase]) -> Disposition:
     return "needs_confirmation" if any(case.status == "UNCONFIRMED" for case in cases) else "blocked"
 
 
-def settle(ledger: CoverageLedger, cases: tuple[PlannedCase, ...]) -> CoverageLedger:
-    """Replace the cases and work out again each Disposition that depends on them."""
+def settle(
+    ledger: CoverageLedger, cases: tuple[PlannedCase, ...], *, unmerged: tuple[PlannedCase, ...] = ()
+) -> CoverageLedger:
+    """Recalculate Dispositions, naming the case that supplied each link before any merge."""
     before, now = links(ledger.cases), links(cases)
+    supplied = links(unmerged) if unmerged else now
 
     def settled(row: LedgerObligation) -> LedgerObligation:
         linked = now.get(row.id, [])
+        if linked and (pages := row.routes()):
+            for case in supplied[row.id]:
+                if row.origin == "map" and case.status != "PLANNED":
+                    continue
+                if pages.isdisjoint(case.routes()):
+                    routes = ", ".join((row.page, *row.also))
+                    raise SettingsError(
+                        f"Case {shown(case.id)} needs a Page where this Obligation applies. "
+                        "Update pages or remove the link.\n" + fence(f"{row.id} {row.text}\n{routes}")
+                    )
         if row.disposition == "automated" or not linked and row.id not in before:
             return row
         if not linked:
