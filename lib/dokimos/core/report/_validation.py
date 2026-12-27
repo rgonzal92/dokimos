@@ -44,28 +44,26 @@ def _confirmed(active: Decision, event: Batch, label: str) -> bool:
     )
 
 
+def _single_snapshot(active: Decision, event: Batch) -> bool:
+    """A passive check needs one plain action on a Snapshot."""
+    grouped = event.checks or event.visit or event.navigation or active.intermittent
+    return event.valid_snapshot() and not grouped
+
+
 def _check_api(state: RunState, active: Decision, event: Batch) -> None:
     api = state.cases[event.case].api
     if api and (gap := api.gap()):
         raise SettingsError(f"API Gap · {gap}")
-    if event.verify_api:
-        if (
-            not api
-            or not _confirmed(active, event, api.label())
-            or active.intermittent
-            or event.checks
-            or event.visit
-            or event.navigation
-            or not event.valid_snapshot()
-        ):
-            raise SettingsError(
-                "Verify the current API expectation with the user and bind a single Snapshot."
-            )
+    if event.verify_api and not (
+        api and _confirmed(active, event, api.label()) and _single_snapshot(active, event)
+    ):
+        raise SettingsError("Verify the current API expectation with the user and bind a single Snapshot.")
 
 
 def _check_accessibility(state: RunState, active: Decision, event: Batch) -> None:
     check = state.cases[event.case].accessibility
-    if event.scan and check and check.required and not _confirmed(active, event, check.label()):
+    label = check.confirmation() if event.scan and check else ""
+    if label and not _confirmed(active, event, label):
         raise SettingsError("Confirm the exact required accessibility rule and scope with the user.")
 
 
@@ -99,12 +97,8 @@ def validate_batch(state: RunState, event: Batch) -> None:
     if event.scan and (
         event.verify_api
         or state.cases[event.case].accessibility is None
-        or not event.valid_snapshot()
-        or event.checks
-        or event.visit
-        or event.navigation
         or not state.active
-        or state.active.intermittent
+        or not _single_snapshot(state.active, event)
         or state.active.rule in ("Preparation", "Prerequisite")
     ):
         raise SettingsError("Use scan with one declared accessibility case and a current Snapshot ID.")

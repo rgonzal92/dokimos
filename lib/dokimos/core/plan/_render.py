@@ -38,9 +38,9 @@ def _case(case: PlannedCase) -> tuple[str, ...]:
     status = f"{case.status}: {case.reason}" if case.reason else case.status
     proof = [case.proof or "Screenshot, passive errors"]
     if case.api:
-        proof.append(case.api.label() + " · " + (case.api.gap() or "one response to the click"))
+        proof.append(case.api.proof())
     if case.accessibility:
-        proof.append(case.accessibility.label() + " · scan at a UI Check")
+        proof.append(case.accessibility.proof())
     if case.required_checks():
         proof.append("Confirm required checks for this run. Approve live effects separately.")
     steps = case.steps + (" Compare before and after." if case.transition else "")

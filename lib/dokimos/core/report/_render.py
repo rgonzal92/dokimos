@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable, Iterator
 
 import msgspec
 
+from dokimos.core.accessibility import ScanResult
 from dokimos.core.files import MAX_RUN
 from dokimos.core.report._artifacts import RAW_CONSOLE_FILE
 from dokimos.core.report._correction import describe
@@ -353,13 +354,10 @@ def case_evidence(
     if status == "BLOCKED":
         lines.append(block_reason(related, image_bytes))
     if case.api:
-        selected = [o for o in checked if o.began.binding.verify_api]
-        if not selected:
-            lines.append(f"{case.api.label()} · Gap · {case.api.gap() or 'no selected action'}")
-        for obs in selected:
-            result = obs.api.summary() if obs.api else "Gap · no evidence"
-            lines.append(f"{case.api.label()} · {result} · batch {obs.began.binding.batch}")
-    lines.extend(_scans(case, checked))
+        selected = {o.began.binding.batch: o.api for o in checked if o.began.binding.verify_api}
+        lines.extend(case.api.report(selected))
+    if case.accessibility:
+        lines.extend(case.accessibility.report([_scanned(o) for o in checked if o.began.binding.scan]))
     lines.extend(display(e) for e in related if not isinstance(e, Batch))
     lines.extend(
         f"Uncertain action on {x.binding.record}. Never replay. Batch {x.binding.batch}. Verify effects."
@@ -368,23 +366,7 @@ def case_evidence(
     return lines
 
 
-def _scans(case: Case, checked: list[Observation]) -> Iterator[str]:
-    check = case.accessibility
-    if not check:
-        return
-    if check.required and not any(obs.began.binding.scan for obs in checked):
-        yield f"{check.label()} · Gap · no scan recorded"
-    seen: set[tuple[object, ...]] = set()
-    for obs in checked:
-        batch = obs.began.binding
-        if not batch.scan:
-            continue
-        state = (batch.revision, batch.record, batch.snapshot_id, obs.route)
-        prefix = f"{batch.batch} · {batch.snapshot_id} · {check.label()}"
-        if not obs.scan:
-            yield f"{prefix} · Gap: unavailable"
-            continue
-        rows = tuple(row for row in obs.scan.rules if (*state, row) not in seen)
-        if rows or obs.scan.gap:
-            yield f"{prefix} · {obs.scan.summary(rows, check.required)}"
-        seen.update((*state, row) for row in rows)
+def _scanned(o: Observation) -> tuple[object, str, ScanResult | None]:
+    batch = o.began.binding
+    state = batch.revision, batch.record, batch.snapshot_id, o.route
+    return state, f"{batch.batch} · {batch.snapshot_id}", o.scan

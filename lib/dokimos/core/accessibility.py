@@ -1,6 +1,7 @@
 """Verify the offline scanner and its notices before use (ADR 0021)."""
 
 import re
+from collections.abc import Iterator, Sequence
 from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Literal, get_args
@@ -52,6 +53,47 @@ class AccessibilityCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True
     def label(self) -> str:
         return f"Accessibility {self.required or 'advisory'} in {self.scope()}"
 
+    def confirmation(self) -> str:
+        """The line a user must confirm, or nothing for advice."""
+        return self.label() if self.required else ""
+
+    def proof(self) -> str:
+        """Say what a run of the planned case will record."""
+        return f"{self.label()} · scan at a UI Check"
+
+    def outcomes(self, scan: "ScanResult | None") -> Iterator[str]:
+        """List what an audit counts. A partial scan adds a Gap to its rules."""
+        if not scan or scan.gap:
+            yield "gap"
+        if scan:
+            yield from (row.outcome for row in scan.rules)
+
+    def verdict(self, scans: "Sequence[ScanResult | None]") -> Literal["PASS", "FAIL", "BLOCKED"]:
+        """Grade the required rule in every scan. Pass None for a scan that earns no credit."""
+        if not self.required:
+            return "PASS"
+        rules = [scan.rules for scan in scans if scan and not scan.gap]
+        found = [{row.outcome for row in rows if row.rule == self.required} for rows in rules]
+        if any("violation" in outcomes for outcomes in found):
+            return "FAIL"
+        proven = found and len(found) == len(scans) and all(outcomes == {"passed"} for outcomes in found)
+        return "PASS" if proven else "BLOCKED"
+
+    def report(self, scans: "Sequence[tuple[object, str, ScanResult | None]]") -> Iterator[str]:
+        """Describe each scan as (state, source, result). A row repeats only in another state."""
+        if self.required and not scans:
+            yield f"{self.label()} · Gap · no scan recorded"
+        shown = set[tuple[object, RuleResult]]()
+        for state, source, scan in scans:
+            rows = [row for row in scan.rules if (state, row) not in shown] if scan else []
+            engine = [f"axe-core {scan.version}"] if scan else []
+            gap = scan.gap if scan else "unavailable"
+            missing = [f"Gap: {gap}"] if gap else []
+            if rows or gap:
+                reasons = (row.describe(self.required) for row in rows)
+                yield " · ".join((source, self.label(), *engine, *reasons, *missing))
+            shown.update((state, row) for row in rows)
+
 
 class RuleResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     rule: Rule
@@ -62,6 +104,11 @@ class RuleResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     targets: Annotated[
         tuple[Annotated[int, msgspec.Meta(ge=1, le=99999)], ...], msgspec.Meta(max_length=32)
     ] = ()
+
+    def describe(self, required: Rule | None) -> str:
+        kind = "Required" if self.rule == required else "Advisory"
+        hint = f"elements {', '.join(map(str, self.targets))}" if len(self.targets) > 1 else self.hint
+        return f"{kind} {self.rule} {self.outcome} ({self.count}, {self.impact}, {hint})"
 
 
 class ScanResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -80,14 +127,3 @@ class ScanResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             and {r.rule for r in self.rules} != set(get_args(Rule))
         ):
             raise ValueError("Incomplete accessibility evidence.")
-
-    def summary(self, rules: tuple[RuleResult, ...], required: Rule | None) -> str:
-        reasons = []
-        for r in rules:
-            kind = "Required" if r.rule == required else "Advisory"
-            location = ", ".join(map(str, r.targets)) if len(r.targets) > 1 else ""
-            hint = f"elements {location}" if location else r.hint
-            reasons.append(f"{kind} {r.rule} {r.outcome} ({r.count}, {r.impact}, {hint})")
-        if self.gap:
-            reasons.append(f"Gap: {self.gap}")
-        return f"axe-core {self.version} · " + " · ".join(reasons)

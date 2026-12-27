@@ -130,20 +130,14 @@ def _checks(state: RunState, observed: list[Observation]) -> dict[str, int]:
     counts: Counter[str] = Counter()
     for event in observed:
         batch = event.began.binding
+        case = state.cases[batch.case]
         if "check" in event.began.ops:
             outcome = event.error or "ok"
             counts["ui/" + (outcome if outcome in _ERRORS else "other")] += 1
-        if batch.verify_api:
-            expected = state.cases[batch.case].api
-            outcome = "gap"
-            if expected and event.api and not event.api.gap:
-                outcome = "matched" if event.api.status == expected.status else "mismatched"
-            counts["api/" + outcome] += 1
-        if batch.scan:
-            if not event.scan or event.scan.gap:
-                counts["accessibility/gap"] += 1
-            if event.scan:
-                counts.update("accessibility/" + rule.outcome for rule in event.scan.rules)
+        if batch.verify_api and case.api:
+            counts["api/" + case.api.outcome(event.api)] += 1
+        if batch.scan and case.accessibility:
+            counts.update("accessibility/" + outcome for outcome in case.accessibility.outcomes(event.scan))
     return dict(counts)
 
 

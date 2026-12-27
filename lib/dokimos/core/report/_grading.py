@@ -102,31 +102,16 @@ def _verdict(case: Case, proof: list[Observation], a: Assessment) -> str:
     if a.conclusion == "contradiction":
         return "FAIL"
     pages = set(map(page_route, case.pages))
-    blocked = False
+    placed = [(o, page_route(o.route or "") in pages) for o in proof]
+    verdicts = set[str]()
     if case.api:
-        selected = [o for o in proof if o.began.binding.verify_api]
-        if (
-            len(selected) != 1
-            or not (api := selected[0].api)
-            or api.gap
-            or page_route(selected[0].route or "") not in pages
-        ):
-            blocked = True
-        elif api.status != case.api.status:
-            return "FAIL"
-    if case.accessibility and case.accessibility.required:
-        scans = [o for o in proof if o.began.binding.scan]
-        if not scans:
-            return "BLOCKED"
-        for o in scans:
-            if not o.scan or o.scan.gap or not o.screenshot or page_route(o.route or "") not in pages:
-                blocked = True
-                continue
-            outcomes = {r.outcome for r in o.scan.rules if r.rule == case.accessibility.required}
-            if "violation" in outcomes:
-                return "FAIL"
-            blocked = blocked or outcomes != {"passed"}
-    return "BLOCKED" if blocked else "PASS"
+        verdicts.add(
+            case.api.verdict([o.api if on else None for o, on in placed if o.began.binding.verify_api])
+        )
+    if case.accessibility:
+        scans = [o.scan if on and o.screenshot else None for o, on in placed if o.began.binding.scan]
+        verdicts.add(case.accessibility.verdict(scans))
+    return next((verdict for verdict in ("FAIL", "BLOCKED") if verdict in verdicts), "PASS")
 
 
 def disposition(

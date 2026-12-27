@@ -1,6 +1,7 @@
 """Confirmed response expectations and bounded passive evidence."""
 
 import re
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Literal
 
 import msgspec
@@ -40,6 +41,27 @@ class ApiCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_def
             return "Independent API reads are disabled. The saved value remains unverified."
         target = "JSON values" if self.requires == "json" else "GraphQL outcomes"
         return f"{target} require a separate check. Only HTTP status can be verified here."
+
+    def proof(self) -> str:
+        """Say what a run of the planned case will record."""
+        return f"{self.label()} · {self.gap() or 'one response to the click'}"
+
+    def outcome(self, result: "ApiResult | None") -> Literal["matched", "mismatched", "gap"]:
+        if not result or result.gap:
+            return "gap"
+        return "matched" if result.status == self.status else "mismatched"
+
+    def verdict(self, results: "Sequence[ApiResult | None]") -> Literal["PASS", "FAIL", "BLOCKED"]:
+        """Grade the one selected click. Pass None for a result that earns no credit."""
+        found = self.outcome(results[0]) if len(results) == 1 else "gap"
+        return "BLOCKED" if found == "gap" else "PASS" if found == "matched" else "FAIL"
+
+    def report(self, results: "Mapping[str, ApiResult | None]") -> Iterator[str]:
+        """Describe the result of each selected batch, or the Gap when there is none."""
+        if not results:
+            yield f"{self.label()} · Gap · {self.gap() or 'no selected action'}"
+        for batch, result in results.items():
+            yield f"{self.label()} · {result.summary() if result else 'Gap · no evidence'} · batch {batch}"
 
     def check_click(self, cmd: Act, snapshot: str) -> None:
         step = qualify(cmd).steps[0]
