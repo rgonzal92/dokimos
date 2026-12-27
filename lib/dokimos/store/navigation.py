@@ -293,12 +293,10 @@ def existing_tests(conn: sqlite3.Connection, page_id: int) -> tuple[int, list[Sp
     return count, [] if isinstance(pairs, str) else pairs
 
 
-def linked_tests(conn: sqlite3.Connection, page_id: int) -> tuple[int, list[Spec]]:
-    """Every test linked to a Page, including those `existing_tests` has no room for."""
-    count, specs = existing_tests(conn, page_id)
+def unlisted_tests(conn: sqlite3.Connection, page_id: int) -> list[Spec]:
+    """The tests linked to a Page that `existing_tests` has no room for."""
     raw = meta(conn, f"spec_more:{page_id}")
-    more = msgspec.json.decode(raw, type=list[Spec]) if raw else []
-    return count, sorted([*specs, *more])
+    return msgspec.json.decode(raw, type=list[Spec]) if raw else []
 
 
 def _handlers(conn: sqlite3.Connection, page_id: int) -> dict[str, str]:

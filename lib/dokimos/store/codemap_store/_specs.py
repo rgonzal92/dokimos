@@ -17,9 +17,9 @@ from dokimos.core.config import WorkspaceConfig
 from dokimos.core.files import read_regular, regular_file
 from dokimos.core.report import Visit
 from dokimos.core.sanitize import evidence_text, shown
-from dokimos.store.codemap_store import _base, _packet
+from dokimos.store.codemap_store import _base
 from dokimos.store.codemap_store._batch import FileStat, Seeds, SpecTest, file_stat
-from dokimos.store.codemap_store._queries import check_workspace
+from dokimos.store.codemap_store._queries import check_workspace, saved_ms
 from dokimos.store.navigation import Spec, existing_tests, mapped_route
 
 
@@ -168,7 +168,7 @@ def verify_route(conn: sqlite3.Connection, visit: Visit, base: str) -> int:
         and not re.fullmatch(r"#[A-Za-z_][\w-]{0,79}", visit.frame)
     ):
         raise SettingsError("Verify batch.visit route, frame and record against the mapped page.")
-    stamp = _packet.saved_ms(conn)
+    stamp = saved_ms(conn)
     rows = conn.execute(
         """SELECT frame_chain FROM pages JOIN page_nodes USING(page_id)
            JOIN route_samples USING(route_pattern)

@@ -4,7 +4,6 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from functools import partial
 from pathlib import Path
 from typing import Literal, NamedTuple, TypedDict, Unpack
 
@@ -14,7 +13,7 @@ from dokimos.codemap import map_metadata
 from dokimos.codemap.sync import GitListingError, GitRunner, MapChanged, git, sync_repos
 from dokimos.core import SettingsError
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.obligations import ObligationInventory, TicketTerms
+from dokimos.core.obligations import InventoryLimits, ObligationInventory, TicketTerms
 from dokimos.core.sanitize import cap_lines, evidence_text, fence, mask, shown
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
@@ -22,16 +21,17 @@ from dokimos.store import db
 from dokimos.store.navigation import TEST_PREVIEW
 from dokimos.surface import CAPABILITIES, browser_settings
 from dokimos.surface._git_evidence import git_paths
-from dokimos.surface._packet_pages import (
+from dokimos.surface.map_report import chain_lines
+from dokimos.surface.packet_pages import (
     FINDINGS_BUDGET,
     PAGE_BUDGET,
-    fit_pages,
     keywords,
-    page_details,
+    packet_pages,
 )
-from dokimos.surface.map_report import chain_lines
 
 RULE_LINES = 150
+PACKET_PAGES = 10
+INVENTORY_PAGES = 25
 SECTIONS = (
     ("Ticket & Acceptance Criteria", 5000),
     ("Touched Files", 400),
@@ -176,22 +176,6 @@ def _sync(
     return _MapState("synced", warning, f"parsed={stats.parsed} reused={stats.reused}", stats)
 
 
-def _read_map[T](state: _MapState, read: Callable[[], T]) -> tuple[_MapState, T | None]:
-    """Read the saved map, or say in the state why it cannot be used."""
-    try:
-        result = read()
-    except (store.MapRefreshRequired, store.IncompatibleMap) as exc:
-        if state.kind == "synced":
-            raise
-        refresh = state.kind == "saved" and isinstance(exc, store.MapRefreshRequired)
-        warning = "Saved map needs refresh" if refresh else "No compatible saved map"
-        prefix = state.warning or "[WARN]"
-        return _MapState("stale", f"{prefix} {warning}. Run /dokimos:map."), None
-    if state.kind == "fallback":
-        state = state._replace(warning=state.warning + " Using the last saved map. Historical results only.")
-    return state, result
-
-
 class PacketRequest(msgspec.Struct, frozen=True):
     """Brief `target`, with any pasted ticket text, or the changes since `base`."""
 
@@ -258,6 +242,35 @@ def _gather(
     return _Inputs(ticket, target, state, key, base is None and need_ticket, known, gaps, fix)
 
 
+def _read_map(
+    conn: sqlite3.Connection | None,
+    config: WorkspaceConfig,
+    inputs: _Inputs,
+    *,
+    packet: bool = True,
+    inventory: InventoryLimits | None = None,
+) -> tuple[_MapState, store.Dossier]:
+    """Read the saved map once, or say in the state why it cannot be used."""
+    state = inputs.state
+    if conn is None:
+        return state, store.Dossier()
+    targets, terms = inputs.lookup()
+    pages = INVENTORY_PAGES if inventory else PACKET_PAGES
+    query = store.DossierQuery(targets, terms, mask(inputs.target), pages, packet, inventory)
+    try:
+        found = store.read_dossier(conn, config, query, state.synced)
+    except (store.MapRefreshRequired, store.IncompatibleMap) as exc:
+        if state.kind == "synced":
+            raise
+        refresh = state.kind == "saved" and isinstance(exc, store.MapRefreshRequired)
+        warning = "Saved map needs refresh" if refresh else "No compatible saved map"
+        prefix = state.warning or "[WARN]"
+        return _MapState("stale", f"{prefix} {warning}. Run /dokimos:map."), store.Dossier()
+    if state.kind == "fallback":
+        state = state._replace(warning=state.warning + " Using the last saved map. Historical results only.")
+    return state, found
+
+
 class _Ports(TypedDict, total=False):
     sync: Callable[..., store.SyncResult]
     fetch_ticket: Callable[..., Ticket]
@@ -301,7 +314,7 @@ def packet(
 ) -> str:
     """Answer `request` as Markdown. A connection is synced first, a file only read."""
     with _open_packet(source, config, request, **ports) as (conn, inputs):
-        return _render(conn, config, inputs)
+        return _render(config, inputs, *_read_map(conn, config, inputs))
 
 
 def obligations(
@@ -316,7 +329,8 @@ def obligations(
     with _open_packet(source, config, request, **ports) as (conn, inputs):
         if require_sync and inputs.state.kind != "synced":
             return ObligationInventory()
-        return _inventory(conn, config, inputs)
+        found = _read_map(conn, config, inputs, packet=False, inventory=InventoryLimits())
+        return _inventory(inputs, *found)
 
 
 class Briefing(msgspec.Struct, frozen=True):
@@ -334,34 +348,29 @@ def briefing(
 ) -> Briefing:
     """The Context Packet and the Obligations behind it, from one ticket read and one view of the map."""
     with _open_packet(source, config, request, seconds=2.0, **ports) as (conn, inputs):
-        text, found = _render(conn, config, inputs), _inventory(conn, config, inputs)
-        return Briefing(text, found, inputs.ticket, inputs.fix)
+        found = _read_map(conn, config, inputs, inventory=InventoryLimits())
+        text = _render(config, inputs, *found)
+        return Briefing(text, _inventory(inputs, *found), inputs.ticket, inputs.fix)
 
 
-def _inventory(
-    conn: sqlite3.Connection | None, config: WorkspaceConfig, inputs: _Inputs
-) -> ObligationInventory:
-    targets, terms = inputs.lookup()
-    state, found = inputs.state, None
-    if conn is not None:
-        read = partial(store.read_inventory, conn, config, targets, keywords=terms)
-        state, found = _read_map(state, partial(read, synced=state.synced))
+def _inventory(inputs: _Inputs, state: _MapState, dossier: store.Dossier) -> ObligationInventory:
     ticket = inputs.ticket.summary if inputs.ticket.failed else ""
     history = (f"Gap: {repo} {reason}" for repo, reason in inputs.gaps)
-    found = found or ObligationInventory()
+    found = dossier.inventory
     gaps = tuple(filter(None, (state.warning, ticket, *history, *found.gaps)))
     return msgspec.structs.replace(found, gaps=gaps)
 
 
 def saved_context(conn: sqlite3.Connection, config: WorkspaceConfig, target: str) -> str:
     """Render a route, symbol or file using only the caller's read-only snapshot."""
-    return _render(conn, config, _Inputs(Ticket(target, "", "", ""), target, _MapState("saved")))
+    inputs = _Inputs(Ticket(target, "", "", ""), target, _MapState("saved"))
+    return _render(config, inputs, *_read_map(conn, config, inputs))
 
 
-def _touched_files(inputs: _Inputs, saved: store.PacketPages) -> list[str]:
+def _touched_files(inputs: _Inputs, saved: store.Dossier) -> list[str]:
     touched = [shown(p) for p in inputs.touched or ()]
     files: list[str] = []
-    if saved.keyword:
+    if saved.ranking.keyword:
         files.extend(saved.notes)
         label = ["Git paths without Page matches"] if touched else []
         touched = [*map(shown, saved.targets), *label, *touched]
@@ -369,26 +378,18 @@ def _touched_files(inputs: _Inputs, saved: store.PacketPages) -> list[str]:
     return [*files, *_git_gaps(inputs.gaps, room), *touched]
 
 
-def _render(conn: sqlite3.Connection | None, config: WorkspaceConfig, inputs: _Inputs) -> str:
-    ticket, target, state = inputs.ticket, inputs.target, inputs.state
-    targets, terms = inputs.lookup()
-    pages, controls, bugs = list[str](), list[str](), list[str]()
-    saved = store.PacketPages()
-    if conn is not None:
-        read = partial(store.read_packet, conn, config, targets, keywords=terms, fit=fit_pages)
-        state, result = _read_map(state, partial(read, synced=state.synced))
-        if result:
-            saved, focused = result, state.kind == "saved" and target.startswith("/")
-            wording = ticket if terms.query else None
-            pages, controls, bugs = page_details(conn, config, saved, target, wording, focused)
+def _render(config: WorkspaceConfig, inputs: _Inputs, state: _MapState, saved: store.Dossier) -> str:
+    ticket, (_, terms) = inputs.ticket, inputs.lookup()
+    focused = state.kind == "saved" and inputs.target.startswith("/")
+    pages = packet_pages(saved, ticket if terms.query else None, focused)
     bodies = (
         (_touched_files(inputs, saved), True),
-        (pages, True),
-        (chain_lines(saved.impact, brief=True), True),
-        (_candidate_rules(state.warning, saved.impact, SECTIONS[4][1], terms.query), False),
-        (_fit_rules([saved.notice, *saved.prerequisites], SECTIONS[5][1]), False),
-        (controls, False),
-        (bugs, False),
+        (pages.lines, True),
+        (chain_lines(pages.impact, brief=True), True),
+        (_candidate_rules(state.warning, pages.impact, SECTIONS[4][1], terms.query), False),
+        (_fit_rules([saved.notice, *pages.prerequisites], SECTIONS[5][1]), False),
+        (pages.controls, False),
+        (pages.bugs, False),
     )
     rest = "".join(
         f"\n\n## {title}\n"

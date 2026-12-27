@@ -6,7 +6,6 @@ import sqlite3
 import subprocess
 from collections.abc import Callable
 from contextlib import closing
-from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,6 +21,7 @@ from dokimos.store import db, findings, navigation
 from dokimos.surface import build_info, cli
 from dokimos.surface.context_packet import SECTIONS
 from dokimos.surface.map_report import chain_lines
+from dokimos.surface.packet_pages import packet_pages
 from sample_code import command, history, still, workspace
 
 
@@ -1030,8 +1030,8 @@ def test_rules_and_prerequisites_list_actions_declarations_and_reads(
     packet = capsys.readouterr().out
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         cfg = load_config()
-        saved = store.read_packet(conn, cfg, ["/signals"])
-        listed = "\n".join(saved.prerequisites)
+        saved = store.read_dossier(conn, cfg, store.DossierQuery(["/signals"]))
+        listed = "\n".join(packet_pages(saved, None, True).prerequisites)
         assert not saved.notice
         assert all(entry.fact.subject in listed for entry, _ in store.read_declarations(conn, cfg)), listed
     body = _prerequisites(packet)
@@ -1297,34 +1297,70 @@ def test_named_one_word_label_matches_only_the_single_page_that_shows_it(
         (tmp_path / "web/Invoices.tsx").write_text("export function Invoices(){return <h2>Preferences</h2>}")
     command(tmp_path, "map", "sync")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
-        read = partial(store.read_packet, conn, cfg, ["web:Orders.tsx"])
-        named = read(keywords=TicketTerms(explicit=("Preferences",)))
-        words = read(keywords=TicketTerms(words=("preferences", "saved")))
-    sites = {lead.page.route_pattern: lead.ticket_site for lead in named.leads}
+
+        def leads(terms: TicketTerms) -> tuple[store.PageLead, ...]:
+            query = store.DossierQuery(["web:Orders.tsx"], terms)
+            return store.read_dossier(conn, cfg, query).ranking.pages.leads
+
+        named = leads(TicketTerms(explicit=("Preferences",)))
+        words = leads(TicketTerms(words=("preferences", "saved")))
+    sites = {lead.page.route_pattern: lead.ticket_site for lead in named}
     assert ("/settings" in sites) is not shared
     assert sites.get("/settings") == (None if shared else "web:Settings.tsx:2")
-    assert words.leads and "/settings" not in [lead.page.route_pattern for lead in words.leads]
-    assert all(lead.ticket_site is lead.git_reason is None for lead in words.leads)
+    assert words and "/settings" not in [lead.page.route_pattern for lead in words]
+    assert all(lead.ticket_site is lead.git_reason is None for lead in words)
 
 
-@pytest.mark.parametrize("room", [1, 10])
-def test_named_page_is_promoted_only_when_the_keyword_pages_leave_no_room(tmp_path: Path, room: int) -> None:
+def test_dossier_tags_tentative_pages_and_keeps_to_the_page_cap(tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
+
     cfg = workspace(tmp_path)
-    command(tmp_path, "map", "sync")
-    terms = TicketTerms('"statusbadge" OR "other"', explicit=("Other",))
-    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
-        found = store.read_packet(
-            conn, cfg, ["web:unmapped.tsx"], keywords=terms, fit=lambda leads, more: min(room, len(leads))
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+
+        def ranking(*targets: str, pages: int = 10) -> store.PageRanking:
+            found = store.read_dossier(conn, cfg, store.DossierQuery(list(targets), pages=pages))
+            assert found.details.keys() == {lead.page.page_id for lead in found.ranking.pages.leads}
+            return found.ranking.pages
+
+        # Invoices shares only the Badge that Orders draws.
+        tags = {lead.page.route_pattern: lead.direct for lead in ranking("web:Orders.tsx").leads}
+        capped = ranking("web:Orders.tsx", pages=1)
+    assert tags == {"/orders": True, "/invoices": False}
+    assert [lead.page.route_pattern for lead in capped.leads] == ["/orders"]
+    assert capped.more == ("/invoices",)
+
+
+def test_page_a_ticket_quotes_stays_first_when_keyword_pages_fill_the_packet(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    names = [
+        f"Shipment{word}" for word in "Alpha Bravo Charlie Delta Echo Fox Golf Hotel India Juliet".split()
+    ]
+    for name in names:
+        label = "Shipment totals for each day" if name == names[-1] else "Shipment totals day"
+        (tmp_path / f"web/{name}.tsx").write_text(
+            f"export function {name}(){{ return <main><h2>{label}</h2>"
+            f'<input name="{name}" required/></main> }}\n'
         )
-    sites = {lead.page.route_pattern: lead.ticket_site for lead in found.leads}
-    chain = " ".join(step.label for step in found.impact.steps)
-    assert found.keyword and [page.route_pattern for page in found.impact.pages] == list(sites)
-    if room == 1:
-        assert sites == {"/other": ""} and set(found.impact.more) == {"/orders", "/invoices"}
-        assert "Other" in chain and "Invoices" not in chain, "only what the kept Page reaches"
-    else:
-        assert sites == dict.fromkeys(("/orders", "/invoices", "/other")) and not found.impact.more
-        assert "Invoices" in chain
+    prefix = "/operations/regional-shipments-by-customer"
+    (tmp_path / "web/shipment_routes.tsx").write_text(
+        "".join(f'import {{{n}}} from "./{n}"\n' for n in names)
+        + "const routes = <>"
+        + "".join(
+            f'<Route path="{prefix}/{n[8:].lower()}/daily-overview-by-depot" element={{<{n}/>}}/>'
+            for n in names
+        )
+        + "</>\n"
+    )
+    (tmp_path / "copy").write_text('The heading "Shipment totals for each day" is wrong.')
+    packet = command(tmp_path, "context", "PROJ-7", "--paste", "@copy")
+    first, *_, gaps = _section(packet, "Impacted Pages").splitlines()
+    assert "Keyword matches only" in packet and gaps.startswith("Gaps: affected Pages not shown ("), gaps
+    site = "phrase lead (web:ShipmentJuliet.tsx:1) · component web:ShipmentJuliet.tsx:1"
+    assert first.startswith(f"{prefix}/juliet/daily-overview-by-depot {site}"), first
+    assert "juliet" not in gaps and "ShipmentJuliet required" in packet
+    hidden = gaps.rpartition("/regional-shipments-by-customer/")[2].partition("/")[0]
+    assert f"Shipment{hidden.capitalize()} required" not in packet
 
 
 def test_unnamed_words_never_match_a_one_word_label(tmp_path: Path) -> None:
@@ -1754,7 +1790,7 @@ def test_ticket_with_only_unmapped_changes_uses_tentative_keyword_matches(tmp_pa
     assert "/orders" in pages.split() and "https://app.example.test/orders" in pages.split()
 
 
-def test_packet_only_fetches_details_for_pages_that_fit(tmp_path: Path) -> None:
+def test_packet_shows_details_only_for_pages_that_fit(tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
     from dokimos.jira.client import Ticket
     from dokimos.surface.context_packet import PacketRequest, packet
@@ -1786,17 +1822,94 @@ def test_packet_only_fetches_details_for_pages_that_fit(tmp_path: Path) -> None:
             sync=lambda *_a, **_kw: store.SyncResult(),
             fetch_ticket=lambda *_: Ticket("Summary", "", "", ""),
         )
-    pages = _section(body, "Impacted Pages").splitlines()
+        conn.set_trace_callback(None)
+        saved = store.read_dossier(conn, cfg, store.DossierQuery(["web:reports.tsx"]))
+    lines = _section(body, "Impacted Pages")
+    assert "\n".join(packet_pages(saved, None, False).lines) == lines, "laid out after the map closed"
+    pages = lines.splitlines()
     kept = [r.split()[0] for r in pages if r.startswith("/")]
     assert 1 < len(kept) < len(routes)
     assert pages[-1].startswith(f"Gaps: affected Pages not shown ({len(routes) - len(kept)}):")
     assert _section(body, "Cached Locators").startswith(f"Warning: a11y_regressed={len(kept)} ")
-    assert sum("FROM locator_cache" in s for s in sql) == len(kept)
-    assert sum("FROM route_samples" in s for s in sql) == len(kept)
-    assert sum("FROM findings" in s for s in sql) == len(kept)
+    for table in ("FROM locator_cache", "FROM route_samples", "FROM findings", "spec_tests:"):
+        assert 0 < sum(table in s for s in sql) <= len(routes), table
     for i, route in enumerate(routes):
         if route not in kept:
             assert f"field{i}" not in body and f"missing_{i}" not in body and f"inspect_{i}" not in body
+
+
+def test_hidden_pages_never_use_up_the_setting_writer_limit(tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
+
+    cfg = workspace(tmp_path)
+    routes = ["/reports/" + "x" * 115 + str(i) for i in range(10)]
+    source = "".join(
+        f'export function Report{i}(){{ return <p>{{localStorage.getItem("key{i}")}}</p> }}\n'
+        f'const r{i}=<Route path="{route}" element={{<Report{i}/>}}/>\n'
+        for i, route in enumerate(routes)
+    )
+    # The writer for the last Page comes first, ahead of those the shown Pages need.
+    writers = (
+        f'export function Edit{i}(){{ localStorage.setItem("key{i}", "x") }}\n' for i in reversed(range(10))
+    )
+    (tmp_path / "web/reports.tsx").write_text("".join(writers) + source)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        found = store.read_dossier(conn, cfg, store.DossierQuery(["web:reports.tsx"]))
+        *shown, _ = packet_pages(found, None, False).lines
+        hidden = found.ranking.pages.leads[-1].page.route_pattern
+        # More callers than one lookup reads, all for a setting that only a hidden Page needs.
+        named = "SELECT node_id FROM code_nodes WHERE name=?"
+        (writer,) = conn.execute(named, (f"Edit{hidden[-1]}",)).fetchone()
+        callers = range(1_000_000, 1_008_001)
+        conn.executemany(
+            "INSERT INTO code_nodes(node_id,repo_id,rel_path,kind,name,terms,line,attrs) "
+            "VALUES(?,'web','reports.tsx','function',?,'',1,'')",
+            ((node, f"caller{node}") for node in callers),
+        )
+        conn.executemany("INSERT INTO code_edges VALUES(?,?,'call')", ((node, writer) for node in callers))
+        whole = store.read_dossier(conn, cfg, store.DossierQuery(["web:reports.tsx"]))
+        alone = store.read_dossier(conn, cfg, store.DossierQuery([hidden]))
+    before, after = (packet_pages(d, None, False).prerequisites for d in (found, whole))
+    editors = [line for line in after if "Possible editor" in line]
+    assert after == before and len(editors) == len(shown)
+    unverified = "Additional setting writers unverified. Run trace."
+    assert unverified in packet_pages(alone, None, False).prerequisites
+
+
+@pytest.mark.parametrize("copy", ["Check the Save changes button", "statusbadge", "Open /orders and Other"])
+def test_briefing_reads_each_page_once_and_matches_the_inventory(tmp_path: Path, copy: str) -> None:
+    from dokimos.codemap.sync import sync_repos
+    from dokimos.surface.context_packet import PacketRequest, briefing, obligations, packet
+
+    def no_git(*_: object) -> str:
+        return ""
+
+    def fresh(*_: object, **__: object) -> store.SyncResult:
+        return store.SyncResult()
+
+    cfg = workspace(tmp_path)
+    _settings_page(tmp_path, "<button onClick={save}>Save changes</button>")
+    (tmp_path / "copy").write_text(copy)
+    request = PacketRequest("PROJ-7", paste=f"@{tmp_path / 'copy'}")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        pages = conn.execute("SELECT count(*) FROM pages").fetchone()[0]
+        sql: list[str] = []
+        text = packet(conn, cfg, request, run_git=no_git, sync=fresh)
+        alone = obligations(
+            conn, cfg, request, run_git=lambda *_: "", sync=lambda *_a, **_kw: store.SyncResult()
+        )
+        conn.set_trace_callback(sql.append)
+        found = briefing(
+            conn, cfg, request, run_git=lambda *_: "", sync=lambda *_a, **_kw: store.SyncResult()
+        )
+    assert found.obligations == alone and found.text == text
+    assert any("FROM locator_cache" in s for s in sql)
+    for table in ("FROM locator_cache", "FROM route_samples", "'VERIFIED FIXED'", "'OPEN'", "spec_tests:"):
+        assert sum(table in s for s in sql) <= pages, table
+    assert sum("knowledge:generation" in s for s in sql) <= 4
+    assert sum("SELECT p.*,pn.node_id FROM pages" in s for s in sql) <= 3
 
 
 @pytest.mark.parametrize(

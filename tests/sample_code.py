@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -12,6 +13,8 @@ from pathlib import Path
 
 from dokimos.codemap import trace
 from dokimos.core.config import WorkspaceConfig, load_config
+from dokimos.core.obligations import InventoryLimits, ObligationInventory
+from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.surface import cli, map_lookup
 
@@ -92,6 +95,18 @@ def workspace(root: Path) -> WorkspaceConfig:
         )
     )
     return load_config(config)
+
+
+def read_inventory(
+    conn: sqlite3.Connection,
+    cfg: WorkspaceConfig,
+    targets: list[str],
+    *,
+    pages: int = 25,
+    limits: InventoryLimits = InventoryLimits(),  # noqa: B008 - frozen value
+) -> ObligationInventory:
+    query = store.DossierQuery(targets, pages=pages, packet=False, inventory=limits)
+    return store.read_dossier(conn, cfg, query).inventory
 
 
 def fixture_git(root: Path, *args: str) -> str:

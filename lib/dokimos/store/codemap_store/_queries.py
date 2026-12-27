@@ -171,3 +171,13 @@ def sync_summary(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> SyncSummary:
         generation = db.meta(conn, _evidence.GENERATION)
         saved = _sources.limitations(conn), _sources.excluded_targets(conn)
         return SyncSummary(tuple(gaps), counts, warns, history_status(conn), routes, generation, *saved)
+
+
+def saved_ms(conn: sqlite3.Connection) -> int | None:
+    stamp: int | None = conn.execute(
+        """SELECT max(last_synced_ms) FROM (
+               SELECT last_synced_ms FROM indexed_files UNION ALL SELECT last_synced_ms FROM repos
+           ) WHERE typeof(last_synced_ms)='integer' AND last_synced_ms BETWEEN 0 AND ?""",
+        (_base.MAX_SAVED_MS,),
+    ).fetchone()[0]
+    return stamp

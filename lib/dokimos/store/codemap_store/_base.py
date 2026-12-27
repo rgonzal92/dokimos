@@ -102,7 +102,8 @@ def api_label(endpoint: Symbol, anchor: str) -> str:
 
 def api_callers(
     conn: sqlite3.Connection, node: int, endpoint: Symbol, symbols: dict[int, Symbol] | None = None
-) -> list[str]:
+) -> tuple[list[str], set[int]]:
+    """List the requests that reach an endpoint, and the definitions that make them."""
     if symbols is None:
         symbols = {}
     rows = conn.execute(
@@ -112,11 +113,12 @@ def api_callers(
          ORDER BY repo_id,rel_path,line,node_id LIMIT 51""",
         (ids(symbols), node, MAX_SUMMARY),
     )
-    lines = []
+    lines, callers = [], set[int]()
     for index, (src, repo, path, data) in enumerate(rows):
         if index == 50:
             lines.append("partial: additional callers omitted")
             break
+        callers.add(src)
         if data is not None:
             symbols[src] = SYM_DECODER.decode(data)
         for e in symbols[src].effects:
@@ -128,7 +130,7 @@ def api_callers(
                 lines.append(
                     f"caller {e.value} {shown_pattern(e.subject)} ({shown(f'{repo}:{path}:{e.line}')})"
                 )
-    return lines
+    return lines, callers
 
 
 def selected(groups: Links, unavailable: Set[int]) -> tuple[set[int], set[int], bool]:

@@ -11,6 +11,7 @@ from dokimos.core.obligations import Obligation
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from qa_apps import App, workspace
+from sample_code import read_inventory
 
 ROUTE = 'import { Page } from "./Page"\nexport const routes = <Route path="/page" element={<Page/>}/>\n'
 
@@ -22,7 +23,7 @@ def obligations(
     config = workspace(root, App({"web/routes.tsx": ROUTE} | files, "", settings=settings))
     with closing(db.connect(root / ".dokimos/state.db")) as conn:
         sync_repos(conn, config.repos)
-        found = store.read_inventory(conn, config, [target])
+        found = read_inventory(conn, config, [target])
     return [*(o for page in found.pages for o in page.obligations), *found.general]
 
 

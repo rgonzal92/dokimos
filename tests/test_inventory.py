@@ -12,9 +12,8 @@ from dokimos.codemap.sync import sync_repos
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.models import Finding
 from dokimos.core.obligations import InventoryLimits, Obligation, ObligationInventory, render_inventory
-from dokimos.store import codemap_store as store
 from dokimos.store import db, findings
-from sample_code import command, fixture_git, workspace
+from sample_code import command, fixture_git, read_inventory, workspace
 
 CHECKOUT = """import { Panel } from "./Panel"
 export function Checkout({ role, allows }) {
@@ -54,7 +53,7 @@ def shop(root: Path, source: str = CHECKOUT) -> WorkspaceConfig:
 def read(root: Path, cfg: WorkspaceConfig, target: str = "/checkout", **options: Any) -> ObligationInventory:
     with closing(db.connect(root / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        return store.read_inventory(conn, cfg, [target], **options)
+        return read_inventory(conn, cfg, [target], **options)
 
 
 def listed(inventory: ObligationInventory, route: str = "/checkout") -> dict[str, Obligation]:
@@ -172,10 +171,10 @@ def test_a_route_condition_that_stays_hidden_changes_only_the_digest(tmp_path: P
 def test_limits_count_exactly_what_they_leave_out(tmp_path: Path) -> None:
     cfg = shop(tmp_path)
     whole = read(tmp_path, cfg)
-    cut = read(tmp_path, cfg, limits=InventoryLimits(pages=1, obligations=2))
+    cut = read(tmp_path, cfg, pages=1, limits=InventoryLimits(obligations=2))
     assert len(cut.pages) == 1 and cut.omitted.pages == 1
     assert {cut.pages[0].route, *cut.omitted_routes} == {page.route for page in whole.pages}
-    all_of_page = read(tmp_path, cfg, limits=InventoryLimits(pages=1))
+    all_of_page = read(tmp_path, cfg, pages=1)
     total = sum(len(p.obligations) for p in all_of_page.pages) + len(all_of_page.general)
     kept = sum(len(p.obligations) for p in cut.pages) + len(cut.general)
     assert kept == 2 and sum(cut.omitted.obligations.values()) == total - 2
@@ -212,7 +211,7 @@ def test_page_findings_separate_open_from_recently_fixed(tmp_path: Path) -> None
         conn.execute("UPDATE findings SET status='WONTFIX' WHERE title='Closed fault'")
         active, fixed = findings.page_findings(conn, "/checkout")
         assert [f.title for f in active] == ["Wrong total"] and len(fixed) == 4
-        inventory = store.read_inventory(conn, cfg, ["/checkout"])
+        inventory = read_inventory(conn, cfg, ["/checkout"])
     shown = [(f.title, f.status) for f in inventory.pages[0].findings]
     assert shown[0] == ("Wrong total", "OPEN") and len(shown) == 4
     assert inventory.omitted.findings == 1
