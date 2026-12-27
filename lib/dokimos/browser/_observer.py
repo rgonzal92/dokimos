@@ -113,7 +113,12 @@ async def _finish[E](cdp: CDPSession, reading: Awaitable[E] | None, lost: Lost[E
     except _FAILED:
         pass
     finally:
-        with suppress(Error, TimeoutError):
-            async with asyncio.timeout(2):
-                await cdp.detach()
+        await cleanup(cdp.detach())
     return lost("unavailable")
+
+
+async def cleanup(release: Awaitable[None]) -> None:
+    """Bound cleanup separately because the observation itself may have timed out."""
+    with suppress(Error, TimeoutError):
+        async with asyncio.timeout(2):
+            await release

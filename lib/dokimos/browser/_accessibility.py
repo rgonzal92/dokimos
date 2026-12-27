@@ -4,10 +4,11 @@ import asyncio
 from typing import get_args
 
 import msgspec
-from playwright.async_api import CDPSession, Error, Page
+from playwright.async_api import CDPSession, Error, Frame, Page
 
 from dokimos.browser import _observer
 from dokimos.browser._env import PageEnv
+from dokimos.browser._locators import in_frame
 from dokimos.core.accessibility import AccessibilityCheck, Rule, ScanResult, scanner
 from dokimos.core.report import AttemptOutcome, AttemptRequest
 
@@ -60,8 +61,9 @@ axe.frameMessenger({open(){}, post(){return false}});
 """.replace("RULES", msgspec.json.encode(get_args(Rule)).decode())
 
 
-async def _world(cdp: CDPSession, check: AccessibilityCheck) -> tuple[str, int]:
+async def _world(cdp: CDPSession, check: AccessibilityCheck) -> tuple[list[str], int]:
     frame, context = await _observer.world(cdp)
+    path = [frame]
     for selector in check.frames:
         expression = """(() => {
          const matches = document.querySelectorAll(SELECTOR), el = matches[0];
@@ -72,40 +74,54 @@ async def _world(cdp: CDPSession, check: AccessibilityCheck) -> tuple[str, int]:
         owner = await _observer.evaluate(cdp, context, expression)
         node = await cdp.send("DOM.describeNode", {"objectId": owner["objectId"]})
         frame, context = await _observer.world(cdp, node["node"]["frameId"])
-    return frame, context
+        path.append(frame)
+    return path, context
 
 
-async def _inventory(cdp: CDPSession, page: Page) -> dict[str, str]:
-    """Map live frames to parents, including opaque frames absent from the main tree (ADR 0021)."""
-    frames = page.frames
+async def _scope(page: Page, selectors: tuple[str, ...]) -> Frame:
+    if not selectors:
+        return page.main_frame
+    parent = in_frame(page, " >> ".join(selectors[:-1]))
+    owner = await parent.locator(selectors[-1]).element_handle(timeout=500)
+    try:
+        frame = await owner.content_frame()
+        if not frame:
+            raise ValueError
+        return frame
+    finally:
+        await _observer.cleanup(owner.dispose())
+
+
+async def _inventory(cdp: CDPSession, scope: Frame, path: list[str]) -> set[str]:
+    """Match only the scanned document's direct children, including opaque frames (ADR 0021)."""
+    frames = scope.child_frames
     if len(frames) > 64:
         raise ValueError
-    pending = [(await cdp.send("Page.getFrameTree"))["frameTree"]]
-    parents: dict[str, str] = {}
-    while pending:
-        tree = pending.pop()
-        node = tree["frame"]
-        parents[node["id"]] = node.get("parentId", "")
-        children = tree.get("childFrames", [])
-        if len(children) + len(pending) + len(parents) > len(frames):
+    tree = (await cdp.send("Page.getFrameTree"))["frameTree"]
+    level = {tree["frame"]["id"]: tree}
+    for frame in path:
+        children = level[frame].get("childFrames", [])
+        if len(children) > 64:
             raise ValueError
-        pending.extend(children)
+        level = {child["frame"]["id"]: child for child in children}
+    ids = set(level)
     for child in frames:
-        if len(parents) == len(frames):
+        if len(ids) == len(frames):
             break
-        if child.parent_frame:
-            try:
-                session = await page.context.new_cdp_session(child)
-            except Error:
-                continue
-            try:
-                info = (await session.send("Target.getTargetInfo"))["targetInfo"]
-                parents[info["targetId"]] = info["parentFrameId"]
-            finally:
-                await session.detach()
-    if len(parents) != len(frames):
+        try:
+            session = await scope.page.context.new_cdp_session(child)
+        except Error:
+            continue
+        try:
+            info = (await session.send("Target.getTargetInfo"))["targetInfo"]
+            if info["parentFrameId"] != path[-1]:
+                raise ValueError
+            ids.add(info["targetId"])
+        finally:
+            await _observer.cleanup(session.detach())
+    if len(ids) != len(frames):
         raise ValueError
-    return parents
+    return ids
 
 
 _IN_SCOPE = """
@@ -122,13 +138,8 @@ function(root) {
 """
 
 
-async def _omitted(cdp: CDPSession, page: Page, frame: str, context: int, root: str) -> bool:
-    parents = await _inventory(cdp, page)
-    if frame not in parents:
-        raise ValueError
-    for child, parent in parents.items():
-        if parent != frame:
-            continue
+async def _omitted(cdp: CDPSession, scope: Frame, path: list[str], context: int, root: str) -> bool:
+    for child in await _inventory(cdp, scope, path):
         owner = await cdp.send("DOM.getFrameOwner", {"frameId": child})
         params = dict(backendNodeId=owner["backendNodeId"], executionContextId=context)
         node = (await cdp.send("DOM.resolveNode", params))["object"]
@@ -151,7 +162,7 @@ async def observe(
     observer = _observer.Observer(env, request)
 
     async def prepare(cdp: CDPSession) -> _observer.Read[ScanResult]:
-        frame, context = await _world(cdp, check)
+        path, context = await _world(cdp, check)
         selector = 'dialog[open], [role="dialog"]' if check.region == "dialog" else check.region
         script = _PREPARE.replace("REGION", msgspec.json.encode(selector).decode())
         root = await _observer.evaluate(cdp, context, script, timeout=1000)
@@ -163,12 +174,12 @@ async def observe(
             script = await asyncio.to_thread(scanner) + "\n" + _SCAN
             options = dict[str, object](awaitPromise=True, returnByValue=True, timeout=1800)
             result = await _observer.evaluate(cdp, context, script, **options)
-            if check.frames and frame != (await _world(cdp, check))[0]:
+            if check.frames and path != (await _world(cdp, check))[0]:
                 return ScanResult("changed state")
             scan = msgspec.convert(result["value"], type=ScanResult)
             if not scan.gap and env.page.main_frame.child_frames:
                 if not (check.region or check.frames) or await _omitted(
-                    cdp, env.page, frame, context, root["objectId"]
+                    cdp, await _scope(env.page, check.frames), path, context, root["objectId"]
                 ):
                     scan = msgspec.structs.replace(scan, gap="frames omitted")
             await observer.confirm()
