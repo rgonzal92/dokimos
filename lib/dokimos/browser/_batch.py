@@ -184,9 +184,11 @@ class BatchRunner:
         if (take or self._request.sampling) and self._url and not env.health.error(check_tab=False):
             self._image = await self._screenshot(required=bool(take))
         if not await self._checkpoint.verified():
-            reason = "Checkpoint cropped or obscured. For cells, check the row. Never replay."
-            self._failure = None if self._error else _errors.Cropped
-            self._error = self._error or reason
+            if not self._error or self._failure is _errors.CheckFailed:
+                self._failure = _errors.Cropped
+                self._error = "Checkpoint cropped or obscured. For cells, check the row. Never replay."
+            else:
+                self._failure = None
 
     async def _confirmed(self) -> bool:
         """Recheck a sample or a preparation. Say whether the session is still safe to capture."""
