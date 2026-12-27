@@ -714,7 +714,8 @@ def test_shell_states_redirects_and_checks_passed_to_a_call(tmp_path: Path) -> N
     assert expected in texts(found, "prerequisite")
 
 
-def test_only_routes_inside_the_pathless_shell_need_sign_in(tmp_path: Path) -> None:
+@pytest.mark.parametrize("conditional", [False, True])
+def test_only_routes_inside_the_pathless_shell_need_sign_in(tmp_path: Path, conditional: bool) -> None:
     routes = (
         RECOVERY.files["web/routes.tsx"]
         + """
@@ -722,6 +723,9 @@ function Public(){ return <h1>Public</h1> }
 const open = <Route path="/public" element={<Public/>}/>
 """
     )
+    if conditional:
+        child = '<Route path="/devices" element={<DeviceList/>}/>'
+        routes = routes.replace(child, "{ok && " + child + "}")
     cfg = workspace(tmp_path, App(RECOVERY.files | {"web/routes.tsx": routes}, ""))
     expected = "Shell renders Navigate /sign-in if !account"
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
@@ -756,9 +760,13 @@ def test_unresolved_pathless_parent_leaves_a_gap_instead_of_a_guard(tmp_path: Pa
     assert "route parent" in packet and "!account" not in packet
 
 
-def test_pathless_parent_rebinds_when_a_route_stops_shadowing_the_import(tmp_path: Path) -> None:
+@pytest.mark.parametrize("block", ["", "if (flag) {"])
+def test_pathless_parent_rebinds_when_a_route_stops_shadowing_the_import(tmp_path: Path, block: str) -> None:
     routes = RECOVERY.files["web/routes.tsx"].replace("element={<Shell/>}", "Component={Shell}")
-    shadowed = routes.replace("export const routes =", "export function Routes({ Shell }) { return") + "}"
+    shadowed = routes.replace(
+        "export const routes =", "export function Routes({ Shell }) { " + block + " return"
+    )
+    shadowed += "}}" if block else "}"
     workspace(tmp_path, App(RECOVERY.files | {"web/routes.tsx": shadowed}, ""))
     first = command(tmp_path, "context", "/devices")
     assert "route parent" in first and "!account" not in first

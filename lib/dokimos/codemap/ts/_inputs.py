@@ -202,9 +202,22 @@ class RouteInputs:
         if node.kind() == "jsx_opening_element":
             node = node.parent() or node
         depth = 0
-        while (parent := node.parent()) and parent.kind() == "jsx_element":
+        uncertain = False
+        for parent in node.ancestors():
+            if parent.kind() != "jsx_element":
+                if parent.kind() == "binary_expression":
+                    operator = parent.field("operator")
+                    uncertain |= not operator or operator.text() != "&&" or parent.field("right") != node
+                elif parent.kind() not in {
+                    "jsx_expression",
+                    "parenthesized_expression",
+                    "ternary_expression",
+                }:
+                    uncertain = True
+                node = parent
+                continue
             node = parent
-            opening = node.children()[0]
+            opening = parent.children()[0]
             tag = opening.field("name")
             if tag and tag.text() != "Route":
                 return
@@ -216,9 +229,9 @@ class RouteInputs:
                 continue
             if name := _layout(opening):
                 scopes = {"statement_block", "arrow_function"}
-                scope = next((p for p in node.ancestors() if p.kind() in scopes), None)
-                shadowed = scope and self._changes(scope)[name]
-                route.refs.append(("layout", "?" if shadowed else self.imports.get(name, name)))
+                shadowed = any(self._changes(p)[name] for p in node.ancestors() if p.kind() in scopes)
+                target = "?" if uncertain or shadowed else self.imports.get(name, name)
+                route.refs.append(("layout", target))
 
     def _child(self, child: SgNode, route: Symbol, owner: Symbol, block: SgNode) -> None:
         if child.kind() == "jsx_element":
