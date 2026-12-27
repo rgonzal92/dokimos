@@ -10,7 +10,7 @@ import msgspec
 from playwright.async_api import CDPSession, Error, Page, Request, Response
 
 from dokimos.browser._handles import disposed
-from dokimos.browser.snapshot import Snapshot
+from dokimos.browser._snapshot import Snapshot
 from dokimos.core.api import ApiCheck, ApiResult
 from dokimos.core.config import App
 from dokimos.core.endpoints import normalize_route, page_route
@@ -69,7 +69,7 @@ async def admit(view: Snapshot, app: App, request: AttemptRequest, route: str | 
         raise ValueError("Use a supported API path on the application origin.")
     if not route or page_route(route) not in {page_route(page) for page in request.pages}:
         raise ValueError("Verify the API check on a Page from this case.")
-    await view.live_root(request.batch.snapshot_id, "")
+    view.require_current(request.batch.snapshot_id)
     target = view.page.get_by_ref((request.cmd.steps[0].target or "").split(":")[-1])
     async with disposed(await target.element_handle(timeout=500)) as handle:
         if await handle.owner_frame() != view.page.main_frame:

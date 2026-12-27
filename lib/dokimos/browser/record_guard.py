@@ -52,15 +52,18 @@ class PreparedStep(NamedTuple):
 class RecordPort(Protocol):
     """What the guard needs from a page.
 
-    Every read reaches `RecordGuard.sync`. Preparing or sending raises `Refused` only when nothing was sent.
+    `refs_in` names the Refs of some steps, and `confirm` checks them on the tree that `read` returned.
+    Preparing or sending raises `Refused` only when nothing was sent.
     Only a step prepared with `pin` must go to exactly the returned element.
     """
 
     async def settle(self) -> None: ...
 
-    async def read(self) -> None: ...
+    async def read(self) -> list[Any]: ...
 
-    async def validate(self, steps: list[MacroStep]) -> None: ...
+    def refs_in(self, steps: list[MacroStep]) -> dict[str, bool]: ...
+
+    async def confirm(self, refs: dict[str, bool]) -> None: ...
 
     async def find(self, step: MacroStep, limit: int) -> Label | None: ...
 
@@ -208,6 +211,14 @@ class RecordGuard:
             self._records, self._plans = Records(), deque()
         self._records.note(tree)
 
+    async def _read(self) -> None:
+        self.sync(await self._port.read(), False)
+
+    async def _validate(self, steps: list[MacroStep]) -> None:
+        if refs := self._port.refs_in(steps):
+            await self._read()
+            await self._port.confirm(refs)
+
     def forget_focus(self) -> None:
         self._field = None
 
@@ -221,7 +232,7 @@ class RecordGuard:
         self._plans.clear()
         if not self._entered and not any(map(_enters, steps)):
             return
-        await self._port.read()
+        await self._read()
         records, visited = self._records, False
         at, plans = _Progress(self._entered), list[_Plan]()
         for step in steps:
@@ -247,7 +258,7 @@ class RecordGuard:
             await self.plan(steps)
         for position, step in enumerate(steps):
             if position and not (self._entered and _changes(step)):
-                await self._port.validate([step])
+                await self._validate([step])
             if hooks:
                 await hooks.before(step)
             ran = await self._step(steps[position:], first=not position)
@@ -335,7 +346,7 @@ class RecordGuard:
     async def _label(self, step: MacroStep, limit: int) -> Label | None:
         """Find what a target matches now."""
         if opt_str(step.scope):
-            await self._port.read()
+            await self._read()
         found = await self._port.find(step, limit)
         return self._records.controls.get(raw) if (raw := _raw(step)) else found
 
@@ -349,12 +360,12 @@ class RecordGuard:
             async with asyncio.timeout(limit / 1000 + 0.5):
                 wanted = await self._label(step, limit)
                 if named:
-                    await self._port.read()
+                    await self._read()
         return wanted
 
     async def _pins(self, plans: list[_Plan]) -> list[_Plan]:
         if any(now.field and not _raw(now.field) for now in plans):
-            await self._port.read()
+            await self._read()
         entered = self._entered
         for index, now in enumerate(plans):
             if not now.field:
@@ -381,10 +392,10 @@ class RecordGuard:
         if step.op == "fill" and now.element:
             async with asyncio.timeout(self._wait_seconds):
                 await now.element.wait_editable()
-        await self._port.validate([field])
+        await self._validate([field])
         found = await self._label(field, round(self._wait_seconds * 1000))
         if not _raw(field):
-            await self._port.read()
+            await self._read()
         if verify_confirmed(found, now, records) and await self._swapped(now):
             raise ValueError(MOVED)
         if _alone(step) and not await self._held():

@@ -8,8 +8,7 @@ from typing import get_args
 import msgspec
 from playwright.async_api import CDPSession, Error
 
-from dokimos.browser._health import PageHealth
-from dokimos.browser.snapshot import Snapshot
+from dokimos.browser._env import PageEnv
 from dokimos.core.accessibility import AccessibilityCheck, Rule, ScanResult, scanner
 from dokimos.core.endpoints import page_route
 from dokimos.core.report import AttemptOutcome, AttemptRequest
@@ -94,18 +93,12 @@ async def _prepare(cdp: CDPSession, check: AccessibilityCheck) -> tuple[str, int
     return frame, context
 
 
-async def _scan(
-    cdp: CDPSession,
-    scope: tuple[str, int],
-    view: Snapshot,
-    health: PageHealth,
-    request: AttemptRequest,
-) -> ScanResult:
+async def _scan(cdp: CDPSession, scope: tuple[str, int], env: PageEnv, request: AttemptRequest) -> ScanResult:
     check = request.accessibility
     if not check or not request.batch:
         return ScanResult("unavailable")
     frame, context = scope
-    health.require()
+    env.health.require()
     source = await asyncio.to_thread(scanner)
     result = await cdp.send(
         "Runtime.evaluate",
@@ -119,33 +112,32 @@ async def _scan(
     )
     if check.frames and frame != (await _world(cdp, check))[0]:
         return ScanResult("changed state")
-    await view.check_documents()
-    await view.validate(request.cmd.steps)
-    await view.live_root(request.batch.snapshot_id, "")
-    health.require()
+    await env.view.documents.check()
+    await env.validate(request.cmd.steps)
+    env.view.require_current(request.batch.snapshot_id)
+    env.health.require()
     scan = msgspec.convert(result["result"]["value"], type=ScanResult)
-    if not check.region and not check.frames and view.page.main_frame.child_frames and not scan.gap:
+    if not check.region and not check.frames and env.page.main_frame.child_frames and not scan.gap:
         return msgspec.structs.replace(scan, gap="frames omitted")
     return scan
 
 
 async def observe(
-    view: Snapshot,
-    health: PageHealth,
+    env: PageEnv,
     request: AttemptRequest,
     action: Callable[[AttemptRequest], Awaitable[AttemptOutcome]],
 ) -> AttemptOutcome:
-    page, batch, check = view.page, request.batch, request.accessibility
+    page, batch, check = env.page, request.batch, request.accessibility
     if not check or not batch:
         return await action(request)
     cdp = scope = None
     url = page.url
     scan = ScanResult("unavailable")
     try:
-        if view.main_ref(request.cmd.steps[0].target or ""):
+        if env.view.main_ref(request.cmd.steps[0].target or ""):
             with suppress(Error, KeyError, ValueError, TimeoutError):
                 async with asyncio.timeout(2):
-                    await view.live_root(batch.snapshot_id, "")
+                    env.view.require_current(batch.snapshot_id)
                     cdp = await page.context.new_cdp_session(page)
                     scope = await _prepare(cdp, check)
         outcome = await action(request)
@@ -155,7 +147,7 @@ async def observe(
         elif cdp and scope:
             try:
                 async with asyncio.timeout(3):
-                    scan = await _scan(cdp, scope, view, health, request)
+                    scan = await _scan(cdp, scope, env, request)
             except TimeoutError:
                 scan = ScanResult("timeout")
             except (Error, OSError, ValueError, KeyError):

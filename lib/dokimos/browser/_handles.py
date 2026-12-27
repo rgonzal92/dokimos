@@ -6,6 +6,8 @@ from typing import Any
 
 from playwright.async_api import ElementHandle, Error, Locator, Page
 
+FIELDS = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]"
+
 
 @asynccontextmanager
 async def disposed(handle: ElementHandle) -> AsyncIterator[ElementHandle]:

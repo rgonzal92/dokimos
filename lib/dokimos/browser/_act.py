@@ -14,7 +14,7 @@ from dokimos.core.report import AttemptFailure, AttemptOutcome
 from dokimos.core.sanitize import mask, private
 
 if TYPE_CHECKING:
-    from dokimos.browser.snapshot import Snapshot
+    from dokimos.browser._snapshot import Snapshot
 
 _SAFE_CSS = re.compile(
     r"""(?:[.\w#* ,+~-]|>(?!>)|\[(?:data-[\w-]+|id|name|class|type|role|aria-label)(?:=[\w."'-]+)?\])+"""

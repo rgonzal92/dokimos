@@ -6,13 +6,11 @@ from contextlib import suppress
 import msgspec
 from playwright.async_api import ElementHandle, Error, Locator
 
-from dokimos.browser._handles import control_snapshot, disposed
-from dokimos.browser.snapshot import Snapshot
+from dokimos.browser._env import PageEnv
+from dokimos.browser._handles import FIELDS, control_snapshot, disposed
+from dokimos.browser._snapshot import Snapshot
 from dokimos.core.models import Act, MacroStep
 from dokimos.core.report import Batch
-
-FIELDS = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]"
-
 
 _VISIBLE = """(el, child) => {
     if (!el.checkVisibility({opacityProperty:true,visibilityProperty:true})) return null;
@@ -70,13 +68,13 @@ class Checkpoint:
                 self._state = hash((state, msgspec.json.encode(tree))) if tree else None
         return self._state is None or self._state != previous
 
-    async def reveal(self, view: Snapshot, element: Locator, step: MacroStep) -> None:
+    async def reveal(self, env: PageEnv, element: Locator, step: MacroStep) -> None:
         node = await element.element_handle()
         self._target = element, node
         if not await _visible(node):
             async with asyncio.timeout(1):
-                await view.reveal_element(node)
-                await view.validate([step])
+                await env.view.reveal_element(node)
+                await env.validate([step])
 
     async def verified(self) -> bool:
         if not self._target:

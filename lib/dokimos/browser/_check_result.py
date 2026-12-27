@@ -1,12 +1,52 @@
-"""Read the visible result of a UI Check."""
+"""Decide UI Checks from what the page shows."""
 
+from playwright.async_api import Error, FrameLocator
 from playwright.async_api import Locator as Element
 
-from dokimos.browser._checkpoint import FIELDS
-from dokimos.browser.field_state import FieldTracker
+from dokimos.browser._act import check_value
+from dokimos.browser._checkpoint import Checkpoint
+from dokimos.browser._env import PageEnv
+from dokimos.browser._errors import CheckFailed
+from dokimos.browser._field_state import FieldTracker
+from dokimos.browser._handles import FIELDS
+from dokimos.browser._locators import EXPLICIT, ROWS, LocatorResolver, in_frame
+from dokimos.core.models import MacroStep, absence
 
 
-async def matches(fields: FieldTracker, element: Element, value: str) -> bool:
+async def check_targets(locators: LocatorResolver, steps: list[MacroStep]) -> None:
+    """Reject ambiguous selectors before a check-only batch starts. Recheck at execution."""
+    for position, step in enumerate(steps, 1):
+        if not (step.target or "").startswith(EXPLICIT) or check_value(step).startswith("count="):
+            continue
+        element, *_ = await locators.resolve(step)
+        if await element.count() > 1:
+            raise ValueError(
+                f"UI check unavailable. Step {position} matches several elements. "
+                "Use a fresh Snapshot Ref for the intended one."
+            )
+
+
+async def check(env: PageEnv, step: MacroStep, checkpoint: Checkpoint | None) -> None:
+    value = check_value(step)
+    try:
+        element, cached, _, _, chain = await env.locators.resolve(step)
+        frame = in_frame(env.page, chain or "")
+        if isinstance(frame, FrameLocator) and not await frame.owner.is_visible():
+            raise ValueError("UI check frame unavailable. Verify readiness.")
+        if cached and await element.evaluate_all("(els,rows)=>els.some(el=>el.closest(rows))", ROWS):
+            raise ValueError("Verify the row using a fresh Snapshot Ref.")
+        if cached and not absence(step) and not await element.count():
+            raise CheckFailed("UI check failed (target absent).")
+        if checkpoint and await element.count() == 1 and await element.is_visible():
+            await checkpoint.reveal(env, element, step)
+        if await _matches(env.fields, element, value):
+            return
+    except Error:
+        raise ValueError("UI check unavailable. Verify target and readiness.") from None
+    raise CheckFailed(f"UI check failed ({value.partition('=')[0]}).")
+
+
+async def _matches(fields: FieldTracker, element: Element, value: str) -> bool:
     if value in ("valid", "invalid", "retained"):
         return await fields.check(element, value)
     if value in ("visible", "hidden"):
