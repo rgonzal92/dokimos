@@ -8,6 +8,7 @@ import msgspec
 
 from dokimos.core.models import Effect
 from dokimos.core.obligations import (
+    EdgeSeed,
     ExistingTest,
     InventoryLimits,
     Kind,
@@ -99,10 +100,8 @@ def _rules(scope: Scope) -> _Found:
             subject=f"{field} {rule}",
         )
         groups = siblings.get((node, field, rule, value), [{}])
-        choices = dict.fromkeys(derive_seeds(rule, value, group) for group in groups)
-        for seeds in choices:
-            item = with_hidden(found, msgspec.json.encode(seeds).decode()) if len(choices) > 1 else found
-            yield node, msgspec.structs.replace(item, seeds=seeds)
+        for seeds in dict.fromkeys(derive_seeds(rule, value, group) for group in groups):
+            yield node, msgspec.structs.replace(found, seeds=seeds)
 
 
 def _behavior(scope: Scope, details: bool) -> _Found:
@@ -202,10 +201,10 @@ def _placed(scope: Scope, reach: _Reach, found: list[tuple[int, Obligation]]) ->
 
     What a control shows or allows comes first, then whatever is closest to a Page.
     """
-    repeats: dict[tuple[str, str], list[int]] = defaultdict(list)
+    repeats: dict[tuple[str, str, tuple[EdgeSeed, ...]], list[int]] = defaultdict(list)
     for node, item in found:
-        repeats[item.id, item.digest].append(node)
-    named = distinct((repeats[item.id, item.digest], item) for _, item in found)
+        repeats[item.id, item.digest, item.seeds].append(node)
+    named = distinct((repeats[item.id, item.digest, item.seeds], item) for _, item in found)
     placed = []
     for nodes, item in sorted(
         named, key=lambda pair: (not scope.control_state(pair[0]), reach.rank(pair[0]))

@@ -52,24 +52,41 @@ def _families(ids: Iterable[str]) -> dict[str, str]:
     return base
 
 
+def _suggestions(rows: list[LedgerObligation]) -> dict[str, tuple[str, ...]]:
+    """Distinguish equal limits by the values attached to each, even when only one remains."""
+    grouped: dict[str, list[str]] = defaultdict(list)
+    for row in rows:
+        if row.parent:
+            grouped[row.parent].append(row.digest)
+    return {key: tuple(values) for key, values in grouped.items()}
+
+
 def _rules(
     saved: list[LedgerObligation], fresh: list[LedgerObligation]
 ) -> tuple[dict[str, LedgerObligation], tuple[LedgerObligation, ...]]:
     """Match rules inside a family by meaning and then by ID."""
     now: dict[str, LedgerObligation] = {}
-    base = _families(row.id for row in (*saved, *fresh))
-    today: dict[str, dict[str, LedgerObligation]] = defaultdict(dict)
+    base = _families(row.id for row in (*saved, *fresh) if not row.parent)
+    today: dict[tuple[str, str], dict[tuple[str, ...], LedgerObligation]] = defaultdict(dict)
+    before, after = _suggestions(saved), _suggestions(fresh)
     for row in fresh:
-        today[base[row.id]][row.digest] = row
+        if not row.parent:
+            today[base[row.id], row.digest][after.get(row.id, ())] = row
     waiting = []
     for row in saved:
-        if found := today[base[row.id]].pop(row.digest, None):
+        if row.parent:
+            continue
+        if found := today[base[row.id], row.digest].pop(before.get(row.id, ()), None):
             now[row.id] = found
         else:
             waiting.append(row)
+    for row in waiting:
+        variants = today[base[row.id], row.digest]
+        if len(variants) == 1:
+            now[row.id] = variants.popitem()[1]
     left = {row.id: row for family in today.values() for row in family.values()}
     for row in waiting:
-        if found := left.pop(row.id, None):
+        if row.id not in now and (found := left.pop(row.id, None)):
             now[row.id] = found
     return now, tuple(left.values())
 
@@ -78,7 +95,7 @@ def _today(
     saved: list[LedgerObligation], fresh: list[LedgerObligation]
 ) -> tuple[dict[str, LedgerObligation], tuple[LedgerObligation, ...]]:
     """Look up saved suggestions under their matched rule's current ID."""
-    now, added = _rules([r for r in saved if not r.parent], [r for r in fresh if not r.parent])
+    now, added = _rules(saved, fresh)
     values = {row.id: row for row in fresh if row.parent}
     for row in saved:
         if parent := now.get(row.parent):
