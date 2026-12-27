@@ -131,7 +131,8 @@ def _checks(state: RunState, observed: list[Observation]) -> dict[str, int]:
     for event in observed:
         batch = event.began.binding
         case = state.cases[batch.case]
-        if "check" in event.began.ops:
+        attempted = event.completed + int(bool(event.error) and event.error != "preflight")
+        if "check" in event.began.ops[:attempted]:
             outcome = event.error or "ok"
             counts["ui/" + (outcome if outcome in _ERRORS else "other")] += 1
         if batch.verify_api and case.api:
