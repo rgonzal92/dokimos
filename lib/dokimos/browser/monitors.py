@@ -15,6 +15,7 @@ from playwright import async_api as pw
 from dokimos.browser import _diagnostics as diag
 from dokimos.browser._notices import StartupNotices
 from dokimos.browser._windows import Windows
+from dokimos.core.api import reports_http_error
 from dokimos.core.config import App
 from dokimos.core.sanitize import fence
 
@@ -325,7 +326,7 @@ class Monitor:
         mime = response.headers.get("content-type", "").lower()
         if "text/event-stream" in mime:
             self._end(request)
-        if response.status >= 500 or (first_party and response.status >= 400):
+        if reports_http_error(response.status, first_party=first_party):
             self._http(request, response.status)
             if not state.graph:
                 self._network(request, state, "HTTP failure")

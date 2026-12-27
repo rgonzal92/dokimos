@@ -21,6 +21,7 @@ from dokimos.core.report._events import (
     Assessment,
     Batch,
     Began,
+    Case,
     Decision,
     Event,
     Fault,
@@ -122,7 +123,12 @@ def _check_proof(fault: Fault) -> None:
         raise SettingsError("Provide separate fault.independent_evidence or use category unknown.")
 
 
-def _check_record(state: RunState, batch: Batch, issued: bool) -> None:
+def _check_case(state: RunState, batch: Batch, active: Decision, issued: bool) -> Case:
+    case = state.cases[batch.case]
+    if case.api and (gap := case.api.gap()):
+        raise SettingsError(f"API Gap · {gap}")
+    if case_blocked(state.start, case) and active.rule != "Prerequisite":
+        raise SettingsError(f"{case.id} is BLOCKED. Resolve the plan blocker and start a new run.")
     if (
         state.start.scoped
         and not issued
@@ -134,6 +140,7 @@ def _check_record(state: RunState, batch: Batch, issued: bool) -> None:
         raise SettingsError(
             "Record alias changed within the attempt. Keep one record or separate prerequisite work."
         )
+    return case
 
 
 def _admit_batch(state: RunState, batch: Batch, env: ReportEnv, *, issued: bool = False) -> Batch:
@@ -143,10 +150,7 @@ def _admit_batch(state: RunState, batch: Batch, env: ReportEnv, *, issued: bool 
     _resolutions.reassess(state, batch)
     if not (active := state.active):
         raise ValueError
-    case = state.cases[batch.case]
-    if case_blocked(state.start, case) and active.rule != "Prerequisite":
-        raise SettingsError(f"{case.id} is BLOCKED. Resolve the plan blocker and start a new run.")
-    _check_record(state, batch, issued)
+    case = _check_case(state, batch, active, issued)
     if not settings_current(state, case, batch, active.live, dispatch=env):
         raise SettingsError("Recheck the shared setting and its version before dependent work.")
     if live := active.live:

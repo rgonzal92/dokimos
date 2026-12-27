@@ -53,8 +53,8 @@ def _single_snapshot(active: Decision, event: Batch) -> bool:
 
 def _check_api(state: RunState, active: Decision, event: Batch) -> None:
     api = state.cases[event.case].api
-    if api and (gap := api.gap()):
-        raise SettingsError(f"API Gap · {gap}")
+    if api and api.requires != "status":
+        raise SettingsError(f"API Gap · {api.gap()}")
     if event.verify_api and not (
         api and _confirmed(active, event, api.label()) and _single_snapshot(active, event)
     ):

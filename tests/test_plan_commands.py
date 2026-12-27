@@ -301,6 +301,16 @@ def test_confirmation_requires_steps_and_leaves_both_files_unchanged_on_refusal(
     assert [c["status"] for c in ledger()["cases"]] == ["PLANNED", "PLANNED"]
 
 
+def test_expected_http_error_blocks_planning_and_selection(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys, count=1)
+    patch = dict(method="PATCH", path="/orders", status=422)
+    invalid = case("C1", "R1", steps="Save invalid quantity", api=patch)
+    assert "HTTP 422" in save(capsys, cases=[invalid], final=True, code=1)
+    save(capsys, cases=[invalid | dict(status="BLOCKED", reason="Check validation separately")])
+    error = plans(capsys, "start", "pay", "--run", "invalid", "--cases", "C1", code=1)
+    assert "HTTP 422" in error and not Path(".dokimos/runs").exists()
+
+
 def test_explicit_blocked_case_refuses_the_request_without_starting_a_run(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

@@ -12,6 +12,10 @@ from dokimos.core.models import Act, qualify
 from dokimos.core.sanitize import private
 
 
+def reports_http_error(status: int, *, first_party: bool) -> bool:
+    return status >= 500 or (first_party and status >= 400)
+
+
 class ApiCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
     method: Literal["POST", "PUT", "PATCH", "DELETE"]
     path: str
@@ -36,6 +40,11 @@ class ApiCheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_def
 
     def gap(self) -> str:
         if self.requires == "status":
+            if reports_http_error(self.status, first_party=True):
+                return (
+                    f"HTTP {self.status} counts as an error even when expected. "
+                    "This response alone cannot earn PASS. Use an Outside-Browser Check."
+                )
             return ""
         if self.requires == "readback":
             return "Independent API reads are disabled. The saved value remains unverified."
