@@ -121,13 +121,23 @@ async def _pixel_counts(page: Page, screenshot: str) -> dict[str, int]:
 
 @pytest.mark.parametrize("op", ["check", "wait"])
 @pytest.mark.parametrize(
-    ("cover", "events"), [("none", "auto"), ("auto", "auto"), (None, "none"), (None, "auto")]
+    ("cover", "events", "inside"),
+    [
+        ("none", "auto", False),
+        ("auto", "auto", False),
+        (None, "none", False),
+        (None, "auto", False),
+        ("none", "auto", True),
+        ("auto", "auto", True),
+        (None, "none", True),
+    ],
 )
 async def test_checkpoint_uses_visibility_independent_of_pointer_events(
     app: Harness,
     op: Literal["check", "wait"],
     cover: str | None,
     events: str,
+    inside: bool,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from dokimos.surface.cli import main
@@ -137,10 +147,13 @@ async def test_checkpoint_uses_visibility_independent_of_pointer_events(
     page = app.page
     await page.set_viewport_size({"width": 1280, "height": 720})
     table = f"""<div role="table" aria-label="Comparison"
-        style="width:400px;height:100px;background:lime;pointer-events:{events}"></div>"""
-    if cover:
-        table += f'<div style="position:fixed;inset:0;background:red;pointer-events:{cover}"></div>'
-    await page.set_content(table)
+        style="width:400px;height:100px;background:lime;pointer-events:{events}">"""
+    panel = (
+        f'<div style="position:fixed;inset:0;background:red;pointer-events:{cover}"></div>' if cover else ""
+    )
+    if inside:
+        table += '<div role="row" style="height:100%;background:lime"></div>' + panel
+    await page.set_content(table + "</div>" + ("" if inside else panel))
     await app.snapshot()
     assert record(start("run", "/items/:id")) == 0
     expected = "Comparison visible"
@@ -163,23 +176,36 @@ async def test_checkpoint_uses_visibility_independent_of_pointer_events(
 
 
 @pytest.mark.parametrize(
-    ("clip", "reveal"),
-    [("white-space:nowrap;text-overflow:ellipsis", "width:360px"), ("white-space:nowrap", "")],
+    ("clip", "reveal", "follow_up"),
+    [
+        ("#amount {overflow:hidden;text-overflow:ellipsis}", "width:360px", False),
+        ("#amount {overflow:hidden}", "overflow:hidden;white-space:normal", False),
+        ("#amount {overflow:hidden}", "overflow:hidden;white-space:normal", True),
+        ("main {width:90px;overflow:clip}", "width:360px", False),
+        ("#amount {position:fixed;right:0}", "width:360px", False),
+        ("#amount {width:360px;overflow:hidden} span {position:relative;top:-500px}", "width:360px", False),
+        ("#amount {width:360px} span {clip-path:inset(100%)}", "width:360px", False),
+    ],
 )
 async def test_checkpoint_needs_the_visible_total(
-    app: Harness, clip: str, reveal: str, capsys: pytest.CaptureFixture[str]
+    app: Harness, clip: str, reveal: str, follow_up: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from dokimos.surface.cli import main
     from report_helpers import issue, record, start
 
     assert (await app.act([HOME])).ok
-    style = "font:20px monospace;width:90px;overflow:hidden;"
+    style = "font:20px monospace;width:90px;white-space:nowrap;"
     cropped, shown = set[bytes](), set[bytes]()
     for amount in ("125", "575"):
         run, total = "receipt-" + amount, "Total due: " + amount
-        await app.page.set_content(f'<div id="amount" style="{style}{clip}">{total}</div>')
+        content = f"Total due: <span>{amount}</span>" if "span" in clip else total
+        await app.page.set_content(
+            f'<style>#amount {{{style}}} {clip}</style><main><div id="amount">{content}</div></main>'
+        )
         assert record(start("run", "/items/:id"), run) == 0
         steps = [Step("check", "css:#amount", "text=" + total)]
+        if follow_up:
+            steps.append(Step("check", "css:#amount", "visible"))
         token = issue(capsys, run=run, expected=total)
         result = await app.act(steps, run_id=token, screenshot=True)
         assert result.screenshot_path and total not in str(result)
@@ -191,7 +217,9 @@ async def test_checkpoint_needs_the_visible_total(
         report = capsys.readouterr().out
         assert "## C0 BLOCKED" in report and '"error":"cropped"' in report
 
-        await app.page.locator("#amount").evaluate("(el,style)=>el.style.cssText = style", style + reveal)
+        await app.page.locator("style").evaluate(
+            "(el,css)=>el.textContent = css", f"#amount {{{style}{reveal}}}"
+        )
         token = issue(capsys, attempt=2, run=run, expected=total)
         recovered = await app.act(steps, run_id=token, screenshot=True)
         assert recovered.ok and recovered.screenshot_path and total not in str(recovered)
@@ -200,6 +228,21 @@ async def test_checkpoint_needs_the_visible_total(
         assert main(argv=["report", run]) == 0
         assert "## C0 PASS" in capsys.readouterr().out
     assert len(cropped) == 1 and len(shown) == 2
+
+
+@pytest.mark.parametrize("screenshot", [False, True])
+async def test_clipped_total_stops_save(app: Harness, screenshot: bool) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <div style="width:90px;overflow:hidden">
+            <div id="amount" style="font:20px monospace;white-space:nowrap;width:90px">Total due: 125</div>
+        </div>
+        <button onclick="window.saved=true">Save</button>
+    """)
+    steps = [Step("check", "css:#amount", "text=Total due: 125"), Step("click", "role:button:Save")]
+    result = await app.act(steps, screenshot=screenshot)
+    assert not result.ok and result.check_failed is msgspec.UNSET and "cropped" in str(result.error)
+    assert not await app.page.evaluate("window.saved")
 
 
 @pytest.mark.parametrize("expected", ["125", "575"])

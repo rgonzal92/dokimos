@@ -4,7 +4,7 @@ from playwright.async_api import Error, FrameLocator
 from playwright.async_api import Locator as Element
 
 from dokimos.browser._act import check_value
-from dokimos.browser._checkpoint import Checkpoint
+from dokimos.browser._checkpoint import Checkpoint, require_visible_text
 from dokimos.browser._env import PageEnv
 from dokimos.browser._errors import CheckFailed
 from dokimos.browser._field_state import FieldTracker
@@ -70,6 +70,8 @@ async def check(env: PageEnv, step: MacroStep, checkpoint: Checkpoint | None) ->
             raise CheckFailed("UI check failed (target absent).")
         if checkpoint and await element.count() == 1 and await element.is_visible():
             await checkpoint.reveal(env, element, step)
+        elif not checkpoint and value.startswith("text=") and await element.is_visible():
+            await require_visible_text(element)
         if await _matches(env.fields, element, value):
             return
     except Error:

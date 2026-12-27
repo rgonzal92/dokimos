@@ -27,6 +27,9 @@ class WaitTimeout(AttemptStop):
 class Cropped(AttemptStop):
     failure = AttemptFailure.CROPPED
 
+    def __init__(self) -> None:
+        super().__init__("Checkpoint cropped or obscured. For cells, check the row. Never replay.")
+
 
 class Refused(AttemptStop):
     """A step stopped before dispatch. As the first step it leaves the record unlocked."""

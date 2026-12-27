@@ -7,25 +7,55 @@ import msgspec
 from playwright.async_api import ElementHandle, Error, Locator, Page
 
 from dokimos.browser._env import PageEnv
-from dokimos.browser._handles import ELEMENT_PATH, FIELDS, control_snapshot
+from dokimos.browser._errors import Cropped
+from dokimos.browser._handles import ELEMENT_PATH, FIELDS, control_snapshot, disposed
 from dokimos.browser._observer import cleanup
 from dokimos.browser._snapshot import Snapshot
 from dokimos.core.models import Act, MacroStep
 from dokimos.core.report import Batch
 
 _VISIBLE = """async (el, text) => {
-    const textFits = () => {
-        const walk = document.createTreeWalker(el), seen = new Set();
+    const clearOfPanels = box => {
+        const roots = [el];
         let remaining = 1000;
+        for (const root of roots) {
+            if (root.shadowRoot) roots.push(root.shadowRoot);
+            const walk = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+            for (let node; (node = walk.nextNode());) {
+                if (!remaining--) return false;
+                if (node.shadowRoot) roots.push(node.shadowRoot);
+                if (!['absolute', 'fixed'].includes(getComputedStyle(node).position)) continue;
+                const panel = node.getBoundingClientRect();
+                if (panel.left <= box.left && panel.top <= box.top && panel.right >= box.right &&
+                    panel.bottom >= box.bottom &&
+                    node.checkVisibility({visibilityProperty:true, opacityProperty:true})) return false;
+            }
+        }
+        return true;
+    };
+    const textFits = () => {
+        const walk = document.createTreeWalker(el), range = document.createRange();
+        let remaining = 1000, ancestors = 10000;
         for (let node; (node = walk.nextNode());) {
             if (!remaining--) return false;
             if (node.nodeType !== Node.TEXT_NODE || !node.data.trim()) continue;
-            for (let box = node.parentElement; box && !seen.has(box); box = box.parentElement) {
-                seen.add(box);
+            range.selectNodeContents(node);
+            const rect = range.getBoundingClientRect();
+            if (!rect.width && !rect.height) continue;
+            if (rect.left < 0 || rect.top < 0 || rect.right > innerWidth || rect.bottom > innerHeight)
+                return false;
+            for (let box = node.parentElement; box; box = box.parentElement || box.getRootNode().host) {
+                if (!ancestors--) return false;
                 const style = getComputedStyle(box);
-                if ((style.overflowX !== 'visible' && box.scrollWidth > box.clientWidth) ||
-                    (style.overflowY !== 'visible' && box.scrollHeight > box.clientHeight)) return false;
-                if (box === el) break;
+                if (style.clipPath !== 'none' || style.clip !== 'auto' || style.maskImage !== 'none' ||
+                    style.opacity === '0') return false;
+                if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+                const clip = box.getBoundingClientRect();
+                const left = clip.left + box.clientLeft, top = clip.top + box.clientTop;
+                if (style.overflowX !== 'visible' &&
+                    (rect.left < left || rect.right > left + box.clientWidth)) return false;
+                if (style.overflowY !== 'visible' &&
+                    (rect.top < top || rect.bottom > top + box.clientHeight)) return false;
             }
         }
         return true;
@@ -62,7 +92,8 @@ _VISIBLE = """async (el, text) => {
     };
     const entry = await observe(el);
     const box = entry.boundingClientRect, clip = entry.intersectionRect;
-    if (entry.intersectionRatio !== 1 || !box.width || !box.height || (text && !textFits())) return false;
+    if (entry.intersectionRatio !== 1 || !box.width || !box.height || !clearOfPanels(box) ||
+        (text && !textFits())) return false;
     if (entry.isVisible) return true;
     const frame = window.frameElement;
     const offset = Math.max(Math.abs(box.x - clip.x), Math.abs(box.y - clip.y));
@@ -141,6 +172,13 @@ async def _visible(node: ElementHandle, *, text: bool = False) -> bool:
                     return await _uncovered(frame.page, node)
                 return shown is True
     return False
+
+
+async def require_visible_text(element: Locator) -> None:
+    """Stop before the next step when text cannot be seen at this checkpoint."""
+    async with disposed(await element.element_handle()) as node:
+        if not await _visible(node, text=True):
+            raise Cropped
 
 
 class Checkpoint:
