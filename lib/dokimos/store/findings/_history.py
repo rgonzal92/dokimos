@@ -5,6 +5,7 @@ import sqlite3
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.endpoints import page_route
 from dokimos.core.models import Finding
 from dokimos.core.report import DEFAULT_ENV, CaseEvidence, ReportEnv, RunEvidence, load_batch
 from dokimos.core.sanitize import mask
@@ -152,7 +153,8 @@ def record_failure(
     evidence = load_batch(batch).assessed(batch)
     last = evidence.proof[-1]
     route, fingerprint, normalized = prepare(conn, finding)
-    if not route or route != last.route or route not in evidence.case.pages:
+    observed = page_route(last.route or "")
+    if not route or route != observed or route not in map(page_route, evidence.case.pages):
         raise SettingsError("Use the batch and Page of a confirmed failure.")
     link = Link(batch, route, trigger, dependency, evidence.digest())
     _validate(normalized, link, evidence)
