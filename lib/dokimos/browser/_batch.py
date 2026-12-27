@@ -75,7 +75,7 @@ class BatchRunner:
             await _prerequisites.arrival(env, batch, live, step.op)
         elif live and batch:
             await _prerequisites.verify(env, self._request, step, env.locators.route)
-            env.locators.page_id = 0
+            env.locators.ignore_saved()
         await env.check_page()
         effect = _GOTO_ONLY if all(s.op == "goto" for s in self._cmd.steps) else "action may have run"
         env.monitor.advance(f"step {self._completed + 1}, {effect}", step.op)

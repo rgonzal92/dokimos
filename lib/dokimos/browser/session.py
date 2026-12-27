@@ -185,7 +185,7 @@ class LivePage:
             _accessibility.admit(env, request)
         locators.arrive()
         if live:
-            locators.page_id = 0
+            locators.ignore_saved()
         if all(step.op == "check" for step in cmd.steps):
             await env.check_page()
             await _check_result.check_targets(locators, cmd.steps)

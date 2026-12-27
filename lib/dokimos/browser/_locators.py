@@ -141,7 +141,8 @@ async def _counted_name(element: Element, name: str | None) -> str:
 class LocatorResolver:
     """Find the control that a step names on the page it started from.
 
-    `route` and `page_id` stay those of the last `arrive`, even if the step then navigates.
+    `route` and `page_id` stay those of the last `arrive`, even if the step then navigates. After
+    `ignore_saved` there is no `page_id`, so no Intent Locator is read or learned.
     """
 
     def __init__(
@@ -170,6 +171,9 @@ class LocatorResolver:
 
     def arrive(self) -> None:
         _, self.route, self.page_id = self.location()
+
+    def ignore_saved(self) -> None:
+        self.page_id = 0
 
     def intents(self) -> list[str]:
         return [item.intent for item in nav.list_locators(self._conn, self.location()[2])]
