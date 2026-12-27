@@ -330,6 +330,10 @@ _OPPOSITE_PAIRS = [
     ("Balance must be −1", "Balance must be 1"),
     ("Balance must be +1.5", "Balance must be -1.5"),
     ("Balance must be -.5", "Balance must be +.5"),
+    ("The balance must be $1,500.00", "The balance must be $500.00"),
+    ("The balance must be $1500.00", "The balance must be $500.00"),
+    ("When the balance is $1,500, show tax", "When the balance is $1500, hide tax"),
+    ('Enter the exact value "1,500"', 'Enter the exact value "1500"'),
     ('Enter the exact value "-1"', 'Enter the exact value "−1"'),
     ("The checkbox is checked", "The checkbox is unchecked"),
     ("The switch is on", "The switch is off"),
@@ -379,10 +383,19 @@ def test_disputed_rules_are_blocked_while_others_can_proceed(
     assert citation("Keep the route").startswith(f"jira {SITE} {ISSUE} section ")
 
 
+_EQUIVALENT_AMOUNTS = [
+    ("The balance must be $1,500.00", "The balance must be $1500.00"),
+    ("Balance must be −1,500,000", "Balance must be -1500000"),
+]
+
+
 @pytest.mark.parametrize(
     ("first", "second"),
     [
+        *_EQUIVALENT_AMOUNTS,
         ("Show route A-1", "Show route A-2"),
+        ("Show route A-1,500", "Show route A-1,600"),
+        ("When the balance is $1,500, show tax", "When the balance is $1,600, hide tax"),
         ("When balance is -1, show tax", "When balance is 1, hide tax"),
         ("The On switch is on", "The Off switch is off"),
         ("When the switch is on, the box is checked", "When the switch is off, the box is unchecked"),
@@ -786,6 +799,7 @@ def test_inline_content_never_leaves_a_partial_rule(connection: Path, source: st
 @pytest.mark.parametrize(
     ("short", "long"),
     [
+        *_EQUIVALENT_AMOUNTS,
         ('Show "AB  CD"', 'Display "AB  CD"'),
         ("Balance must be -1", "Balance must be −1"),
         ("Balance must be 1", "Balance must be +1"),
