@@ -1651,6 +1651,54 @@ def test_gitlab_is_read_only_when_nothing_else_settles_the_goal(
     assert ledger()["default_goal"] and Path("looked").exists() == looks
 
 
+@pytest.mark.parametrize(
+    ("rule", "expected", "control", "numeric"),
+    [
+        ("max 8", "Choose at most 8 seats", '<input type="text" name="seats" maxLength={8}/>', False),
+        ("min 8", "Choose at least 8 seats", '<textarea name="seats" minLength={8}/>', False),
+        ("max 8", "seats max 8", '<textarea name="seats" maxLength={8}/>', False),
+        ("min 0", "Choose at least 0 seats", '<input name="seats" min="0"/>', False),
+        ("max 8", "Choose at most 8 seats", '<input type="number" name="seats" max="8"/>', True),
+        ("min 8", "Choose at least 8 seats", '<input type="number" name="seats" min="8"/>', True),
+    ],
+)
+def test_ticket_and_code_requires_a_current_numeric_seat_limit(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    rule: str,
+    expected: str,
+    control: str,
+    numeric: bool,
+) -> None:
+    def checkout(field: str) -> None:
+        Path("web/Checkout.tsx").write_text(f"export function Checkout() {{ return {field} }}")
+
+    jira(monkeypatch)
+    issue = {
+        "key": "PROJ-7",
+        "self": "https://jira.example.test/rest/api/3/issue/PROJ-7",
+        "fields": {"description": f"Open /checkout\n{expected}"},
+    }
+    Path("calls.json").write_text(json.dumps(issue))
+    checkout(control)
+    plans(capsys, "seed", "PROJ-7", "--name", "pay")
+    claim = {"id": "T1", "text": expected, "origin": "jira"}
+    link = ids(f"seats {rule}")[0]
+    row = case("C1", "T1", link, status="UNCONFIRMED", expected=expected, infer=True)
+    save(capsys, obligations=[claim], cases=[row], rest=REST, final=True)
+    if numeric:
+        plans(capsys, "start", "pay", "--run", "first", "--command", "test")
+        assert not load_run("first").start.questions
+        source = ledger()["inferred"]["C1"]
+        assert all(s in source for s in ("Ticket + Code", "PROJ-7", "description", "Checkout.tsx", rule))
+        finish("first", "C1", rule="Ticket + Code", source=source, expected=expected)
+        assert load_run("first").verdict("C1") == "PASS"
+        checkout(control.replace('type="number"', 'type="text"').replace('="8"', 'Length="8"'))
+    plans(capsys, "start", "pay", "--run", "trial", "--command", "test")
+    assert load_run("trial").start.questions
+    assert not ledger().get("inferred")
+
+
 @pytest.mark.parametrize("abandoned,route", [(False, "/checkout"), (True, "/checkout"), (False, "/basket")])
 def test_verified_ticket_and_code_keeps_a_seeded_defect_visible(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, abandoned: bool, route: str
