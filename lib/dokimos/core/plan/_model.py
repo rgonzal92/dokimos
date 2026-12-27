@@ -199,22 +199,34 @@ def wording(case: PlannedCase, *ignored: str) -> tuple[str, ...]:
     return tuple(v if isinstance(v, str) else repr(v) for v in values)
 
 
+def _case_page(page: str) -> str:
+    """Normalize ID names without dropping an application named by the case."""
+    if page.startswith("/"):
+        return page_route(page)
+    app, _, path = page.partition(":")
+    return app + ":" + page_route(path) if path.startswith("/") else page
+
+
 def case_digest(ledger: CoverageLedger, case: PlannedCase) -> str:
     """What a result for the case proves: its wording and everything it checks.
 
     The text of a rule can withhold a value, so its digest counts too.
+    A single matching Page is already in the case. Otherwise record where each rule applies.
     """
+    routes = case.routes()
 
     def checked(row: LedgerObligation) -> tuple[str, ...]:
         key = row.id, row.origin, row.text, row.digest
-        if row.origin != "map" and row.page:
-            page = page_route(row.page)
-            if len(case.pages) != 1 or page != page_route(case.pages[0]):
-                return (*key, page)
-        return key
+        pages = row.routes()
+        applicable = pages & routes
+        if len(case.pages) == 1 and applicable:
+            return key
+        return (*key, *sorted(applicable or pages))
 
-    checks = sorted(checked(r) for r in ledger.obligations if r.id in case.obligation_ids)
-    meaning = wording(case, "status", "reason"), checks
+    rows = [r for r in ledger.obligations if r.id in case.obligation_ids]
+    if any(row.origin == "map" for row in rows):
+        case = msgspec.structs.replace(case, pages=tuple(map(_case_page, case.pages)))
+    meaning = wording(case, "status", "reason"), sorted(map(checked, rows))
     return sha256(msgspec.json.encode(meaning)).hexdigest()[:32]
 
 
