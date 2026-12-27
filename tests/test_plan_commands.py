@@ -1046,13 +1046,38 @@ def test_check_flags_only_the_pattern_whose_literal_spaces_changed(
     assert "→ removed" not in shown and "New since the plan" not in shown
 
 
-def booking_range(flags: str) -> None:
+def booking_property(declaration: str) -> None:
     Path("api/Booking.cs").write_text(f"""
 [Route("api")] class PayController {{
     [HttpPost("pay")] public IActionResult Pay(Booking input) => Ok();
 }}
-class Booking {{ [Range(1, 8{flags})] public int Seats {{ get; set; }} }}
+class Booking {{ {declaration} }}
 """)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    ['"^(?=.*[0-9])[A-Z0-9]+$", ErrorMessage="Code format"', '"^A=B$"', '"^MinimumLength=8$"'],
+)
+def test_csharp_pattern_equals_reaches_checkout_and_plan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], arguments: str
+) -> None:
+    booking_property(f'[Required][RegularExpression({arguments})] public string Code {{ get; set; }} = "";')
+    rules = listed(read(tmp_path, load_config()))
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    rows = ledger()["obligations"]
+    expected = {"Code required": ["empty"], "Code regex [withheld]": ["match", "fail"]}
+    assert {text for text in rules if text.startswith("Code ")} == expected.keys()
+    for text, cases in expected.items():
+        rule = rules[text]
+        assert [seed.case for seed in rule.seeds] == cases
+        assert [row["id"] for row in rows if row.get("parent") == rule.id] == [
+            f"{rule.id}:{case}" for case in cases
+        ]
+
+
+def booking_range(flags: str) -> None:
+    booking_property(f"[Range(1, 8{flags})] public int Seats {{ get; set; }}")
 
 
 def test_exclusive_csharp_range_suggests_the_rejected_values(tmp_path: Path) -> None:
