@@ -143,6 +143,15 @@ def test_inventory_lists_rules_gates_effects_and_seeds_behind_a_page(tmp_path: P
     assert inventory.omitted_routes == () and inventory.generation
 
 
+def test_withheld_regex_keeps_its_id_but_counts_literal_spaces(tmp_path: Path) -> None:
+    source = CHECKOUT.replace("/^[A-Z]+$/", "/^user  name@example.test$/")
+    cfg = shop(tmp_path, source)
+    before = listed(read(tmp_path, cfg))["coupon regex [withheld]"]
+    (tmp_path / "web/Checkout.tsx").write_text(source.replace("user  name", "user name"))
+    after = listed(read(tmp_path, cfg))["coupon regex [withheld]"]
+    assert before.id == after.id and before.digest != after.digest
+
+
 @pytest.mark.parametrize(
     "limits",
     ['minLength="2" maxLength="5"', """minLength='2' maxLength={"5"}""", "minLength={2} maxLength={5}"],

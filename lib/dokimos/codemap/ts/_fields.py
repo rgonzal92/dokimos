@@ -140,13 +140,13 @@ def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:
 def _literal_bound(attr: str, value: SgNode, date_input: bool) -> str:
     string = value.kind() == "string"
     text = value.text()[1:-1] if string else value.text()
+    if attr == "pattern":
+        return text if string and not private(text) else ""
     if date_input and attr in {"min", "max"}:
         return text if string and calendar_day(text) else ""
     text = stated_limit(text) or text
     if attr == "type":
         return text if string and text in {"number", "email", "url"} else ""
-    if attr == "pattern":
-        return text if string and not private(text) else ""
     if attr == "step" and string and text == "any":
         return text
     if attr in {"min", "max", "step"} and NUMERIC_LITERAL.fullmatch(text):
