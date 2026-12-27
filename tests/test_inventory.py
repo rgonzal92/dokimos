@@ -126,6 +126,33 @@ const edit = <Route path="/edit" element={<Edit/>}/>
         assert {text for text in rules if text.endswith(" required")} == {f"{expected} required"}
 
 
+def test_only_required_zod_inputs_suggest_empty_checks(tmp_path: Path) -> None:
+    shop(
+        tmp_path,
+        """export function Checkout() {
+  const schema = z.object({
+    note: z.string().min(2).nullish(),
+    mode: z.string().max(8).default("web"),
+    color: z.string().catch("red"),
+    city: z.string().optional(),
+    name: z.string().nullable(),
+    code: z.string()
+  })
+  return <main>Checkout</main>
+}""",
+    )
+    inventory = fenced(command(tmp_path, "context", "/checkout", "--inventory"))
+    rules = {r["text"]: r for r in inventory["pages"][0]["obligations"] if r["kind"] == "rule"}
+    assert rules.keys() == {"note min 2", "mode max 8", "name required", "code required"}
+    command(tmp_path, "plans", "seed", "/checkout", "--name", "checkout")
+    rows = json.loads((tmp_path / ".dokimos/plans/checkout.plan.json").read_text())["obligations"]
+    assert {r["parent"] for r in rows if "try empty" in r["text"]} == {
+        rules["name required"]["id"],
+        rules["code required"]["id"],
+    }
+    assert {r["parent"] for r in rows if "parent" in r} == {r["id"] for r in rules.values()}
+
+
 def test_inventory_lists_rules_gates_effects_and_seeds_behind_a_page(tmp_path: Path) -> None:
     inventory = read(tmp_path, shop(tmp_path))
     items = listed(inventory)
