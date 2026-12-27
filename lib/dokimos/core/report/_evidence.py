@@ -52,7 +52,9 @@ class RunEvidence(msgspec.Struct, frozen=True):
         latest = {
             a.case: a
             for a in self._grading.state.claims.values()
-            if a.finding == finding or not a.finding and a.conclusion == "contradiction"
+            if a.finding == finding
+            or not a.finding
+            and (a.conclusion == "contradiction" or a.batch in self._grading.outcome(a.case).failed_batches)
         }
         for claim in latest.values():
             item = self.assessed(claim.batch)

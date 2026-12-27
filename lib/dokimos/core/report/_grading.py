@@ -155,6 +155,7 @@ class CaseOutcome(msgspec.Struct, frozen=True):
     finding: str = ""
     history: tuple[str, ...] = ()
     rule: str = ""
+    failed_batches: frozenset[str] = frozenset()
 
 
 class Grading:
@@ -221,12 +222,14 @@ class Grading:
             if state.start.started_ms and (failures or rollouts):
                 history.append(_history_line(found, versions, verdict))
         verdict, reason = disposition(state.start, case, attempts, rollouts, verdict, versions)
-        failure = next((old for key, old in failures if key == current and old.verdict == "FAIL"), None)
-        if status := _intermittent.progress(case, attempts[-1], "FAIL" if failure else verdict):
+        confirmed = [old for key, old in failures if key == current and old.verdict == "FAIL"]
+        if status := _intermittent.progress(case, attempts[-1], "FAIL" if confirmed else verdict):
             history.append(status)
-        if failure:
+        if confirmed:
+            failure = confirmed[0]
             finding = failure.assessment.finding or f"for {case.id}"
-            return CaseOutcome("FAIL", finding, tuple(history), failure.decision.rule)
+            batches = frozenset(item.assessment.batch for item in confirmed)
+            return CaseOutcome("FAIL", finding, tuple(history), failure.decision.rule, batches)
         if reason:
             history.append(f"Deployment {case.id} · {reason}")
         result = verdict if versions == current else "BLOCKED"
