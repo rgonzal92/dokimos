@@ -407,6 +407,7 @@ async def test_field_fast_change_and_timeout(numbers: Harness) -> None:
     [
         '<div role="checkbox" aria-checked="mixed">All</div>',
         '<div role="checkbox" aria-checked="MiXeD">All</div>',
+        '<div role="checkbox\t" aria-checked="mixed">All</div>',
         '<input type="checkbox" aria-label="All">',
         '<input type="checkbox" aria-label="All" checked>',
     ],
@@ -422,6 +423,32 @@ async def test_mixed_checkbox_rejects_binary_checks(app: Harness, control: str) 
             result = await app.act([Step("check", target, value), Step("click", "text:Save")])
             assert not result.ok and result.check_failed is True and not result.steps_completed
             assert not await app.page.evaluate("window.saved")
+
+
+@pytest.mark.parametrize(
+    ("role", "checked", "expected"),
+    [("checkbox\n", "true", "checked"), ("unknown checkbox\t", "false", "unchecked")],
+)
+async def test_binary_checks_allow_whitespace_in_role(
+    app: Harness, role: str, checked: str, expected: str
+) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(f'<div role="{role}" aria-checked="{checked}">All</div>')
+    snapshot = await app.snapshot()
+    for target in (ref(snapshot, "checkbox All"), "role:checkbox:All"):
+        result = await app.act([Step("check", target, expected)])
+        assert result.ok, result.error
+
+
+@pytest.mark.parametrize(
+    "role",
+    ["mark checkbox", pytest.param("checkbox " + "x" * 2048, id="oversized")],
+)
+async def test_binary_checks_reject_noncheckable_or_oversized_roles(app: Harness, role: str) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(f'<div role="{role}" aria-checked="true">All</div>')
+    result = await app.act([Step("check", "css:div", "checked")])
+    assert result.error and "unavailable" in result.error
 
 
 async def test_binary_checks_require_a_checkable_control(app: Harness) -> None:
