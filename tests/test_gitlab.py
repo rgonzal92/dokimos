@@ -160,6 +160,12 @@ def test_a_revert_or_unread_list_of_merge_requests_links_nothing() -> None:
     ("description", "linked"),
     [
         ("## Changes\r\n- Fix total (ABC-12)\r\n- [XYZ-3] Sort", {"ABC-12", "XYZ-3"}),
+        ("- [x] ~~**ABC-12**~~ replaced by XYZ-3", {"XYZ-3"}),
+        ("- [x] XYZ-3\n  * [ ] **ABC-12**", {"XYZ-3"}),
+        ("- [ ] Remaining work\n  - ABC-12 Fix total\n- [x] XYZ-3", {"XYZ-3"}),
+        ("1. [ ] Fix total\r\n   ABC-12\r\n2. [X] XYZ-3", {"XYZ-3"}),
+        ("<!--\n- [x] ABC-12 Fix total\n-->\n- [x] XYZ-3", {"XYZ-3"}),
+        ("- [ ] ABC-12 follow-up\n- [x] ABC-12 Fix total", {"ABC-12"}),
         ("ABC-12 fixed", {"ABC-12"}),
         ("ABC-12 fixed deferred loading", {"ABC-12"}),
         ("ABC-12 deferred", set[str]()),

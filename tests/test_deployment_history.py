@@ -271,6 +271,48 @@ def test_an_unshipped_fix_keeps_the_revision_without_verification(env: ReportEnv
     assert api.revision == "staging-4" and not api.links
 
 
+@pytest.mark.parametrize(
+    ("entry", "shipped"),
+    [
+        ("- [ ] ABC-12 Fix total", False),
+        ("- ~~ABC-12 Fix total~~", False),
+        ("<!-- ABC-12 Fix total -->", False),
+        ("- [x] ABC-12 Fix total", True),
+    ],
+)
+def test_only_shipped_release_items_verify_a_fix(env: ReportEnv, entry: str, shipped: bool) -> None:
+    notes = f"## Changes\n{entry}\n- [x] XYZ-3 Fix sorting"
+    glab = Glab(releases=[release(description=notes)])
+    fetched = fetch_versions(config(API), run=glab, now_ms=lambda: NOW)
+    begin(env, fetched, "VERIFY FIX", "api")
+    decide(env, deployment_fix="ABC-12")
+    if shipped:
+        observe(env, "staging-4")
+        assert "## C1 PASS VERIFY FIX" in text(env)
+    else:
+        with pytest.raises(SettingsError, match="Link decision.deployment_fix to every"):
+            observe(env, "staging-4")
+        assert "## C1 BLOCKED VERIFY FIX" in text(env)
+    (api,) = load_run("trial", env=env).start.versions
+    assert api.revision == "staging-4"
+    assert set(api.links) == ({SHA, "XYZ-3", "ABC-12"} if shipped else {SHA, "XYZ-3"})
+
+
+@pytest.mark.parametrize("intent", ["CHECK BEHAVIOR", "VERIFY FIX"])
+def test_unchecked_release_items_allow_ordinary_checks_and_user_proof(env: ReportEnv, intent: str) -> None:
+    glab = Glab(releases=[release(description="- [ ] ABC-12 Fix total")])
+    fetched = fetch_versions(config(API), run=glab, now_ms=lambda: NOW)
+    begin(env, fetched, intent, "api")
+    if intent == "VERIFY FIX":
+        proof = part("api", "staging-4", source="user", correction="ABC-12")
+        record_event("trial", Rollout("start", (proof,)), env=env, history=lambda: fetched)
+        decide(env, deployment_fix="ABC-12")
+    else:
+        decide(env)
+    observe(env, "staging-4")
+    assert f"## C1 PASS {intent}" in text(env)
+
+
 def test_every_part_that_carries_the_fix_needs_a_link(env: ReportEnv) -> None:
     begin(env, BOTH, "VERIFY FIX", "web", "api")
     decide(env, deployment_fix="ABC-12")
