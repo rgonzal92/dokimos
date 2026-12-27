@@ -424,6 +424,57 @@ def test_keyword_only_ticket_inventory_retains_pages_as_leads(tmp_path: Path) ->
     assert any("Tentative Pages not seeded" in note and "/basket" in note for note in result["gaps"])
 
 
+def file_browser(root: Path, route: str = "/files/:file?/*") -> None:
+    workspace(root)
+    (root / "web/files.tsx").write_text(
+        'export function Detail(){ return <input name="size" min={2}/> }\n'
+        'export function Optional(){ return <input name="count" min={3}/> }\n'
+        'const routes=<><Route path="/files/:file" element={<Detail/>}/>'
+        f'<Route path="{route}" element={{<Optional/>}}/></>'
+    )
+
+
+@pytest.mark.parametrize("route", ["/files/:file?/*", "/files/:file?", "/files/*"])
+def test_ticket_route_keeps_optional_and_catch_all_parts_through_plan_seed(
+    tmp_path: Path, route: str
+) -> None:
+    file_browser(tmp_path, route)
+    (tmp_path / "copy").write_text(f"Check route {route} for correct results")
+    args = ("PROJ-1", "--paste", "@copy")
+    packet = command(tmp_path, "context", *args, "--seed", "files")
+    assert f"{route} ticket name" in packet and "/files/:id ticket name" not in packet
+    inventory = fenced(command(tmp_path, "context", *args, "--inventory"))
+    ledger = json.loads((tmp_path / ".dokimos/plans/files.plan.json").read_text())
+    for data in (inventory, ledger):
+        assert [(p["route"], p["views"]) for p in data["pages"]] == [(route, ["Optional"])]
+    assert any(row["text"] == "count min 3" for row in ledger["obligations"])
+
+
+@pytest.mark.parametrize("route", ["/files/:file?", "/files/*", "/files/:other?/*", "/FILES/:file?/*"])
+def test_unresolved_ticket_pattern_reports_a_gap_instead_of_a_record(tmp_path: Path, route: str) -> None:
+    file_browser(tmp_path)
+    (tmp_path / "web/alternate.tsx").write_text(
+        "export function Alternate(){ return <p/> }\n"
+        'const routes=<Route path="/Files/:file?/*" element={<Alternate/>}/>'
+    )
+    (tmp_path / "copy").write_text(f"Check `{route}`")
+    args = ("PROJ-1", "--paste", "@copy")
+    inventory = fenced(command(tmp_path, "context", *args, "--inventory"))
+    assert inventory["pages"] == []
+    assert any("ticket route unresolved" in gap for gap in inventory["gaps"])
+
+
+@pytest.mark.parametrize("query", ["tab=Optional&next=/orders", "p=/files/:file?/*"])
+def test_ticket_record_link_discards_query_names_and_routes(tmp_path: Path, query: str) -> None:
+    file_browser(tmp_path)
+    (tmp_path / "copy").write_text(f'Check "/files/abc?{query}" and /other.')
+    args = ("PROJ-1", "--paste", "@copy")
+    packet = command(tmp_path, "context", *args)
+    assert "/files/:id ticket name" in packet and "/files/:file?/* ticket name" not in packet
+    inventory = fenced(command(tmp_path, "context", *args, "--inventory"))
+    assert {p["route"] for p in inventory["pages"]} == {"/files/:id", "/other"}
+
+
 def test_exact_ticket_route_keeps_case_distinct_from_another_page(tmp_path: Path) -> None:
     shop(tmp_path)
     (tmp_path / "web/alternate.tsx").write_text(
