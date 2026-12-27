@@ -827,7 +827,9 @@ def test_automated_and_blocked_cases_are_never_treated_as_run() -> None:
     )
     claim = {"id": "R3", "text": "Third", "origin": "jira"}
     blocked = case("C3", "R3", status="BLOCKED", reason="No admin account", expected="")
-    ledger, _ = save(ledger, obligations=[claim], cases=[blocked])
+    with pytest.raises(SettingsError, match="current assertion for R1"):
+        save(ledger, obligations=[claim], cases=[blocked])
+    ledger, _ = save(ledger, obligations=[claim], cases=[blocked], verified={"R1": True})
     batch = picked(ledger, ("C2",), next_batch=True)
     assert batch.selected == ("C1",) and rows(batch.ledger)["R1"].disposition == "automated"
     assert any("C3" in gap and "No admin account" in gap for gap in batch.start.gaps)

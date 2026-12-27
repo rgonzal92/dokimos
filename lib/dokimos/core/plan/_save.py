@@ -86,9 +86,9 @@ class PlanUpdate(Record, frozen=True):
     final: bool = False
 
     def citations(self, ledger: CoverageLedger | None = None) -> dict[str, Citation]:
-        """New citations and, on finalization, the ledger's retained automated citations."""
+        """New citations and, for any final plan, its retained automated citations."""
         cited = {one_line(key): rule.citation for rule in self.dispositions for key in rule.ids}
-        if self.final and ledger:
+        if ledger and (self.final or ledger.final):
             for row in ledger.obligations:
                 if row.disposition == "automated":
                     cited.setdefault(row.id, row.citation)
@@ -329,7 +329,7 @@ def apply_save(
 
     Once a plan is final, every later save must leave each Obligation with a decision too.
     """
-    update = cleaned(update, format_check)
+    update = _replace(cleaned(update, format_check), final=ledger.final or update.final)
     result, merged = _cases(_claims(ledger, update.obligations), update.cases)
     verified = verified or {}
     result, unopened = _rulings(result, update, verified)
@@ -341,7 +341,7 @@ def apply_save(
         result,
         gaps=tuple(gaps.values()),
         notes=tuple(dict.fromkeys(filter(None, (*result.notes, *update.notes)))),
-        final=ledger.final or update.final,
+        final=update.final,
     )
     _check_complete(result)
     result = restamped(ledger, result)

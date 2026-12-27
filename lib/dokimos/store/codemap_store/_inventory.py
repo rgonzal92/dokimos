@@ -18,6 +18,7 @@ from dokimos.core.obligations import (
     OmittedCounts,
     PageObligations,
     arrange,
+    boundary_measure,
     derive_seeds,
     distinct,
     in_form,
@@ -107,13 +108,14 @@ def _rules(scope: Scope) -> _Found:
             source=shown(f"{file}:{line}"),
             subject=f"{field} {rule}",
         )
-        if rule in {"pattern", "regex"} and any(char.isspace() for char in value):
+        if (rule in {"pattern", "regex"} and any(char.isspace() for char in value)) or (
+            rule == "enum" and value != " ".join(value.split())
+        ):
             found = with_hidden(found, value)
         groups = siblings.get((node, field, rule, value), [("", {})])
         variants = ((form, derive_seeds(rule, value, group)) for form, group in groups)
         for form, seeds in dict.fromkeys(variants):
-            measure = next((seed.measure for seed in seeds if seed.case == rule), "")
-            item = with_hidden(in_form(found, form), measure)
+            item = with_hidden(in_form(found, form), boundary_measure(seeds, rule))
             yield node, msgspec.structs.replace(item, seeds=seeds)
 
 
