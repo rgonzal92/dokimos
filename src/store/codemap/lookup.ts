@@ -1,0 +1,292 @@
+import type { Database } from "better-sqlite3";
+import * as v from "valibot";
+import { matches } from "../../core/endpoints.ts";
+import { codeSymbol } from "../../core/models.ts";
+import { shown } from "../../core/sanitize.ts";
+import { openDatabase } from "../_open.ts";
+import { ledgerSchema, mapSchema } from "../_schema.ts";
+import { existingTests, mappedRoute, pageHints, pageMemories, unlistedTests } from "../navigation.ts";
+import { claims } from "./lookup-grants.ts";
+import { findings } from "./lookup-ledger.ts";
+import { type CodeSymbol, EXTRACTION_REVISION, type Warning } from "./types.ts";
+
+type Row = {
+  id: number;
+  repo: string;
+  path: string;
+  kind: string;
+  name: string;
+  line: number;
+  attrs: string | null;
+};
+export type Node = Omit<Row, "attrs"> & { item: CodeSymbol };
+export type Page = { id: number; route: string; churn: number; frame: string };
+export type Edge = { src: number; dst: number; kind: string };
+const fields = "node_id id,repo_id repo,rel_path path,kind,name,coalesce(line,1) line,attrs";
+
+function decode({ attrs, ...row }: Row): Node {
+  const item = v.parse(codeSymbol, {
+    ...JSON.parse(attrs || "{}"),
+    kind: row.kind,
+    name: row.name,
+    line: row.line,
+  });
+  return { ...row, item };
+}
+
+class SavedMap {
+  readonly #db: Database;
+  readonly generation: string;
+  readonly saved: number;
+  readonly gaps = new Set<string>();
+  readonly #nodes = new Map<number, Node>();
+  readonly #maxNodes: number;
+  #links: number;
+
+  readonly #ledger: Database | undefined;
+  readonly claims: ReturnType<typeof claims>;
+
+  details(page: Page, route: string) {
+    const [samples, controls, regressed] = pageHints(this.#db, page.id, page.route, "", "", 100);
+    const counts = this.#db
+      .prepare<[number, string], number>(
+        "SELECT max((SELECT count(*) FROM locator_cache WHERE page_id=?),(SELECT count(*) FROM route_samples WHERE route_pattern=?))",
+      )
+      .pluck()
+      .get(page.id, page.route);
+    if (counts && counts > 100) this.gaps.add("Additional route samples or controls omitted.");
+    const [count, preview] = existingTests(this.#db, page.id);
+    const all = count > preview.length ? [...preview, ...unlistedTests(this.#db, page.id)] : preview;
+    const tests = all.slice(0, 100).map(([path, title, line, summary, repo]) => {
+      const file = shown(repo ? `${repo}:${path}` : path);
+      const revision = this.digest(String(repo), path) ?? "";
+      const checks = summary ? String(summary).split(" | ") : [];
+      return { file, title, line, revision, checks };
+    });
+    return { samples, controls, regressed, tests, testCount: count, ...findings(this.#ledger, route) };
+  }
+
+  root(repo: string) {
+    return this.#db
+      .prepare<[string], string>("SELECT root FROM repos WHERE repo_id=? AND last_synced_ms IS NOT NULL")
+      .pluck()
+      .get(repo);
+  }
+
+  supported(repo: string, patterns: string[]) {
+    return this.#db
+      .prepare<[string, string], string>(`SELECT route_pattern FROM pages
+      JOIN page_nodes USING(page_id) JOIN code_nodes USING(node_id)
+      WHERE route_pattern IN (SELECT value FROM json_each(?)) GROUP BY route_pattern
+      HAVING count(*)=1 AND repo_id=? AND attrs IS NOT NULL AND kind='route'
+      AND NOT coalesce(json_extract(attrs,'$.ambiguous'),0) ORDER BY route_pattern`)
+      .pluck()
+      .all(JSON.stringify(patterns), repo);
+  }
+
+  constructor(db: Database, maxNodes: number, path: string, ledger?: Database) {
+    this.#db = db;
+    this.generation = this.meta("generation");
+    this.saved = Number(this.meta("saved_ms"));
+    this.#maxNodes = maxNodes;
+    this.#ledger = ledger;
+    this.claims = ledger ? claims(ledger, this, path) : [];
+    this.#links = Math.max(maxNodes * 4, 32000);
+  }
+
+  meta(key: string) {
+    return this.#db.prepare<[string], string>("SELECT value FROM meta WHERE key=?").pluck().get(key) ?? "";
+  }
+
+  sources() {
+    return v.parse(v.array(v.string()), JSON.parse(this.meta("sources") || "[]"));
+  }
+
+  offline() {
+    return this.#db
+      .prepare<[], string>("SELECT repo_id FROM repos WHERE last_synced_ms IS NULL LIMIT 256")
+      .pluck()
+      .all();
+  }
+
+  warnings(): Warning[] {
+    const rows = JSON.parse(this.meta("warnings") || "[]");
+    if (Number(this.meta("warning_count")) > rows.length || rows.length > 10000)
+      this.gaps.add("Additional warnings omitted.");
+    return rows.slice(0, 10000);
+  }
+
+  page(target: string) {
+    const route = mappedRoute(this.#db, target, { ignoreCase: true });
+    if (!route) return;
+    return this.#db
+      .prepare<[string], Page>(
+        "SELECT page_id id,route_pattern route,churn_30d churn,frame_chain frame FROM pages WHERE route_pattern=?",
+      )
+      .get(route);
+  }
+
+  named(target: string) {
+    const [file = "", symbol] = target.split("#");
+    const colon = file.indexOf(":");
+    if (symbol || /\.(?:[mc]?[jt]sx?|gql|graphql|cs|json)$/i.test(file)) {
+      const nodes =
+        colon < 0
+          ? this.select("rel_path=?", [file])
+          : this.select("repo_id=? AND rel_path=?", [file.slice(0, colon), file.slice(colon + 1)]);
+      return nodes.filter((n) => !symbol || n.name === symbol);
+    }
+    const hits = this.select("name=? COLLATE NOCASE", [target]);
+    const exact = hits.filter((n) => n.name === target);
+    return exact.length ? exact : hits;
+  }
+
+  search(terms: string[]) {
+    const query = terms
+      .slice(0, 24)
+      .map((term) => `"${term.replaceAll('"', '""')}"`)
+      .join(" OR ");
+    if (!query) return [];
+    const ids = this.#db
+      .prepare<[string], number>("SELECT rowid FROM code_fts(?) ORDER BY rank,rowid LIMIT 257")
+      .pluck()
+      .all(query);
+    if (ids.length > 256) this.gaps.add("Additional keyword matches omitted.");
+    return this.load(new Set(ids.slice(0, 256)));
+  }
+
+  digest(repo: string, path: string) {
+    return this.#db
+      .prepare<[string, string], string>(
+        "SELECT blake3_hash FROM indexed_files WHERE repo_id=? AND rel_path=?",
+      )
+      .pluck()
+      .get(repo, path);
+  }
+
+  memories(route: string) {
+    const [lines, more] = pageMemories(this.#db, route);
+    if (more) this.gaps.add("Additional saved controls or route samples omitted.");
+    return lines;
+  }
+
+  endpoints(path: string) {
+    const found = this.#db
+      .prepare<[], { id: number; name: string }>(
+        "SELECT node_id id,name FROM code_nodes WHERE kind='api' LIMIT 8001",
+      )
+      .all();
+    if (found.length > 8000) this.gaps.add("Additional HTTP actions omitted.");
+    return this.load(new Set(found.filter((n) => matches(n.name, path)).map((n) => n.id)));
+  }
+
+  pages(roots: Node[]) {
+    const sql = `SELECT page_id id,route_pattern route,churn_30d churn,frame_chain frame,node_id root
+    FROM pages JOIN page_nodes USING(page_id) WHERE node_id IN (SELECT value FROM json_each(?)) LIMIT 8001`;
+    const rows = this.#db
+      .prepare<[string], Page & { root: number }>(sql)
+      .all(JSON.stringify(roots.map((n) => n.id)));
+    if (rows.length > 8000) this.gaps.add("Additional Pages omitted.");
+    return rows.slice(0, 8000);
+  }
+
+  common(ids: number[]) {
+    if (!ids.length) return new Set<number>();
+    const sql = `SELECT dst FROM code_edges WHERE dst IN (SELECT value FROM json_each(?))
+    AND kind IN ('call','event') GROUP BY dst HAVING count(DISTINCT src)>10`;
+    return new Set(this.#db.prepare<[string], number>(sql).pluck().all(JSON.stringify(ids)));
+  }
+
+  roots(page: Page) {
+    return this.select("node_id IN (SELECT node_id FROM page_nodes WHERE page_id=?) AND kind='route'", [
+      page.id,
+    ]);
+  }
+
+  private select(where: string, params: (string | number)[]) {
+    const stmt = this.#db.prepare<(string | number)[], Row>(
+      `SELECT ${fields} FROM code_nodes WHERE ${where} LIMIT ?`,
+    );
+    const found: Node[] = [];
+    for (const row of stmt.iterate(...params, this.#maxNodes + 1)) {
+      let node = this.#nodes.get(row.id);
+      if (!node) {
+        if (this.#nodes.size === this.#maxNodes) {
+          this.gaps.add(
+            `partial: stopped (nodes ${this.#maxNodes + 1} > ${this.#maxNodes}). Paths remaining unknown.`,
+          );
+          break;
+        }
+        node = decode(row);
+        this.#nodes.set(node.id, node);
+      }
+      found.push(node);
+    }
+    return found;
+  }
+
+  load(ids: Set<number>) {
+    const missing = [...ids].filter((id) => !this.#nodes.has(id));
+    if (missing.length) this.select("node_id IN (SELECT value FROM json_each(?))", [JSON.stringify(missing)]);
+    return [...ids].flatMap((id) => this.#nodes.get(id) ?? []);
+  }
+
+  edges(front: Node[], back = false) {
+    const key = back ? "dst" : "src";
+    const rows = this.#db
+      .prepare<[string, number], Edge>(
+        `SELECT src,dst,kind FROM code_edges WHERE ${key} IN (SELECT value FROM json_each(?)) LIMIT ?`,
+      )
+      .all(JSON.stringify(front.map((n) => n.id)), this.#links + 1);
+    if (rows.length > this.#links) {
+      this.gaps.add("Link limit reached. Paths remaining unknown.");
+      rows.pop();
+    }
+    this.#links -= rows.length;
+    return rows;
+  }
+}
+export type Lookup = SavedMap;
+
+function open(path: string, validate: (db: Database) => void) {
+  const db = openDatabase(path, true);
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN");
+    validate(db);
+    return db;
+  } catch {
+    db.close();
+    throw new Error("Could not open a verified read-only snapshot.");
+  }
+}
+
+function optionalLedger(path: string) {
+  try {
+    return open(path, ledgerSchema);
+  } catch {
+    return;
+  }
+}
+
+export function readMap<T>(
+  path: string,
+  maxNodes: number,
+  ledgerPath: string | undefined,
+  read: (map: Lookup) => T,
+) {
+  const db = open(path, mapSchema);
+  const ledger = ledgerPath ? optionalLedger(ledgerPath) : undefined;
+  try {
+    const map = new SavedMap(db, maxNodes, path, ledger);
+    if (ledgerPath && !ledger) map.gaps.add("Ledger unavailable. Requirements and Findings unknown.");
+    if (!map.generation || Number(map.meta("extraction_revision")) !== EXTRACTION_REVISION)
+      return {
+        text: "Map extraction changed. Run /dokimos:map (map sync) before lookup.",
+        outcome: "failed" as const,
+      };
+    return read(map);
+  } finally {
+    ledger?.close();
+    db.close();
+  }
+}

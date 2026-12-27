@@ -184,6 +184,7 @@ const frame = v.object({
 });
 const controlRules = v.tuple([int, int, list(int), blank, blank]);
 export const codeSymbol = v.object({
+  end_line: zero,
   kind: text,
   name: text,
   line: int,

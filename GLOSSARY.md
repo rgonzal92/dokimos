@@ -35,6 +35,10 @@ records intact. The Coverage Ledger is the part that records one plan.
 **Generation**: The identifier of the saved Source Map inputs a lookup reads.
 An unchanged sync can reuse it. An answer holds only for its Generation.
 
+**Extraction Revision** identifies the rules that turn source files into
+saved summaries. A change to these rules invalidates older summaries even
+when the files are unchanged.
+
 **Constraint**: A rule that limits valid inputs or determines when a user can
 take an action, such as a required field, a disabled control or a role check. A
 Constraint alone never proves a defect. _Avoid_: guard (that is the hook),

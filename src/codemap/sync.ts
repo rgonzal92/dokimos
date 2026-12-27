@@ -1,0 +1,112 @@
+import { extname } from "node:path";
+import { citations, previous, publish } from "../store/codemap/publish.ts";
+import {
+  EXTRACTION_REVISION,
+  type Indexed,
+  type Repo,
+  type Scan,
+  type Summary,
+} from "../store/codemap/types.ts";
+import { capture, digest, type Git } from "./_files.ts";
+import { link } from "./_graph.ts";
+import { discover } from "./_specs.ts";
+import * as cs from "./csharp/index.ts";
+import { bindInputs, project } from "./ts/index.ts";
+
+type Options = { full?: boolean; git?: Git; now?: () => number };
+type Inputs = ReturnType<typeof capture>;
+type Previous = ReturnType<typeof previous>;
+type Analysis = ReturnType<typeof project>;
+function isTest(repo: Repo, path: string) {
+  return repo.role === "tests" || /\.spec\.[cm]?[jt]sx?$/.test(path);
+}
+function inputs(program: Analysis, repo: Repo, path: string) {
+  const deps = new Set(program.dependencies(path));
+  if (isTest(repo, path)) {
+    let pending = [...deps];
+    for (let hop = 1; hop < 6 && pending.length; hop++) {
+      const current = pending;
+      pending = [];
+      for (const dep of current)
+        for (const target of program.dependencies(dep)) {
+          if (deps.has(target)) continue;
+          deps.add(target);
+          pending.push(target);
+        }
+    }
+  }
+  return [...deps];
+}
+function extract(data: Inputs, program: Analysis, path: string, dependencies: string): Summary {
+  const repo = data.repo;
+  if (path.endsWith(".md")) return { dependencies, symbols: [] };
+  if (path.endsWith(".cs"))
+    return { dependencies, symbols: cs.extractCsharp(data.files.get(path) ?? "", path, true) };
+  if (isTest(repo, path))
+    return { dependencies, symbols: [], specs: discover(program.program, path, repo.id) };
+  return { dependencies, symbols: program.extract(path) };
+}
+
+function analyze(data: Inputs, cache: Previous) {
+  const { repo, hashes, files } = data;
+  const analyzer = project(repo.root, files);
+  const config = digest(JSON.stringify([repo, [...hashes].filter(([path]) => path.endsWith(".json"))]));
+  const indexed: Indexed[] = [];
+  let reused = 0;
+  for (const [path, hash] of hashes) {
+    if (path.endsWith(".json") || path === "index.scip") continue;
+    const deps = inputs(analyzer, repo, path).map((ref) => [ref, hashes.get(ref)]);
+    const dependencies = digest(JSON.stringify([config, deps]));
+    const prior = cache.saved.get(`${repo.id}/${path}`);
+    let summary: Summary;
+    if (hash === prior?.hash && dependencies === prior.summary.dependencies) {
+      summary = prior.summary;
+      reused++;
+    } else summary = extract(data, analyzer, path, dependencies);
+    indexed.push({
+      path,
+      hash,
+      lang: extname(path).slice(1),
+      changes: data.churn.get(path) ?? 0,
+      summary,
+      symbols: structuredClone(summary.symbols),
+    });
+  }
+  bindInputs(new Map(indexed.filter((f) => f.lang !== "cs").map((f) => [f.path, f.symbols])));
+  const backend = new Map(indexed.filter((f) => f.lang === "cs").map((f) => [f.path, f.symbols]));
+  if (backend.size) {
+    cs.bindCsharp(backend);
+    if (data.scip) cs.enrichScip(data.scip, backend);
+  }
+  return { files: indexed, reused, parsed: indexed.length - reused };
+}
+
+function scan(input: Inputs, cache: Previous): Scan {
+  const { repo, tracked, head, generation, warnings, missing } = input;
+  return { repo, tracked, head, generation, warnings, missing, ...analyze(input, cache) };
+}
+
+export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Options = {}) {
+  if (!repos.length || new Set(repos.map((r) => r.id)).size !== repos.length)
+    throw new Error("Configure distinct source repositories.");
+  const cache = previous(mapDbPath, !!options.full);
+  const cited = citations(mapDbPath);
+  const inputs = repos.map((repo) =>
+    capture(repo, cache.tracked.has(repo.id), options.git, cited.get(repo.id)),
+  );
+  const scans = inputs.map((input) => scan(input, cache));
+  const generation = digest(JSON.stringify([EXTRACTION_REVISION, scans.map((scan) => scan.generation)]));
+  const graph = link(scans);
+  const now = (options.now ?? Date.now)();
+  const seeded = publish(mapDbPath, { scans, graph, now, generation, stamp: cache.stamp }, () => {
+    for (const input of inputs) input.validate();
+  });
+  return {
+    generation,
+    seeded,
+    pages: graph.seeds.size,
+    warnings: graph.warnings,
+    parsed: scans.reduce((n, s) => n + s.parsed, 0),
+    reused: scans.reduce((n, s) => n + s.reused, 0),
+  };
+}

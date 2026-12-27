@@ -1,0 +1,461 @@
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, test } from "vitest";
+import { syncMap } from "../src/codemap/sync.ts";
+import { connectMap } from "../src/store/db.ts";
+import * as nav from "../src/store/navigation.ts";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+function sample() {
+  const base = mkdtempSync(join(tmpdir(), "sync-"));
+  roots.push(base);
+  const root = join(base, "app");
+  mkdirSync(root);
+  const file = (name: string, s: string) => writeFileSync(join(root, name), s);
+  file(
+    "order.tsx",
+    'import {Edit} from "./edit"; export const views = <Route path="/orders/:order" element={<Edit/>} />;',
+  );
+  file("edit.tsx", 'export function Edit(){return <input required name="name" />}');
+  file("util.ts", "export const common=1;");
+  const path = join(base, "map.db");
+  const repos = [{ id: "web", root, role: "frontend" }] as const;
+  return { path, root, file, repos, run: (full = false) => syncMap(path, repos, { full }) };
+}
+test("refresh reuses unchanged summaries, invalidates direct imports and normalizes routes", () => {
+  const { run, file, path } = sample();
+  expect(run()).toMatchObject({ parsed: 3, reused: 0 });
+  expect(run()).toMatchObject({ parsed: 0, reused: 3 });
+  file("edit.tsx", "export function Edit() { return null; }");
+  expect(run()).toMatchObject({ parsed: 2, reused: 1 });
+  expect(run(true)).toMatchObject({ parsed: 3, reused: 0 });
+  const db = connectMap(path);
+  try {
+    expect(db.prepare("SELECT route_pattern FROM pages").pluck().all()).toContain("/orders/:id");
+  } finally {
+    db.close();
+  }
+});
+
+test("a failed Git listing after extraction preserves the last published Generation", () => {
+  const { path, repos, run } = sample();
+  const original = run();
+  let requests = 0;
+  expect(() =>
+    syncMap(path, repos, {
+      git(_cwd, operation) {
+        if (operation !== "ls-files") return "";
+        return ++requests === 1 ? "order.tsx\0" : null;
+      },
+    }),
+  ).toThrow(/Git could not list/);
+  const db = connectMap(path);
+  try {
+    expect(db.prepare("SELECT value FROM meta WHERE key='generation'").pluck().get()).toEqual(
+      original.generation,
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("only assertions that always execute are linked and secrets never reach the cache", () => {
+  const { file, run, path } = sample();
+  file(
+    "order.spec.ts",
+    `
+ test.describe.skip('no',()=>{test('disabled',async({page})=>page.goto('/orders/8'))})
+ test('open',async ({page})=>{
+ await page.goto('/orders/7?private=data')
+ await test.step('yes',async()=>{await expect(page.getByRole('heading')).toBeVisible()})
+ if (other) expect(page).toHaveTitle('conditional')
+ await expect(page.getByLabel('Password')).toHaveValue('do-not-save')
+ })
+ `,
+  );
+  run();
+  const db = connectMap(path);
+  try {
+    const preview = db.prepare("SELECT value FROM meta WHERE key GLOB 'spec_tests:*'").pluck().get();
+    expect(preview).toContain("toBeVisible");
+    expect(preview).toContain("[withheld]");
+    expect(preview).not.toMatch(/do-not-save|conditional|disabled/);
+    expect(JSON.stringify(db.prepare("SELECT module_json FROM indexed_files").all())).not.toContain(
+      "do-not-save",
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("a change to a file mid-transaction rolls back the whole refresh for another connection", () => {
+  const { path, run, repos, file } = sample();
+  const generation = run().generation;
+  const reader = connectMap(path);
+  const current = () => reader.prepare("SELECT value FROM meta WHERE key='generation'").pluck().get();
+  try {
+    let calls = 0;
+    expect(() =>
+      syncMap(path, repos, {
+        git(_cwd, op) {
+          if (op !== "ls-files") return "";
+          if (++calls === 2) {
+            expect(current()).toBe(generation);
+            file("order.tsx", "export const x=7;");
+          }
+          return "order.tsx\0";
+        },
+      }),
+    ).toThrow(/inputs changed/);
+    expect(current()).toEqual(generation);
+    expect(reader.prepare("SELECT count(*) FROM indexed_files").pluck().get()).toBe(3);
+  } finally {
+    reader.close();
+  }
+});
+
+test("a newer completed refresh wins over stale work without replacing saved evidence", () => {
+  const { path, repos, run, file } = sample();
+  run();
+  let latest = "";
+  expect(() =>
+    syncMap(path, repos, {
+      now: () => {
+        file("edit.tsx", "export function Edit(){return <button>Save</button>}");
+        latest = run().generation;
+        return 1;
+      },
+    }),
+  ).toThrow(/newer/);
+  expect(run().generation).toEqual(latest);
+});
+
+test("Page Object navigation and control ownership follow an edit to an imported method", () => {
+  const { file, run, path } = sample();
+  file("order.tsx", `const routes=[{path:'/orders',Component:Edit},{path:'/invoices', Component:Edit}]`);
+  file(
+    "page.spec.ts",
+    `
+ import { Screen as Page } from "./pom";
+ test("apply",async ({page})=>{const view=new Page(page);await view.show();await page.getByTestId('apply').click();await view.next();await page.getByTestId('stale').click()})`,
+  );
+  const db = connectMap(path);
+  try {
+    for (const target of ["/orders", "/invoices"]) {
+      file(
+        "pom.ts",
+        `export class Screen { async show(){ await this.page.goto('${target}') } async next(){ await this.page.goto(unknown) }}`,
+      );
+      run();
+      const rows = db
+        .prepare(
+          "SELECT route_pattern,intent FROM locator_cache JOIN pages USING(page_id) WHERE intent IN ('apply','stale')",
+        )
+        .all();
+      expect(rows).toEqual([{ route_pattern: target, intent: "apply" }]);
+      expect(run().parsed).toBe(0);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("a Page Object click requires a unique destination and never seeds later controls", () => {
+  const { file, path, run } = sample();
+  file(
+    "order.tsx",
+    `
+ function Orders(){return <a href="/checkout">Continue</a>}
+ function Checkout(){return <h1>Payment</h1>}
+ const pages=[{path:'/orders',Component:Orders},{path:'/checkout',Component:Checkout}]`,
+  );
+  file(
+    "pom.ts",
+    `export function screens(page){return {async open(name){await page.getByRole("link",{name}).click()}}}`,
+  );
+  file(
+    "page.spec.ts",
+    `import {screens} from './pom'
+ test("checkout",async({page})=>{const app=screens(page);await app.open("Continue");await page.getByTestId("wrong").click()})`,
+  );
+  run();
+  const db = connectMap(path);
+  try {
+    const titles = () =>
+      db
+        .prepare(
+          "SELECT route_pattern FROM pages JOIN meta ON key='spec_tests:' || page_id WHERE value LIKE '%checkout%'",
+        )
+        .pluck()
+        .all();
+    expect(titles()).toEqual(["/checkout"]);
+    expect(db.prepare("SELECT 1 FROM locator_cache WHERE intent='wrong'").get()).toBeUndefined();
+    file("other.tsx", 'function Other(){return <a href="/orders">Continue</a>}');
+    run();
+    expect(titles()).toEqual([]);
+  } finally {
+    db.close();
+  }
+});
+
+test("an unavailable repository is distinct from an empty repository and can return", () => {
+  const { root, run, path } = sample();
+  const first = run();
+  renameSync(root, `${root}-missing`);
+  const absent = run();
+  expect(absent.generation).not.toEqual(first.generation);
+  expect(absent.warnings[0]?.reason).toContain("unavailable");
+  const db = connectMap(path);
+  try {
+    expect(db.prepare("SELECT last_synced_ms FROM repos").pluck().get()).toBeNull();
+    renameSync(`${root}-missing`, root);
+    expect(run().parsed).toBe(3);
+    expect(db.prepare("SELECT last_synced_ms FROM repos").pluck().get()).toBeTypeOf("number");
+  } finally {
+    db.close();
+  }
+});
+
+test("after a browser has used a source control and frame, a full refresh preserves them", () => {
+  const { run, file, path } = sample();
+  file(
+    "edit.tsx",
+    `export function Edit(){return <><iframe id="payment"/><button data-testid="save">Pay</button></>}`,
+  );
+  run();
+  const db = connectMap(path);
+  try {
+    const id = nav.ensurePage(db, "/orders/:id");
+    const seed = nav.getLocator(db, id, "save");
+    expect(seed?.frame_chain).toBe("#payment");
+    if (!seed) throw new Error("Expected a source control");
+    expect(nav.commitLocator(db, seed, seed)[0]).toBe("stored");
+    file("edit.tsx", "export function Edit(){return <div/>;}");
+    run(true);
+    expect(nav.getLocator(db, id, "save")?.frame_chain).toBe("#payment");
+    expect(nav.pageFrame(db, id)).toBe("#payment");
+  } finally {
+    db.close();
+  }
+});
+
+test("only safe source files count and a previous Git repository cannot fall back to walking excluded files", () => {
+  const { root, file, repos, path } = sample();
+  symlinkSync(join(root, "edit.tsx"), join(root, "other.tsx"));
+  file("absent.spec.ts", "test('excluded',()=>page.goto('/orders/8'))");
+  const result = syncMap(path, repos, {
+    git: (_, cmd, ...args) => {
+      if (cmd === "ls-files") return "edit.tsx\0other.tsx\0";
+      if (cmd === "log") {
+        expect(args).toContain("--since=30 days ago");
+        return "edit.tsx\0";
+      }
+      return "c".repeat(40);
+    },
+  });
+  expect(result.parsed).toBe(1);
+  expect(() => syncMap(path, repos, { git: () => null })).toThrow(/Git could not list/);
+});
+
+test("a server link needs a single application pairing, even when only one backend has a match", () => {
+  const { root, repos, path, file } = sample();
+  const service = join(root, "../service"),
+    other = join(root, "../other");
+  mkdirSync(service);
+  mkdirSync(other);
+  file("edit.tsx", `export function Edit(){fetch('/api/orders');return null}`);
+  writeFileSync(
+    join(service, "Orders.cs"),
+    '[Route("api/orders")] public class OrdersController { [HttpGet] public object List(){return null;} }',
+  );
+  const pair = [...repos, { id: "api", role: "backend", root: service }];
+  const db = connectMap(path);
+  try {
+    const targets = () =>
+      db
+        .prepare("SELECT name FROM code_nodes JOIN code_edges ON node_id=dst WHERE code_edges.kind='api'")
+        .pluck()
+        .all();
+    syncMap(path, pair);
+    expect(targets()).toContain("/api/orders");
+    syncMap(path, [...pair, { id: "other", role: "backend", root: other }]);
+    expect(targets()).toEqual([]);
+  } finally {
+    db.close();
+  }
+});
+
+test.each([
+  "let found = false; found &&= CHECK",
+  "let found = true; found ||= CHECK",
+  "let found = 0; found ??= CHECK",
+  "const {ok = CHECK} = {ok:true}",
+  "const [ok = CHECK] = [true]",
+  "maybe?.add(CHECK)",
+  "maybe?.make().add(CHECK)",
+  "maybe?.[CHECK]",
+  "if(ready) CHECK",
+  "await test.step('inner', async step=>{ step.skip(true); CHECK })",
+])("skip conditional assertions in steps while keeping later checks (%s)", (conditional) => {
+  const { file, run, path } = sample();
+  file(
+    "order.spec.ts",
+    `test('proof', async ({page})=>{
+   await page.goto("/orders/7");
+   await test.step('proof',async()=>{
+    await expect(before).toBeVisible();
+    ${conditional.replace("CHECK", "await expect(hidden).toBeVisible()")};
+    await expect(after).toBeVisible();
+   });
+  })`,
+  );
+  run();
+  const db = connectMap(path);
+  try {
+    const saved = db.prepare("SELECT value FROM meta WHERE key GLOB 'spec_tests:*'").pluck().get();
+    expect(saved).toContain("expect(before)");
+    expect(saved).toContain("expect(after)");
+    expect(saved).not.toContain("hidden");
+  } finally {
+    db.close();
+  }
+});
+
+test("a re-exported default changing name and a Page Object edit invalidate callers behind barrels", () => {
+  const { file, run, path } = sample();
+  file("index.ts", 'export { default as Screen } from "./edit";export { POM } from "./pom";');
+  file(
+    "order.tsx",
+    'import {Screen} from "./index";const pages = [ {path:"/orders",Component:Screen},{path:"/items",Component:Screen} ]',
+  );
+  file(
+    "main.spec.ts",
+    'import {POM} from "./index"; test("open", async({page})=>{await new POM(page).open()})',
+  );
+  const db = connectMap(path);
+  try {
+    for (const [name, target] of [
+      ["Orders", "/orders"],
+      ["Items", "/items"],
+    ] as const) {
+      file("edit.tsx", `export default function ${name}(){return <button>Go</button>}`);
+      file("pom.ts", `export class POM {async open(){await this.page.goto('${target}')}}`);
+      run();
+      expect(
+        db.prepare("SELECT route_pattern FROM pages JOIN meta ON key='spec_tests:' || page_id").pluck().all(),
+      ).toEqual([target]);
+      expect(
+        db
+          .prepare(
+            "SELECT DISTINCT name FROM code_nodes JOIN code_edges ON node_id=dst WHERE code_edges.kind='render'",
+          )
+          .pluck()
+          .all(),
+      ).toEqual([name]);
+    }
+  } finally {
+    db.close();
+  }
+});
+test("two copies of a component cannot supply a unique control or frame, but a partial test selector preserves a unique source identity", () => {
+  const { file, path, run } = sample();
+  file(
+    "order.tsx",
+    `
+ function Badge(){return <><button data-testid="preview">Review</button><iframe id="detail"/></>}
+ function One(){return <Badge/>}
+ function Two(){return <><Badge/><Badge/></>}
+ const urls=[{path:'/single',Component:One},{path:'/double',Component:Two}]`,
+  );
+  file(
+    "main.spec.ts",
+    `test('preview',async({page})=>{
+  await page.goto('/single');await page.getByTestId('preview').click();
+  await page.goto('/double');await page.getByTestId('preview').click()
+ })`,
+  );
+  run();
+  const db = connectMap(path);
+  try {
+    const one = nav.ensurePage(db, "/single"),
+      two = nav.ensurePage(db, "/double");
+    expect(nav.getLocator(db, one, "preview")?.aria_name).toBe("Review");
+    expect(nav.pageFrame(db, one)).toBe("#detail");
+    expect(nav.getLocator(db, two, "preview")).toBeFalsy();
+    expect(nav.pageFrame(db, two)).toBe("");
+  } finally {
+    db.close();
+  }
+});
+test.each([
+  "await test.step('save',async()=>{ test.skip() })",
+  "await test.step('save',async()=>{ throw new Error() })",
+  "await test.step('save',async()=>{await test.step('inner',async()=>{throw err})})",
+])("a step that exits the test cannot establish later coverage (%s)", (body) => {
+  const { file, path, run } = sample();
+  file(
+    "proof.spec.ts",
+    `
+ test.describe('omitted',()=>{if (pending) test.skip();test('omitted',()=>page.goto('/orders/2'))})
+ test('scope',async({page})=>{await page.goto('/orders/1');${body};await expect(total).toBe(5)})
+ test('available',async({page})=>{await page.goto('/orders/4');await test.step('return',()=>{return});expect(safe).toBe(1)})`,
+  );
+  run();
+  const db = connectMap(path);
+  try {
+    const saved = db.prepare("SELECT value FROM meta WHERE key GLOB 'spec_tests:*'").pluck().get();
+    expect(saved).not.toMatch(/omitted|expect\(total\)/);
+    expect(saved).toContain("expect(safe)");
+  } finally {
+    db.close();
+  }
+});
+test.each([
+  "await page.getByRole('link',{name,exact:false}).click()",
+  "await page.getByRole('link',{name}).click();await page.getByRole('link',{name:'Other'}).click()",
+  "name = name + '!';await page.getByRole('link',{name}).click()",
+])("ambiguous Page Object links do not establish a visit (%s)", (body) => {
+  const { file, path, run } = sample();
+  file("edit.tsx", `export function Edit(){return <a href="/orders/8">Details</a>}`);
+  file("app.ts", `export function app(page){return {async open(name){${body}}}}`);
+  file(
+    "main.spec.ts",
+    `import {app} from './app';test('go',async({page})=>{await app(page).open('Details')})`,
+  );
+  run();
+  const db = connectMap(path);
+  try {
+    expect(db.prepare("SELECT count(*) FROM meta WHERE key GLOB 'spec_tests:*'").pluck().get()).toBe(0);
+  } finally {
+    db.close();
+  }
+});
+test("a dynamic HTTP verb and a mutation sharing a query name never imply a verified server binding", () => {
+  const { root, repos, path, file } = sample();
+  const service = join(root, "../service");
+  mkdirSync(service);
+  file("edit.tsx", `export function Edit(){fetch('/orders',{method:chooseVerb()});return null}`);
+  file("query.graphql", "query MyOrders { orders }");
+  writeFileSync(
+    join(service, "Orders.cs"),
+    `
+ [Route("orders")] public class OrdersController { [HttpDelete] public object Remove(){return null;} }
+ [ExtendObjectType("Mutation")] public class Mutations {public object Orders(){return null;}}`,
+  );
+  syncMap(path, [...repos, { id: "service", role: "backend", root: service }]);
+  const db = connectMap(path);
+  try {
+    expect(db.prepare("SELECT count(*) FROM code_edges WHERE kind IN ('api','resolver')").pluck().get()).toBe(
+      0,
+    );
+    expect(db.prepare("SELECT count(*) FROM code_nodes WHERE kind IN ('api','resolver')").pluck().get()).toBe(
+      2,
+    );
+  } finally {
+    db.close();
+  }
+});

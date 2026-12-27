@@ -1,6 +1,6 @@
 # 12. Index TypeScript in-process with ast-grep, not the TypeScript compiler
 
-Status: Accepted
+Status: Superseded for the TypeScript Source Map in 0.2.1. The original decision remains the basis of the temporary Python implementation.
 
 The Source Map parses TS, TSX, JS, JSX and C# with `ast-grep-py`, a locked
 wheel, and resolves modules, aliases and tsconfig paths with its own code. It
@@ -45,3 +45,24 @@ address. Link the test to that Page when the method always clicks one link and
 source links with that exact text all open the same mapped Page. Without a
 source link, use the only mapped Page with that text as its `h1`. Any other
 label links nothing. Controls used after such a click stay unlinked.
+
+## Replacement decision in 0.2.1
+
+Use the TypeScript 6.0.3 compiler interface to bind references to declarations
+through imports, aliases and re-exports. An in-memory host supports isolated
+snippets with no installed dependencies. Resolve package exports and module
+conditions with oxc-resolver and accept results only within the indexed
+inputs. Parse GraphQL documents with the GraphQL parser. A sync executes
+neither the application nor its tests.
+
+The old name-based traversal connected unrelated Pages to components with
+shared helpers. In the Wayline evaluation it suggested five extra Pages
+for DeviceDetails. Compiler bindings narrow the matches to the three Pages
+that actually render that component. Loading a compiler increases the cost
+of a refresh. Keep it outside the read-only lookup process.
+
+Use ast-grep with the pinned C# grammar for standalone sources. Check the
+platform-specific native library and grammar before loading either file.
+An optional local index.scip can supply additional cross-file references.
+The analyzer never launches .NET. Preserve the Existing Test citation
+rules above and the lookup limits in ADR-0003.

@@ -5,5 +5,6 @@ export default defineConfig({
     include: ["tests/**/*.{test,spec}.ts"],
     setupFiles: ["tests/temporary-home.ts"],
     fileParallelism: true,
+    maxWorkers: 2,
   },
 });
