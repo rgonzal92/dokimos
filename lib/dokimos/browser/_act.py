@@ -1,13 +1,13 @@
 """Validate the shape of browser actions before any step runs."""
 
 import re
-from typing import TYPE_CHECKING, get_args, get_type_hints
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qsl, urlsplit
 
 import msgspec
-from playwright.async_api import Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
+from dokimos.browser._roles import named_role
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import REF_TOKEN, Act, MacroStep, StepResult, opt_str
 from dokimos.core.report import AttemptFailure, AttemptOutcome
@@ -16,7 +16,6 @@ from dokimos.core.sanitize import mask, private
 if TYPE_CHECKING:
     from dokimos.browser.snapshot import Snapshot
 
-_ROLES = get_args(get_type_hints(Page.get_by_role)["role"])
 _SAFE_CSS = re.compile(
     r"""(?:[.\w#* ,+~-]|>(?!>)|\[(?:data-[\w-]+|id|name|class|type|role|aria-label)(?:=[\w."'-]+)?\])+"""
 )
@@ -51,12 +50,6 @@ def parse_selector(target: str, checking: bool) -> tuple[str, str]:
     if checking and prefix in ("role", "text") and mask(target) != target:
         raise ValueError("Use a non-sensitive selector for a UI check.")
     return prefix, value
-
-
-def named_role(target: str) -> tuple[str, str] | None:
-    prefix, _, value = target.partition(":")
-    role, _, name = value.partition(":")
-    return (role, name) if prefix == "role" and role in _ROLES and name.strip() else None
 
 
 def safe_identity(value: str) -> bool:

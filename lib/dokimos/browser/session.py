@@ -10,16 +10,17 @@ from functools import partial
 from urllib.parse import urlsplit
 
 import msgspec
-from playwright.async_api import Error, Page
+from playwright.async_api import Error, Locator, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
-from dokimos.browser import _accessibility, _api, _navigation, _prerequisites, locators
+from dokimos.browser import _accessibility, _api, _errors, _navigation, _prerequisites, locators
 from dokimos.browser._act import query_keys, rejection, step_error, timeout_hint, validate_act
 from dokimos.browser._checkpoint import Checkpoint
 from dokimos.browser._health import SAVED_EXPIRY, TAB_STOP, PageHealth
+from dokimos.browser._record_port import Host, PlaywrightRecordPort
 from dokimos.browser.field_state import FieldTracker
 from dokimos.browser.monitors import Monitor
-from dokimos.browser.record_guard import RecordGuard
+from dokimos.browser.record_guard import RecordGuard, StepHooks
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
@@ -36,6 +37,7 @@ from dokimos.core.report import (
 from dokimos.core.sanitize import fence, mask
 from dokimos.store import navigation as nav
 
+type _Place = tuple[str | None, int]
 type Settle = Callable[[Monitor], Awaitable[None]]
 
 
@@ -78,7 +80,8 @@ class LivePage:
         )
         self._monitor.set_raw_console(cfg.browser.keep_raw_console)
         self._settle_page = partial(options.settle, self._monitor)
-        self._guard = RecordGuard.for_page(self._view, conn, self._fields, self._settle_page, wait)
+        self._port = PlaywrightRecordPort(self._view, conn, self._fields, self._settle_page, wait)
+        self._guard = RecordGuard(self._port, wait)
         self._health = PageHealth(
             page, cfg.app, self._monitor, self._view.clear, options.expiry_hint, options.reset_hint
         )
@@ -110,7 +113,7 @@ class LivePage:
 
     async def close(self) -> None:
         try:
-            self._guard.close()
+            self._guard.forget_focus()
             await self._view.close()
             await self._fields.close()
         finally:
@@ -189,16 +192,16 @@ class LivePage:
                 cmd = await self._view.qualify(cmd)
                 if request.api:
                     await _api.admit(self._view, self.cfg.app, request, self._current_location()[1])
-                page_id = 0 if live else self._current_location()[2]
+                self._port.page_id = page_id = 0 if live else self._current_location()[2]
                 if all(s.op == "check" for s in cmd.steps):
                     await self._check_page()
                     await locators.check_targets(self._view, self.conn, cmd.steps, page_id)
-                await self._guard.plan(cmd.steps, page_id)
-            except _prerequisites.UnsafeSession as exc:
+                await self._guard.plan(cmd.steps)
+            except _errors.UnsafeSession as exc:
                 return self._admission_stop(str(exc), AttemptFailure.SAFETY)
             except ValueError as exc:
                 reason = self.health_error() or str(exc)
-            except Error:
+            except (Error, _errors.PageError):
                 reason = self.health_error() or "Cannot verify references. Take a fresh snapshot."
         if reason:
             stop = (
@@ -244,24 +247,12 @@ class LivePage:
         except (ValueError, Error):
             return "Identity lost at capture. Stop."
 
-    async def _control(
-        self, step: MacroStep, route: str | None, page_id: int, *, proof: bool, path: str | None = None
-    ) -> tuple[str | None, str | None]:
-        if step.op == "check":
-            checkpoint = self._checkpoint if proof else None
-            await locators.check(self._view, self.conn, step, page_id, checkpoint, self._fields)
-            return None, None
-        target = await locators.control(self._view, self.conn, step, route, page_id, load_cfg=self._load_cfg)
+    async def _control(self, step: MacroStep, place: _Place, path: str | None = None) -> locators.Control:
+        target = await locators.control(self._view, self.conn, step, *place, load_cfg=self._load_cfg)
         await self._check_page()
-        if step.op == "wait":
-            await target.element.wait_for(state="visible")
-            if proof:
-                await self._checkpoint.reveal(self._view, target.element, step)
-        else:
-            if path is not None and not self.cfg.app.allowed(self.page.url, base_only=True):
-                raise _prerequisites.Refused("Navigation requires the configured application.")
-            await self._guard.dispatch(target.element, step, path)
-        return nav.commit_locator(self.conn, target.anchor, target.cached, target.frame)
+        if path is not None and not self.cfg.app.allowed(self.page.url, base_only=True):
+            raise _errors.Refused("Navigation requires the configured application.")
+        return target
 
     async def _observe(self, step: MacroStep) -> AttemptOutcome:
         if reason := await self._health.resolve_401():
@@ -296,39 +287,34 @@ class LivePage:
                 png = image
         return ScreenshotCapture(png, failed, required or not png)
 
-    async def _wait(
-        self, step: MacroStep, route: str | None, page_id: int, *, proof: bool
-    ) -> tuple[str | None, str | None]:
+    async def _wait(self, step: MacroStep, place: _Place, *, proof: bool) -> locators.Control:
         """Run a wait. It changes nothing, so a timeout or a duplicate match allows a corrected read."""
         cause: Exception
-        root = locators.wait_root(self._view, self.conn, step, page_id)
+        root = locators.wait_root(self._view, self.conn, step, place[1])
         try:
             async with asyncio.timeout(self._wait_seconds):
-                return await self._control(step, route, page_id, proof=proof)
+                target = await self._control(step, place)
+                await target.element.wait_for(state="visible")
+                if proof:
+                    await self._checkpoint.reveal(self._view, target.element, step)
+                return target
         except (BrowserTimeout, TimeoutError) as exc:
             cause, reason = exc, timeout_hint(self._view, step, root)
         except Error as exc:
             if "strict mode violation" not in str(exc):
                 raise
-            cause, reason = exc, await locators.ambiguous_wait(self._view, self.conn, step, page_id)
-        raise _prerequisites.WaitTimeout(reason, step) from cause
+            cause, reason = exc, await locators.ambiguous_wait(self._view, self.conn, step, place[1])
+        raise _errors.WaitTimeout(reason, step) from cause
 
     async def _run_step(
-        self,
-        step: MacroStep,
-        route: str | None,
-        page_id: int,
-        values: list[str],
-        proof: bool,
-        batch: Batch | None,
-    ) -> tuple[str | None, str | None]:
+        self, step: MacroStep, place: _Place, values: list[str], *, proof: bool, visit: bool
+    ) -> locators.Control | None:
+        """Run a step that changes no control. Return the control that a wait found."""
         val, scope = opt_str(step.value), opt_str(step.scope)
         if step.op == "scroll":
             await self._view.scroll_region(scope)
         elif step.op == "goto":
-            await _navigation.goto(
-                self.page, self.cfg, step.target, bool(batch and batch.visit), self._monitor.expire
-            )
+            await _navigation.goto(self.page, self.cfg, step.target, visit, self._monitor.expire)
         elif step.op in ("back", "reload"):
             await _navigation.history(self.page, self.cfg, step.op, self._check_page)
         elif step.op == "eval":
@@ -338,14 +324,12 @@ class LivePage:
             async with asyncio.timeout(5):
                 result = await self._view.root(scope).evaluate(script)
             values.append(fence(msgspec.json.encode(result).decode(), 10, 1000))
-        elif step.op == "press" and not step.target and val:
-            await self._guard.press_key(step)
         elif step.op == "wait":
-            return await self._wait(step, route, page_id, proof=proof)
+            return await self._wait(step, place, proof=proof)
         else:
-            path = batch.navigation.path if batch and batch.navigation else None
-            return await self._control(step, route, page_id, proof=proof, path=path)
-        return None, None
+            checkpoint = self._checkpoint if proof else None
+            await locators.check(self._view, self.conn, step, place[1], checkpoint, self._fields)
+        return None
 
     async def _batch_snapshot(
         self, cmd: Act, error: str | None, *, wait_timeout: bool
@@ -380,69 +364,83 @@ class LivePage:
         error = route = None
         snap_text: str | msgspec.UnsetType = msgspec.UNSET
         url = ""
+        place: _Place = (None, 0)
+        used: locators.Control | None = None
+        visit = bool(batch and batch.visit)
+        path = batch.navigation.path if batch and batch.navigation else None
 
-        async def prepare(step: MacroStep, route: str | None) -> None:
+        async def locate(step: MacroStep) -> Locator:
+            nonlocal used
+            used = await self._control(step, place, path)
+            return used.element
+
+        async def perform(step: MacroStep) -> None:
+            nonlocal used
+            proof = requested and completed + 1 == len(cmd.steps)
+            used = await self._run_step(step, place, values, proof=proof, visit=visit)
+
+        async def before(step: MacroStep) -> None:
+            nonlocal place
             if sampling and live and batch:
                 await _prerequisites.wait_sample(self._view, live, batch)
+            if live and (completed or (sampling and batch)):
                 await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
-            if completed:
-                await self._guard.recheck(step)
-                if live:
-                    await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
             if batch and batch.visit and live:
                 await _prerequisites.arrival(self._view, self.conn, batch, live, step.op)
             elif live and batch:
-                await _prerequisites.verify(self._view, request, step, route)
+                await _prerequisites.verify(self._view, request, step, place[0])
+                place = place[0], 0
+            await self._check_page()
+            self._monitor.advance(f"step {completed + 1}, {effect}", step.op)
+            self._port.page_id = place[1]
+
+        async def after(step: MacroStep) -> None:
+            nonlocal completed, place, used
+            if used:
+                outcome, intent = nav.commit_locator(self.conn, used.anchor, used.cached, used.frame)
+                if outcome and intent:
+                    cache.append((completed + 1, outcome, mask(intent)))
+                used = None
+            if not cmd.burst:
+                await self._settle(step.op, cmd.steps, last=completed + 1 == len(cmd.steps))
+            await self._check_page(check_tab=False)
+            place = self._current_location()[1:]
+            completed += 1
+            if self._monitor.stopped:
+                raise ValueError(TAB_STOP)
 
         async def run_steps() -> None:
-            nonlocal completed, failure, error, wait
-            _, route, page_id = self._current_location()
-            visit = bool(batch and batch.visit)
-            for position, step in enumerate(cmd.steps, 1):
-                try:
-                    await prepare(step, route)
-                    await self._check_page()
-                    self._monitor.advance(f"step {position}, {effect}", step.op)
-                    proof = requested and position == len(cmd.steps)
-                    page_id = 0 if live and not visit else page_id
-                    async with self._guard.step(cmd.steps[completed:], page_id, first=not completed) as step:
-                        outcome, intent = await self._run_step(step, route, page_id, values, proof, batch)
-                    if outcome and intent:
-                        cache.append((position, outcome, mask(intent)))
-                    if not cmd.burst:
-                        await self._settle(step.op, cmd.steps, last=position == len(cmd.steps))
-                    await self._check_page(check_tab=False)
-                    _, route, page_id = self._current_location()
-                    completed += 1
-                    if self._monitor.stopped:
-                        raise ValueError(TAB_STOP)
-                except (ValueError, Error, TimeoutError, TypeError) as exc:
-                    error, failure = step_error(self._view, exc, step)
-                    if isinstance(exc, _prerequisites.WaitTimeout) and exc.step is not None:
-                        wait = exc.step, page_id
-                    if failure is locators.CheckFailed and not cmd.burst:
-                        await self._settle("check", cmd.steps[:completed], last=True)
-                    break
+            nonlocal failure, error, wait, place
+            place = self._current_location()[1:]
+            self._port.host = Host(locate, perform, path)
+            try:
+                await self._guard.run(cmd.steps, planned=True, hooks=StepHooks(before, after))
+            except (ValueError, Error, _errors.PageError, TimeoutError, TypeError) as exc:
+                error, failure = step_error(self._view, exc, cmd.steps[min(completed, len(cmd.steps) - 1)])
+                if isinstance(exc, _errors.WaitTimeout) and exc.step is not None:
+                    wait = exc.step, place[1]
+                if failure is _errors.CheckFailed and not cmd.burst:
+                    await self._settle("check", cmd.steps[:completed], last=True)
             if cmd.burst:
                 await self._settle_page()
                 await self._view.check_documents()
             if interruption := await self._health.resolved_error(check_url=False):
                 error = interruption
-                failure = _prerequisites.UnsafeSession if self._health.unverified else None
+                failure = _errors.UnsafeSession if self._health.unverified else None
             await capture()
 
         async def capture() -> None:
             nonlocal url, route, error, failure, snap_text, image
-            if failure is _prerequisites.UnsafeSession:
+            if failure is _errors.UnsafeSession:
                 return
             self._monitor.advance(f"evidence after {completed} completed steps")
             url, route, _ = self._current_location()
             if live and batch and (sampling or (live.prepare and not error)):
                 try:
                     await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
-                    if not error or failure is locators.CheckFailed:
+                    if not error or failure is _errors.CheckFailed:
                         await _prerequisites.confirm(self._view, request, cmd.steps[0], route)
-                except _prerequisites.UnsafeSession as exc:
+                except _errors.UnsafeSession as exc:
                     failure, error = type(exc), str(exc)
                     return
                 except ValueError as exc:
@@ -452,27 +450,27 @@ class LivePage:
                         else ("Preparation result uncertain. Never replay.", None)
                     )
             self._view.note_steps(cmd.steps)
-            retry = wait is not None and failure is _prerequisites.WaitTimeout
+            retry = wait is not None and failure is _errors.WaitTimeout
             snap_text, error = await self._batch_snapshot(cmd, error, wait_timeout=retry)
             changed = requested and await self._checkpoint.changed(cmd, batch, self._view)
             take = cmd.screenshot or error or changed or (requested and self._monitor.activity)
             if (take or sampling) and url and not self.health_error(check_tab=False):
                 image = await self._screenshot(failed=bool(error), required=bool(take))
             if not await self._checkpoint.verified():
-                failure = None if error else _prerequisites.Cropped
+                failure = None if error else _errors.Cropped
                 error = error or "Checkpoint cropped or obscured. For cells, check the row. Never replay."
 
         async def finish() -> None:
             nonlocal error, failure, snap_text
             recovery_snapshot = wait is not None and isinstance(snap_text, str)
-            if wait and error and (recovery_snapshot or failure is _prerequisites.WaitTimeout):
+            if wait and error and (recovery_snapshot or failure is _errors.WaitTimeout):
                 if self._health.usable():
                     snap_text, error = await locators.wait_diagnostic(
                         self._view, self.conn, snap_text, error, *wait
                     )
             if post := await self._health.resolved_error(check_url=recovery_snapshot):
                 error = post
-                failure = _prerequisites.UnsafeSession if self._health.unverified else None
+                failure = _errors.UnsafeSession if self._health.unverified else None
                 snap_text = msgspec.UNSET
 
         _, (errors, counts, seen) = await self._monitor.run(run_steps)
@@ -490,10 +488,10 @@ class LivePage:
             evidence=counts,
             cache=tuple(cache),
             snapshot=snap_text,
-            check_failed=failure is locators.CheckFailed or msgspec.UNSET,
+            check_failed=failure is _errors.CheckFailed or msgspec.UNSET,
             query_keys=query_keys(self.page.url, self.cfg) if url and not self.expired else msgspec.UNSET,
         )
-        stop = failure.failure if failure and issubclass(failure, _prerequisites.AttemptStop) else None
+        stop = failure.failure if failure and issubclass(failure, _errors.AttemptStop) else None
         if stop in (AttemptFailure.WAIT_TIMEOUT, AttemptFailure.CROPPED) and not (image and image.png):
             stop = None
         safe = not self.expired and not self._health.unverified

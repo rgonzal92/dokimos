@@ -47,6 +47,10 @@ async def test_boundary_settle_runs_before_each_later_entry_and_captures_debounc
     assert res.ok and res.steps_completed == 5
     # Each later fill waits for a re-sort before focus. One final wait collects late activity.
     assert settle_calls == 4 + 1
+    await app.snapshot()
+    settle_calls = 0
+    burst = (await app.browser.execute(Act(silent_steps[:2], burst=True))).result
+    assert burst and burst.ok and settle_calls == 1 + 1
 
     # Debounced onChange XHR (~25ms) triggered by fill is still settled and observed at batch end.
     await app.snapshot()

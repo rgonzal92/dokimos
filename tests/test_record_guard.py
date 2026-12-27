@@ -2,12 +2,12 @@
 
 import asyncio
 from collections.abc import Callable
-from typing import Any, cast
+from functools import partial
+from typing import Any
 
 import pytest
-from playwright.async_api import ElementHandle, Locator
 
-from dokimos.browser.record_guard import RecordGuard
+from dokimos.browser.record_guard import PageError, PreparedStep, RecordGuard, StepHooks
 from dokimos.core.models import MacroStep as Step
 
 pytestmark = pytest.mark.asyncio
@@ -29,21 +29,25 @@ FORM = [
 class FakeElement:
     """Stand for a field that has the focus until a page takes it away."""
 
-    focused = True
+    focused, select = True, False
+    problem: Exception | None = None
 
-    async def evaluate(self, script: str, given: Any = None) -> bool:
+    async def has_focus(self) -> bool:
+        if self.problem:
+            raise self.problem
         return self.focused
 
-    async def wait_for_element_state(self, state: str) -> None:
+    async def is_connected(self) -> bool:
+        return True
+
+    async def is_select(self) -> bool:
+        return self.select
+
+    async def takes_entries(self) -> bool:
+        return True
+
+    async def wait_editable(self) -> None:
         pass
-
-
-class FakeLocator:
-    def __init__(self, field: FakeElement) -> None:
-        self.field = field
-
-    async def element_handle(self) -> FakeElement:
-        return self.field
 
 
 class FakePage:
@@ -67,38 +71,38 @@ class FakePage:
         self.calls.append("validate")
         await self.read()
 
-    async def find(self, step: Step, page_id: int, limit: int) -> None:
+    async def find(self, step: Step, limit: int) -> None:
         """Refs come from the tree. A named target that needs a lookup is missing."""
         if (step.target or "").startswith("role:"):
             raise ValueError("No match")
-        return
 
-    async def pin(self, ref: str, value: str | None) -> ElementHandle:
-        return cast(ElementHandle, self.field)
+    async def pin(self, ref: str, value: str | None) -> FakeElement:
+        return self.field
 
-    async def send(self, step: Step, element: Locator | ElementHandle | None) -> None:
+    async def prepare(self, step: Step, *, pin: bool) -> PreparedStep:
+        element = self.field if step.op in ("fill", "press") and step.target else None
+        return PreparedStep(partial(self.send, step, pin), element)
+
+    async def send(self, step: Step, pin: bool) -> None:
         self.calls.append(f"{step.op} {step.target or 'focus'}")
-        self.pinned.append(isinstance(element, FakeElement))
+        self.pinned.append(pin)
         self.on_send()
 
+    async def before(self, step: Step) -> None:
+        self.calls.append("before")
+
+    async def after(self, step: Step) -> None:
+        self.done += 1
+
     async def run(self, *steps: Step) -> int:
-        """Run a batch as the page host does. Return the completed steps and keep any refusal raised."""
+        """Run a batch and return its completed steps. `done` still counts them after a refusal."""
         self.done = 0
-        await self.guard.plan(list(steps), 0)
-        for position in range(len(steps)):
-            if position:
-                await self.guard.recheck(steps[position])
-            async with self.guard.step(list(steps[position:]), 0, first=position == 0) as step:
-                if step.op == "press" and not step.target:
-                    await self.guard.press_key(step)
-                else:
-                    await self.guard.dispatch(cast(Locator, FakeLocator(self.field)), step)
-            self.done += 1
+        await self.guard.run(list(steps), hooks=StepHooks(self.before, self.after))
         return self.done
 
     @property
     def sent(self) -> list[str]:
-        return [call for call in self.calls if call not in ("settle", "validate")]
+        return [call for call in self.calls if call not in ("settle", "validate", "before")]
 
 
 async def test_a_row_control_after_an_entry_is_refused_before_the_entry() -> None:
@@ -210,8 +214,8 @@ async def test_a_later_change_waits_for_the_page_and_an_unguarded_one_checks_its
     page = FakePage()
     await page.run(Step("hover", ORDER), Step("fill", ORDER, "9"), Step("fill", NOTE, "7"))
     hover, fill, late = (page.calls.index(call) for call in page.sent)
-    assert page.calls[hover:fill] == [page.calls[hover], "validate"]
-    assert page.calls[fill + 1 : late] == ["settle", "validate"]
+    assert page.calls[hover + 1 : fill] == ["validate", "before"]
+    assert page.calls[fill + 1 : late] == ["before", "settle", "validate"]
 
 
 async def test_only_an_entry_after_another_one_is_sent_to_the_checked_element() -> None:
@@ -403,7 +407,7 @@ async def test_a_combobox_only_allows_new_options() -> None:
     with pytest.raises(ValueError, match="does not show yet"):
         await page.run(FILL, option)
     assert page.sent == []
-    await page.guard.plan([FILL, open_list, option], 0)
+    await page.guard.plan([FILL, open_list, option])
 
 
 @pytest.mark.parametrize(
@@ -436,3 +440,50 @@ async def test_a_field_that_becomes_ambiguous_is_not_filled() -> None:
     with pytest.raises(ValueError, match="moved the records"):
         await page.run(FILL, Step("fill", NOTE, "7"))
     assert page.sent == ["fill " + ORDER]
+
+
+@pytest.mark.parametrize(("move", "kept"), [(Step("hover", NOTE), True), (CHOOSE, True), (SAVE, False)])
+async def test_only_a_click_forgets_a_field_that_lost_the_focus(move: Step, kept: bool) -> None:
+    page = FakePage([*FORM, KIND])
+    await page.run(FILL)
+    page.field.focused = False
+    page.guard.sync(page.tree, True)
+    await page.run(move)
+    page.guard.sync(page.tree, True)
+    if kept:
+        with pytest.raises(ValueError, match="no longer has the focus"):
+            await page.run(KEY)
+    else:
+        assert await page.run(KEY) == 1
+
+
+@pytest.mark.parametrize(("key", "select", "sent"), [("Tab", True, 1), ("Tab", False, 0), ("Enter", True, 0)])
+async def test_only_tab_may_leave_a_choice_that_does_not_have_the_focus(
+    key: str, select: bool, sent: int
+) -> None:
+    page = FakePage([*FORM, KIND])
+    await page.run(FILL)
+    page.field.focused, page.field.select = False, select
+    press = Step("press", "s1:e7", key)
+    if sent:
+        assert await page.run(press) == 1
+    else:
+        with pytest.raises(ValueError, match="no longer has the focus"):
+            await page.run(press)
+    assert len(page.sent) == 1 + sent
+
+
+@pytest.mark.parametrize("problem", [TimeoutError("Slow"), PageError("Closed")], ids=type)
+async def test_a_failed_focus_read_refuses_a_key_alone_once_and_stops_a_targeted_one(
+    problem: Exception,
+) -> None:
+    page = FakePage()
+    await page.run(FILL)
+    page.field.problem = problem
+    with pytest.raises(type(problem)):
+        await page.run(Step("press", ORDER, "Enter"))
+    page.guard.sync(FORM, True)
+    with pytest.raises(ValueError, match="no longer has the focus"):
+        await page.run(KEY)
+    assert len(page.sent) == 1
+    assert await page.run(KEY) == 1

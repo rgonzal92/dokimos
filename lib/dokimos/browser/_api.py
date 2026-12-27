@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import msgspec
 from playwright.async_api import CDPSession, Error, Page, Request, Response
 
-from dokimos.browser._refs import disposed
+from dokimos.browser._handles import disposed
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.api import ApiCheck, ApiResult
 from dokimos.core.config import App

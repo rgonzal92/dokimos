@@ -4,7 +4,7 @@ from urllib.parse import urljoin
 from playwright.async_api import Page
 
 from dokimos.browser import auth
-from dokimos.browser._prerequisites import UnsafeSession
+from dokimos.browser._errors import UnsafeSession
 from dokimos.core.config import WorkspaceConfig
 
 

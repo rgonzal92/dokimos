@@ -13,6 +13,7 @@ from graphlib import TopologicalSorter
 from importlib import import_module
 from importlib.util import resolve_name
 from pathlib import Path
+from typing import get_args, get_type_hints
 
 import pytest
 
@@ -140,6 +141,25 @@ def test_playwright_loads_only_in_the_browser_package() -> None:
             if any(name.partition(".")[0] == "playwright" for name in names):
                 found.append(f"{path.relative_to(ROOT)}:{node.lineno}")
     assert not found, f"Import Playwright inside the function that needs it: {found}"
+
+
+def test_record_guard_loads_without_playwright() -> None:
+    """A fresh interpreter shows what the import pulls in. Other tests here already loaded Playwright."""
+    script = (
+        "import sys, dokimos.browser.record_guard\n"
+        "print(sorted(name for name in sys.modules if name.partition('.')[0] == 'playwright'))"
+    )
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30)  # noqa: S603 - fixed interpreter and script
+    assert (done.stdout.strip(), done.stderr) == ("[]", "")
+
+
+def test_role_selectors_accept_exactly_the_roles_playwright_does() -> None:
+    from playwright.async_api import Page
+
+    source = ast.parse((LIB / "browser" / "_roles.py").read_text())
+    texts = [node.value for node in ast.walk(source) if isinstance(node, ast.Constant)]
+    listed = max((text for text in texts if isinstance(text, str)), key=len).split()
+    assert sorted(get_args(get_type_hints(Page.get_by_role)["role"])) == listed
 
 
 # Name Pages with declared_page_route or normalize_route. A route's written text splits a Page (#65).
