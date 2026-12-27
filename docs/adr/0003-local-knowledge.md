@@ -173,3 +173,20 @@ unchanged.
 When the sidecar reaches its size cap, drop older run buckets before active
 ones so workspace counters keep updating. An unavailable run bucket reports
 `unrecorded`.
+
+## TypeScript storage in 0.2
+
+Separate the rebuildable Source Map in `.dokimos/map.db` from the durable
+QA records in `.dokimos/ledger.db`. Sync owns map generations and reconciles
+learned navigation in place. It has no authority to erase plans, Evidence
+Declarations, run history or Findings. Use stable route names across the
+two files because a rebuild can change numeric Page IDs.
+
+Use a short-lived process for a read-only snapshot with a 250 ms default
+deadline. The pinned SQLite binary lacks a progress callback. A timer in
+the calling process can stop a blocked native query and report a Gap.
+Verify the database and its side files, disable trusted schemas and require
+query-only access. Keep the best-effort usage sidecar independent.
+
+The Python commands continue using the original Workspace until cutover.
+Do not remove the old database, plans, journals or images after import.

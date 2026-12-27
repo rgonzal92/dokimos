@@ -1,0 +1,9 @@
+[
+  "package.json",
+  "package-lock.json",
+  "scripts/node-runtime.mjs",
+  "dist/guard.mjs",
+  "dist/tree-sitter-bash.wasm",
+  "dist/web-tree-sitter.wasm",
+  "dist/guard-LICENSES.txt"
+]

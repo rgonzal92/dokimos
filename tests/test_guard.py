@@ -57,7 +57,8 @@ def test_scope() -> None:
     assert rule["hooks"] == [
         {
             "type": "command",
-            "command": 'python3 -IS "${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"',
+            "command": "env -u NODE_OPTIONS -u NODE_PATH node "
+            '"${CLAUDE_PLUGIN_ROOT}/dist/guard.mjs" || exit 2',
             "timeout": 5,
         }
     ]
@@ -405,11 +406,11 @@ def test_guard_subprocess_timings(command: str, expected: str, tmp_path: Path) -
     (tmp_path / ".dokimos/config.toml").write_text('[app]\nallowed_hosts = ["stage.example.test"]\n')
     name = command if command.startswith("mcp__") or command == "Read" else "Bash"
     frame = msgspec.json.encode({"tool_name": name, "tool_input": {"command": command}})
-    interpreter = shutil.which("python3")
+    interpreter = shutil.which("node")
     assert interpreter
     start = time.perf_counter()
     result = subprocess.run(  # noqa: S603 - only the actual hook runs
-        [interpreter, "-IS", HOOKS / "guard.py"],
+        [interpreter, HOOKS.parent / "dist/guard.mjs"],
         cwd=tmp_path,
         input=frame,
         capture_output=True,

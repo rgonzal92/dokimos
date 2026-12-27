@@ -1,0 +1,35 @@
+{
+  "name": "dokimos",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.1",
+    "better-sqlite3": "13.2.0",
+    "koffi": "3.5.1",
+    "smol-toml": "1.9.1",
+    "valibot": "1.6.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "24.19.5",
+    "dependency-cruiser": "18.9.1",
+    "esbuild": "0.28.2",
+    "fast-check": "5.0.1",
+    "jscpd": "5.4.4",
+    "knip": "6.59.0",
+    "tree-sitter-bash": "0.25.1",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2",
+    "web-tree-sitter": "0.27.3"
+  },
+  "scripts": {
+    "build:guard": "node scripts/build-guard.mjs",
+    "check": "biome check --error-on-warnings && tsc --noEmit && knip && depcruise --config dependency-cruiser.mjs src tests/*.test.ts && node scripts/check-source.ts && jscpd src --min-lines 8 --min-tokens 16 --threshold 0 && node scripts/build-guard.mjs --check",
+    "test": "vitest run"
+  }
+}

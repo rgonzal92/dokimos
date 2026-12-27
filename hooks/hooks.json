@@ -2,11 +2,11 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^Read$|^Grep$|^Glob$|Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*[Jj][Ii][Rr][Aa].*|mcp__.*[Aa]tlassian.*|mcp__plugin_dokimos_dokimos__.*",
+        "matcher": "^Read$|^Grep$|^Glob$|Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*[Jj][Ii][Rr][Aa].*|mcp__.*[Aa][Tt][Ll][Aa][Ss][Ss][Ii][Aa][Nn].*|mcp__plugin_dokimos_dokimos__.*",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -IS \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"",
+            "command": "env -u NODE_OPTIONS -u NODE_PATH node \"${CLAUDE_PLUGIN_ROOT}/dist/guard.mjs\" || exit 2",
             "timeout": 5
           }
         ]

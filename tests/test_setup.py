@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -61,10 +62,14 @@ def test_marketplace_setup(tmp_path: Path) -> None:
         folder.mkdir(parents=True)
     shutil.copy(root / "scripts/dokimos", plugin / "scripts")
     shutil.copytree(root / "lib", plugin / "lib", ignore=shutil.ignore_patterns("__pycache__"))
-    for name in (".claude-plugin", "skills", "hooks"):
+    for name in (".claude-plugin", "skills", "hooks", "src"):
         shutil.copytree(root / name, plugin / name)
     for name in ("uv.lock", ".mcp.json", "pyproject.toml"):
         shutil.copy(root / name, plugin)
+
+    for name in json.loads((root / "src/core/inventory.json").read_text()):
+        (plugin / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(root / name, plugin / name)
 
     (tools / "uv").write_text("""#!/bin/sh
 set -eu
@@ -85,6 +90,7 @@ fi
 exit "$SYNC_STATUS"
 """)
     (tools / "uv").chmod(0o700)
+    (tools / "node").symlink_to(shutil.which("node") or "node")
     for name in ("git", "python3", "google-chrome"):
         (tools / name).symlink_to(sys.executable)
     env = {
@@ -357,7 +363,6 @@ def _launch(root: Path, data: Path, app: Path, *args: str) -> subprocess.Complet
 
 
 def test_concurrent_receipt_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import json
     from concurrent.futures import ThreadPoolExecutor
 
     from dokimos.bootstrap import PLATFORM
@@ -372,6 +377,7 @@ def test_concurrent_receipt_verification(tmp_path: Path, monkeypatch: pytest.Mon
     uv = tools / "uv"
     uv.write_text('#!/bin/sh\ntest "$1" = python || exit 4\necho "$BASE_PYTHON"\n')
     uv.chmod(0o700)
+    (tools / "node").symlink_to(shutil.which("node") or "node")
     monkeypatch.setenv("PATH", str(tools) + ":" + os.defpath)
     monkeypatch.setenv("BASE_PYTHON", str(Path(sys.executable).resolve()))
     key = json.loads((root / "lib/dokimos/runtime.json").read_text())["fingerprint"]
@@ -398,14 +404,13 @@ def test_concurrent_receipt_verification(tmp_path: Path, monkeypatch: pytest.Mon
         assert "/orders" in _launch(root, data, app, "find", "orders").stdout
 
 
-def test_check_needs_tomllib_for_the_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_check_needs_node_for_the_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     app, tools = tmp_path / "app", tmp_path / "tools"
     app.mkdir()
     tools.mkdir()
-    # Only tomllib is missing. uv still finds a newer Python, so nothing else can stop the check.
     stubs = {
         "uv": f"echo {shlex.quote(str(Path(sys.executable).resolve()))}",
-        "python3": f'case "$*" in *tomllib*) exit 1 ;; esac\nexec {shlex.quote(sys.executable)} "$@"',
+        "node": "exit 1",
     }
     for name, body in stubs.items():
         (tools / name).write_text(f"#!/bin/sh\n{body}\n")
@@ -413,12 +418,10 @@ def test_check_needs_tomllib_for_the_guard(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.defpath)
     result = _launch(Path(__file__).resolve().parents[1], tmp_path / "data", app, "--check")
     assert result.returncode == 1 and not result.stdout
-    assert "Python 3.11 or newer with tomllib available as python3" in result.stderr
+    assert "Node.js 24 or newer" in result.stderr
 
 
 def test_damaged_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import json
-
     from dokimos.bootstrap import PLATFORM
     from runtime_fixture import fake_runtime
 
@@ -485,8 +488,6 @@ def test_damaged_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_receipt_recovery_and_python_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import json
-
     from dokimos.bootstrap import PLATFORM
     from runtime_fixture import fake_runtime
 

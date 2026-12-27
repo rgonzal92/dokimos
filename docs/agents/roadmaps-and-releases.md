@@ -40,6 +40,9 @@ Update `LINE_LIMIT` in `tests/check_release.py`, its boundary tests in
    Python files under `lib/` and `hooks/`. It excludes blank lines, comment-only
    lines and Python module, class and function docstrings. Lines shared with
    code still count, as do strings used for SQL, scripts and help text.
+   Check TypeScript separately under `src/` with the same 34,000-line
+   limit. Use Node.js 24 and `npm ci --ignore-scripts` before the release
+   check. Run `npm run check` and `npm test` alongside the Python checks.
 4. Before merging work from a roadmap in `.roadmap/`, record each
    hard-to-reverse decision it made in `docs/adr/`. `.roadmap/` stays local, so
    a reason left only there is lost.

@@ -471,3 +471,12 @@ Count distinct Pages in report scope and when checking decisive evidence.
 For example, `/orders/:order/` and `/orders/:id` name one Page. Listing both
 cannot excuse evidence from a different Page. Literal path segments and
 optional parameters remain distinct. Keep the original names in the journal.
+
+## Run history in the TypeScript ledger
+
+Keep runs and their ordered events in the private ledger database described
+in ADR-0003. A run ID and event number identify one immutable event.
+Reject updates, deletes and replacement of an existing event. A correction
+gets a new event. A group of related writes commits in one transaction.
+Preserve the original journal and its meaning during migration. Importing
+history cannot issue a batch, authorize an action or replay a request.

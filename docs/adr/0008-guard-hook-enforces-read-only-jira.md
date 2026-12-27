@@ -184,3 +184,20 @@ checks cannot detect credentials stored under an ordinary file name.
 Allowing every extension would expose unrelated settings and data.
 Keeping all repository searches subject to prompts would interrupt
 routine investigation even in a verified source folder.
+
+## Bundled Guard in 0.2
+
+Run the PreToolUse hook with Node.js 24 or newer. Ship the JavaScript
+bundle, WebAssembly runtime, Bash grammar and license notices together.
+This works before setup without running npm or loading local packages.
+Clear Node startup overrides and block a failed hook invocation.
+
+The Bash parser exposes nested commands and redirections for inspection
+without executing the input. Check every denial before prompts, and
+prompts before any narrow permission grant. Unresolved syntax cannot
+earn a grant. The Guard is still a preflight check. Dokimos isolates its
+own document helpers separately under ADR-0009.
+
+During the migration keep the Python implementation available as a
+reference. Validate the bundled assets against a fresh build and run
+the Guard tests without installed packages in the plugin directory.

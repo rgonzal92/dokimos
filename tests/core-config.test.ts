@@ -1,0 +1,258 @@
+import { appendFileSync, chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import {
+  allowed,
+  changedLimits,
+  currentSourceLine,
+  InvalidApplicationRevision,
+  loadConfig,
+  signInUrl,
+  signingIn,
+} from "../src/core/config.ts";
+
+let workspace: string;
+let file: string;
+const app = '[app]\nbase_url="https://app.example.test"\n';
+const repo = '[[repos]]\nid="web"\nroot="."\nrole="frontend"\n';
+beforeEach(() => {
+  workspace = mkdtempSync(join(tmpdir(), "dokimos-config-"));
+  file = join(workspace, "config.toml");
+});
+afterEach(() => {
+  rmSync(workspace, { recursive: true });
+});
+
+function load(extra: string, diagnose = false) {
+  writeFileSync(file, app + extra, { mode: 0o600 });
+  return loadConfig(file, { diagnose });
+}
+
+test("load the shipped template, apply defaults, and reject stale or linked settings", () => {
+  const cfg = loadConfig("lib/dokimos/config.example.toml");
+  expect(cfg.browser).toMatchObject({
+    channel: "chrome",
+    headless: true,
+    shared: false,
+    viewport: { width: 1280, height: 720 },
+  });
+  expect(cfg.jira).toMatchObject({ ticket_timeout_seconds: 90, auth_timeout_seconds: 5 });
+  expect(cfg.app.base_url).toBe("https://app.example.test");
+  const saved = load(repo);
+  expect(loadConfig(file)).toBe(saved);
+  expect(saved.repos[0]?.role).toBe("frontend");
+  expect(() => load(repo + repo)).toThrow(/Duplicate repository ID/);
+  load(repo);
+  appendFileSync(file, "#".repeat(1024 * 1024));
+  expect(() => loadConfig(file)).toThrow(/too large/);
+  symlinkSync(file, join(workspace, "link"));
+  expect(() => loadConfig(join(workspace, "link"))).toThrow(/ELOOP/);
+});
+
+test.each([
+  'base_url = "file:///tmp"',
+  'base_url = "https://user:pw@example.test"',
+  'base_url = "https://app.example.test"\nallowed_hosts = ["example.test/path"]',
+  'base_url = "https://app.example.test"\n[browser]\nviewport = {height = -1}',
+  'base_url = "https://app.example.test"\nunknown = true',
+] as const)("reject invalid app or browser settings %s", (invalid) => {
+  writeFileSync(file, `[app]\n${invalid}`);
+  expect(() => loadConfig(file)).toThrow(/Check settings in/);
+});
+
+test("sign-in and application origins stay separate, including implied default ports", () => {
+  const target = load('allowed_hosts=["cdn.example.test:443"]\nauth_hosts=["login.example.test:443"]').app;
+  for (const url of ["https://app.example.test:443/page", "https://cdn.example.test/!"])
+    expect(allowed(target, url)).toBe(true);
+  for (const url of [
+    "https://app.example.test:9000",
+    "https://app.example.test.evil.test",
+    "https://app.example.test\\page",
+    "https://app.example.test/a b",
+    "http://app.example.test",
+    "https://user@app.example.test/",
+    "ftp://cdn.example.test/",
+    "https://[invalid",
+    "https://login.example.test:0",
+    "https://login.example.test:",
+    "https://login.example.test:65536",
+    "https://login.example.test:bad",
+    "https://login.example.test/\n",
+    "https://cdn.example.test:8443",
+  ]) {
+    expect(allowed(target, url), url).toBe(false);
+    expect(signInUrl(target, url)).toBe(false);
+  }
+  expect(signingIn(target, "https://login.example.test/")).toBe(true);
+  expect(signInUrl(target, "https://cdn.example.test/sign-in")).toBe(true);
+  expect(signInUrl(target, "https://app.example.test/?next=/login")).toBe(false);
+  expect(allowed(target, "https://cdn.example.test/", true)).toBe(false);
+  expect(allowed(target, "https://login.example.test/")).toBe(false);
+  expect(() => load('auth_hosts=["app.example.test:443"]')).toThrow(/Keep auth_hosts separate/);
+  expect(() => load('auth_hosts=["other.test"]\nallowed_hosts=["other.test"]')).toThrow(
+    /Keep auth_hosts separate/,
+  );
+});
+
+test("reject unverified and private revisions without echoing the value", () => {
+  for (const revision of ["pending", "UNKNOWN", "with spaces", "password-example", "a".repeat(65), 3]) {
+    const read = () => load(`revision=${JSON.stringify(revision)}`);
+    expect(read).toThrow(InvalidApplicationRevision);
+    expect(read).toThrow(/Set app\.revision to a known, non-sensitive/);
+    expect(read).not.toThrow(JSON.stringify(revision));
+  }
+});
+
+test.each([
+  ["map", "discovery_lookups", 1, 50],
+  ["map", "discovery_excerpts", 1, 30],
+  ["map", "discovery_excerpt_lines", 10, 500],
+  ["browser", "settle_timeout_seconds", 2, 10],
+  ["browser", "wait_timeout_seconds", 4, 15],
+] as const)("%s.%s allows whole numbers in a fixed range", (section, name, low, high) => {
+  const read = (value: string | number) => load(`[${section}]\n${name}=${value}`);
+  for (const value of [low, high]) expect(read(value)[section]).toMatchObject({ [name]: value });
+  for (const bad of [low - 1, high + 1, -98765, '"secret-42"', "true", "[7]"]) {
+    expect(() => read(bad)).toThrow(`Set ${name} to a whole number from ${low} to ${high} in`);
+    expect(() => read(bad)).not.toThrow(/secret|98765|true|bool|str/);
+  }
+});
+
+test("diagnostics reveal approved section and limit names only", () => {
+  expect(changedLimits(load("").map)).toBe("");
+  expect(
+    changedLimits(load('[map]\ndiscovery_lookups=21\npermission_helpers=["allows","may*Invoice"]').map),
+  ).toBe(" discovery_lookups=21");
+  const check = () =>
+    load(
+      '[browser]\nsecret_marker=1\n[jira]\nauth_timeout_seconds=97\n[map]\npermission_helpers=["a*b*c"]',
+      true,
+    );
+  expect(check).toThrow(/browser[\s\S]*jira[\s\S]*map/);
+  expect(check).not.toThrow(/97|secret_marker/);
+  expect(() => load("[[private]]\nsecret_marker=1", true)).toThrow(/unknown sections or keys/);
+});
+
+test.each([
+  "auth_timeout_seconds=31",
+  "auth_timeout_seconds=true",
+  "ticket_timeout_seconds=0",
+  "ticket_timeout_seconds=301",
+  'ticket_timeout_seconds="60"',
+])("reject invalid Jira deadline %s", (bad) => {
+  expect(() => load(`[jira]\n${bad}`)).toThrow(/Check settings in jira/);
+});
+
+test("limit Standing Approval to the configured Agency and permitted routine changes", () => {
+  const rule = (agency: string, allow: string) =>
+    load(`[standing_approval]\nagency="${agency}"\nallow=${allow}\n`);
+  expect(load("").standing_approval).toBeNull();
+  expect(rule("Staging North", '["create"]').standing_approval).toEqual({
+    agency: "Staging North",
+    allow: ["create"],
+    role: "",
+  });
+  for (const bad of [
+    '["delete"]',
+    '["save","send"]',
+    "[]",
+    '["save","save"]',
+    '["save"]\nrole=" "',
+    '["save"]\nexpires="never"',
+  ])
+    expect(() => rule("Staging", bad)).toThrow(/standing_approval in \.dokimos/);
+  expect(() => rule("  ", '["save"]')).toThrow(/standing_approval/);
+});
+
+test.each([
+  ["", "save"],
+  ["/items", " "],
+  ["https://app.example.test", "save"],
+  ["/items", "save"],
+] as const)("require exact, unique Counted Controls for %s %s", (route, intent) => {
+  const entry = `[[counted_controls]]\nroute="${route}"\nintent="${intent}"\n`;
+  expect(() => load(route === "/items" && intent === "save" ? entry + entry : entry)).toThrow(
+    /Check settings in/,
+  );
+});
+
+test("Field State Checks require private settings on the configured origin", () => {
+  const field =
+    '[field_state]\nroute="/edit"\nframe_origin="https://app.example.test"\ngroup="dialog"\nrow="line"\nfield="qty"\nposition=1\n';
+  expect(load(field).field_state?.error_slot).toBeNull();
+  chmodSync(file, 0o644);
+  expect(() => loadConfig(file)).toThrow(/0600/);
+  chmodSync(file, 0o600);
+  for (const bad of [
+    "position=0",
+    'field="line"',
+    'route="*"',
+    'group="dialog "]',
+    'frame_origin="https://elsewhere.test"',
+  ]) {
+    const name = bad.split("=")[0];
+    expect(() => load(field.replace(new RegExp(`${name}=.*`), bad))).toThrow(/Check settings in/);
+  }
+  expect(load("").field_state).toBeNull();
+  chmodSync(file, 0o666);
+  expect(() => loadConfig(file, { safe: true })).toThrow(/Unsafe/);
+});
+
+test("only trust a verified Jira project, site and known acceptance sources", () => {
+  const jira =
+    '[jira]\nproject_key="APP"\nacceptance_criteria_field="customfield_22"\ntrusted_criteria_site="https://jira.example.test"\ntrusted_criteria=["section","customfield_22"]\nstrict_confirmation=true';
+  expect(load(jira).jira.strict_confirmation).toBe(true);
+  expect(load("").jira.trusted_criteria).toEqual([]);
+  for (const bad of [
+    jira.replace("APP", "app"),
+    jira.replace("https", "http"),
+    jira.replace("customfield_22", "other"),
+    jira.replace("section", "description"),
+  ]) {
+    expect(() => load(bad)).toThrow(/jira/);
+  }
+});
+
+test("accept one GitLab environment or release prefix for each unique component", () => {
+  const target =
+    '[[gitlab.components]]\nid="web"\nhost="gitlab.example.test"\nproject="team/web"\nenvironment="staging"\n';
+  expect(load(target).gitlab.components[0]).toMatchObject({
+    id: "web",
+    environment: "staging",
+    release_prefix: "",
+  });
+  expect(load(target.replace("environment", "release_prefix")).gitlab.components[0]?.release_prefix).toBe(
+    "staging",
+  );
+  for (const bad of [
+    target + target,
+    `${target}release_prefix="v"`,
+    `${target}token="private"`,
+    target.replace("staging", " "),
+    target.replace('"web"', '"unknown"'),
+    target.replace("team/web", "team/../web"),
+    target.replace("gitlab.example.test", "--help"),
+  ])
+    expect(() => load(bad)).toThrow(/Check settings in gitlab/);
+});
+
+test("knowledge declarations refer to configured repositories and ordinary files only", () => {
+  const item = '[[knowledge]]\nid="K1"\nrepo="web"\nfile="rules.json"\npurpose="requirement"\nrevision=1\n';
+  expect(load(repo + item).knowledge[0]?.purpose).toBe("requirement");
+  for (const path of ["SECRET.json", "Tokens.json", "app/Auth.json", "PRIVATE.json", "../rules.json"])
+    expect(() => load(repo + item.replace("rules.json", path))).toThrow(/knowledge/);
+  expect(() => load(item)).toThrow(/knowledge/);
+  expect(() => load(repo + item + item)).toThrow(/knowledge/);
+});
+test("a citation must match a current verified frontend line", () => {
+  const repos = load(repo.replace('root="."', `root="${workspace}"`)).repos;
+  const line = { file: "web:page.tsx", line: 2, text: "<p>Total</p>" };
+  writeFileSync(join(workspace, "page.tsx"), "// checkout\n   <p>Total</p>\n");
+  expect(currentSourceLine(line, repos)).toBe(true);
+  expect(currentSourceLine(line, repos, (source) => source.includes("pending"))).toBe(false);
+  expect(currentSourceLine({ ...line, line: 3 }, repos)).toBe(false);
+  for (const file of ["web:auth.tsx", "web:../page.tsx", "web:.page.tsx", "api:page.tsx"])
+    expect(currentSourceLine({ ...line, file }, repos)).toBeNull();
+  expect(currentSourceLine({ ...line, text: "password=oops" }, repos)).toBeNull();
+});

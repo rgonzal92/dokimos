@@ -1,5 +1,10 @@
 # Coding standards
 
+For TypeScript use Node.js 24 LTS and install the locked tools with
+`npm ci --ignore-scripts`. Run `npm run check` and `npm test`. After changing
+the Guard run `npm run build:guard` and include the regenerated bundle.
+Keep SQL inside `src/store/` and tests on public interfaces.
+
 Before development, run `scripts/check-env` from the checkout. It checks `.venv`
 or `UV_PROJECT_ENVIRONMENT`, the locked dependencies, development tools, system
 browser and the checkout loaded by tests, child processes and the installed
@@ -68,7 +73,7 @@ decision.
    - Import heavy modules inside the function that needs them.
    - `test_playwright_loads_only_in_the_browser_package` checks where Playwright
      may load. The MCP server launches no browser until a browser call.
-   - The Guard must start fast under system Python (ADR-0008).
+   - The Guard must start fast under Node.js (ADR-0008).
 
 5. **Rebuild derived data when extraction changes.**
    - When a change alters what a sync derives, raise `EXTRACTION_REVISION` in

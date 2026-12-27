@@ -83,3 +83,13 @@ At 29,809 production lines, the previous cap left 191 lines. The user
 approved a 34,000-line limit for API verification and accessibility testing.
 The estimated 2,250–3,700 additional lines leave 491–1,941 lines of headroom.
 Individual module, function and tool definition limits stay unchanged.
+
+## Count each implementation during migration
+
+Apply the same 34,000-line cap independently to Python and TypeScript.
+Count TypeScript under `src/` from source tokens, including multiline
+strings. Ignore blank and comment-only lines. Include new non-ignored
+files in the working check. Compare committed files at each revision in
+the release check. Generated Guard assets are checked against their
+sources and excluded from the source count. Retire the Python count
+when that implementation is removed.

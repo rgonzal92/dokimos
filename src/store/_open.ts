@@ -1,0 +1,45 @@
+import { closeSync, constants, fstatSync, lstatSync } from "node:fs";
+import { basename, dirname } from "node:path";
+import Database from "better-sqlite3";
+import { openDirectory, safeFile } from "../core/files.ts";
+import { openAt } from "../core/linux.ts";
+import { verifiedBinding } from "./_native.ts";
+
+function create(folder: number, name: string) {
+  try {
+    closeSync(openAt(folder, name, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+}
+
+function check(path: string, required: boolean) {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (info ? !safeFile(info) : required) throw new Error("Unsafe database or journal.");
+  return info;
+}
+
+export function openDatabase(path: string, readonly = false) {
+  const name = basename(path);
+  if (!name || name !== name.trim() || path.endsWith("/") || path.includes("\0") || !path.isWellFormed())
+    throw new Error("Unsafe database name.");
+  const folder = openDirectory(dirname(path));
+  try {
+    const dir = fstatSync(folder);
+    if (dir.uid !== process.getuid?.() || dir.mode & 0o022) throw new Error("Unsafe database folder.");
+    const file = `/proc/self/fd/${folder}/${name}`;
+    for (const suffix of ["-wal", "-shm", "-journal"]) check(file + suffix, false);
+    if (!check(file, readonly)) {
+      create(folder, name);
+      check(file, true);
+    }
+    return new Database(file, {
+      readonly,
+      fileMustExist: true,
+      timeout: readonly ? 50 : 5000,
+      nativeBinding: verifiedBinding(),
+    });
+  } finally {
+    closeSync(folder);
+  }
+}

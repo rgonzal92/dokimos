@@ -9,10 +9,11 @@ fail() {
     exit 1
 }
 
-for tool in uv git python3; do
+for tool in uv git python3 node npm; do
     command -v "$tool" >/dev/null || { echo "Install $tool and put it on PATH." >&2; exit 1; }
 done
-python3 -IS -c 'import tomllib' || { echo "Guard needs python3 with tomllib on PATH." >&2; exit 1; }
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) < 24 ? 1 : 0)' ||
+    fail "Use Node.js 24 or newer for the Guard."
 for tool in python pytest ruff mypy pyright pylint vulture dokimos; do
     [ -f "$bin/$tool" ] && [ -x "$bin/$tool" ] || fail "Missing executable $bin/$tool."
 done

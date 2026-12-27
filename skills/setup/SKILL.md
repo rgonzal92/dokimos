@@ -14,7 +14,7 @@ PDF checks are user-only. Follow `skills/setup/pdf-check.md` and never run pdf-c
 
 ## 1. Check before installing
 
-Run `--check` alone to check Git, Python and uv. Never install system tools or browsers.
+Run `--check` alone to check Node.js, Git, Python and uv. Never install system tools or browsers.
 On `APPROVAL_REQUIRED <hash>`, explain that uv installs locked runtime packages in private
 plugin storage. Wait for explicit approval for this install. Stop if declined or unanswered.
 Only then run `--install <hash>` with that exact hash. Recheck and ask again if the lock changes.

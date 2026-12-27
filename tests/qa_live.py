@@ -231,6 +231,8 @@ def trial(
                 "lib",
                 "uv.lock",
                 "pyproject.toml",
+                "src",
+                *json.loads((root / "src/core/inventory.json").read_text()),
             ],
         )
         site = base / "site"
