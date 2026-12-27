@@ -85,8 +85,18 @@ async def test_checkpoint_shows_the_whole_nested_comparison(
     target = Step(op, "role:table:Comparison", "visible" if op == "check" else msgspec.UNSET, scope)
     result = await app.act([target], screenshot=True)
     assert result.ok and result.screenshot_path
-    image = base64.b64encode(Path(result.screenshot_path).read_bytes()).decode()
-    pixels = await page.evaluate(
+    pixels = await _pixel_counts(page, result.screenshot_path)
+    assert pixels["lime"] == 640 * 180 - 120 * 24 and pixels["masked"] == 0
+
+    await page.evaluate("""document.body.insertAdjacentHTML('beforeend',
+        '<div style="position:fixed;inset:0 0 50% 0;background:red"></div>')""")
+    blocked = await app.act([target], screenshot=True)
+    assert not blocked.ok and blocked.screenshot_path and "obscured" in str(blocked.error)
+    assert blocked.check_failed is msgspec.UNSET
+
+
+async def _pixel_counts(page: Page, screenshot: str) -> dict[str, int]:
+    pixels: dict[str, int] = await page.evaluate(
         """async png => {
         const img = new Image();
         img.src = 'data:image/png;base64,' + png;
@@ -96,22 +106,60 @@ async def test_checkpoint_shows_the_whole_nested_comparison(
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0);
         const {data} = ctx.getImageData(0,0,img.width,img.height);
-        let lime = 0, masked = 0;
+        let lime = 0, masked = 0, red = 0;
         for(let i = 0; i < data.length; i += 4) {
             if(data[i] === 0 && data[i+1] === 255 && data[i+2] === 0) lime++;
             if(data[i] === 255 && data[i+1] === 0 && data[i+2] === 255) masked++;
+            if(data[i] === 255 && data[i+1] === 0 && data[i+2] === 0) red++;
         }
-        return [lime, masked];
+        return {lime, masked, red};
     }""",
-        image,
+        base64.b64encode(Path(screenshot).read_bytes()).decode(),
     )
-    assert pixels == [640 * 180 - 120 * 24, 0]
+    return pixels
 
-    await page.evaluate("""document.body.insertAdjacentHTML('beforeend',
-        '<div style="position:fixed;inset:0 0 50% 0;background:red"></div>')""")
-    blocked = await app.act([target], screenshot=True)
-    assert not blocked.ok and blocked.screenshot_path and "obscured" in str(blocked.error)
-    assert blocked.check_failed is msgspec.UNSET
+
+@pytest.mark.parametrize("op", ["check", "wait"])
+@pytest.mark.parametrize(
+    ("cover", "events"), [("none", "auto"), ("auto", "auto"), (None, "none"), (None, "auto")]
+)
+async def test_checkpoint_uses_visibility_independent_of_pointer_events(
+    app: Harness,
+    op: Literal["check", "wait"],
+    cover: str | None,
+    events: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from dokimos.surface.cli import main
+    from report_helpers import issue, record, start
+
+    assert (await app.act([HOME])).ok
+    page = app.page
+    await page.set_viewport_size({"width": 1280, "height": 720})
+    table = f"""<div role="table" aria-label="Comparison"
+        style="width:400px;height:100px;background:lime;pointer-events:{events}"></div>"""
+    if cover:
+        table += f'<div style="position:fixed;inset:0;background:red;pointer-events:{cover}"></div>'
+    await page.set_content(table)
+    await app.snapshot()
+    assert record(start("run", "/items/:id")) == 0
+    expected = "Comparison visible"
+    token = issue(capsys, expected=expected)
+    step = Step(op, "role:table:Comparison", "visible" if op == "check" else msgspec.UNSET)
+    result = await app.act([step], run_id=token, screenshot=True)
+    assert result.screenshot_path and result.check_failed is msgspec.UNSET
+    pixels = await _pixel_counts(page, result.screenshot_path)
+    assert pixels["lime"] == (0 if cover else 400 * 100)
+    assert pixels["red"] == (1280 * 720 if cover else 0)
+    claim = dict(kind="assessment", case="C0", attempt=1, batch=token, actual=expected)
+    assert record(claim | dict(decisive=True, conclusion="match")) == 0
+    assert main(argv=["report", "trial"]) == 0
+    report = capsys.readouterr().out
+    if cover:
+        assert "## C0 BLOCKED" in report and '"error":"cropped"' in report
+        assert not result.ok and "obscured" in str(result.error)
+    else:
+        assert result.ok and "## C0 PASS" in report
 
 
 async def test_checkpoint_cannot_skip_deep_ancestors(app: Harness) -> None:

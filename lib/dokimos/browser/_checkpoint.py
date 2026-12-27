@@ -7,36 +7,30 @@ import msgspec
 from playwright.async_api import ElementHandle, Error, Locator
 
 from dokimos.browser._env import PageEnv
-from dokimos.browser._handles import FIELDS, control_snapshot, disposed
+from dokimos.browser._handles import FIELDS, control_snapshot
 from dokimos.browser._snapshot import Snapshot
 from dokimos.core.models import Act, MacroStep
 from dokimos.core.report import Batch
 
-_VISIBLE = """(el, child) => {
-    if (!el.checkVisibility({opacityProperty:true,visibilityProperty:true})) return null;
-    const box = el.getBoundingClientRect();
-    const [x,y,w,h] = child
-        ? [box.left+el.clientLeft+child[0], box.top+el.clientTop+child[1], child[2], child[3]]
-        : [box.left, box.top, box.width, box.height];
-    if (w <= 0 || h <= 0 || x < 0 || y < 0 || x+w > innerWidth || y+h > innerHeight) return null;
-    const dx = Math.min(2,w/2), dy = Math.min(2,h/2);
-    const hits = [[x+w/2,y+h/2],[x+w/2,y+dy],[x+w/2,y+h-dy],[x+dx,y+h/2],[x+w-dx,y+h/2]];
-    return hits.every(([a,b]) => el.contains(document.elementFromPoint(a,b))) ? [x,y,w,h] : null;
-}"""
+_VISIBLE = """el => new Promise(resolve => {
+    const observer = new IntersectionObserver(([entry]) => {
+        observer.disconnect();
+        const {width, height} = entry.boundingClientRect;
+        resolve(entry.isVisible && entry.intersectionRatio === 1 && width > 0 && height > 0);
+    }, {trackVisibility:true, delay:100});
+    observer.observe(el);
+})"""
 
 
 async def _visible(node: ElementHandle) -> bool:
     with suppress(TimeoutError):
         async with asyncio.timeout(1):
-            box = await node.evaluate(_VISIBLE)
             frame = await node.owner_frame()
             for _ in range(8):
-                if not box or not frame or not frame.parent_frame:
+                if not frame or not frame.parent_frame:
                     break
-                async with disposed(await frame.frame_element()) as owner:
-                    box = await owner.evaluate(_VISIBLE, box)
                 frame = frame.parent_frame
-            return bool(box and frame and not frame.parent_frame)
+            return bool(frame and not frame.parent_frame and await node.evaluate(_VISIBLE))
     return False
 
 
