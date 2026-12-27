@@ -9,8 +9,8 @@ from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser._roles import named_role
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.models import REF_TOKEN, Act, MacroStep, StepResult, opt_str
-from dokimos.core.report import AttemptFailure, AttemptOutcome
+from dokimos.core.models import REF_TOKEN, Act, MacroStep, Outcome, StepResult, opt_str
+from dokimos.core.report import AttemptFailure, AttemptOutcome, AttemptRequest, execute_batch
 from dokimos.core.sanitize import mask, private
 
 if TYPE_CHECKING:
@@ -150,6 +150,17 @@ def rejection(
     """Refuse a call before any of its steps start."""
     result = StepResult(False, 0, "", auth_expired=expired, error=reason, evidence=counts)
     return AttemptOutcome(result, failure)
+
+
+async def refuse(
+    cmd: Act, reason: str, failure: AttemptFailure | None = None, *, expired: bool = False
+) -> Outcome:
+    """Refuse a call that has no page to act on. A recorded batch keeps the refusal in its run."""
+
+    async def reject(_: AttemptRequest) -> AttemptOutcome:
+        return rejection(reason, failure, expired=expired)
+
+    return await execute_batch(cmd, reject, validate=validate_act, admit=reject)
 
 
 def timeout_hint(view: "Snapshot", step: MacroStep, root: str | None = None) -> str:

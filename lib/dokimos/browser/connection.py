@@ -16,7 +16,7 @@ from typing import Literal, NamedTuple, Protocol
 from playwright.async_api import Error, Page
 
 from dokimos.browser import auth
-from dokimos.browser._act import rejection, validate_act
+from dokimos.browser._act import refuse, validate_act
 from dokimos.browser._diagnostics import activity_summary
 from dokimos.browser._health import SAVED_EXPIRY, TAB_STOP
 from dokimos.browser.monitors import Monitor
@@ -24,7 +24,7 @@ from dokimos.browser.session import LivePage, PageOptions, Settle
 from dokimos.browser.shared import Client, Reply, Request
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.models import Act, Command, Outcome, Reset, Snapshot
-from dokimos.core.report import AttemptFailure, AttemptOutcome, AttemptRequest, execute_batch
+from dokimos.core.report import AttemptFailure
 from dokimos.store import db
 
 RESET_FAILED = "Reset failed. Get approval before retrying browser_reset."
@@ -297,19 +297,14 @@ class Browser:
             return Outcome(error=auth.SETUP)
         try:
             if isinstance(command, Act) and self._live is None:
-                blocked = self._blocked if self._shared is None else None
-                reason = (blocked.reason if blocked else None) or validate_act(command)
+                if self._blocked and not self._shared:
+                    expired = self._blocked.cause == "sign_in"
+                    return await refuse(command, self._blocked.reason, expired=expired)
+                reason = validate_act(command)
                 if not reason and not self._shared and command.steps[0].op == "field_state":
                     reason = "Field state needs a current snapshot."
                 if reason:
-
-                    async def reject(request: AttemptRequest) -> AttemptOutcome:
-                        expired = blocked is not None and blocked.cause == "sign_in"
-                        failure = None if blocked else AttemptFailure.PREFLIGHT
-                        invalid = None if blocked else validate_act(request.cmd)
-                        return rejection(invalid or reason, failure, expired=expired)
-
-                    return await execute_batch(command, reject, validate=validate_act, admit=reject)
+                    return await refuse(command, reason, AttemptFailure.PREFLIGHT)
             return await (self._execute_shared(command) if self._shared else self._execute_local(command))
         except ValueError as exc:
             return Outcome(error=str(exc))
