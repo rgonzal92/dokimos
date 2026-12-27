@@ -364,7 +364,7 @@ def test_verify_fix_checks_the_current_target() -> None:
 
     Path(".dokimos/config.toml").write_text('[app]\nbase_url="https://app.example.test"\n')
     case = dict(id="C0", intent="VERIFY FIX", criteria=["AC1"], pages=["/items"], prerequisites=[])
-    assert record(start() | dict(cases=[case], selected=["C0"], started_ms=0)) == 0
+    assert record(start() | dict(cases=[case], selected=["C0"])) == 0
     deployment = dict(
         source="user",
         observed_ms=DEFAULT_ENV.now_ms(),

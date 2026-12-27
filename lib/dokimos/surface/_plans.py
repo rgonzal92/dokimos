@@ -110,30 +110,6 @@ def _show(lines: Iterable[str]) -> None:
     print(fence("\n".join(lines), _LINES, 200 * _LINES, whole_lines=True))
 
 
-def _decode[T](raw: str, kind: type[T]) -> T:
-    """Read the agent's JSON. An error names the position and our own fields, never the input."""
-    import msgspec
-
-    from dokimos.core.record_errors import details, expected
-
-    try:
-        return msgspec.json.decode(raw, type=kind)
-    except msgspec.ValidationError as exc:
-        try:
-            data = msgspec.json.decode(raw)
-        except msgspec.MsgspecError:
-            data = None
-        issue = details(exc, kind, data)
-        place = issue.path.lstrip(".") or "the JSON"
-        if issue.unknown:
-            hint = "Use only the documented fields"
-        else:
-            hint = f"Supply {issue.missing or expected(issue.model)}"
-        raise SettingsError(f"Invalid --record at {place}. {hint}. See skills/run/ledger.md.") from None
-    except msgspec.MsgspecError:
-        raise SettingsError("Invalid --record. Supply one valid JSON value.") from None
-
-
 def _inventory(
     args: argparse.Namespace, cfg: WorkspaceConfig, database: Path, target: str, base: str
 ) -> tuple[ObligationInventory, bool]:
@@ -275,11 +251,11 @@ def _show_preserved(name: str, kept: str) -> None:
 
 def _save(args: argparse.Namespace, database: Path) -> None:
     from dokimos.codemap.pwtest import verify_citations
-    from dokimos.core.plan import PlanUpdate, apply_save
+    from dokimos.core.plan import apply_save, decode_update
     from dokimos.core.report import CITED_FILE_CAP
     from dokimos.store.plan_files import plan_folder, plan_name
 
-    name, update = plan_name(args.plan), _decode(args.record, PlanUpdate)
+    name, update = plan_name(args.plan), decode_update(args.record)
     with plan_folder(write=True) as folder:
         verified = verify_citations(database, update.citations())
         ledger, summary = apply_save(folder.load(name), update, verified=verified)
@@ -297,11 +273,11 @@ def _save(args: argparse.Namespace, database: Path) -> None:
 
 
 def _confirm(args: argparse.Namespace) -> None:
-    from dokimos.core.plan import Confirmation, apply_confirm
+    from dokimos.core.plan import apply_confirm, decode_confirmations
     from dokimos.core.sanitize import shown
     from dokimos.store.plan_files import plan_folder, plan_name
 
-    name, answers = plan_name(args.plan), _decode(args.record, tuple[Confirmation, ...])
+    name, answers = plan_name(args.plan), decode_confirmations(args.record)
     with plan_folder(write=True) as folder:
         ledger = apply_confirm(folder.load(name), answers)
         kept = folder.save(ledger)

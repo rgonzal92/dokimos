@@ -438,7 +438,6 @@ def test_opening_reviews_are_recorded_together(env: ReportEnv) -> None:
     [
         ([decision(), msgspec.structs.replace(REQUEST, record="two words")], r"batch\.record"),
         ([decision(), msgspec.structs.replace(REQUEST, attempt=2)], r"batch\.attempt"),
-        ([decision(), msgspec.structs.replace(REQUEST, build="mine")], r"Omit batch\.build"),
         ([msgspec.structs.replace(decision(), rule="Gap"), REQUEST], r"decision\.rule blocks"),
         ([msgspec.structs.replace(decision(), note="token=secret"), REQUEST], r"decision\.note"),
         ([decision(), msgspec.structs.replace(REQUEST, snapshot_id="s1")], "live Prerequisites"),

@@ -58,8 +58,6 @@ def fill[E: Start | Rollout](event: E, fetched: DeploymentHistory) -> E:
 
 def confirm(proof: Deployment, fetched: tuple[Deployment, ...], configured: bool) -> None:
     """With GitLab configured, only its own evidence or the user can link a correction."""
-    if proof.links:
-        raise SettingsError("Omit deployment links. Dokimos reads them from GitLab.")
     if not configured or proof.source == "user":
         return
     if proof.source == "history":

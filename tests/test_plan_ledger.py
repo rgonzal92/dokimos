@@ -411,7 +411,6 @@ def test_a_plan_holds_more_cases_than_the_old_caps() -> None:
         ({"source": ""}, "source"),
         ({"status": "BLOCKED"}, "reason"),
         ({"status": "UNCONFIRMED", "expected": ""}, "suggested expected"),
-        ({"deferred": "later"}, "Omit deferred"),
         ({"fix_components": ["api"]}, "fix_components"),
         ({"steps": "x" * 2001}, "2,000"),
     ],

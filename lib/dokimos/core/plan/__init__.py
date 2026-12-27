@@ -10,6 +10,8 @@ from dokimos.core.plan._confirm import apply_confirm as apply_confirm
 from dokimos.core.plan._done import PriorRun as PriorRun
 from dokimos.core.plan._done import completed as completed
 from dokimos.core.plan._inference import match_evidence as match_evidence
+from dokimos.core.plan._input import decode_confirmations as decode_confirmations
+from dokimos.core.plan._input import decode_update as decode_update
 from dokimos.core.plan._model import Citation as Citation
 from dokimos.core.plan._model import CoverageLedger as CoverageLedger
 from dokimos.core.plan._render import render_markdown as render_markdown

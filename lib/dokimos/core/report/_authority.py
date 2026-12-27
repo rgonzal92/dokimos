@@ -82,8 +82,6 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
         return batch
 
     def _mapped(self, visit: Visit, env: ReportEnv) -> Visit:
-        if visit.generation:
-            raise SettingsError("Omit batch.visit.generation. Dokimos verifies the current map.")
         try:
             if self.verify_visit:
                 return replace(visit, generation=self.verify_visit(visit, env.target()))

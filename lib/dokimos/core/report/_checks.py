@@ -38,8 +38,8 @@ class Checks(msgspec.Struct, tag="checks", tag_field="kind", forbid_unknown_fiel
     items: tuple[Choice, ...]
 
     def bind(self) -> Batch:
-        if self.batch.checks or self.batch.visit or not 2 <= len(self.items) <= 3:
-            raise SettingsError("Use 2–3 checks.items and omit checks.batch.visit and checks.batch.checks.")
+        if self.batch.visit or not 2 <= len(self.items) <= 3:
+            raise SettingsError("Use 2–3 checks.items and omit checks.batch.visit.")
         if self.batch.case != self.items[0].case:
             raise SettingsError("Match checks.batch.case to the first item.")
         bindings = []
