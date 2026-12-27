@@ -101,6 +101,35 @@ def reachable_calls(block: SgNode, *, include_conditional: bool = False) -> Iter
         yield node
 
 
+def _modifier(call: SgNode) -> str:
+    """A skipped test declaration has a title and body. A modifier can take a predicate first."""
+    args = _addr.nodes(call)
+    guard = ts.expression_value(args[0]).kind() if args else "true"
+    if len(args) > 1 and (
+        guard in ("string", "template_string")
+        or ts.expression_value(args[-1]).kind() in ("arrow_function", "function_expression")
+    ):
+        return "false"
+    return guard
+
+
+def skipped_scopes(root: SgNode, bodies: set[SgNode]) -> dict[SgNode, str]:
+    """A skip in a step belongs to its test or hook. Suite and file modifiers reach all their tests."""
+    skips: dict[SgNode, str] = {}
+    for call in reachable_calls(root, include_conditional=True):
+        fn = call.field("function")
+        if not fn or fn.text() not in ("test.skip", "test.fixme") or (guard := _modifier(call)) == "false":
+            continue
+        block = next((a for a in (call, *call.ancestors()) if a in bodies), None)
+        callback = _callback(call)
+        scope = block or (callback and callback.field("body")) or root
+        if guard == "true" and (block or (_addr.scope(call) or root) == scope):
+            skips[scope] = "always"
+        else:
+            skips.setdefault(scope, "conditional")
+    return skips
+
+
 def _matcher(call: SgNode) -> str:
     """Name the matcher of an `expect(...).to*` or `expect(...).not.to*` call."""
     fn = call.field("function")
