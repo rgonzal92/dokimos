@@ -76,13 +76,14 @@ def _siblings(scope: Scope) -> dict[tuple[int, str, str, str], list[dict[str, st
     found: dict[tuple[int, str, str, str], list[dict[str, str]]] = defaultdict(list)
     for node, symbol in scope.symbols.items():
         positions = range(len(symbol.rules))
-        owners = {i: start for start, end in symbol.control_rules for i in positions[start:end]}
+        owners = {i: start for start, end, _ in symbol.control_rules for i in positions[start:end]}
+        lengths = {start + index for start, _, indexes in symbol.control_rules for index in indexes}
         fields: dict[tuple[str, int | None], dict[str, str]] = defaultdict(dict)
         for i, (field, rule, value) in enumerate(symbol.rules):
             group = fields[field, owners.get(i)]
             if i in owners or rule not in {"type", "step", "pattern"}:
                 group.setdefault(rule, value)
-            found[node, field, rule, value].append(group)
+            found[node, field, rule, value].append({"type": "text"} if i in lengths else group)
     return found
 
 

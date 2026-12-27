@@ -39,7 +39,9 @@ def _merge(first: Symbol, item: Symbol) -> None:
     first.effects.extend(item.effects)
     first.refs.extend(item.refs)
     offset = len(first.rules)
-    first.control_rules.extend((offset + start, offset + end) for start, end in item.control_rules)
+    first.control_rules.extend(
+        (offset + start, offset + end, lengths) for start, end, lengths in item.control_rules
+    )
     first.rules.extend(item.rules)
     first.aliases.extend(item.aliases)
     first.wrapped.update(item.wrapped)
