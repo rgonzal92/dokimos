@@ -4,13 +4,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
-from playwright.async_api import ElementHandle, Error, Locator, Page
+from playwright.async_api import Error, JSHandle, Locator, Page
 
 FIELDS = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]"
 
 
 @asynccontextmanager
-async def disposed(handle: ElementHandle) -> AsyncIterator[ElementHandle]:
+async def disposed[T: JSHandle](handle: T) -> AsyncIterator[T]:
     try:
         yield handle
     finally:
