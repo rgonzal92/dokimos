@@ -83,7 +83,7 @@ async def _matches(fields: FieldTracker, element: Element, value: str) -> bool:
     if value in ("checked", "unchecked"):
         return await element.evaluate(_CHECKED, sorted(ROLES)) is (value == "checked")
     if value in ("pressed", "expanded"):
-        return await element.get_attribute("aria-" + value) == "true"
+        return (await element.get_attribute("aria-" + value) or "").lower() == "true"
     if value.startswith("count="):
         return await element.count() == int(value[6:])
     if value.startswith("text="):

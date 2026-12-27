@@ -150,9 +150,8 @@ _FILL_PROBE = r"""(el, [value, pattern]) => {
     return (target, check) => {
         if (target !== el || !eligible()) return null;
         if (check === 'retained') return el.value === value;
-        const invalid = el.getAttribute('aria-invalid');
-        if (invalid && invalid !== 'false' && invalid !== 'true') return check === 'invalid';
-        const failed = invalid === 'true' || !el.validity.valid;
+        const invalid = el.getAttribute('aria-invalid')?.toLowerCase();
+        const failed = (invalid && invalid !== 'false') || !el.validity.valid;
         return failed === (check === 'invalid');
     };
 }"""
@@ -202,12 +201,12 @@ rule => {
     const sample = () => {
         if (!valid()) return null;
         if (slot !== unique(group, rule.error_slot)) slot = null;
-        const flag = field.getAttribute('aria-invalid');
+        const flag = field.getAttribute('aria-invalid')?.toLowerCase();
         return {
             type:'number', editable:!field.matches(':disabled') && !field.readOnly,
             required:field.required, focused:document.activeElement === field,
             min_present:field.hasAttribute('min'), max_present:field.hasAttribute('max'),
-            aria_invalid:flag === null ? 'absent' : ['true','false'].includes(flag) ? flag : 'other',
+            aria_invalid:flag === undefined ? 'absent' : ['true','false'].includes(flag) ? flag : 'other',
             group_end:!slot ? 'unknown' : rendered(slot) && !!slot.innerText.trim() ? 'visible' : 'inactive'
         };
     };
