@@ -2228,6 +2228,7 @@ def test_symbols_saved_twice_by_an_earlier_build_are_rebuilt(tmp_path: Path) -> 
     [
         ("17", '<input name="code" required/>', "code required"),
         ("19", '<input type="date" name="arrival" min="2024-02-28"/>', "arrival min 2024-02-28"),
+        ("19", '<input name="code" maxLength="5"/>', "code max 5"),
     ],
 )
 def test_sync_restores_missing_element_rules_once_and_keeps_a_browser_locator(

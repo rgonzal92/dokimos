@@ -85,6 +85,49 @@ def test_inventory_lists_rules_gates_effects_and_seeds_behind_a_page(tmp_path: P
     assert inventory.omitted_routes == () and inventory.generation
 
 
+@pytest.mark.parametrize(
+    "limits",
+    ['minLength="2" maxLength="5"', """minLength='2' maxLength={"5"}""", "minLength={2} maxLength={5}"],
+)
+def test_checkout_length_limits_seed_four_unconfirmed_checks(tmp_path: Path, limits: str) -> None:
+    shop(tmp_path, f'export function Checkout() {{ return <input name="amount" {limits}/> }}')
+    packet = command(tmp_path, "context", "/checkout")
+    assert "amount min 2" in packet and "amount max 5" in packet
+    inventory = fenced(command(tmp_path, "context", "/checkout", "--inventory"))
+    expected = {
+        "amount min 2": [("below", "1"), ("min", "2")],
+        "amount max 5": [("max", "5"), ("above", "6")],
+    }
+    rules = {item["text"]: item for item in inventory["pages"][0]["obligations"]}
+    command(tmp_path, "plans", "seed", "/checkout", "--name", "pay")
+    plan = json.loads((tmp_path / ".dokimos/plans/pay.plan.json").read_text())
+    for text, checks in expected.items():
+        rule = rules[text]
+        assert [(s["case"], s["value"], s["status"]) for s in rule["seeds"]] == [
+            (case, value, "UNCONFIRMED") for case, value in checks
+        ]
+        rows = [row for row in plan["obligations"] if row.get("parent") == rule["id"]]
+        assert len(rows) == len(checks)
+        for row, (case, value) in zip(rows, checks, strict=True):
+            assert row["disposition"] == "needs_confirmation"
+            assert f"try {case} {value} " in row["text"]
+
+
+def test_private_dynamic_and_invalid_lengths_suggest_no_values(tmp_path: Path) -> None:
+    source = """export function Checkout() {
+      return <>
+        <input name="amount" minLength={secretFloor} maxLength="123456789012"/>
+        <input name="invalid" minLength="2.5" maxLength="-3"/>
+        <input name="password" minLength="4" maxLength="9"/>
+        <input name="code" minLength="token=demo" maxLength={runtimeLimit}/>
+      </>
+    }"""
+    inventory = read(tmp_path, shop(tmp_path, source))
+    assert not any(item.seeds for item in inventory.pages[0].obligations)
+    for output in (render_inventory(inventory), command(tmp_path, "context", "/checkout")):
+        assert not re.search(r"secretFloor|123456789012|password|token=demo", output)
+
+
 def test_checkout_date_limits_reach_trace_and_suggest_adjacent_days(tmp_path: Path) -> None:
     source = """export function Checkout() {
       return <>
