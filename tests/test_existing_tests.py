@@ -732,7 +732,8 @@ def test_cited_tests_are_read_only_while_current_and_within_the_file_cap(tmp_pat
         assert list(fresh.texts) == [cited["beta"]]
         assert fresh.omitted == (cited["delta"], cited["gamma"])
         moved = msgspec.structs.replace(cited["beta"], page="specs:/invoices")
-        assert store.read_fresh_specs(conn, cfg, [moved]) == store.FreshSpecs({}, ())
+        fresh = store.read_fresh_specs(conn, cfg, [moved])
+        assert (fresh.texts, fresh.omitted) == ({}, ())
 
 
 def test_assertions_cover_split_calls_and_steps_but_not_disabled_or_conditional_ones() -> None:
@@ -793,9 +794,9 @@ def test_sync_saves_redacted_assertion_summaries_for_each_linked_test(tmp_path: 
     (tmp_path / "specs/main.spec.ts").write_text(CHECKED)
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        pages = dict(conn.execute("SELECT route_pattern,page_id FROM pages"))
-        specs = [spec for route in ("/orders", "/invoices") for spec in existing_tests(conn, pages[route])[1]]
-        found = store.read_assertions(conn, specs)
+        details = store.read_dossier(conn, cfg, store.DossierQuery(["/orders", "/invoices"])).details
+        specs = [spec for page in details.values() for spec in page.specs]
+        found = {spec: summary for page in details.values() for spec, summary in page.checks.items()}
         saved = "\n".join(conn.iterdump())
     assert {(spec.title, found[spec].checks[:1], found[spec].more) for spec in specs} == {
         ("totals", ("expect(page.getByRole('status')).toHaveText('Saved')",), 0),
@@ -818,11 +819,15 @@ def test_assertion_summaries_are_capped_and_need_a_current_map(tmp_path: Path) -
     file.write_text(f"test('many', async ({{page}}) => {{ await page.goto('/orders')\n{calls} }})")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        page = conn.execute("SELECT page_id FROM pages WHERE route_pattern='/orders'").fetchone()[0]
-        (spec,) = existing_tests(conn, page)[1]
-        found = store.read_assertions(conn, [spec])[spec]
-        assert len(found.checks) == 8 and found.more == 3
-        assert not store.read_assertions(conn, [msgspec.structs.replace(spec, revision="0" * 16)])
+
+        def orders() -> store.PageDetails:
+            query = store.DossierQuery(["/orders"], pages=1)
+            (page,) = store.read_dossier(conn, cfg, query).details.values()
+            return page
+
+        saved_page = orders()
+        ((spec, found),) = saved_page.checks.items()
+        assert saved_page.specs == [spec] and len(found.checks) == 8 and found.more == 3
         # Revision 17 saved test records without their assertions.
         with conn:
             conn.execute(
@@ -832,7 +837,10 @@ def test_assertion_summaries_are_capped_and_need_a_current_map(tmp_path: Path) -
             saved = json.loads(db.meta(conn, "test_extraction"))
             db.put(conn, "test_extraction", json.dumps(dict(saved, revision=17)))
         sync_repos(conn, cfg.repos)
-        assert store.read_assertions(conn, [spec]) == {spec: found}
+        assert orders().checks == {spec: found}
+        with conn:
+            conn.execute("UPDATE indexed_files SET blake3_hash=? WHERE rel_path='main.spec.ts'", ("0" * 64,))
+        assert orders().specs == [spec] and not orders().checks
 
 
 def test_packet_shows_assertions_only_in_the_room_titles_leave(tmp_path: Path) -> None:
