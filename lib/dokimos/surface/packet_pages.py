@@ -211,10 +211,8 @@ def packet_pages(dossier: store.Dossier, ticket: Ticket | None, focused: bool) -
                 room -= size
         if found.controls:
             controls.extend((leads[i].page.route_pattern, *found.controls))
-        bugs.extend(
-            " ".join(f"{found.finding_route} {r.finding_id} {r.title}".split()) for r in found.open[:5]
-        )
-    more = any(len(found.open) > 5 for found in details)
+        bugs.extend(" ".join(f"{found.finding_route} {r.finding_id} {r.title}".split()) for r in found.open)
+    more = any(found.more_open for found in details)
     if more or len(evidence_text("\n".join(bugs)).encode()) > FINDINGS_BUDGET:
         bugs.insert(0, "Findings omitted. Run finding list --route <path>")
     if regressed := sum(found.regressed for found in details):
