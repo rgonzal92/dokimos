@@ -25,6 +25,7 @@ _MERGES = 100
 _LINKS = 100
 _KEY = re.compile(r"(?<!\w)[A-Z][A-Z0-9_]*-[0-9]+(?!\w)")
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_UNCHECKED = re.compile(r"(?:[-+*]|[0-9]+[.)])[ \t]+\[[ \t]+\]")
 _UNDONE = re.compile(
     r"revert|roll(?:ed|s|ing)?[ -]?back|known issue|unresolved"
     r"|(?:\bnot|n['’]t)\s+(?:(?:yet|fully)\s+)?(?:been\s+)?"
@@ -201,6 +202,24 @@ def _deployed(project: _Project) -> _Version:
     return _Version(revision or row.sha, *_links(texts, commits))
 
 
+def _shipped_notes(description: str) -> str:
+    """Ignore hidden and struck text, and unchecked tasks with their indented children."""
+    notes = re.sub(r"<!--.*?(?:-->|\Z)", " ", clean(description), flags=re.S)
+    visible = []
+    unchecked = None
+    for line in re.sub(r"~~.*?~~", " ", notes, flags=re.S).splitlines():
+        item = line.lstrip(" \t>")
+        indent = len(line) - len(item)
+        if not item or (unchecked is not None and indent > unchecked):
+            continue
+        if _UNCHECKED.match(item):
+            unchecked = indent
+        else:
+            unchecked = None
+            visible.append(line)
+    return "\n".join(visible)
+
+
 def _released(project: _Project) -> _Version:
     search = "releases?order_by=released_at&sort=desc&per_page=20"
     for page in range(1, 6):
@@ -212,7 +231,7 @@ def _released(project: _Project) -> _Version:
                 if not (revision := _usable(row.tag_name)):
                     raise _Unread("GitLab named no usable version.")
                 commit = row.commit or _ReleaseCommit()
-                texts = [row.name or "", row.description or "", commit.title]
+                texts = [row.name or "", _shipped_notes(row.description or ""), commit.title]
                 return _Version(revision, *_links(texts, [commit.id]))
         if len(rows) < 20:
             raise _Unread("No matching release found.")
