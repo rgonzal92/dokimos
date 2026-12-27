@@ -176,7 +176,8 @@ def verifies_fix(old: CaseEvidence, new: CaseEvidence) -> bool:
         and _same_live(old, new)
         and _sufficient(failed.intermittent, d.intermittent)
         and (before.record, before.environment) == (now.record, now.environment)
-        and old.case.dependencies == new.case.dependencies
+        and old.case.dependencies[:1] == new.case.dependencies[:1]
+        and set(old.case.dependencies[1:]) == set(new.case.dependencies[1:])
         and set(old.case.fix_components) <= set(new.case.fix_components or new.case.dependencies)
         and (old.run != new.run or new.uses_config() or failed.deployment_fix in ("", d.deployment_fix))
         and _deployed_change(old, new)

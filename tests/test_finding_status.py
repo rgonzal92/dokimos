@@ -26,7 +26,6 @@ from dokimos.core.report import (
     record_event,
 )
 from dokimos.store import db, findings
-from dokimos.store.db import now_ms
 from dokimos.surface.cli import main
 from recorded_checks import OTHER_PNG, clock, run_check
 from sample_code import command, command_reads
@@ -380,21 +379,31 @@ def test_a_shorter_or_missing_profile_cannot_clear_an_intermittent_failure(tmp_p
     assert "VERIFIED FIXED" in command(tmp_path, *samples("complete", key, 3, 3))
 
 
-def test_a_change_outside_the_corrected_component_does_not_verify_a_fix(tmp_path: Path) -> None:
-    def release(name: str, web: str, api: str, key: str = "") -> str:
-        at = now_ms()
+def test_verification_allows_only_secondary_dependencies_to_change_order(tmp_path: Path) -> None:
+    def release(
+        name: str,
+        dependencies: tuple[str, ...],
+        key: str = "",
+        *,
+        web: str = "v1",
+        api: str = "v2",
+        data: str = "v1",
+    ) -> str:
+        at = 200 if key else 100
         case = Case(
             "C",
             "VERIFY FIX" if key else "CHECK BEHAVIOR",
             ["Tax"],
             ["/orders"],
             ["Viewer"],
-            dependencies=("web", "api"),
+            dependencies=dependencies,
             fix_components=("api",),
         )
-        components = (
-            Deployment("visible", at, "https://app.example.test", "web", web, ""),
-            Deployment("visible", at, "https://app.example.test", "api", api, "fix"),
+        site = "https://app.example.test"
+        versions = {"web": web, "api": api, "data": data, "cache": "v1"}
+        components = tuple(
+            Deployment("visible", at, site, part, versions[part], "fix" if part == "api" else "")
+            for part in dependencies
         )
         env = clock(at)
         record_event(name, Start("test", "INV-1", case.criteria, case.pages, [case], ["C"]), env=env)
@@ -444,9 +453,26 @@ def test_a_change_outside_the_corrected_component_does_not_verify_a_fix(tmp_path
             "Recalculate",
         ).strip()
 
-    key = release("old", "v1", "v1")
-    assert "OPEN" in release("unrelated", "v2", "v1", key)
-    assert "VERIFIED FIXED" in release("fixed", "v1", "v2", key)
+    initial = ("web", "api", "data")
+    swapped = ("web", "data", "api")
+    key = release("old", initial, api="v1")
+    assert "OPEN" in release("unrelated", initial, key, web="v2", api="v1")
+    for name, parts in (
+        ("missing", ("web", "api")),
+        ("replaced", ("web", "cache", "api")),
+        ("moved", ("data", "web", "api")),
+    ):
+        result = release(name, parts, key)
+        assert "## C PASS VERIFY FIX" in command(tmp_path, "report", name)
+        assert "OPEN" in result and "Covered 0/1" in result
+    with pytest.raises(SettingsError, match="differs from the first dependency"):
+        release("wrong-revision", ("api", "web", "data"), key)
+    with pytest.raises(SettingsError, match="revision ID is invalid"):
+        release("unverified", swapped, key, data="unknown")
+    assert "status: OPEN" in command(tmp_path, "finding", "show", key)
+    result = release("swapped", swapped, key)
+    assert "## C PASS VERIFY FIX" in command(tmp_path, "report", "swapped")
+    assert "VERIFIED FIXED" in result and "Covered 1/1" in result
 
 
 def test_configured_revision_can_verify_a_finding(tmp_path: Path) -> None:
