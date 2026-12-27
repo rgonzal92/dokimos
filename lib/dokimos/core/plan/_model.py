@@ -1,7 +1,7 @@
 """The Coverage Ledger and the links between its Test Cases and Obligations."""
 
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from hashlib import sha256
 from typing import Literal, get_args
 
@@ -14,7 +14,7 @@ from dokimos.core.config import SourceLine
 from dokimos.core.endpoints import page_route
 from dokimos.core.obligations import Kind, PageObligations
 from dokimos.core.report import Intent
-from dokimos.core.sanitize import each_text, evidence_text, fence, fold_spaces, shown
+from dokimos.core.sanitize import assertion_line, each_text, evidence_text, fence, fold_spaces, shown
 
 type Disposition = Literal[
     "covered",
@@ -239,8 +239,8 @@ def one_line(text: str) -> str:
     return " ".join(evidence_text(text).split())
 
 
-def _bounded(text: str, *, quoted: bool = False) -> str:
-    text = fold_spaces(evidence_text(text)) if quoted else one_line(text)
+def _bounded(text: str, formatter: Callable[[str], str] | None = None) -> str:
+    text = formatter(evidence_text(text)) if formatter else one_line(text)
     if len(text) > TEXT_LIMIT:
         raise SettingsError(f"Shorten each text to at most {TEXT_LIMIT:,} characters.")
     return text
@@ -248,11 +248,17 @@ def _bounded(text: str, *, quoted: bool = False) -> str:
 
 def cleaned[T: msgspec.Struct](value: T) -> T:
     """The same record with every text made safe to store and show."""
-    fields = msgspec.to_builtins(value)
-    for name, item in fields.items():
-        fields[name] = (
-            _bounded(item, quoted=True) if name in {"steps", "expected"} else each_text(item, _bounded)
-        )
+
+    def quoted(text: str) -> str:
+        return _bounded(text, fold_spaces)
+
+    fields = each_text(
+        msgspec.to_builtins(value),
+        _bounded,
+        steps=quoted,
+        expected=quoted,
+        check=lambda s: _bounded(s, assertion_line),
+    )
     return msgspec.convert(fields, type(value))
 
 

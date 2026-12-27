@@ -128,17 +128,11 @@ def checks(block: SgNode) -> Iterator[tuple[SgNode, str]]:
             yield call, matcher
 
 
-def one_line(text: str) -> str:
-    """Join a call split across lines the way it reads on one line."""
-    text = re.sub(r"(?<=[(\[])\s*\n\s*|,?\s*\n\s*(?=[)\].])", "", text)
-    return " ".join(text.split())
-
-
 def _summary(call: SgNode, matcher: str) -> str:
     text = call.text()
     for comment in call.find_all(kind="comment"):
         text = text.replace(comment.text(), "")
-    text = spec_text(one_line(text))
+    text = spec_text(text, assertion=True)
     if text == "[withheld]":
         return f"[withheld] {shown(matcher)}"
     text = evidence_text(text)

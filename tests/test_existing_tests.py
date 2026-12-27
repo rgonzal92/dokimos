@@ -890,6 +890,8 @@ test('totals', async ({ page }) => {
   ).toBeHidden()
   await expect(page.getByLabel('Password')).toHaveValue('hunter')
   await expect(page).toHaveURL('/home/alice/payroll')
+  await expect(page).toHaveURL(`report
+/home/alice/payroll`)
   await expect(page.getByRole('status')).toHaveText('Saved')
   await expect(page.getByRole('note')).toHaveText('LONG')
   await page.goto('/invoices')
