@@ -269,6 +269,48 @@ def test_explicit_blocked_case_refuses_the_request_without_starting_a_run(
     assert json.loads(available.splitlines()[1])["selected"] == ["C1"]
 
 
+@pytest.mark.parametrize("field", ["steps", "expected"])
+def test_save_keeps_quoted_spaces_and_links_for_each_selected_case(
+    capsys: pytest.CaptureFixture[str], field: str
+) -> None:
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    claims = [
+        {"id": "R1", "origin": "ai", "text": "Preserve two spaces"},
+        {"id": "R2", "origin": "ai", "text": "Preserve one space"},
+    ]
+    verb = "Enter" if field == "steps" else "Shows"
+    first, second = f'{verb} "AB  CD"', f'{verb} "AB CD"'
+    cases = [
+        case("C1", "R1", steps="Submit", expected="Unchanged") | {field: first},
+        case("C2", "R2", steps="Submit", expected="Unchanged") | {field: second},
+    ]
+    saved = save(capsys, obligations=claims, cases=cases, rest=REST, final=True)
+    assert "PLANNED 2" in saved
+    note = NOTE.read_text()
+    assert first in note and second in note
+    start = plans(capsys, "start", "pay", "--run", "both", "--cases", "C1", "C2")
+    for record in (ledger(), json.loads(start.splitlines()[2])):
+        assert [(c["id"], c[field], c["obligation_ids"]) for c in record["cases"]] == [
+            ("C1", first, ["R1"]),
+            ("C2", second, ["R2"]),
+        ]
+
+
+def test_save_merges_spacing_only_outside_quoted_values_and_still_masks_secrets(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    drafted(capsys)
+    values = r"""'  '`A\`  B`, "C\"  D" or 'don't  trim'"""
+    steps = f"Don't enter {values}"
+    cases = [
+        case("C1", "R1", steps=f" Don't  enter\n{values} ", expected='token="a  b"'),
+        case("C2", "R2", steps=steps, expected='token="a  b"'),
+    ]
+    assert "Merged C2 into C1" in save(capsys, cases=cases)
+    (only,) = ledger()["cases"]
+    assert (only["steps"], only["expected"]) == (steps, "[masked]")
+
+
 def test_next_batch_skips_only_a_live_pass_or_fail_of_the_present_case(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

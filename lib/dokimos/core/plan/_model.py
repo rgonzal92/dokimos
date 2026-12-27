@@ -1,5 +1,6 @@
 """The Coverage Ledger and the links between its Test Cases and Obligations."""
 
+import re
 from collections import Counter
 from collections.abc import Iterable
 from hashlib import sha256
@@ -32,6 +33,14 @@ DISPOSITIONS: tuple[Disposition, ...] = get_args(Disposition.__value__)
 type Advisory = Literal["", "mapping", "automation", "lead"]
 TEXT_LIMIT = 2_000
 _LABELS = frozenset("id obligation_ids priority category source deferred after_runs edited".split())
+_CASE_PART = re.compile(
+    r"""\\[\\'"`] | (?<=\w)' |
+        "(?:[^"\\]|\\.)*+" |
+        '(?:[^'\\]|\\.|(?<=\w)'(?=\w))*+' |
+        `(?:[^`\\]|\\.)*+` |
+        \s+""",
+    re.VERBOSE,
+)
 
 
 class Record(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
@@ -235,8 +244,14 @@ def one_line(text: str) -> str:
     return " ".join(evidence_text(text).split())
 
 
-def _bounded(text: str) -> str:
-    text = one_line(text)
+def _case_line(text: str) -> str:
+    """Keep spaces inside quoted inputs while folding prose and line breaks."""
+    line = re.sub(r"[^\S ]+", " ", evidence_text(text))
+    return _CASE_PART.sub(lambda m: " " if m[0].isspace() else m[0], line).strip()
+
+
+def _bounded(text: str, *, quoted: bool = False) -> str:
+    text = _case_line(text) if quoted else one_line(text)
     if len(text) > TEXT_LIMIT:
         raise SettingsError(f"Shorten each text to at most {TEXT_LIMIT:,} characters.")
     return text
@@ -244,7 +259,12 @@ def _bounded(text: str) -> str:
 
 def cleaned[T: msgspec.Struct](value: T) -> T:
     """The same record with every text made safe to store and show."""
-    return msgspec.convert(each_text(msgspec.to_builtins(value), _bounded), type(value))
+    fields = msgspec.to_builtins(value)
+    for name, item in fields.items():
+        fields[name] = (
+            _bounded(item, quoted=True) if name in {"steps", "expected"} else each_text(item, _bounded)
+        )
+    return msgspec.convert(fields, type(value))
 
 
 def links(cases: Iterable[PlannedCase]) -> dict[str, list[PlannedCase]]:

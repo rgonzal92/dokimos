@@ -25,7 +25,7 @@ _SHOWS_ELSEWHERE = frozenset({"covered", "outside_browser", "excluded"})
 
 def _cell(text: str) -> str:
     """Untrusted text that can neither break its table nor add markup."""
-    return _MARKS.sub(r"\\\1", " ".join(text.split())).replace("<", "&lt;")
+    return _MARKS.sub(r"\\\1", " ".join(text.splitlines())).replace("<", "&lt;")
 
 
 def _table(names: Iterable[str], rows: Iterable[Iterable[str]]) -> list[str]:
