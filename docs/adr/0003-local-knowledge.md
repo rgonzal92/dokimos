@@ -190,3 +190,26 @@ query-only access. Keep the best-effort usage sidecar independent.
 
 The Python commands continue using the original Workspace until cutover.
 Do not remove the old database, plans, journals or images after import.
+
+## TypeScript refresh and lookup in 0.2.1
+
+A refresh reads only configured repositories. Record their identities,
+availability, Git state and file digests. Reuse a file's summary only when
+its digest, extraction revision and direct dependencies still agree.
+Recompute cross-file links and Page ownership from the current summaries.
+A changed Page Object can invalidate a test even when its body is unchanged.
+
+Use a separate refresh identifier to detect competing writers. A writer
+that prepared against an older snapshot must yield to the published one.
+Recheck the input listing and file identities before committing. A failed
+listing inside a repository cannot authorize a wider directory scan.
+
+Keep raw route declarations for source citations. Join them to normalized
+Pages, retain browser-owned controls and preserve Route Samples without
+their query strings. Resolve server references within the same repository
+first. A link across repositories needs a unique frontend and backend pair.
+
+Run saved lookups with a read-only connection and a process deadline. Keep
+usage counters in the sidecar. A Context Packet can cite approved evidence
+and open Findings from the separate Ledger database. A declaration whose
+file digest changed needs review.

@@ -1,0 +1,62 @@
+import { blake3 } from "@noble/hashes/blake3.js";
+import type { Fact } from "./facts.ts";
+import { seeds } from "./seeds.ts";
+
+const kinds = ["declaration", "rule", "prerequisite", "request", "effect", "condition", "display"];
+function fingerprint(...parts: unknown[]) {
+  return Buffer.from(blake3(Buffer.from(JSON.stringify(parts))))
+    .toString("hex")
+    .slice(0, 16);
+}
+
+function entry(fact: Fact) {
+  const { owner, source, kind, text, meaning, subject, rule } = fact;
+  const place = `${owner.repo}:${owner.path}#${owner.name}`.replace(/_L\d+_C\d+\b/g, "");
+  const form =
+    rule === undefined ? undefined : owner.item.control_rules.find(([a, b]) => a <= rule && rule < b)?.[4];
+  const stable = subject ?? text.replace(/-?\d+(?:\.\d+)?|[<>]=?/g, "~");
+  const id = fingerprint(kind, place, stable, form);
+  const trials = seeds(fact);
+  const digest = fingerprint(meaning ?? text, trials);
+  return { kind, text, id, digest, source, ...(trials.length ? { seeds: trials } : {}) };
+}
+
+type Item = ReturnType<typeof entry> & { also?: string[] };
+type Group = { route: string; facts: Fact[] };
+
+function grouped(groups: Group[]) {
+  const unique = new Map<string, { item: Item; route: string }>();
+  const versions = new Map<string, number>();
+  for (const { facts, route } of groups) {
+    for (const fact of facts) {
+      if (fact.kind === "link") continue;
+      const item = entry(fact);
+      const key = item.id + item.digest;
+      const first = unique.get(key);
+      if (first) {
+        if (route && route !== first.route && !first.item.also?.includes(route)) {
+          first.item.also ??= [];
+          first.item.also.push(route);
+        }
+        continue;
+      }
+      const n = versions.get(item.id) ?? 0;
+      versions.set(item.id, n + 1);
+      if (n) item.id = fingerprint(item.id, n);
+      unique.set(key, { item, route });
+    }
+  }
+  return [...unique.values()].sort((a, b) => kinds.indexOf(a.item.kind) - kinds.indexOf(b.item.kind));
+}
+
+export function obligations(pages: Group[], general: Fact[]) {
+  const ranked = grouped([...pages, { route: "", facts: general }]);
+  const omitted: Record<string, number> = {};
+  for (const {
+    item: { kind },
+  } of ranked.slice(150))
+    omitted[kind] = (omitted[kind] ?? 0) + 1;
+  const visible = ranked.slice(0, 150);
+  const list = (route: string) => visible.filter((row) => row.route === route).map((row) => row.item);
+  return { list, omitted };
+}

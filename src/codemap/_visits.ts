@@ -1,0 +1,179 @@
+import ts from "typescript";
+import { urlPath } from "../core/endpoints.ts";
+import { isPrivate, mask, sourceLocator } from "../core/sanitize.ts";
+import type { Spec } from "../store/codemap/types.ts";
+
+type Values = { checker: ts.TypeChecker; params: Map<string, string> };
+function constant(id: ts.Identifier, args: Values) {
+  const decl = args.checker.getSymbolAtLocation(id)?.valueDeclaration;
+  if (!decl || ts.isParameter(decl)) return args.params.get(id.text) ?? "";
+  if (!ts.isVariableDeclaration(decl) || !decl.initializer || !(decl.parent.flags & ts.NodeFlags.Const))
+    return "";
+  if (decl.getSourceFile() !== id.getSourceFile() || decl.end > id.getStart()) return "";
+  return ts.isStringLiteralLike(decl.initializer) ? decl.initializer.text : "";
+}
+function value(expression: ts.Expression | undefined, args: Values): string {
+  if (!expression) return "";
+  if (ts.isStringLiteralLike(expression)) return expression.text;
+  if (ts.isIdentifier(expression)) return constant(expression, args);
+  if (ts.isTemplateExpression(expression) && expression.head.text === "")
+    return expression.templateSpans.at(-1)?.literal.text ?? "";
+  return "";
+}
+function roleName(node: ts.Expression | undefined, args: Values) {
+  if (!node || !ts.isObjectLiteralExpression(node)) return "";
+  for (const property of node.properties) {
+    if (property.name?.getText() !== "name") continue;
+    if (ts.isPropertyAssignment(property)) return value(property.initializer, args);
+    if (ts.isShorthandPropertyAssignment(property)) return args.params.get("name") ?? "";
+  }
+  return "";
+}
+function origin(call: ts.CallExpression, args: Values) {
+  if (!ts.isPropertyAccessExpression(call.expression)) return;
+  let root = call.expression.expression;
+  const frames: string[] = [];
+  while (ts.isCallExpression(root)) {
+    if (!ts.isPropertyAccessExpression(root.expression) || root.expression.name.text !== "frameLocator")
+      return;
+    const frame = value(root.arguments[0], args);
+    if (!frame || frame.includes(">>")) return;
+    frames.unshift(frame);
+    root = root.expression.expression;
+  }
+  const tab = root.getText().replace(/^this\.page$/, "page");
+  if (/^[a-zA-Z_$][\w$]*$/.test(tab)) return { tab, frame: frames.join(" >> ") };
+}
+function locator(call: ts.CallExpression, method: string, args: Values, frame: string) {
+  const first = value(call.arguments[0], args);
+  if (!first) return null;
+  if (method === "getByRole") return sourceLocator("", first, roleName(call.arguments[1], args), "", frame);
+  if (method === "getByTestId") return sourceLocator(first, "", "", "", frame);
+  if (method === "getByLabel") return sourceLocator("", "textbox", first, "", frame);
+  if (method === "locator" && /^#[\w-]+$/.test(first)) return sourceLocator("", "", "", first, frame);
+  return null;
+}
+
+function bodyOf(checker: ts.TypeChecker, call: ts.CallExpression) {
+  const decl = checker.getResolvedSignature(call)?.declaration;
+  if (
+    decl &&
+    (ts.isMethodDeclaration(decl) ||
+      ts.isFunctionDeclaration(decl) ||
+      ts.isFunctionExpression(decl) ||
+      ts.isArrowFunction(decl))
+  )
+    return decl;
+  return;
+}
+function bindings(decl: ts.SignatureDeclaration, call: ts.CallExpression, args: Values) {
+  const result = new Map<string, string>();
+  for (const [i, param] of decl.parameters.entries()) {
+    const val = value(call.arguments[i] ?? param.initializer, args);
+    if (val) result.set(param.name.getText(), val);
+  }
+  return result;
+}
+function destination(address: string) {
+  const path = urlPath(address);
+  return /^\/(?!\/)/.test(path) && !isPrivate(path) && mask(path) === path ? path : "";
+}
+type Visit = {
+  result: Spec;
+  tabs: Map<string, string>;
+  checker: ts.TypeChecker;
+  read: (body: ts.Node) => ts.CallExpression[];
+  left: number;
+};
+function modified(node: ts.Node, bound: Map<string, string>) {
+  if (
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+    node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+  ) {
+    bound.delete(node.left.getText());
+  }
+  ts.forEachChild(node, (n) => modified(n, bound));
+}
+function follow(state: Visit, call: ts.CallExpression, args: Values, depth: number) {
+  const decl = bodyOf(state.checker, call);
+  if (!decl?.body || depth >= 6) return false;
+  const bound = bindings(decl, call, args);
+  modified(decl.body, bound);
+  const before = state.result.clicks.length;
+  const nested = state.read(decl.body);
+  for (const sub of nested) handle(state, sub, { checker: state.checker, params: bound }, depth + 1);
+  if (state.result.clicks.length - before > 1) state.result.clicks.length = before;
+  return true;
+}
+function loose(options: ts.Expression | undefined) {
+  if (!options || !ts.isObjectLiteralExpression(options)) return true;
+  return options.properties.some(
+    (p) =>
+      ts.isSpreadAssignment(p) ||
+      (p.name?.getText() === "exact" &&
+        (!ts.isPropertyAssignment(p) || p.initializer.kind !== ts.SyntaxKind.TrueKeyword)),
+  );
+}
+function linkClick(state: Visit, target: ts.Expression, args: Values, depth: number) {
+  if (
+    ts.isPropertyAccessExpression(target) &&
+    ts.isCallExpression(target.expression) &&
+    ts.isPropertyAccessExpression(target.expression.expression) &&
+    target.expression.expression.name.text === "getByRole"
+  ) {
+    const owner = origin(target.expression, args);
+    if (!owner) return;
+    const control = locator(target.expression, "getByRole", args, owner.frame);
+    if (control?.aria_role === "link" && control.aria_name) {
+      if (depth > 0 && !loose(target.expression.arguments[1])) state.result.clicks.push(control.aria_name);
+      state.tabs.delete(owner.tab);
+    }
+  }
+}
+function visit(state: Visit, tab: string, address: string) {
+  const route = destination(address);
+  state.tabs.set(tab, route);
+  if (route) state.result.visits.push(route);
+}
+function forget(state: Visit, tab?: string) {
+  if (tab && state.tabs.has(tab)) state.tabs.delete(tab);
+  else state.tabs.clear();
+}
+function handle(state: Visit, call: ts.CallExpression, args: Values, depth: number) {
+  if (--state.left < 0) return;
+  const target = call.expression;
+  const method = ts.isPropertyAccessExpression(target) ? target.name.text : target.getText();
+  const receiver = ts.isPropertyAccessExpression(target) && target.expression.getText();
+  if (!/^(?:this\.)?page$/.test(String(receiver)) && follow(state, call, args, depth)) return;
+  const address = value(call.arguments[method === "visit" ? 1 : 0], args);
+  const owner = origin(call, args);
+  if (method === "goto" && owner) return visit(state, owner.tab, address);
+  if (method === "visit" || method === "start") return visit(state, "page", address);
+  if (method === "click") linkClick(state, target, args, depth);
+  if (/^(?:goBack|goForward|goto|gotoDetails|navigate|open|next)$/.test(method)) {
+    forget(state, owner?.tab);
+  }
+  if (owner) remember(state, call, method, args, owner);
+}
+function remember(
+  state: Visit,
+  call: ts.CallExpression,
+  method: string,
+  args: Values,
+  owner: { tab: string; frame: string },
+) {
+  const route = state.tabs.get(owner.tab);
+  const control = locator(call, method, args, owner.frame);
+  if (control && route) state.result.controls.push([route, control]);
+}
+
+export function navigation(
+  result: Spec,
+  calls: ts.CallExpression[],
+  checker: ts.TypeChecker,
+  read: Visit["read"],
+) {
+  const state: Visit = { result, tabs: new Map(), checker, read, left: 2000 };
+  for (const call of calls) handle(state, call, { checker, params: new Map() }, 0);
+}

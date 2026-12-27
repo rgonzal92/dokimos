@@ -59,9 +59,13 @@ function verifyPackages(root: string) {
   const { packages }: { packages: Record<string, Package> } = JSON.parse(
     readFileSync(join(root, "package-lock.json"), "utf8"),
   );
+  const required = new Set([
+    `node_modules/@koromix/koffi-linux-${process.arch}`,
+    `node_modules/@ast-grep/napi-linux-${process.arch}-gnu`,
+    `node_modules/@oxc-resolver/binding-linux-${process.arch}-gnu`,
+  ]);
   for (const [path, { dev, devOptional, optional, version }] of Object.entries(packages)) {
-    if (dev || devOptional || (optional && path !== `node_modules/@koromix/koffi-linux-${process.arch}`))
-      continue;
+    if (dev || devOptional || (optional && !required.has(path))) continue;
     const file = join(root, path, "package.json");
     if (
       !file.startsWith(`${root}/`) ||

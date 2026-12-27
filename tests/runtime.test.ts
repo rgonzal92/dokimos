@@ -76,6 +76,14 @@ cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
   expect(call("--check").stdout).toBe(pending);
   const deps = [
     "@noble/hashes",
+    "@ast-grep/lang-csharp",
+    "@ast-grep/setup-lang",
+    "@ast-grep/napi",
+    `@ast-grep/napi-linux-${process.arch}-gnu`,
+    `@oxc-resolver/binding-linux-${process.arch}-gnu`,
+    "graphql",
+    "oxc-resolver",
+    "typescript",
     "better-sqlite3",
     "valibot",
     "smol-toml",

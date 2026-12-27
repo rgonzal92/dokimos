@@ -1,0 +1,50 @@
+import type * as v from "valibot";
+import type { codeSymbol, Locator } from "../../core/models.ts";
+export const EXTRACTION_REVISION = 1;
+export type CodeSymbol = v.InferOutput<typeof codeSymbol>;
+export type Repo = { id: string; root: string; role: string };
+export type Warning = { repo: string; path: string; line: number; reason: string; target?: string };
+export type Spec = {
+  repo: string;
+  path: string;
+  title: string;
+  line: number;
+  assertions: string[];
+  visits: string[];
+  controls: [string, Locator][];
+  clicks: string[];
+};
+export type Summary = { symbols: CodeSymbol[]; dependencies: string; specs?: Spec[] };
+export type Indexed = {
+  path: string;
+  hash: string;
+  lang: string;
+  changes: number;
+  summary: Summary;
+  symbols: CodeSymbol[];
+};
+export type Scan = {
+  missing: boolean;
+  repo: Repo;
+  head: string | null;
+  tracked: boolean;
+  files: Indexed[];
+  warnings: Warning[];
+  parsed: number;
+  reused: number;
+  generation: string;
+};
+export type Point = { repo: string; path: string; symbol: CodeSymbol; changes: number };
+export type Graph = {
+  nodes: Point[];
+  edges: [number, number, string][];
+  warnings: Warning[];
+  seeds: Map<string, Seeds>;
+};
+export type Seeds = {
+  tests: Spec[];
+  controls: Map<string, [Locator, string]>;
+  samples: Set<string>;
+  frame: string;
+  churn: number;
+};

@@ -1,0 +1,215 @@
+import { hash } from "node:crypto";
+import { dirname, join, resolve } from "node:path";
+import { blake3 } from "@noble/hashes/blake3.js";
+import type { Database } from "better-sqlite3";
+import * as v from "valibot";
+import { loadConfig } from "../../core/config.ts";
+import { personalStorage, readAllowlist, readRegular } from "../../core/files.ts";
+import { shown } from "../../core/sanitize.ts";
+
+type Inputs = {
+  digest: (repo: string, path: string) => string | undefined;
+  root: (repo: string) => string | undefined;
+  supported: (repo: string, patterns: string[]) => string[];
+  gaps: Set<string>;
+};
+type Config = ReturnType<typeof loadConfig>;
+type RecordRow = {
+  id: string;
+  purpose: string;
+  repo: string;
+  path: string;
+  digest: string;
+  declaration: string;
+};
+type Context = { workspace: string; map: Inputs; config: Config; grants: Set<string> };
+
+const text = v.string();
+const labels = v.array(text);
+const scope = v.strictObject({ application: text, include: labels, exclude: labels, prerequisites: labels });
+const record = v.strictObject({
+  subject: text,
+  relation: text,
+  target: text,
+  scope: text,
+  reason: text,
+  source: text,
+  line: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+  digest: v.pipe(text, v.regex(/^[\da-f]{64}$/)),
+  when: v.optional(v.unknown()),
+  bound: v.optional(v.pipe(v.number(), v.safeInteger())),
+  role: v.optional(text),
+  build: v.optional(text),
+  general: v.optional(scope),
+});
+type Fact = v.InferOutput<typeof record>;
+const checkpoints = new Map([
+  ["Render", "Ready Page shows usable content"],
+  ["Interact", "Ordinary interaction leaves the Page responsive without a crash"],
+  ["Persist", "After one authorized confirmed save, reopening shows the saved change"],
+  ["Withhold", "User-facing screen shows no raw exception"],
+]);
+
+const condition = v.strictObject({
+  op: v.picklist(["all", "any", "not", "eq", "min", "max", "present"]),
+  key: v.optional(text),
+  value: v.optional(v.union([v.boolean(), text, v.number()])),
+  terms: v.optional(v.array(v.unknown())),
+});
+type Term = { op: string; key?: string; value?: string | boolean | number; terms?: Term[] };
+function canonical(input: unknown, depth = 0): Term {
+  if (depth > 8) throw new Error("Condition nesting exceeds the limit.");
+  const { op, key, value, terms } = v.parse(condition, input);
+  return { op, key, value, terms: terms?.map((t) => canonical(t, depth + 1)) };
+}
+function wording({ op, key, value, terms }: Term): string {
+  if (terms) return `${op}(${terms.map(wording).join(", ")})`;
+  return [key, op, value].filter((v) => v !== undefined).join(" ");
+}
+
+function allowlist(workspace: string) {
+  try {
+    const path = personalStorage();
+    if (path === workspace || path.startsWith(`${workspace}/`)) return new Set<string>();
+    return readAllowlist("knowledge.allow");
+  } catch {
+    return new Set<string>();
+  }
+}
+
+function generalScope(ctx: Context, row: RecordRow, d: Fact) {
+  const g = d.general;
+  if (!g) return row.purpose !== "general_qa";
+  return (
+    ["requirement", "general_qa"].includes(row.purpose) &&
+    d.role &&
+    d.build &&
+    d.subject === "Page" &&
+    d.relation === "requires" &&
+    g.application === ctx.config.app.base_url &&
+    checkpoints.has(d.target) &&
+    !d.when &&
+    g.include.length > 0 &&
+    g.include.length + g.exclude.length <= 50 &&
+    g.prerequisites.length > 0
+  );
+}
+
+function current(ctx: Context, row: RecordRow, d: Fact) {
+  if (!d.general) return d;
+  const include = ctx.map.supported(row.repo, d.general.include);
+  const file = ctx.config.knowledge.find((s) => s.id === row.id)?.file;
+  const root = ctx.map.root(row.repo);
+  if (!file || !root || !include.length || !/^(?:[\w-]+\/)*[\w-][\w.-]*\.md$/.test(d.source)) return;
+  try {
+    const dir = resolve(ctx.workspace, root);
+    const live = readRegular(join(dir, file), { limit: 16384 });
+    const declaration = v.parse(record, JSON.parse(live.toString("utf8")));
+    if (JSON.stringify(declaration) !== JSON.stringify(d)) return;
+    const source = readRegular(join(dir, d.source), { limit: 2_000_000, private: false });
+    if (Buffer.from(blake3(source)).toString("hex") !== d.digest) return;
+    return { ...d, general: { ...d.general, include } };
+  } catch {
+    return;
+  }
+}
+function identity(ctx: Context, row: RecordRow, d: Fact) {
+  const { map, workspace, config } = ctx;
+  const spec = config.knowledge.find((s) => s.id === row.id);
+  const purpose = row.purpose === "general_qa" ? "requirement" : row.purpose;
+  if (!spec || spec.purpose !== purpose || row.repo !== (spec.source_repo || spec.repo)) return;
+  const root = map.root(spec.repo);
+  const configured = config.repos.find((r) => r.id === spec.repo);
+  if (!root || !configured || resolve(workspace, configured.root) !== resolve(workspace, root)) return;
+  if (spec.source_repo && !["setting", "contract"].includes(purpose)) return;
+  if (purpose === "requirement" && !d.source.endsWith(".md")) return;
+  if (purpose === "observation" && !d.build) return;
+  if (!generalScope(ctx, row, d)) return;
+  const descriptor = {
+    id: spec.id,
+    repo: spec.repo,
+    file: spec.file,
+    purpose,
+    revision: spec.revision,
+    ...(spec.source_repo ? { source_repo: spec.source_repo } : {}),
+  };
+  const parts: unknown[] = [workspace, resolve(workspace, root), descriptor, d];
+  if (d.general) parts.push(checkpoints.get(d.target));
+  return hash("sha256", JSON.stringify(parts));
+}
+
+function verified(ctx: Context, row: RecordRow) {
+  const parsed = v.safeParse(record, JSON.parse(row.declaration));
+  if (!parsed.success) return;
+  const d = parsed.output;
+  if (d.source !== row.path || d.digest !== row.digest || row.digest !== ctx.map.digest(row.repo, row.path))
+    return;
+  const condition = d.when === undefined ? undefined : canonical(d.when);
+  const fact = { ...d, when: condition };
+  if (!fact.role) delete fact.role;
+  if (!fact.build) delete fact.build;
+  const grant = identity(ctx, row, fact);
+  if (!grant) return;
+  if (["requirement", "general_qa", "observation"].includes(row.purpose) && !ctx.grants.has(grant)) {
+    ctx.map.gaps.add("Evidence Declaration withheld. Check personal approval.");
+    return;
+  }
+  return current(ctx, row, fact);
+}
+
+function format(row: RecordRow, d: NonNullable<ReturnType<typeof verified>>) {
+  const required = ["requirement", "general_qa"].includes(row.purpose);
+  const label = required
+    ? "expected"
+    : row.purpose === "observation"
+      ? "observed"
+      : row.purpose === "link"
+        ? "Code Lead"
+        : "declared";
+  const place = [d.scope, d.role, d.build].filter(Boolean).join("/");
+  const detail = [d.subject, d.relation, d.target, d.bound].filter((x) => x !== undefined).join(" ");
+  const condition = d.when ? ` if ${wording(canonical(d.when))}` : "";
+  const general = d.general;
+  const extra = general
+    ? ` · ${checkpoints.get(d.target)} · ${general.application} include ${general.include.join(", ")} exclude ${general.exclude.join(", ")} needs ${general.prerequisites.join(", ")}`
+    : "";
+  return {
+    id: row.id,
+    repo: row.repo,
+    subject: d.subject,
+    required,
+    general,
+    relation: d.relation,
+    target: d.target,
+    place,
+    text: `${label} [${shown(row.id)} ${place}] ${detail}${condition} because ${d.reason}${extra}`,
+    source: shown(`${row.repo}:${row.path}:${d.line}`),
+  };
+}
+
+function saved(db: Database) {
+  return db
+    .prepare<[], RecordRow>(`SELECT declaration_id id,purpose,repo_id repo,rel_path path,digest,declaration
+   FROM evidence_declarations ORDER BY purpose IN ('requirement','general_qa') DESC,declaration_id LIMIT 257`)
+    .all();
+}
+
+export function claims(db: Database, map: Inputs, path: string) {
+  const found: ReturnType<typeof format>[] = [];
+  const rows = saved(db);
+  if (!rows.length) return found;
+  if (rows.length > 256) map.gaps.add("Additional Evidence Declarations omitted.");
+  const workspace = resolve(dirname(path), "..");
+  try {
+    const config = loadConfig(join(dirname(path), "config.toml"), { safe: true });
+    const ctx = { workspace, map, config, grants: allowlist(workspace) };
+    for (const row of rows.slice(0, 256)) {
+      const fact = verified(ctx, row);
+      if (fact) found.push(format(row, fact));
+      else map.gaps.add("Stale or withheld Evidence Declaration. Check the cited source and personal grant.");
+    }
+  } catch {
+    map.gaps.add("Evidence Declarations withheld. Check settings and citations.");
+  }
+  return found;
+}

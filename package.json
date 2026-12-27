@@ -1,16 +1,21 @@
 {
   "name": "dokimos",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=24.0.0"
   },
   "dependencies": {
+    "@ast-grep/lang-csharp": "0.0.7",
+    "@ast-grep/napi": "0.51.4",
     "@noble/hashes": "2.5.1",
     "better-sqlite3": "13.2.0",
+    "graphql": "17.1.0",
     "koffi": "3.5.1",
+    "oxc-resolver": "11.25.1",
     "smol-toml": "1.9.1",
+    "typescript": "6.0.3",
     "valibot": "1.6.0"
   },
   "devDependencies": {
@@ -23,7 +28,6 @@
     "jscpd": "5.4.4",
     "knip": "6.59.0",
     "tree-sitter-bash": "0.25.1",
-    "typescript": "6.0.3",
     "vitest": "5.1.2",
     "web-tree-sitter": "0.27.3"
   },
