@@ -6,7 +6,7 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.report import _intermittent
-from dokimos.core.report._env import READ_ONLY, ReadOnlyAttempt, printable, unique
+from dokimos.core.report._env import READ_ONLY, ReadOnlyAttempt, unique
 from dokimos.core.report._events import (
     ID,
     Assessment,
@@ -23,6 +23,7 @@ from dokimos.core.report._events import (
 )
 from dokimos.core.report._state import RunState, attempt_of, case_id, opening_items
 from dokimos.core.revisions import safe_revision
+from dokimos.core.sanitize import printable
 
 
 def check_id(value: str, field: str) -> None:

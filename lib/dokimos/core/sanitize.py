@@ -112,6 +112,10 @@ def access_check(condition: str, helpers: tuple[str, ...] = ()) -> bool:
     return bool(_ACCESS_CHECK.search(condition)) or any(fnmatchcase(c, h) for c in calls for h in helpers)
 
 
+def printable(text: str) -> bool:
+    return bool(text.strip()) and text.isprintable()
+
+
 def shown(text: str) -> str:
     if not _SHOWN.fullmatch(text) or private(text) or ".." in text:
         return "[withheld]"

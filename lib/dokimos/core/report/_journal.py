@@ -16,14 +16,7 @@ from dokimos.core.files import ACTIVE_RUN_PREFIX, MAX_RUN, safe_file
 from dokimos.core.report import _checks, _deployment, _resolutions
 from dokimos.core.report._activity import activate, marked_runs, release_marker, run_lock
 from dokimos.core.report._authority import UNAVAILABLE_AUTHORITY, ExpectationAuthority
-from dokimos.core.report._env import (
-    BATCH_SUPPLIED,
-    DEFAULT_ENV,
-    LIMIT,
-    READ_ONLY,
-    ReportEnv,
-    printable,
-)
+from dokimos.core.report._env import DEFAULT_ENV, LIMIT, READ_ONLY, ReportEnv
 from dokimos.core.report._events import (
     Assessment,
     Batch,
@@ -33,7 +26,6 @@ from dokimos.core.report._events import (
     Fault,
     Input,
     Live,
-    RefreshJira,
     Review,
     Rollout,
     Start,
@@ -44,6 +36,7 @@ from dokimos.core.report._preparation import authorize, check_history, settings_
 from dokimos.core.report._render import render
 from dokimos.core.report._state import RunState, attempt_of, case_blocked
 from dokimos.core.report._validation import RunReducer, Transition, check_id
+from dokimos.core.sanitize import printable
 
 
 class ReportView(msgspec.Struct, frozen=True):
@@ -305,18 +298,11 @@ def unrecorded_action(env: ReportEnv) -> Iterator[None]:
 
 def _supply(run: str, event: Input, env: ReportEnv) -> Input:
     """Supply fields for new entries only so older journals stay readable."""
-    if isinstance(event, (Start, RefreshJira)) and event.jira is not None:
-        raise SettingsError("Omit jira. Dokimos reads the live ticket.")
     if isinstance(event, Assessment) and event.confirmation:
-        if event.confirmation.build:
-            raise SettingsError("Omit assessment.confirmation.build. Dokimos records the running build.")
         return replace(event, confirmation=replace(event.confirmation, build=env.build()))
     if isinstance(event, Decision) and event.revision:
         check_id(event.revision, "decision.revision")
     if isinstance(event, Batch):
-        for field in BATCH_SUPPLIED:
-            if getattr(event, field):
-                raise SettingsError(f"Omit batch.{field}. Dokimos supplies this field.")
         return replace(event, batch=env.batch_id(run), build=env.build())
     if isinstance(event, Start):
         return _supply_start(run, event, env)
@@ -324,8 +310,6 @@ def _supply(run: str, event: Input, env: ReportEnv) -> Input:
 
 
 def _supply_start(run: str, event: Start, env: ReportEnv) -> Start:
-    if event.configured_revision:
-        raise SettingsError("Omit start.configured_revision. Dokimos records the Workspace revision.")
     revision = env.optional_revision()
     if revision and revision == env.build():
         raise SettingsError("Set an application revision in app.revision. It matches the Dokimos build.")

@@ -822,16 +822,16 @@ def test_bad_input_is_explained_without_repeating_it(capsys: pytest.CaptureFixtu
     key = {"secret - at `$.hunter2": 1}
     forged = {"secret` - at `$.cases[12345].id": 1}
     for action, data, location in (
-        ("confirm", [key], "[0]"),
-        ("save", key, "the JSON"),
-        ("save", forged, "the JSON"),
+        ("confirm", [key], "[0]. Use only id, source,"),
+        ("save", key, "the JSON. Use only obligations, cases,"),
+        ("save", forged, "the JSON. Use only obligations, cases,"),
     ):
         shown = plans(capsys, action, "pay", "--record", json.dumps(data), code=1)
-        assert f"at {location}. Use only the documented fields." in shown and "hunter2" not in shown
+        assert f"Remove unknown field #1 from {location}" in shown and "hunter2" not in shown
     assert saved == (PLAN.read_bytes(), NOTE.read_bytes())
     for text in ('{"hunter2":1}', '{"cases":[{"id":"hunter2"}]}', '{"final":"hunter2"}', "hunter2", "[]"):
         shown = plans(capsys, "save", "pay", "--record", text, code=1)
-        assert "hunter2" not in shown and "Invalid" in shown
+        assert "hunter2" not in shown and "See skills/run/ledger.md." in shown
     for name in ("../pay", ".dokimos/config.toml", ".dokimos/plans/sub/pay.md", "absent"):
         plans(capsys, "save", name, "--record", "{}", code=1)
     assert "name" in plans(capsys, "seed", "/checkout", "--name", "../x", code=1)
@@ -843,7 +843,7 @@ def test_bad_input_is_explained_without_repeating_it(capsys: pytest.CaptureFixtu
         ({"transition": "hunter2"}, "at cases[0].transition. Supply true or false."),
         ({"pages": "hunter2"}, "at cases[0].pages. Supply an array."),
         ({"intent": "hunter2"}, "REPRODUCE, VERIFY FIX, CHECK BEHAVIOR, UNCONFIRMED."),
-        ({"hunter2": 1}, "at cases[0]. Use only the documented fields."),
+        ({"hunter2": 1}, "Remove unknown field #6 from cases[0]. Use only id, obligation_ids,"),
     ],
 )
 def test_a_wrong_plan_value_names_what_belongs_there(
@@ -854,7 +854,7 @@ def test_a_wrong_plan_value_names_what_belongs_there(
     shown = plans(capsys, "save", "pay", "--record", json.dumps({"cases": [case | change]}), code=1)
     assert hint in shown and "hunter2" not in shown
     broken = '{"cases":[{"id":1}],"notes":hunter2}'
-    assert "at cases[0].id. Supply a string" in plans(capsys, "save", "pay", "--record", broken, code=1)
+    assert "JSON at line 1, column 29. Supply" in plans(capsys, "save", "pay", "--record", broken, code=1)
     ruling = {"dispositions": [{"ids": ["A"], "disposition": "hunter2"}]}
     assert "Supply one of covered," in plans(capsys, "save", "pay", "--record", json.dumps(ruling), code=1)
 

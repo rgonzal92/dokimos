@@ -15,7 +15,7 @@ from dokimos.core import SettingsError
 from dokimos.core.build import running_build
 from dokimos.core.config import InvalidApplicationRevision, WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist, read_regular
-from dokimos.core.sanitize import private
+from dokimos.core.sanitize import printable, private
 
 BATCH_PREFIX = "b."
 BATCH_ID = re.compile(r"b\.[0-9a-f]{12}\.(.+)")
@@ -34,7 +34,6 @@ READ_RECOVERY = {
     "partial_check_failed",
 }
 RECOVERABLE = READ_RECOVERY | {"preflight"}
-BATCH_SUPPLIED = ("batch", "build", "environment", "components", "grants", "revision_unconfigured")
 _RUNS = Path(".dokimos/runs")
 
 
@@ -46,10 +45,6 @@ class ReadOnlyAttempt(ValueError):
             "Write refused in a read-only Attempt. Nothing ran. "
             "Use goto, wait, check, scroll or field_state. For a navigation batch, verify the bound control."
         )
-
-
-def printable(text: str) -> bool:
-    return bool(text.strip()) and text.isprintable()
 
 
 def unique(items: list[str], field: str) -> set[str]:

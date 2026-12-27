@@ -436,10 +436,6 @@ def test_a_deployment_record_cannot_claim_unfetched_history(env: ReportEnv, proo
 
 
 def test_the_caller_cannot_supply_fetched_fields(env: ReportEnv) -> None:
-    forged = Rollout("resume", (part("web", "v1", "ABC-12", source="user"),))
-    begin(env, DeploymentHistory())
-    with pytest.raises(SettingsError, match="Omit deployment links"):
-        record_event("trial", forged, env=env)
     case = msgspec.convert(dict(id="C1", intent="REPRODUCE", criteria=[], pages=[], prerequisites=[]), Case)
     opening = Start("run", "", [], [], [case], ["C1"], versions=BOTH.components, unrecorded={"web": "x"})
     record_event("forged", opening, env=env)
@@ -752,8 +748,5 @@ def test_unknown_cannot_bypass_a_configured_version(env: ReportEnv, history: Dep
         env = with_revision(env, "app-2.4.0")
     begin(env, history)
     decide(env)
-    batch = Batch("C1", 1, "unknown", "item1", revision_unconfigured=True)
-    with pytest.raises(SettingsError, match="Omit batch.revision_unconfigured"):
-        record_event("trial", batch, env=env)
     observe(env, "unknown")
     assert "## C1 BLOCKED" in text(env)

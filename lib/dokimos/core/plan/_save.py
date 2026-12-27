@@ -122,8 +122,6 @@ def _claims(ledger: CoverageLedger, claims: tuple[Claim, ...]) -> CoverageLedger
 def _check_case(case: PlannedCase, label: str) -> None:
     if not ID.fullmatch(case.id) or shown(case.id) != case.id:
         raise SettingsError(f"Use a short non-sensitive ID in {label}.id.")
-    if case.deferred or case.after_runs or case.edited:
-        raise SettingsError(f"Omit deferred, after_runs and edited from {label}. Dokimos supplies them.")
     if case.status == "BLOCKED" and not case.reason:
         raise SettingsError(f"Say in {label}.reason what blocks this case.")
     if case.status == "PLANNED":

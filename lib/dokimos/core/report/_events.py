@@ -8,7 +8,7 @@ from dokimos.core.accessibility import AccessibilityCheck, ScanResult
 from dokimos.core.api import ApiCheck, ApiResult
 from dokimos.core.endpoints import page_route
 from dokimos.core.models import BoundCheck
-from dokimos.core.report._env import HEX16, printable
+from dokimos.core.report._env import HEX16
 from dokimos.core.report._jira import JiraTicketCriteria
 from dokimos.core.report._live import SHARED_CONTROL as SHARED_CONTROL
 from dokimos.core.report._live import Live as Live
@@ -20,7 +20,7 @@ from dokimos.core.report._revisions import ID as ID
 from dokimos.core.report._revisions import UNKNOWN_REVISIONS as UNKNOWN_REVISIONS
 from dokimos.core.report._revisions import Deployment as Deployment
 from dokimos.core.report._revisions import known_revision as known_revision
-from dokimos.core.sanitize import private
+from dokimos.core.sanitize import printable, private
 
 Intent = Literal["REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR"]
 

@@ -361,10 +361,10 @@ def test_a_rule_that_does_not_name_the_activity_cannot_explain_it(env: ReportEnv
     refuse(env, answer, APPROVED["general"], "explicitly covering this activity")
 
 
-def arrival(generation: int = 0) -> Batch:
+def arrival() -> Batch:
     account, agency, role, ready = ((name, name) for name in ("account", "agency", "role", "ready"))
     live = Live("/orders/:id", account, agency, role, ready, release=("release", "v1"))
-    return msgspec.structs.replace(batch(), visit=Visit(live, 7, "#order", 5, generation=generation))
+    return msgspec.structs.replace(batch(), visit=Visit(live, 7, "#order", 5))
 
 
 def test_a_visit_is_bound_to_the_verified_map_without_changing_the_request(env: ReportEnv) -> None:
@@ -379,7 +379,6 @@ def test_a_visit_is_bound_to_the_verified_map_without_changing_the_request(env: 
     mapped = ExpectationAuthority(
         verify_visit=lambda visit, base: 42 if (visit.number, base) == (7, SITE) else 0
     )
-    refuse(env, arrival(generation=42), mapped, "Omit batch.visit.generation")
     record_event("trial", asked, authority=mapped, env=env)
     row = saved(env)[-1]["visit"]
     assert isinstance(row, dict) and row["generation"] == 42
