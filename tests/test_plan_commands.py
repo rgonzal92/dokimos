@@ -1059,6 +1059,37 @@ def test_automated_needs_the_exact_current_assertion(capsys: pytest.CaptureFixtu
     assert "1 automated" in plans(capsys, "check", "pay")
 
 
+@pytest.mark.parametrize(("separator", "second"), [(" ", 1), ("\n", 2)])
+def test_automated_cannot_borrow_a_check_from_another_test(
+    capsys: pytest.CaptureFixture[str], separator: str, second: int
+) -> None:
+    total = "expect(page.getByText('Total')).toBeVisible()"
+    refund = "expect(page.getByText('Refund')).toBeVisible()"
+    Path("specs/main.spec.ts").write_text(
+        f"test('pay', async ({{page}}) => {{ await page.goto('/checkout'); await {total} }});{separator}"
+        f"test('cart', async ({{page}}) => {{ await page.goto('/basket'); await {refund} }});"
+    )
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    path = Path(".dokimos/state.db")
+    with closing(db.connect(path)) as conn:
+        inventory = read_inventory(conn, load_config(), ["/checkout", "/basket"])
+    tests = {page.route: test for page in inventory.pages for test in page.tests}
+    pay, cart = tests["/checkout"], tests["/basket"]
+    assert (pay.checks, cart.checks) == ((total,), (refund,))
+    checkout = Citation("web:/checkout", pay.file, 1, pay.revision, 1, total)
+    basket = Citation("web:/basket", cart.file, second, cart.revision, second, refund)
+    borrowed = msgspec.structs.replace(checkout, line=second, check=refund)
+    reverse = msgspec.structs.replace(basket, line=1, check=total)
+    cited = {"pay": checkout, "cart": basket, "borrowed": borrowed, "reverse": reverse}
+    rule = {"ids": [ids("seats max 8")[0]], "disposition": "automated"}
+    wrong = rule | {"citation": msgspec.to_builtins(borrowed)}
+    assert "citation" in save(capsys, dispositions=[wrong], rest=REST, final=True, code=1)
+    assert pwtest.verify_citations(path, cited) == ({} if second == 1 else {"pay": True, "cart": True})
+    if second == 2:
+        valid = rule | {"citation": msgspec.to_builtins(checkout)}
+        assert "automated 1" in save(capsys, dispositions=[valid], rest=REST, final=True)
+
+
 def test_moving_a_claim_reopens_its_automated_decision(capsys: pytest.CaptureFixture[str]) -> None:
     (cited,) = specs(1).values()
     plans(capsys, "seed", "/checkout", "--name", "pay")
