@@ -283,6 +283,11 @@ def derive_seeds(rule: str, value: str, siblings: Mapping[str, str]) -> tuple[Ed
     return tuple(seeder(value, siblings)) if seeder else ()
 
 
+def boundary_measure(seeds: tuple[EdgeSeed, ...], rule: str) -> str:
+    """Use the limit's own unit, which can differ from the suggested value just beyond it."""
+    return next((seed.measure for seed in seeds if seed.case == rule), "")
+
+
 def arrange(
     inventory: ObligationInventory, found: Iterable[tuple[str, Obligation]], limits: InventoryLimits
 ) -> ObligationInventory:

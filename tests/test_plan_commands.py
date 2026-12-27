@@ -220,10 +220,19 @@ def test_spaced_choices_stay_distinct_in_a_saved_and_finalized_plan(
     save(capsys, cases=[case("C1", second)])
     available = {r["id"]: r.get("disposition") for r in ledger()["obligations"]}
     assert available[first] == "needs_confirmation" and available[second] == "covered"
-    save(capsys, cases=[case("C2", first)], rest=REST, final=True)
+    save(capsys, cases=[case("C2", first), case("C3", rule)], rest=REST, final=True)
     saved = ledger()
     assert saved["final"]
-    assert {c["id"]: c["obligation_ids"] for c in saved["cases"]} == {"C1": [second], "C2": [first]}
+    assert {c["id"]: c["obligation_ids"] for c in saved["cases"]} == {
+        "C1": [second],
+        "C2": [first],
+        "C3": [rule],
+    }
+    assert "Stale Case" not in plans(capsys, "check", "pay")
+    checkout = Path("web/Checkout.tsx")
+    checkout.write_text(checkout.read_text().replace(other, other.replace("Gate", " Gate")))
+    checked = plans(capsys, "check", "pay")
+    assert "Stale Case C3" in checked and "Stale Case C2" not in checked
 
 
 def seed_choices(capsys: pytest.CaptureFixture[str], count: int) -> None:
@@ -1408,8 +1417,14 @@ def test_automated_needs_the_exact_current_assertion(capsys: pytest.CaptureFixtu
     ruling["citation"] = cited
     assert "automated 1" in save(capsys, dispositions=[ruling], rest=REST, final=True)
     assert "citation" not in plans(capsys, "check", "pay")
+    assert "automated 1" in save(capsys, notes=["Checked"])
+    saved = PLAN.read_bytes(), NOTE.read_bytes()
     Path("specs/pay00.spec.ts").write_text("test('pays', async () => {})\n")
     assert "1 automated" in plans(capsys, "check", "pay")
+    for update in ({"notes": ["Review"]}, {"dispositions": [ruling]}):
+        refused = save(capsys, code=1, **update)
+        assert seats in refused and "current assertion" in refused
+        assert (PLAN.read_bytes(), NOTE.read_bytes()) == saved
 
 
 @pytest.mark.parametrize("change", ["removed", "changed", "skipped"])
@@ -1887,12 +1902,17 @@ def test_gitlab_is_read_only_when_nothing_else_settles_the_goal(
 @pytest.mark.parametrize(
     ("rule", "expected", "control", "numeric"),
     [
-        ("max 8", "Choose at most 8 seats", '<input type="text" name="seats" maxLength={8}/>', False),
-        ("min 8", "Choose at least 8 seats", '<textarea name="seats" minLength={8}/>', False),
-        ("max 8", "seats max 8", '<textarea name="seats" maxLength={8}/>', False),
-        ("min 0", "Choose at least 0 seats", '<input name="seats" min="0"/>', False),
-        ("max 8", "Choose at most 8 seats", '<input type="number" name="seats" max="8"/>', True),
-        ("min 8", "Choose at least 8 seats", '<input type="number" name="seats" min="8"/>', True),
+        ("seats max 8", "Choose at most 8 seats", '<input type="text" name="seats" maxLength={8}/>', False),
+        ("seats min 8", "Choose at least 8 seats", '<textarea name="seats" minLength={8}/>', False),
+        ("seats max 8", "seats max 8", '<textarea name="seats" maxLength={8}/>', False),
+        ("seats min 0", "Choose at least 0 seats", '<input name="seats" min="0"/>', False),
+        ("seats max 8", "Choose at most 8 seats", '<input type="number" name="seats" max="8"/>', True),
+        ("seats min 8", "Choose at least 8 seats", '<input type="number" name="seats" min="8"/>', True),
+        *(
+            (f"{name} max 8", f"{name} max 8", f'<input type="text" name="{name}" maxLength={{8}}/>', False)
+            for name in ("seat count", "seat-count", "seats.total")
+        ),
+        ("seat count max 8", "seat count max 8", '<input type="number" name="seat count" max="8"/>', True),
     ],
 )
 def test_ticket_and_code_requires_a_current_numeric_seat_limit(
@@ -1916,7 +1936,7 @@ def test_ticket_and_code_requires_a_current_numeric_seat_limit(
     checkout(control)
     plans(capsys, "seed", "PROJ-7", "--name", "pay")
     claim = {"id": "T1", "text": expected, "origin": "jira"}
-    link = ids(f"seats {rule}")[0]
+    link = ids(rule)[0]
     row = case("C1", "T1", link, status="UNCONFIRMED", expected=expected, infer=True)
     save(capsys, obligations=[claim], cases=[row], rest=REST, final=True)
     if numeric:

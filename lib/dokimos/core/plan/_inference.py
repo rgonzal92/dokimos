@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable
 import msgspec
 
 from dokimos.core.config import SourceLine
-from dokimos.core.obligations import EdgeSeed, ObligationInventory, PageObligations
+from dokimos.core.obligations import EdgeSeed, ObligationInventory, PageObligations, boundary_measure
 from dokimos.core.plan._model import CoverageLedger, LedgerGap, LedgerObligation, PlannedCase, one_line
 from dokimos.core.plan._seed import inventory_rows
 from dokimos.core.report import CITED_FILE_CAP
@@ -15,14 +15,17 @@ from dokimos.core.report import CITED_FILE_CAP
 def _matches(expected: str, mapped: str, seeds: tuple[EdgeSeed, ...]) -> bool:
     text = expected.lower().rstrip(".")
     exact = text == mapped.lower()
-    limit = re.fullmatch(r"(\w+) (max|min) (\d+)", mapped.lower())
+    limit = re.fullmatch(r"(.+) (max|min) (\d+)", mapped.lower())
     if not limit:
         return exact
     field, kind, number = limit.groups()
-    if not any(seed.case == kind and seed.measure == "value" for seed in seeds):
+    if boundary_measure(seeds, kind) != "value":
         return False
     phrase = "at most" if kind == "max" else "at least"
-    return exact or bool(re.fullmatch(rf"(?:choose|select|allow|show) {phrase} {number} {field}", text))
+    verb, _, request = text.partition(" ")
+    return exact or (
+        verb in ("choose", "select", "allow", "show") and request == f"{phrase} {number} {field}"
+    )
 
 
 def _related(expected: str, code: str) -> bool:
