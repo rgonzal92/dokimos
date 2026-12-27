@@ -9,7 +9,7 @@ from dokimos.codemap.ts import _guards
 from dokimos.codemap.ts._modules import expression_value
 from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import Symbol
-from dokimos.core.obligations import stated_limit
+from dokimos.core.obligations import calendar_day, stated_limit
 from dokimos.core.sanitize import private
 
 _REGISTER_RULES = {
@@ -83,26 +83,34 @@ def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:
         if tag != "input":
             return
         field = f"input:{node.range().start.line + 1}"
+    input_type = props.get("type")
+    date_input = (
+        input_type is not None and input_type.kind() == "string" and input_type.text()[1:-1].lower() == "date"
+    )
     start = len(owner.rules)
     for attr, value in props.items():
-        text = value.text()
-        if attr in {"required", "minLength", "maxLength"} and text != "false":
-            text = _required(value) if attr == "required" else text
+        if attr in {"required", "minLength", "maxLength"} and value.kind() != "false":
+            text = _required(value) if attr == "required" else value.text()
             owner.rules.append((field, _REGISTER_RULES[attr], text))
         elif tag == "input" and not private(field):
-            literal = text[1:-1] if value.kind() == "string" else text
-            literal = stated_limit(literal) or literal
-            if _literal_bound(attr, literal, value.kind()):
+            if literal := _literal_bound(attr, value, date_input):
                 owner.rules.append((field, attr, literal))
     if len(owner.rules) > start:
         owner.control_rules.append((start, len(owner.rules)))
 
 
-def _literal_bound(attr: str, text: str, kind: str) -> bool:
+def _literal_bound(attr: str, value: SgNode, date_input: bool) -> str:
+    string = value.kind() == "string"
+    text = value.text()[1:-1] if string else value.text()
+    if date_input and attr in {"min", "max"}:
+        return text if string and calendar_day(text) else ""
+    text = stated_limit(text) or text
     if attr == "type":
-        return kind == "string" and text in {"number", "email", "url"}
+        return text if string and text in {"number", "email", "url"} else ""
     if attr == "pattern":
-        return kind == "string" and bool(text) and not private(text)
-    if attr == "step" and kind == "string" and text == "any":
-        return True
-    return attr in {"min", "max", "step"} and bool(re.fullmatch(r"-?(?:\d+|\d*\.\d+)(?:[eE]-?\d+)?", text))
+        return text if string and not private(text) else ""
+    if attr == "step" and string and text == "any":
+        return text
+    if attr in {"min", "max", "step"} and re.fullmatch(r"-?(?:\d+|\d*\.\d+)(?:[eE]-?\d+)?", text):
+        return text
+    return ""
