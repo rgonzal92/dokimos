@@ -11,7 +11,7 @@ from dokimos.codemap.sync import sync_repos
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.surface.map_report import sync_report
-from sample_code import sync_peak, workspace
+from sample_code import command, sync_peak, workspace
 
 
 @pytest.mark.parametrize("shape", ["record", "record struct"])
@@ -90,6 +90,51 @@ def test_public_action_in_a_restricted_controller() -> None:
         "/floe/open": [],
         "/floe/shut": [("access", "authorize", 'Policy="Admin"')],
         "/tide": [],
+    }
+
+
+def test_action_name_links_only_the_public_post_after_each_sync(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    (tmp_path / "web/routes.tsx").write_text("""
+function Checkout(){fetch('/api/book/Reserve',{method:'POST'})}
+function Other(){fetch('/api/book/Submit',{method:'POST'})}
+const app=<Route path="/checkout" component={Checkout}/>
+const other=<Route path="/other" component={Other}/>""")
+    for attribute, public, missing, linked, unlinked in (
+        (', ActionName("Reserve")', "Reserve", "Submit", "/checkout", "/other"),
+        ("", "Submit", "Reserve", "/other", "/checkout"),
+    ):
+        (tmp_path / "api/Book.cs").write_text(f"""[Route("api/book")][Route("v2/book")]
+public class BookController : ControllerBase {{
+    [HttpPost("[action]"){attribute}]
+    public void Submit() {{}}
+}}""")
+        command(tmp_path, "map", "sync")
+        for prefix in ("/api/book", "/v2/book"):
+            path = f"{prefix}/{public}"
+            assert f"api {path} POST (api:Book.cs:3)" in command(tmp_path, "impact", path)
+            assert "No matches" in command(tmp_path, "impact", f"{prefix}/{missing}")
+        assert f"/api/book/{public} handles Submit POST (api:Book.cs:3)" in command(tmp_path, "trace", linked)
+        assert "handles" not in command(tmp_path, "trace", unlinked)
+        assert f"requests /api/book/{public} POST" in command(tmp_path, "context", linked, "--inventory")
+        assert f"Unlinked request POST /api/book/{missing}" in command(
+            tmp_path, "context", unlinked, "--inventory"
+        )
+
+
+def test_action_name_expands_controller_and_method_templates_only_for_its_action() -> None:
+    data = csharp.extract("""
+    [Route("api/[action]")] class BookController {
+        [Microsoft.AspNetCore.Mvc.ActionNameAttribute(name: "Reserve")]
+        [HttpPost, Route("create"), Route("~/v2/[action]"), Route("/fixed")]
+        public Task SubmitAsync() => Task.CompletedTask;
+        [HttpGet] public Task ListAsync() => Task.CompletedTask;
+    }""")
+    assert {s.name: (s.owner, s.aliases) for s in data if s.kind == "api"} == {
+        "/api/Reserve/create": ("/api/Reserve", ["SubmitAsync"]),
+        "/v2/Reserve": ("/api/Reserve", ["SubmitAsync"]),
+        "/fixed": ("/api/Reserve", ["SubmitAsync"]),
+        "/api/List": ("/api/List", ["ListAsync"]),
     }
 
 
