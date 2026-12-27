@@ -82,19 +82,23 @@ def test_audit_counts_ui_batches_independently_of_unselected_cases(
     assert _audit(tmp_path, capsys)["latest_run"] == run
 
 
-def test_audit_counts_a_failed_ui_batch_once_and_skips_waits_in_older_reports(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("op,error,completed", [("wait", "wait_timeout", 0), ("click", "execution", 1)])
+def test_audit_counts_a_failed_ui_batch_once_and_skips_unreached_checks_in_older_reports(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], op: str, error: str, completed: int
 ) -> None:
     workspace(tmp_path)
     wait = checked("C1", 1, "1" * 12)[:-1]
     wait[-2].update(ops=["wait"])
     failed = checked("C2", 1, "2" * 12)[:-1]
-    failed[-2].update(ops=["check", "check"])
-    failed[-1].update(error="check_failed")
-    install(ReportEnv(workspace=tmp_path), opened("C1", "C2"), *wait, *failed)
+    failed[-2].update(ops=["check"] * (completed + 1))
+    failed[-1].update(completed=completed, error="check_failed")
+    interrupted = checked("C3", 1, "3" * 12)[:-1]
+    interrupted[-2].update(ops=[op, "check"])
+    interrupted[-1].update(completed=0, error=error)
+    install(ReportEnv(workspace=tmp_path), opened("C1", "C2", "C3"), *wait, *failed, *interrupted)
 
     run = _audit(tmp_path, capsys)["latest_run"]
-    assert run["observations"] == {"ok": 1, "check_failed": 1}
+    assert run["observations"] == {"ok": 1, "check_failed": 1, error: 1}
     assert run["checks"] == {"ui/check_failed": 1}
 
 

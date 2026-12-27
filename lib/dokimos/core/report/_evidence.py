@@ -48,15 +48,15 @@ class RunEvidence(msgspec.Struct, frozen=True):
         return msgspec.structs.replace(found, proof=found.proof.copy())
 
     def linked(self, finding: str) -> Iterator[CaseEvidence]:
-        """Yield each case whose latest relevant claim names this Finding or an unlinked failure."""
-        latest = {
-            a.case: a
-            for a in self._grading.state.claims.values()
-            if a.finding == finding
-            or not a.finding
-            and (a.conclusion == "contradiction" or a.batch in self._grading.outcome(a.case).failed_batches)
-        }
-        for claim in latest.values():
+        """Keep each case's latest link and every confirmed recurrence on the current revision."""
+        claims = self._grading.state.claims.values()
+        latest = {a.case: a for a in claims if a.finding == finding}
+        for claim in claims:
+            if claim.finding:
+                if latest.get(claim.case) != claim:
+                    continue
+            elif claim.batch not in self._grading.outcome(claim.case).failed_batches:
+                continue
             item = self.assessed(claim.batch)
             if claim.finding and any(missing_image(o, self._grading.image_bytes) for o in item.proof):
                 raise SettingsError(

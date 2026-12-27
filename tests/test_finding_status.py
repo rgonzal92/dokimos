@@ -563,7 +563,7 @@ def save_check(
     accessibility: AccessibilityCheck | None = None,
     scanned: ScanResult | None = None,
     matched: str = "",
-    unlinked: tuple[str, ApiResult | ScanResult] | None = None,
+    unlinked: tuple[tuple[str, ApiResult | ScanResult], ...] = (),
 ) -> str:
     at, version = (200, "B") if key else (100, "A")
     env = clock(at)
@@ -620,15 +620,14 @@ def save_check(
         match_basis="Same save" if key else "",
     )
     record_event(name, claim, env=env)
-    if unlinked:
-        actual, result = unlinked
-        record_event(name, msgspec.structs.replace(decision, case="D"), env=env)
-        other = record_event(name, msgspec.structs.replace(batch, case="D"), env=env).batch
+    for attempt, (actual, result) in enumerate(unlinked, 1):
+        record_event(name, msgspec.structs.replace(decision, case="D", attempt=attempt), env=env)
+        other = record_event(name, msgspec.structs.replace(batch, case="D", attempt=attempt), env=env).batch
         if isinstance(result, ApiResult):
             run_check(other, "D", route, env, api=result)
         else:
             run_check(other, "D", route, env, scan=result)
-        record_event(name, Assessment("D", 1, other, actual, "match", True), env=env)
+        record_event(name, Assessment("D", attempt, other, actual, "match", True), env=env)
     if key:
         return command(root, "finding", "verify", key, "--run", name, "--trigger", "Save")
     return command(
@@ -674,7 +673,7 @@ def test_an_unlinked_required_check_failure_blocks_verification_despite_ui_match
 ) -> None:
     expected = "Success visible\n" + check.label()
 
-    def save(name: str, key: str = "", unlinked: tuple[str, ApiResult | ScanResult] | None = None) -> str:
+    def save(name: str, key: str = "", *unlinked: tuple[str, ApiResult | ScanResult]) -> str:
         response = failure if isinstance(failure, ApiResult) else None
         scanned = failure if isinstance(failure, ScanResult) else None
         return save_check(
@@ -693,6 +692,9 @@ def test_an_unlinked_required_check_failure_blocks_verification_despite_ui_match
     key = save("original")
     result = save("repeated", key, (symptom, failure))
     assert "PASS 1 · FAIL 1" in command(tmp_path, "report", "repeated")
+    assert "OPEN" in result and "Covered 0/1" in result
+    result = save("retried", key, (symptom, failure), unrelated)
+    assert "PASS 1 · FAIL 1" in command(tmp_path, "report", "retried")
     assert "OPEN" in result and "Covered 0/1" in result
     assert "status: OPEN" in command(tmp_path, "finding", "show", key)
     assert "VERIFIED FIXED" in save("clean", key, unrelated)
