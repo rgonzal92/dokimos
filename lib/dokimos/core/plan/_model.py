@@ -208,12 +208,16 @@ def wording(case: PlannedCase, *ignored: str) -> tuple[str, ...]:
     return tuple(v if isinstance(v, str) else repr(v) for v in values)
 
 
-def _case_page(page: str) -> str:
-    """Normalize ID names without dropping an application named by the case."""
-    if page.startswith("/"):
-        return page_route(page)
-    app, _, path = page.partition(":")
-    return app + ":" + page_route(path) if path.startswith("/") else page
+def case_pages(pages: Iterable[str]) -> tuple[str, ...]:
+    """Normalize ID names without dropping application names or changing the case's Page order."""
+
+    def normalize(page: str) -> str:
+        if page.startswith("/"):
+            return page_route(page)
+        app, _, path = page.partition(":")
+        return app + ":" + page_route(path) if path.startswith("/") else page
+
+    return tuple(map(normalize, pages))
 
 
 def case_digest(ledger: CoverageLedger, case: PlannedCase) -> str:
@@ -234,7 +238,7 @@ def case_digest(ledger: CoverageLedger, case: PlannedCase) -> str:
 
     rows = [r for r in ledger.obligations if r.id in case.obligation_ids]
     if any(row.origin == "map" for row in rows):
-        case = msgspec.structs.replace(case, pages=tuple(map(_case_page, case.pages)))
+        case = msgspec.structs.replace(case, pages=case_pages(case.pages))
     meaning = wording(case, "status", "reason"), sorted(map(checked, rows))
     return sha256(msgspec.json.encode(meaning)).hexdigest()[:32]
 
