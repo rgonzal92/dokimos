@@ -76,10 +76,10 @@ Write "unknown" for each item you cannot establish:
 
 ## Quote the source
 
-- Write paths from the plugin root, such as `lib/dokimos/core/build.py:31` or
+- Write paths from the plugin root, such as `src/core/build.ts:25` or
   `:31-40`. The full install path is private.
 - Copy whole lines exactly, each on its own line, with its line number in front
-  if useful. Quote the `def` line to name a function. `debrief-check` accepts
+  if useful. Quote the function declaration to name a function. `debrief-check` accepts
   exact lines and may flag shortened or changed ones.
 - Quote at most five lines per issue: the condition, the message and the link
   between them.

@@ -28,7 +28,7 @@ Use one guide per Read, once. One command per shell call, no shell date, pipes o
    Carry optional API and accessibility checks into the run. Include their scope and any unsupported checks when summarizing the plan. Keep Live Effect approval separate.
    Ask nothing during planning. Skip its question after saving. The run's end question lists each remaining UNCONFIRMED suggestion in the selected cases, with its basis, missing or conflicting rules and ambiguous goals by ID.
    Unsourced cases with no reasonable suggestion stay BLOCKED. If no safe case remains, skip page access and keep the end question.
-4. For both inferred and explicit goals, read `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` and follow it with the saved plan path and no case IDs. Start the Run Report even when every Test Case is BLOCKED, then skip page access and go to the end question.
+4. For both inferred and explicit goals, read `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` and follow it with the saved plan ID and no case IDs. Start the Run Report even when every Test Case is BLOCKED, then skip page access and go to the end question.
    Carry the Context Packet footer forward for the Info-only Check and use the cases and advisories returned by the Coverage Ledger start. Record the start with `--command test` as in Start of `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md`. For that run, carry each goal and rule with its source into the matching case in the Run Report. Do not reread the plan or the format guide. Apply the run's rule for saving user confirmations.
    Continue without a pause until that file's one question at the end. Every approval and stop rule in that file applies.
 

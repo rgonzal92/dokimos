@@ -18,7 +18,7 @@ Browser passes no approvals to later clients (ADR-0002).
 
 This limits honest mistakes and injected instructions. It does not stop code
 running under the same account. Every new approval needs a file in personal
-storage read through `core/files.py`, never a project setting.
+storage read through `core/files.ts`, never a project setting.
 
 ## Personal approval for individual effects
 

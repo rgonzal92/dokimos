@@ -68,3 +68,10 @@ A fix claim must identify the deployed build. Keep the revision and
 correction requirements for VERIFY FIX, superseding a FAIL and verifying
 a Finding. A failure without a known revision cannot serve as the baseline
 for verification. General QA build pinning and action approvals still apply.
+
+## Client isolation in 0.2.3
+
+Use the user's existing `glab` sign-in for read-only deployment queries.
+The sandbox exposes the necessary sign-in configuration read-only and
+hides private run files and approval lists. Missing or conflicting
+revision evidence leaves the affected component unverified.

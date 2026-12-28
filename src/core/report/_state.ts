@@ -1,0 +1,311 @@
+import { isDeepStrictEqual } from "node:util";
+import { pageRoute } from "../endpoints.ts";
+import {
+  type Assessment,
+  type Batch,
+  type Began,
+  type Case,
+  type Decision,
+  type Entry,
+  ensure,
+  type Fault,
+  type Observation,
+  type Rollout,
+  type Start,
+} from "./_types.ts";
+
+export type Attempt = {
+  decision: Decision;
+  epoch: number;
+  proof: Observation[];
+  claims: Began[];
+  issued: number;
+  assessment?: Assessment;
+  fault?: Fault;
+};
+type Key = { case: string; attempt: number };
+export function same(a: Key, b: Key) {
+  return a.case === b.case && a.attempt === b.attempt;
+}
+export function isRead(ops: string[]) {
+  return ops.every((op) => ["goto", "check", "wait", "scroll", "field_state"].includes(op));
+}
+const uncertain = (o: Observation) =>
+  o.error &&
+  ![
+    "preflight",
+    "read_interrupted",
+    "auth_read",
+    "auth_navigation",
+    "wait_timeout",
+    "cropped",
+    "partial_check_failed",
+  ].includes(o.error) &&
+  !(o.error === "check_failed" && o.completed + 1 === o.began.ops.length);
+function addDecision(
+  attempts: Map<string, Attempt[]>,
+  d: Decision,
+  previous: Attempt | undefined,
+  epoch: number,
+): Attempt {
+  const attempt: Attempt = {
+    decision: d,
+    epoch,
+    proof: d.offset ? Array.from(previous?.proof ?? []) : [],
+    claims: [],
+    issued: d.offset ? (previous?.issued ?? 0) : 0,
+  };
+  const opened = attempts.get(d.case) ?? [];
+  opened.push(attempt);
+  attempts.set(d.case, opened);
+  return attempt;
+}
+export function active(events: Entry[], run = "") {
+  const start = events[0];
+  ensure(start?.kind === "start", "Start a Run Report first.");
+  const attempts = new Map<string, Attempt[]>();
+  const claims = new Map<string, Began>(),
+    observed = new Map<string, Observation>();
+  const deployments: Rollout[] = [];
+  let current: Attempt | undefined;
+  for (const e of events) {
+    if (e.kind === "decision") {
+      current = addDecision(attempts, e, current, deployments.length);
+    }
+    if (e.kind === "deployment") deployments.push(e);
+    if (e.kind === "batch" && current) current.issued++;
+    if (e.kind === "began") {
+      claims.set(e.binding.batch, e);
+      current?.claims.push(e);
+    }
+    if (e.kind === "observation") {
+      observed.set(e.began.binding.batch, e);
+      current?.proof.push(e);
+    }
+    if (e.kind === "assessment") {
+      const attempt = attempts.get(e.case)?.at(-1);
+      if (attempt) attempt.assessment = e;
+    }
+    if (e.kind === "fault" && current) current.fault = e;
+  }
+  return { run, events, start, attempts, current, claims, observed, deployments, ...flags(events, start) };
+}
+function flags(events: Entry[], start: Start) {
+  const ids = new Set<string>();
+  let jira = start.jira,
+    closed = false;
+  for (const e of events) {
+    if (e.kind === "refresh-jira") jira = e.jira;
+    if (e.kind === "batch") ids.add(e.batch);
+    if (e.kind === "finish") closed = true;
+  }
+  return { ids, jira, closed, last: events.at(-1) };
+}
+export type State = ReturnType<typeof active>;
+export function selected(start: Start, id: string) {
+  const c = start.cases.find((c) => c.id === id);
+  ensure(c && start.selected.includes(id), "Use a selected case ID.");
+  return c;
+}
+export function exact(s: State, key: Key) {
+  const a = s.current;
+  ensure(a && same(a.decision, key), "Match the active case and attempt.");
+  ensure(a.epoch === s.deployments.length, "Deployment changed. Record a fresh decision first.");
+  ensure(!a.assessment && !a.fault, "The attempt already ended. Do not replay.");
+  return a;
+}
+function preparation(b: Batch, d: Decision) {
+  const { live } = d;
+  const { prepare: c, identity, state } = live ?? {};
+  if (!c || !identity || !state || !live) return;
+  return {
+    batch: b.batch,
+    case: b.case,
+    record: b.record,
+    snapshot_id: b.snapshot_id,
+    row: b.row,
+    frame: b.frame,
+    revision: b.revision,
+    build: b.build,
+    live: { ...live, identity, state, prepare: c },
+  };
+}
+export function preparations(s: State, b: Batch, d: Decision) {
+  const history = [];
+  for (const attempts of s.attempts.values())
+    for (const a of attempts) {
+      if (a.decision.rule !== "Preparation") continue;
+      for (const { binding } of a.claims) {
+        const target = preparation(binding, a.decision);
+        if (!target) continue;
+        const o = s.observed.get(binding.batch);
+        if (o?.error === "preflight" && !changedMarkers(target).length) continue;
+        const verified =
+          !!o?.live_checked &&
+          !o.error &&
+          o.completed === 1 &&
+          !!o.counts &&
+          !activity(o).length &&
+          (!changedMarkers(target).length || isDeepStrictEqual(changedMarkers(target), o.setting_result));
+        history.push({ target, grants: binding.grants, verified });
+      }
+    }
+  return { history, preparation: preparation(b, d) };
+}
+export function activity(o: Observation) {
+  const counts = o.counts ?? {};
+  const kinds = new Set(
+    Object.keys(counts).filter((k) => counts[k] && !["graphql_checked", "graphql_during_load"].includes(k)),
+  );
+  if (o.began.ops[0] === "goto") kinds.delete("approved_notice");
+  if (kinds.has("graphql_incomplete"))
+    for (const k of kinds) if (k.startsWith("incomplete_") && k !== "incomplete_requests") kinds.delete(k);
+  if (o.began.binding.graphql_required && (counts.graphql_checked ?? 0) <= (counts.graphql_during_load ?? 0))
+    kinds.add("graphql_incomplete");
+  return [...kinds];
+}
+export function recovery(s: State, b: Batch) {
+  let retry = false;
+  for (const e of s.claims.values()) {
+    const old = e.binding;
+    if (old.record !== b.record) continue;
+    const o = s.observed.get(old.batch);
+    ensure(o && !uncertain(o), "Record locked by an uncertain action. Never replay.");
+    if (o.error && o.error !== "check_failed") {
+      ensure(!same(old, b), "Use a new attempt and fresh batch ID.");
+      if (o.error !== "preflight") retry = true;
+    } else if (!same(old, b) && !o.error && isRead(e.ops) && o.counts && !activity(o).length) retry = false;
+  }
+  return retry;
+}
+function consecutive(events: Attempt[], category: string) {
+  const ids = new Set<string>();
+  const cause = events.at(-1)?.fault?.cause;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const f = events[i]?.fault;
+    if (!f || f.category !== category || cause !== f.cause) break;
+    ids.add(f.case);
+  }
+  return ids.size >= 3;
+}
+export function stops(s: State, c?: Case) {
+  const blocked = new Set<string>(),
+    pages = new Set<string>(),
+    unknown = new Set<string>(),
+    unplaced = new Set<string>();
+  const attempts = [...s.attempts.values()]
+    .flat()
+    .sort((a, b) => s.events.indexOf(a.decision) - s.events.indexOf(b.decision));
+  const prior: Attempt[] = [],
+    byPage = new Map<string, Attempt[]>();
+  for (const a of attempts) {
+    const f = a.fault,
+      declared = selected(s.start, a.decision.case);
+    if (!f && !(a.assessment?.decisive && a.assessment.conclusion !== "uncertain")) continue;
+    prior.push(a);
+    if (f?.category !== "unknown") {
+      unknown.clear();
+      unplaced.clear();
+    } else {
+      blocked.add(f.case);
+      if (!declared.pages.length) unplaced.add(f.case);
+      for (const page of declared.pages) unknown.add(pageRoute(page));
+    }
+    ensure(
+      f?.category !== "safety" && unknown.size < 3 && unplaced.size < 3 && !consecutive(prior, "environment"),
+      "Safety or environment fault stops the run.",
+    );
+    for (const p of declared.pages.length ? declared.pages : [""]) {
+      const page = pageRoute(p),
+        group = byPage.get(page) ?? [];
+      group.push(a);
+      byPage.set(page, group);
+      if (consecutive(group, "automation")) pages.add(page);
+    }
+  }
+  if (c) checkStop(c, blocked, pages);
+}
+function checkStop(c: Case, blocked: Set<string>, pages: Set<string>) {
+  ensure(!blocked.has(c.id), "Unknown fault blocks this case.");
+  ensure(
+    !(c.pages.length ? c.pages : [""]).some((p) => pages.has(pageRoute(p))),
+    "Repeated automation faults block this Page.",
+  );
+}
+export function validateSaved(events: Entry[], run: string) {
+  const first = events[0];
+  ensure(first?.kind === "start", "Missing start in saved report.");
+  const ids = new Set<string>();
+  let last: Entry | undefined;
+  for (const e of events) {
+    if (e.kind === "start") ensure(!last, "Duplicate start.");
+    if ("case" in e) selected(first, e.case);
+    if (e.kind === "batch") {
+      ensure(
+        /^b\.[a-f0-9]{12}\./.test(e.batch) && e.batch.slice(15) === run && !ids.has(e.batch),
+        "Invalid or duplicate saved batch. Never replay.",
+      );
+      ids.add(e.batch);
+    }
+    if (e.kind === "began")
+      ensure(
+        last?.kind === "batch" && isDeepStrictEqual(last, e.binding),
+        "Invalid saved Began. Never replay.",
+      );
+    if (e.kind === "observation")
+      ensure(
+        last?.kind === "began" && isDeepStrictEqual(last, e.began),
+        "Invalid saved observation. Never replay.",
+      );
+    last = e;
+  }
+}
+
+type Prepared = NonNullable<ReturnType<typeof preparation>>;
+function changedMarkers({ live }: Prepared) {
+  const { prepare: c, state, identity } = live;
+  const shared = c.shared;
+  return shared
+    ? [
+        identity,
+        [state[0], c.after],
+        [shared.version[0], `v${Number(shared.version[1].slice(1)) + 1}`],
+        [shared.receipt[0], shared.operation],
+      ]
+    : [];
+}
+function related(d: Decision, prior: Prepared) {
+  const l = d.live;
+  if (!l || !isDeepStrictEqual(l.agency, prior.live.agency)) return false;
+  return (
+    isDeepStrictEqual(l.identity, prior.live.identity) ||
+    changedMarkers(prior).some((row) => [...l.flags, ...l.settings].some((marker) => marker[0] === row[0]))
+  );
+}
+function matches(expected: Prepared, b: Batch, d: Decision) {
+  const a = expected.live,
+    l = d.live;
+  if (!l || expected.build !== b.build || expected.revision !== b.revision) return false;
+  if (!isDeepStrictEqual([a.account, a.agency, a.role], [l.account, l.agency, l.role])) return false;
+  const shown = [...l.flags, ...l.settings, l.identity, l.state];
+  return changedMarkers(expected).every((row) => shown.some((marker) => isDeepStrictEqual(row, marker)));
+}
+export function settings(s: State, c: Case, d: Decision, b: Batch) {
+  if (d.rule === "Prerequisite") return true;
+  const required = new Set(c.shared),
+    { prepare: change } = d.live ?? {};
+  if (change?.shared) required.delete(b.record);
+  else if (change && s.start.cases.some((item) => item.shared.includes(b.record))) return false;
+  const latest = new Set<string>();
+  for (const { target, verified } of preparations(s, b, d).history.toReversed()) {
+    const alias = target.record,
+      { prepare: before } = target.live;
+    if (!before.shared || latest.has(alias)) continue;
+    latest.add(alias);
+    if (change && alias === b.record) continue;
+    if (alias !== b.record && target.case !== b.case && !required.has(alias) && !related(d, target)) continue;
+    if (!verified || !matches(target, b, d)) return false;
+    required.delete(alias);
+  }
+  return !required.size;
+}

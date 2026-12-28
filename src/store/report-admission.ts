@@ -1,0 +1,366 @@
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import type * as v from "valibot";
+import { buildHash } from "../core/build.ts";
+import { currentSourceLine, knownId, loadConfig } from "../core/config.ts";
+import type { act } from "../core/models.ts";
+import {
+  admit,
+  type Batch,
+  type Case,
+  checkAuthority,
+  type Decision,
+  type Deployment,
+  decode,
+  type Entry,
+  ensure,
+  exact,
+  group,
+  identifier,
+  preparations,
+  type Rollout,
+  type Start,
+  type State,
+  selected,
+  settings,
+  type Ticket,
+} from "../core/report/index.ts";
+import { readMap } from "./codemap/lookup.ts";
+
+export type Options = {
+  read?: (p: string) => boolean;
+  workspace: string;
+  now?: () => number;
+  build?: () => string;
+  token?: () => string;
+  authorize?: (p: ReturnType<typeof preparations>) => Record<string, string>;
+  ticket?: (start: Start) => Ticket;
+  history?: { components: Deployment[]; unrecorded: Record<string, string> };
+};
+type Command = v.InferOutput<typeof act>;
+export function environment(workspace: string) {
+  return loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
+}
+function generalAuthority(c: Case, d: Decision, workspace: string) {
+  const g = d.general;
+  if (
+    !g ||
+    (c.intent === "UNCONFIRMED" && !d.confirmed_intent) ||
+    d.rule !== "Current" ||
+    c.criteria.length !== 1 ||
+    c.criteria[0] !== d.expected ||
+    c.pages.length !== 1 ||
+    (d.expected === "Persist" && !c.transition)
+  )
+    return false;
+  const path = join(workspace, ".dokimos");
+  try {
+    return (
+      readMap(join(path, "map.db"), 200, join(path, "ledger.db"), (m) =>
+        m.claims.some(
+          (row) =>
+            row.required &&
+            row.grant === d.source &&
+            row.general &&
+            row.target === d.expected &&
+            row.build === g.build &&
+            row.role === g.role &&
+            row.general.application === g.application &&
+            row.general.include.includes(c.pages[0] ?? "") &&
+            row.general.prerequisites.every((item) => g.prerequisites.includes(item)),
+        ),
+      ) === true
+    );
+  } catch {
+    return false;
+  }
+}
+function source(s: State, e: Entry, workspace: string) {
+  if (e.kind !== "decision" && e.kind !== "batch" && e.kind !== "assessment") return;
+  const d = e.kind === "decision" ? e : s.attempts.get(e.case)?.at(-1)?.decision;
+  const c = selected(s.start, e.case);
+  if (!d || checkAuthority(s, c, d, generalAuthority(c, d, workspace))) return;
+  const gap = "Expectation unavailable. Verify the current source and scope.";
+  if (e.kind === "batch") throw new Error(gap);
+  if (e.kind === "decision") {
+    e.note += ` ${gap}`;
+    e.rule = "Gap";
+  } else {
+    e.actual += ` ${gap}`;
+    e.decisive = false;
+  }
+}
+function stamp(s: State, e: Rollout, o: Options) {
+  const { app } = environment(o.workspace);
+  const previous = s.events.findLast((x) => x.kind === "began" || x.kind === "deployment");
+  e.since = previous?.at ?? s.start.started_ms;
+  e.environment = app.base_url;
+  e.at = (o.now ?? Date.now)();
+  e.build = (o.build ?? buildHash)();
+  const fetched = o.history;
+  for (const item of e.components) {
+    ensure(!item.links.length, "Only GitLab can link a correction.");
+    confirm(
+      item,
+      fetched?.components ?? [],
+      !!fetched?.components.length || !!Object.keys(fetched?.unrecorded ?? {}).length,
+    );
+  }
+  const names = new Set(e.components.map((p) => p.component));
+  ensure(names.size === e.components.length, "One revision per deployment component.");
+  for (const item of fetched?.components ?? []) if (!names.has(item.component)) e.components.push(item);
+  for (const [key, reason] of Object.entries(fetched?.unrecorded ?? {}))
+    if (!names.has(key)) e.unrecorded[key] = reason;
+  for (const id of Object.keys(e.checked)) selected(s.start, id);
+}
+function confirm(proof: Deployment, history: Deployment[], configured: boolean) {
+  if (proof.source === "user" || !configured) return;
+  ensure(proof.source !== "history", "Omit history entries. Read the GitLab deployment.");
+  if (proof.correction)
+    ensure(
+      history.some(
+        (p) =>
+          p.component === proof.component &&
+          p.revision === proof.revision &&
+          p.links.includes(proof.correction),
+      ),
+      "Correction unavailable in GitLab.",
+    );
+}
+function fresh(p: Deployment, b: Batch, start: number, end: number) {
+  return (
+    p.observed_ms >= start &&
+    p.observed_ms <= end &&
+    p.environment === b.environment &&
+    knownId(p.component) &&
+    knownId(p.revision) &&
+    p.revision !== b.build
+  );
+}
+function bindComponents(r: Rollout, b: Batch, c: Case, d: Decision, fix: boolean) {
+  ensure(
+    c.dependencies.length && r.build === b.build && b.environment === r.environment,
+    "Check deployment environment and component dependencies.",
+  );
+  for (const name of c.dependencies) {
+    const parts = r.components.filter((item) => item.component === name);
+    const p = parts[0];
+    ensure(
+      parts.length === 1 && p && fresh(p, b, r.since, r.at),
+      "Missing, conflicting or stale Deployment Evidence.",
+    );
+    b.components[name] = p.revision;
+    if (name === c.dependencies[0]) {
+      ensure(b.revision === p.revision, "Use the primary component revision.");
+      b.revision_source = p.source === "visible" ? "observed" : p.source;
+    }
+    if (fix && (!c.fix_components.length || c.fix_components.includes(name)))
+      ensure(
+        knownId(d.deployment_fix) &&
+          (p.correction === d.deployment_fix || p.links.includes(d.deployment_fix)),
+        "Link the correction to every fix component.",
+      );
+  }
+}
+function single(s: State, b: Batch, d: Decision, c: Case, fix: boolean, now: number) {
+  const opening = s.start;
+  const known = knownId(b.revision) && b.revision !== b.build;
+  const missing = c.dependencies.every((name) => Object.hasOwn(opening.unrecorded, name));
+  if (known && b.revision === opening.configured_revision && missing) {
+    b.revision_source = "config";
+    return;
+  }
+  ensure(b.revision_source !== "config", "Use the saved application revision.");
+  if (d.deployment) {
+    const p = d.deployment;
+    ensure(
+      fresh(p, b, opening.started_ms, now) && p.revision === b.revision,
+      "Match the current deployment and revision.",
+    );
+    if (fix)
+      ensure(
+        knownId(d.deployment_fix) && p.correction === d.deployment_fix,
+        "Match the current deployed correction.",
+      );
+    b.revision_source = p.source === "visible" ? "observed" : p.source;
+  } else {
+    ensure(!fix, "VERIFY FIX requires Deployment Evidence or the saved application revision.");
+    provenance(opening, b, d, known, now);
+  }
+  ensure(
+    !c.dependencies.length || (missing && b.revision_source === "unknown"),
+    "Missing component deployment.",
+  );
+}
+function provenance(start: Start, b: Batch, d: Decision, known: boolean, now: number) {
+  if (!known || b.revision_source === "unknown") {
+    b.revision_source = "unknown";
+    b.revision_unconfigured =
+      b.revision === "unknown" &&
+      !start.configured_revision &&
+      !start.versions.length &&
+      !Object.keys(start.unrecorded).length;
+  } else if ((d.live ?? b.visit?.live)?.release?.[1] === b.revision) b.revision_source = "observed";
+  else if (start.versions.some((p) => p.revision === b.revision && fresh(p, b, start.started_ms, now)))
+    b.revision_source = "history";
+  else {
+    ensure(
+      b.revision_source !== "history" && b.revision_source !== "observed",
+      "Supply matching Deployment Evidence.",
+    );
+    b.revision_source ??= "declared";
+  }
+}
+function bind(s: State, b: Batch, o: Options) {
+  const d = exact(s, b).decision,
+    c = selected(s.start, b.case);
+  const { app } = environment(o.workspace);
+  b.environment = app.base_url;
+  const fix = c.intent === "VERIFY FIX" || d.confirmed_intent === "VERIFY FIX";
+  ensure(!d.revision || d.revision === b.revision, "Keep decision and batch revision consistent.");
+  ensure(!d.general || d.general.build === b.revision, "Verify the declared application build.");
+  const p = preparations(s, b, d);
+  if (d.rule === "Preparation") {
+    ensure(p.preparation && o.authorize, "Separate approval required before preparation.");
+    b.grants = o.authorize(p);
+  }
+  if (d.rule === "Prerequisite") return;
+  const r = s.deployments.at(-1);
+  const firstMissing =
+    r?.reason === "start" &&
+    (!c.dependencies.length || c.dependencies.some((key) => Object.hasOwn(r.unrecorded, key)));
+  if (r && !firstMissing) bindComponents(r, b, c, d, fix);
+  else single(s, b, d, c, fix, (o.now ?? Date.now)());
+}
+export function supply(run: string, s: State, e: Entry, o: Options, continuing = false) {
+  if (e.kind === "batch") {
+    identifier(e.record);
+    identifier(e.revision);
+    e.build = (o.build ?? buildHash)();
+    e.batch = `b.${o.token?.() ?? randomBytes(6).toString("hex")}.${run}`;
+  }
+  if (e.kind === "assessment" && e.confirmation) e.confirmation.build = (o.build ?? buildHash)();
+  if (e.kind === "deployment") stamp(s, e, o);
+  if (e.kind === "refresh-jira") {
+    ensure(s.start.ticket, "Refresh Jira only on a ticket run.");
+    e.jira = o.ticket?.(s.start) ?? { site: "", claims: [], inferred: {} };
+  }
+  if (e.kind === "decision" && e.deployment)
+    confirm(
+      e.deployment,
+      s.start.versions,
+      !!s.start.versions.length || !!Object.keys(s.start.unrecorded).length,
+    );
+  source(s, e, o.workspace);
+  if (e.kind === "review")
+    review(run, s, e, {
+      read: o.read ?? (() => false),
+      rule: (d) => {
+        const c = selected(s.start, d.case);
+        return (
+          !!(d.general || /\bjira\b/i.test(d.source)) &&
+          checkAuthority(s, c, d, generalAuthority(c, d, o.workspace))
+        );
+      },
+    });
+  if (e.kind === "batch") dependent(s, exact(s, e).decision);
+  admit(s, e);
+  if (e.kind === "batch") {
+    if (!continuing) group(s, exact(s, e).decision, e);
+    bind(s, e, o);
+    ensure(
+      settings(s, selected(s.start, e.case), exact(s, e).decision, e),
+      "Verify the required shared setting before dependent actions.",
+    );
+    visit(s, e, o.workspace);
+  }
+  return decode(e);
+}
+export function verifyClaim(s: State, b: Batch, workspace: string, cmd?: Command) {
+  ensure(
+    environment(workspace).app.base_url === b.environment && b.build === buildHash(),
+    "Browser build or settings changed. Do not replay.",
+  );
+  source(s, b, workspace);
+  const d = exact(s, b).decision;
+  if (d.intermittent) {
+    const step = cmd?.steps[0];
+    ensure(
+      step && step.target === d.intermittent.target && step.value === d.intermittent.value,
+      "Use the exact independent check.",
+    );
+  }
+  if (b.visit) {
+    ensure(cmd, "Use the verified visit.");
+    visit(s, b, workspace, cmd);
+  }
+  verifyNavigation(workspace, b, cmd);
+}
+function verifyNavigation(workspace: string, b: Batch, cmd?: Command) {
+  const nav = b.navigation;
+  if (!nav) return;
+  const step = cmd?.steps[0];
+  ensure(
+    step &&
+      !cmd?.burst &&
+      cmd?.steps.length === 1 &&
+      step.op === nav.op &&
+      step.target === nav.target &&
+      !step.scope &&
+      !step.save_as,
+    "Use the reviewed navigation step alone.",
+  );
+  if (nav.op === "press")
+    ensure(
+      ["ArrowLeft", "ArrowRight", "Escape"].includes(step.value ?? ""),
+      "Use a non-submitting navigation key.",
+    );
+  const { file, line, text } = nav.code;
+  const role = nav.target.split(":")[1] ?? "";
+  const roles = {
+    click: ["tab", "button"],
+    press: ["tab", "searchbox"],
+    fill: ["searchbox"],
+    select: ["combobox"],
+  };
+  const writes =
+    /save|submit|edit|create|update|delete|remove|send|command|publish|dispatch|apply|confirm|approve|pay|start|stop|reset|unlock|invite|upload/i;
+  ensure(
+    nav.path.startsWith("/") &&
+      roles[nav.op].includes(role) &&
+      !writes.test(nav.target + text) &&
+      localHandler(nav) &&
+      currentSourceLine({ file, line, text }, environment(workspace).repos),
+    "Verify a local non-writing handler from current source.",
+  );
+}
+function localHandler(nav: NonNullable<Batch["navigation"]>) {
+  const { text } = nav.code;
+  const event = { click: "Click", fill: "Change", select: "Change", press: "KeyDown" }[nav.op];
+  const tag = {
+    click: "button",
+    fill: "input",
+    select: "select",
+    press: nav.target.startsWith("role:tab:") ? "button" : "input",
+  }[nav.op];
+  const attributes = String.raw`(?: (?:type|role|aria-label|aria-haspopup|id|className)=(?:"[\w -]*"|'[\w -]*'))*`;
+  const handler = String.raw`on${event}=\{(?:\(\w*\)|\w+)\s*=>\s*set(?:Tab|Filter|Search|Query|Region|Modal|Dialog|Details)\((?:[\w.]+|"[\w -]+"|'[\w -]+')\)\}`;
+  const body =
+    tag === "button"
+      ? ">([\\w -]+)</button>"
+      : tag === "input"
+        ? " ?/?>"
+        : ">(?:<option>[^<>{}]*</option>)*</select>";
+  const match = new RegExp(`^<${tag}${attributes} ${handler}${attributes}${body}$`).exec(text);
+  const attrs = Array.from(text.matchAll(/ ([\w-]+)=["']([^"']*)["']/g), (r) => [r[1], r[2]] as const);
+  const fields = new Map(attrs);
+  return (
+    match &&
+    attrs.length === fields.size &&
+    nav.target ===
+      `role:${fields.get("role") ?? (tag === "button" ? "button" : tag === "select" ? "combobox" : "searchbox")}:${fields.get("aria-label") ?? match[1]}`
+  );
+}
+
+import { dependent, review } from "../core/report/index.ts";
+import { visit } from "./report-visit.ts";

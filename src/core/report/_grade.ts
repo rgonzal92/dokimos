@@ -1,0 +1,217 @@
+import { isDeepStrictEqual } from "node:util";
+import { knownId } from "../config.ts";
+import { pageRoute } from "../endpoints.ts";
+import { type Attempt, activity, type State } from "./_state.ts";
+import type { Assessment, Batch, Case, Decision, Observation, Start } from "./_types.ts";
+
+export type Verdict = "PASS" | "FAIL" | "BLOCKED";
+export type ReadImage = (path: string) => boolean;
+export const background = (key: string) =>
+  ["unassigned_graphql", "unassigned_http", "unassigned_console", "unassigned_page"].includes(key);
+export const incomplete = (key: string) => ["graphql_incomplete", "frame_load_incomplete"].includes(key);
+export function hasCounts(o: Observation) {
+  return ["console", "page", "http", "graphql_checked", "graphql_errors", "graphql_incomplete"].every((k) =>
+    Object.hasOwn(o.counts ?? {}, k),
+  );
+}
+function complete(o: Observation, a: Assessment) {
+  const kinds = activity(o);
+  if (!hasCounts(o) || kinds.some(incomplete)) return false;
+  if (
+    !a.explanation.trim() &&
+    kinds.some((k) => !(k === "console" || k === "page" || k.startsWith("unassigned_")))
+  )
+    return false;
+  if (o.error === "check_failed" && a.conclusion === "contradiction")
+    return o.completed + 1 === o.began.ops.length && o.began.ops.at(-1) === "check";
+  return !o.error && o.completed === o.began.ops.length;
+}
+function repeated(proof: Observation[]) {
+  let start: Observation | undefined;
+  for (const [i, o] of proof.entries()) {
+    if (o.began.ops.join() !== "check") {
+      start = undefined;
+      continue;
+    }
+    start ??= o;
+    if (start !== o && proof[i + 1]?.began.ops.join() !== "check" && (!start.screenshot || !o.screenshot))
+      return false;
+  }
+  return true;
+}
+function independent(d: Decision, proof: Observation[], a: Assessment) {
+  const plan = d.intermittent;
+  if (!plan) return repeated(proof);
+  if (proof.length !== d.offset + 1 || !d.live) return false;
+  for (const [i, o] of proof.entries()) {
+    const b = o.began.binding;
+    if (
+      !o.live_checked ||
+      o.generation !== Number(plan.generation[1]) + i ||
+      o.route !== d.live.route ||
+      o.began.ops.join() !== "check" ||
+      b.attempt !== d.attempt - d.offset + i ||
+      b.revision !== d.revision ||
+      activity(o).length ||
+      o.errors_observed.length ||
+      (plan.visual && !o.screenshot)
+    )
+      return false;
+  }
+  const last = proof.at(-1),
+    before = proof.at(-2);
+  if (a.conclusion === "contradiction")
+    return (
+      last?.error === "check_failed" &&
+      (!before || !!before.screenshot || last.last_clean?.[0] === before.began.binding.batch)
+    );
+  return proof.length === plan.threshold && !last?.error;
+}
+const read = (o: Observation) => o.began.ops.every((op) => op === "wait" || op === "check");
+function general(c: Case, d: Decision, a: Assessment, proof: Observation[]) {
+  if (!isDeepStrictEqual(a.general, d.general) || proof.some((o) => o.error || o.route !== c.pages[0]))
+    return false;
+  const failed = a.conclusion === "contradiction";
+  const reads = proof.slice(failed ? -2 : -1);
+  if (!reads.every(read)) return false;
+  if (
+    d.expected === "Interact" &&
+    !proof.some((o) => o.began.ops.some((op) => ["click", "fill", "press", "select", "hover"].includes(op)))
+  )
+    return false;
+  if (d.expected === "Persist") {
+    const save = proof.findIndex((o) => o.began.ops.join() === "click"),
+      after = proof[save + 1];
+    if (
+      save < 0 ||
+      !after?.screenshot ||
+      !read(after) ||
+      !proof.slice(save + 2).some((o) => o.began.ops.join() === "goto")
+    )
+      return false;
+  }
+  return (
+    !failed || (new Set(reads.map((o) => o.screenshot).filter(Boolean)).size === 2 && !!a.explanation.trim())
+  );
+}
+function supported(c: Case, d: Decision, a: Assessment, proof: Observation[]) {
+  if (
+    !a.decisive ||
+    !a.actual.trim() ||
+    a.conclusion === "uncertain" ||
+    a.relevance === "unknown" ||
+    (a.relevance === "unrelated" && a.conclusion === "contradiction")
+  )
+    return false;
+  if (d.general) return general(c, d, a, proof);
+  const routes = new Set(c.pages.map(pageRoute));
+  return routes.size !== 1 || routes.has(pageRoute(proof.at(-1)?.route ?? ""));
+}
+function passive(c: Case, proof: Observation[]): Verdict {
+  let gap = false;
+  const inside = (o: Observation) => c.pages.map(pageRoute).includes(pageRoute(o.route ?? ""));
+  if (c.api) {
+    const results = proof.filter((o) => o.began.binding.verify_api);
+    const r = results[0];
+    if (results.length !== 1 || !r?.api?.status || r.api.gap || !inside(r)) gap = true;
+    else if (c.api.status !== r.api.status) return "FAIL";
+  }
+  return accessible(c, proof, gap, inside);
+}
+function accessible(
+  c: Case,
+  proof: Observation[],
+  gap: boolean,
+  inside: (o: Observation) => boolean,
+): Verdict {
+  const rule = c.accessibility?.required;
+  if (rule) {
+    const scans = proof.filter((o) => o.began.binding.scan);
+    if (!scans.length) gap = true;
+    for (const o of scans) {
+      if (!o.screenshot || !o.scan || o.scan.gap || !inside(o)) {
+        gap = true;
+        continue;
+      }
+      const outcomes = new Set(o.scan.rules.filter((r) => r.rule === rule).map((r) => r.outcome));
+      if (outcomes.has("violation")) return "FAIL";
+      if (outcomes.size !== 1 || !outcomes.has("passed")) gap = true;
+    }
+  }
+  return gap ? "BLOCKED" : "PASS";
+}
+function revision(start: Start, c: Case, d: Decision, b: Batch) {
+  if (knownId(b.revision) && b.revision_source !== "unknown") return true;
+  return (
+    !!(Object.keys(start.unrecorded).length || b.revision_unconfigured) &&
+    b.revision_source === "unknown" &&
+    ["Current", "Ticket + Code"].includes(d.rule) &&
+    !d.general &&
+    (d.confirmed_intent ?? c.intent) !== "VERIFY FIX" &&
+    !d.deployment_fix
+  );
+}
+function consistent(s: State, c: Case, attempt: Attempt, a: Assessment, last: Batch) {
+  const { decision: d, proof } = attempt;
+  for (const o of proof) {
+    const b = o.began.binding;
+    if (
+      !complete(o, a) ||
+      b.record !== last.record ||
+      b.build !== last.build ||
+      b.revision !== last.revision ||
+      b.environment !== last.environment ||
+      !isDeepStrictEqual(b.components, last.components) ||
+      !revision(s.start, c, d, b)
+    )
+      return false;
+    if (d.live && (!o.live_checked || !b.snapshot_id)) return false;
+  }
+  return true;
+}
+function decisive(c: Case, d: Decision, first: Observation, last: Observation, a: Assessment) {
+  if (
+    c.blocked ||
+    (c.intent === "UNCONFIRMED" && !d.confirmed_intent) ||
+    (c.protected && !d.live) ||
+    !d.verified ||
+    !d.authorized
+  )
+    return false;
+  if (c.transition && (!first.screenshot || first.screenshot === last.screenshot || !read(first)))
+    return false;
+  if (d.rule === "Suggestion") {
+    const { revision, build } = last.began.binding;
+    return isDeepStrictEqual(a.confirmation, {
+      revision,
+      build,
+      checkpoint: d.checkpoint,
+      conditions: d.conditions,
+      expected: d.expected,
+    });
+  }
+  return d.rule === "Current" || d.rule === "Ticket + Code";
+}
+export function grade(s: State, c: Case, attempt: Attempt): Verdict {
+  if (attempt.issued !== attempt.proof.length) return "BLOCKED";
+  const { decision: d, proof, assessment: a } = attempt;
+  const first = proof[0],
+    last = proof.at(-1);
+  if (
+    !a ||
+    !first ||
+    !last?.screenshot ||
+    a.batch !== last.began.binding.batch ||
+    !decisive(c, d, first, last, a) ||
+    !supported(c, d, a, proof) ||
+    !independent(d, proof, a) ||
+    !consistent(s, c, attempt, a, last.began.binding)
+  )
+    return "BLOCKED";
+  return a.conclusion === "contradiction" ? "FAIL" : passive(c, proof);
+}
+export function images(proof: Observation[], readImage: ReadImage) {
+  return proof.every(
+    (o) => (!o.screenshot || readImage(o.screenshot)) && (!o.last_clean || readImage(o.last_clean[1])),
+  );
+}

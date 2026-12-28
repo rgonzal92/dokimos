@@ -28,9 +28,13 @@ pattern, used as its example link.
 constraints and links across its source files. _Avoid_: codemap (except the
 module name), index, saved map
 
-**Ledger database**: The private TypeScript store for Evidence Declarations,
+**Ledger database**: The private SQLite file `.dokimos/ledger.db` for Evidence Declarations,
 Test Plans, run history and Findings. Rebuilding the Source Map leaves these
 records intact. The Coverage Ledger is the part that records one plan.
+
+**Import receipt** records which earlier Workspace data was checked and
+saved. Repeating setup uses this record to avoid importing history twice.
+A preserved action has no authority to run again.
 
 **Generation**: The identifier of the saved Source Map inputs a lookup reads.
 An unchanged sync can reuse it. An answer holds only for its Generation.
@@ -153,8 +157,8 @@ and provides no evidence of execution.
 and links each run started from it to the matching **Run Report**. Each
 start gets its own link, even when a retry uses the same run name. Seeding
 prints the ID of each Obligation from the map. Its counts are exact and never
-a percentage. After an interrupted save, the ledger determines which
-Markdown copy to restore.
+a percentage. After an interrupted save, `plans` can rebuild the
+Markdown view from the last committed record.
 _Avoid_: coverage report, tracker
 
 **Obligation**: One rule, value, ticket claim or risk that a **Test Plan** must

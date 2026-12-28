@@ -9,10 +9,10 @@ which cases were left.
 
 ## Decision
 
-Save each plan as `<plan>.plan.json`, the Coverage Ledger, and derive
-`<plan>.md` from it. `core/plan` holds the rules as pure functions.
-`store/plan_files.py` owns the files, `surface/_plan_seed.py` the map lookup
-and `surface/_plans.py` the run journals.
+Keep each Coverage Ledger in the ledger database and derive
+`<plan>.md` from it. `core/plan` owns the decision rules.
+`store/plans.ts` persists plans and run links. `surface/plans.ts`
+coordinates Source Map reads and the run journal.
 
 - **Seed from the map.** Every entry of the Obligation Inventory becomes a row
   marked `unknown`. Whatever a lookup limit left out becomes a Gap.
@@ -65,40 +65,14 @@ A plan authorizes no Live Effect (ADR-0006) and gives no verdict. Only a user's
 answer turns an UNCONFIRMED case PLANNED (ADR-0015).
 
 Ticket and agent text is untrusted. It is cleaned before it is saved and shown
-inside evidence tags. Both files are private to the user, replaced whole and
-written under a lock. Write the staging record with a fresh random
-token to a private scratch file. Flush and rename it to `.dokimos-staging`
-before staging either file or the previous ledger. A stop during that
-first write leaves only the scratch file to remove. Its contents never
-authorize removing a draft.
+inside evidence tags. Use a transaction for a plan save. Refuse a write
+if the saved plan has changed since it was read.
 
-If staging stops, the next normal plan command removes only the recorded
-token's private drafts, including unfinished writes, then the record.
-Leave older drafts without a record alone. If more than one record is
-present, or a staging or pending record is damaged, keep everything for
-inspection.
-
-Once staging finishes, rename the record to mark the save as pending in
-one step. Move the old Markdown aside before replacing
-the ledger. This keeps both paths stable while allowing the Markdown to be
-briefly absent. Keep the originals until a linked run starts so a failed
-save can restore them by renaming, even when the disk is full.
-
-After a hard stop, the next normal plan command takes the lock and checks
-the ledger against the pending save. If the ledger replacement took place,
-publish the exact staged Markdown, including the latest batch. Otherwise
-restore the original, including hand edits. Keep any edits made during
-recovery separately. Remove the pending record last so recovery can itself
-be interrupted. If the files cannot be verified, warn and leave them in
-place. Read-only checks report pending recovery without writing.
-
-The ledger is saved before the run journal, so a linked run may have run
-nothing. Restoring the Markdown does not start a run. A run name can
-already be taken or become available again after an interruption. For
-each `plans start --run`, save a fresh random link in both the ledger
-and the journal. Require that link to match before counting the run.
-A retry gets its own place in the ledger after any intervening edits.
-A manual `report --record` cannot supply this link.
+For each `plans start --run`, commit a fresh link, the selected cases and
+the first journal record together. Require that link to match before
+counting a linked run. A manual `report --record` cannot supply this link.
+After interruption, regenerate Markdown from committed rows on the next
+render. Preserve edits in a separate private file.
 
 The Markdown is a copy. Dokimos keeps a hand-edited one under a new name and
 does not read it back. Plans saved before this decision have no ledger. They
@@ -120,7 +94,7 @@ identifies which Page each claim checks. Earlier reports remain readable.
 
 ## Considered options
 
-- **Tables in `state.db`:** would add a migration and tie private plans to a map
+- **Tables in the rebuildable map** would add a migration and tie private plans to a map
   that can be rebuilt.
 - **Parsing the edited Markdown:** a changed table cannot be told from a damaged
   one.

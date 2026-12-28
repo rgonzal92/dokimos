@@ -1,7 +1,8 @@
 # Coverage Ledger
 
-A saved plan is a private `<plan>.plan.json` with a derived `<plan>.md` beside
-it. Change it only through these commands. They keep the links, merge
+The private Coverage Ledger stores each plan under a unique ID. Use that ID
+for `<plan>`. The launcher writes a readable copy to `.dokimos/plans/<plan>.md`.
+Change the plan only through these commands. They keep the links, merge
 equivalent cases, count Dispositions and write Affected Views, Exclusions and
 Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
 

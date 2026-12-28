@@ -22,29 +22,25 @@ For roadmap creation or review, implementation approval and releases, read
 
 ## Testing
 
-- During development, run the affected tests and `scripts/check` for the lock,
-  production line budget, lint, formatting, types and duplicate code. The
-  working count includes new, non-ignored Python files.
-- Before merging, run the full suite once on the final revision with
-  `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 uv run --no-sync python tests/run_parallel.py`.
-  Every group runs even after a failure. Read the Summary at the end, which names
-  each failed test and any group that did not run.
-- Run the full suite serially only to investigate a failure or verify changes to
-  how the runner selects or runs tests. A serial pass cannot clear a parallel
-  failure.
+Use Node.js 24 LTS. Install locked dependencies with `npm ci --ignore-scripts`
+and run `scripts/check-env`. Run the affected Vitest tests while developing.
+Regenerate the bundled Guard with `npm run build:guard` after hook changes.
+Regenerate isolated Map Lookup workers with `npm run build:readers` after
+changes to their inputs. Include any updated tracked assets in the commit.
+
+Run `npm run check` and the full parallel suite with `npm test` on the final
+revision before merging. Check every failed test and job. A focused pass
+cannot clear a parallel failure. CI runs browser tests under Xvfb. Use an
+available local display for the same checks.
 
 ## Recurring corrections
 
-When a correction could recur, add a check first: a test in
-`tests/test_core_and_budgets.py`, a ruff rule or a hook in
-`.claude/settings.json`. Add prose to `CODING_STANDARDS.md` only for judgement
-calls. Lower a `*_LIMIT` when the count falls. Raising one asks the user first.
-`LINE_LIMIT` is the exception: follow `docs/agents/roadmaps-and-releases.md`.
-Split code the size check flags. Delete dead code vulture finds;
-`tests/vulture_whitelist.py` holds only false positives, and adding one asks the
-user first. Add a test only for behavior that could break, never to raise
-coverage (CODING_STANDARDS rule 17). Treat code comments as hints: when one
-conflicts with a test or an ADR, trust the check and fix the comment.
+For repeatable checks prefer a regression test, a Biome rule or a hook.
+Use `CODING_STANDARDS.md` for judgement calls. Lower a `*_LIMIT` when its
+count falls and ask before raising one. For `LINE_LIMIT` follow
+`docs/agents/roadmaps-and-releases.md` in both directions. Split code
+the size check flags and delete unused exports. Follow rule 17 for tests.
+When comments conflict with tests or ADRs, trust the check and fix the comment.
 
 ## Practice app
 
@@ -53,7 +49,7 @@ to end. It is Wayline, a fictional fleet app with nine practice tickets. Its
 `scenarios/evaluation.md` explains the checks and expected results.
 
 Before merging a change to mapping, tracing, browser control or the skills, run
-`uv sync --locked` and
+`npm ci --ignore-scripts` and
 `export DOKIMOS_CHECKOUT="$(git rev-parse --show-toplevel)"` in the Dokimos
 worktree under test. Then enter Wayline in the same shell and run:
 
@@ -63,7 +59,7 @@ worktree under test. Then enter Wayline in the same shell and run:
 
 Confirm the scripts print the revision under test. Unset `DOKIMOS_CHECKOUT` when
 finished. `check_source.py` fails when its gaps differ from
-`scenarios/source_baseline.json`. Use `--update-baseline` there only when your
+`scenarios/typescript_baseline.json`. Use `--update-baseline` there only when your
 change explains every difference, and report each one. Skip these checks for
 unrelated changes.
 
@@ -74,7 +70,7 @@ clean worktree on the PR branch. Local Codex and Claude hooks check the
 repository, PR base and head for these GitHub CLI actions.
 
 Fetch `origin/main` and verify its commit and the tested PR head. Run
-`uv run --no-sync python tests/check_release.py <base-sha> <head-sha>` with
+`node scripts/check-release.ts <base-sha> <head-sha>` with
 those commits. Stop on failure. Rebase and retest if the base advances. Repeat
 the check if either commit changes. Every change to the shipped build or tool
 definitions needs a higher version.

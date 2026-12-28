@@ -178,7 +178,12 @@ function traceReport(map: Lookup, path: string, { gaps, ...options }: GapPage, l
   return fence(result.join("\n"), { maxBytes: 2700, wholeLines: true });
 }
 
-export type Answer = { saved?: number; text: string; outcome: "ok" | "invalid" | "failed" | "timeout" };
+export type Answer = {
+  data?: unknown;
+  saved?: number;
+  text: string;
+  outcome: "ok" | "invalid" | "failed" | "timeout";
+};
 
 export type Request = {
   map: string;

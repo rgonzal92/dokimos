@@ -13,13 +13,8 @@ const privateNames = [
   /(?<![a-z])(?:env|creds?|id[-_](?:rsa|dsa|ecdsa|ed25519))(?![a-z])|\.allow(?![a-z])/,
   /(?<![a-z])(?!(?:mon|hot|tur|don|on)keys?(?![a-z]))[a-z]*keys?(?![a-z]|-(?:code|board|down|up|press|event|frame|bind|stroke|pad|map))/,
 ];
-const folders = new Set(["lib", "hooks", "skills", "docs", "scripts"]);
-const files = new Set([
-  "GLOSSARY.md",
-  ".claude-plugin/plugin.json",
-  "lib/dokimos/core/report/_env.py",
-  "scripts/check-env",
-]);
+const folders = new Set(["src", "hooks", "skills", "docs", "scripts"]);
+const files = new Set(["GLOSSARY.md", ".claude-plugin/plugin.json", "scripts/check-env"]);
 
 function privateName(path: string) {
   const names = `${path.replace(camel, "-")}\n${path}`.toLowerCase();

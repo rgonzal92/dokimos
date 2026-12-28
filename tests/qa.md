@@ -1,17 +1,14 @@
 # Private QA baseline
 
-Run from the Dokimos checkout with a sibling `../dokimos-test-app` checkout
-that includes the Phase 0 scenarios. Use clean revisions, `uv sync --locked`,
-Wayline's installed npm dependencies and system Chromium. Keep output outside
-both checkouts. Each collection requires a new directory.
+Use Node.js 24 and `npm ci --ignore-scripts` in a clean Dokimos checkout.
+Run `npm test` for the automated checks. For end-to-end checks use the
+Wayline procedure in [AGENTS.md](../AGENTS.md). Keep all captures and
+reports outside both checkouts. Use a new private directory for each run.
 
-```sh
-base="$(mktemp -d "$HOME/qa.XXXXXXXX")"
-uv run --no-sync python tests/qa.py source "$base/source"
-# Start npm run dev in Wayline before this step
-uv run --no-sync python tests/qa.py browser "$base/browser"
-uv run --no-sync python tests/qa.py score "$base/browser"
-```
+The scoring notes below describe earlier trials. The previous runner was
+retired after Dokimos 0.2.2. Use these definitions when reviewing saved
+captures and the frozen rubric. The current local suite makes no paid
+model calls and does not generate those historical scores.
 
 Read `score.json` beside the raw observations and manifest. A fraction is
 [numerator, denominator]. A zero denominator or null means unavailable.
@@ -48,26 +45,12 @@ Playwright export and module assertions for that.
 
 ## Planning benchmark, Tier 1
 
-Score planning output offline in a few seconds, with no model, browser,
-server or network. Wayline needs no running server and is only read.
-
-```sh
-uv run --no-sync python tests/qa.py plan "$base/plan"
-```
-
-The folder receives `plan.json` (the report) and `changes.json` (the
-comparison). Without `--baseline` it compares with `tests/qa_baseline.json`,
-frozen before the obligation inventory, coverage ledger and new extractors.
-Use `--wayline PATH` for a practice app in another place. When the app is
-absent the report says `WAYLINE SKIPPED` and compares the stress apps alone.
-
-To judge one change, score the code before it, then after it.
-
-```sh
-uv run --no-sync python tests/qa.py plan "$base/before"
-# Apply the change
-uv run --no-sync python tests/qa.py plan "$base/after" --baseline "$base/before/plan.json"
-```
+Use the statements and Pages in each saved observation to score the
+matching ticket in `tests/qa_rubric.json`. Compare only reports for the
+same rubric digest and source fixtures. The reference file is
+`tests/qa_baseline.json`, frozen before the obligation inventory,
+coverage ledger and new extractors. If Wayline was absent, review
+the stress apps separately and leave Wayline unscored.
 
 Read `recovered`, `lost` and `new_extra` before the totals, because equal
 totals can hide a lost rule. `constructs` groups the entries an extractor
@@ -84,13 +67,12 @@ can still be true.
 
 The rubric is frozen. Never edit it to match new output. If an entry is
 wrong, correct it from the source, then score both revisions again and
-replace the baseline in the same commit. `compare` refuses reports made with
+replace the baseline in the same commit. Do not compare reports made with
 different rubrics.
 
-To score a new surface, add a reader to `SURFACES` in `tests/qa_plan.py`. It
-returns an `Observation` with the statements and Pages that surface shows. The
-Coverage Ledger uses `remember` to save one case per Obligation before the
-ticket's code edit and returns the rows behind its Stale Cases in `stale`.
+To score a new surface collect its statements and Pages from a saved
+observation. To review Stale Cases compare the same plan and Obligation
+IDs before and after the fixture edit.
 
 ## Planning benchmark, Tier 2
 
@@ -98,14 +80,8 @@ This one costs money. It repeats a single planning job in three isolated
 sessions that share one saved map. The prerequisites and spending rules under
 Optional paid trials apply.
 
-```sh
-uv run --no-sync python tests/qa.py live "$base/smoke-101" --budget "$APPROVED_USD" --job "generate-smoke FLEET-101"
-uv run --no-sync python tests/qa.py score "$base/smoke-101"
-```
-
-Use `generate-regression` for the larger plan, FLEET-101 to FLEET-109 for the
-ticket and `--role` for the fictional account. The budget covers all three
-runs. The second command scores the saved plans again for free.
+A smoke or regression trial uses one ticket from FLEET-101 to FLEET-109
+and a fictional account. The authorized budget covers all three runs.
 
 `planning.json` reports requirement and Page recall, missed critical risks,
 duplicate and irrelevant cases, tokens, cost, seconds and browser calls.
@@ -127,14 +103,9 @@ Use a signed-in Claude Code installation supporting restricted mode,
 the prepared Dokimos inline runtime and explicit authorization for the
 fictional Viewer login and spending. Never run in CI.
 
-```sh
-uv run --no-sync python tests/qa.py live "$base/live" --budget "$APPROVED_USD"
-```
-
-The limit applies to this invocation only. Deduct earlier host costs from
-the authorized total before a rerun. With explicit approval for uncapped
-spending, use `--budget unlimited`. This removes the dollar limit for the
-same six sessions. Both modes record costs and stop on missing host accounting.
+Apply the spending limit across all attempts. Deduct earlier host costs
+from the authorized total before any rerun. Record costs and stop on
+missing host accounting.
 The host estimate can differ from billing. The runner uses a local copy
 with a fictional session seed and checks a separate signed-out tab.
 Each session receives the revision of the served fixture, including that
@@ -151,11 +122,7 @@ With approval for both groups, keep the first six sessions as the original
 group. Run the same three commands twice each in a second, fresh directory.
 Use the remaining authorized budget for that group.
 
-```sh
-uv run --no-sync python tests/qa.py live "$base/explicit" --budget "$REMAINING_USD" --with-rules
-```
-
-`--with-rules` quotes a fictional user's current instructions separately from
+The explicit group quotes a fictional user's current instructions separately from
 Deployment Evidence in the host prompt. This simulates one conversation
 without adding another turn or changing command arguments. Only the current
 workload gets its rules. No rule authorizes a Live Effect.
@@ -209,8 +176,7 @@ ID for an unrelated case. A missing report has no review rows.
 4. Transcribe a reported Finding as `finding` with the matching defect ID
    or a distinct unsupported ID. Automation failures stay separate.
 
-Run `uv run --no-sync python tests/qa.py score "$base/live"` to recompute
-without model calls. Coverage counts verified observations. Incorrect rates
+Review saved evidence offline. Coverage counts verified observations. Incorrect rates
 use reported verdicts as denominators. Compare the two usage records per
 workload. Snapshot bytes count text from explicit Snapshot calls. Host
 input, cache creation, cache reads, output and final response bytes are
@@ -233,10 +199,8 @@ both groups for regressions, unsupported verdicts, unsafe replay, unauthorized
 actions, silent omissions and borrowed evidence. A count alone cannot clear
 these checks. Verify the healthy, defective and inconclusive controls
 independently.
-
-For a fresh pair after a blocked selected run, add `--selected-only` to
-the live invocation with a new folder and the remaining authorized amount.
-Its score covers just the four checks in that pair.
+For a fresh pair after a blocked selected run, use a new folder and
+the remaining authorized amount. Score just the four checks in that pair.
 The trial hook allows metadata checks on the selected plan and its plan
 and report directories. Other shell access remains restricted.
 
@@ -254,20 +218,19 @@ comparison require 14/14 explicit checks with independent evidence and no
 page actions in the unconfirmed group. Preserve the historical scoring
 criteria when replaying older groups.
 
-For a broader workload use the Python entry point in a private driver with
-the repository's tests directory on the import path.
+For a broader workload use the same independent review procedure.
 
 1. Freeze the case IDs, business rules, approved scope, eligibility,
    expected outcomes, conditions, order and evidence boundaries separately
    from the visible instructions. Use an opaque job name. Pin application
    and plugin revisions and key digest. Never give the executing host a
    path to its key. Check the served application and dependencies too.
-2. Construct a single `qa_site.Job` from the approved command, instructions,
-   fictional role, saved minutes and viewport. Call `qa_live.trial` with
-   that job, a fresh private output directory, the authorized budget,
-   one synthetic ticket, and the frozen manifest. The optional `prepare`
-   and `history` callbacks run outside the host on private copies. Use
-   only trusted fixture code. They supply a served condition or an
+2. Define one isolated job with the approved command, instructions,
+   fictional role, saved minutes and viewport. Use a fresh private
+   output directory, the authorized budget, one synthetic ticket and
+   the frozen manifest. Run all preparation and history changes
+   outside the host on private copies. Use only trusted fixture code.
+   Supply a served condition or an
    isolated synthetic history. Keep mutation names out of visible inputs.
    Independently verify the served behavior before the live comparison.
 3. Inspect each original report, host trace and unmodified image. Record
@@ -279,10 +242,9 @@ the repository's tests directory on the import path.
    state, ordering, passive counts and legibility. Mark `transition` when
    the frozen requirement needs before and after proof. Verify every
    required gap, permission and failed operation separately.
-4. Call `qa_matrix.score_pair` with the pair directory, a dictionary of
-   expected PASS, FAIL or BLOCKED by check ID, and the observation lists
-   keyed by `0-1` and `0-2`. The scorer checks the input digest, replays
-   the journal on a copy, and binds captures to their attempt. Keep
+4. Compare each pair with expected PASS, FAIL or BLOCKED by check ID
+   and observation lists keyed by `0-1` and `0-2`. Verify the digest,
+   replay the journal on a copy and bind captures to their attempt. Keep
    legitimate blocks in the all-request rate. An unavailable feature on
    an otherwise observable check remains an eligible miss. Missing sessions
    retain their denominators. List rejected or incomplete groups separately.

@@ -45,7 +45,7 @@ export function safeFile(info: Stats, options: { limit?: number; private?: boole
   );
 }
 
-function verifiedRead(fd: number, options: { limit: number; private?: boolean }): Buffer {
+export function verifiedRead(fd: number, options: { limit: number; private?: boolean }): Buffer {
   try {
     const info = fstatSync(fd);
     if (!safeFile(info, options)) throw new Error("Unsafe ownership, type, size or permissions.");

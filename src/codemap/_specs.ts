@@ -148,13 +148,19 @@ function existingTest(source: Source, test: ts.CallExpression, setup: ts.CallExp
   if (!cases.length) return;
   const { repo, path, checker } = source;
   const line = test.getSourceFile().getLineAndCharacterOfPosition(test.getStart()).line + 1;
-  const assertions = [...new Set(cases.flatMap((call) => matcher(call) ?? []))].slice(0, 8);
+  const found = cases.map((call) => ({
+    name: matcher(call),
+    line: call.getSourceFile().getLineAndCharacterOfPosition(call.getStart()).line + 1,
+  }));
+  const assertions = [...new Set(found.flatMap((c) => c.name ?? []))].slice(0, 8);
+  const lines = assertions.map((a) => found.find((c) => c.name === a)?.line ?? 0);
   const result: Spec = {
     repo,
     path,
     line,
     title: specText(title.text),
     assertions,
+    lines,
     visits: [],
     controls: [],
     clicks: [],

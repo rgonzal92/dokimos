@@ -21,6 +21,7 @@ const summary = v.object({
         title: text,
         line: v.number(),
         assertions: list,
+        lines: v.optional(v.array(v.number())),
         visits: list,
         clicks: list,
         controls: v.array(v.tuple([text, locator])),
@@ -103,7 +104,7 @@ function saveGraph(db: Database, graph: Graph) {
 function reconcile(db: Database, graph: Graph, now: number, cited: string[] | undefined) {
   const frames = new Map<number, string>(),
     samples = new Map<string, string>();
-  const tests = new Map<number, [string, string, number, string, string][]>();
+  const tests = new Map<number, [string, string, number, string, string, string][]>();
   const handlers = new Map<number, Record<string, string>>();
   const controls: Locator[] = [];
   const churn = db.prepare("UPDATE pages SET churn_30d=? WHERE page_id=?");
@@ -116,7 +117,14 @@ function reconcile(db: Database, graph: Graph, now: number, cited: string[] | un
     if (seeds.tests.length)
       tests.set(
         page,
-        seeds.tests.map((t) => [t.path, t.title, t.line, t.assertions.join(" | "), t.repo]),
+        seeds.tests.map((t) => [
+          t.path,
+          t.title,
+          t.line,
+          t.assertions.join(" | "),
+          t.repo,
+          JSON.stringify(t.lines ?? []),
+        ]),
       );
     const bindings: Record<string, string> = Object.create(null);
     for (const [intent, [control, handler]] of seeds.controls) {

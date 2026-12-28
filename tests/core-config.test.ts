@@ -30,7 +30,7 @@ function load(extra: string, diagnose = false) {
 }
 
 test("load the shipped template, apply defaults, and reject stale or linked settings", () => {
-  const cfg = loadConfig("lib/dokimos/config.example.toml");
+  const cfg = loadConfig("config.example.toml");
   expect(cfg.browser).toMatchObject({
     channel: "chrome",
     headless: true,

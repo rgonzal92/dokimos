@@ -9,7 +9,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import * as v from "valibot";
 import {
   ACTIVE_RUN_PREFIX,
@@ -21,6 +21,14 @@ import {
 } from "../core/files.ts";
 import { flock, openAt } from "../core/linux.ts";
 import { modes as mapModes } from "../core/operations.ts";
+import { snapshot } from "./db.ts";
+
+export const activeRunsSql = `SELECT run_id, EXISTS (
+  SELECT 1 FROM run_events e WHERE e.run_id=r.run_id AND e.event_no=1 AND json_extract(e.event,'$.kind')='start'
+) AS started FROM runs AS r WHERE NOT EXISTS (
+  SELECT 1 FROM run_events e WHERE e.run_id=r.run_id AND json_extract(e.event,'$.kind')='finish'
+  AND coalesce(json_extract(e.event,'$.active'),0)=0
+)`;
 
 const limit = 1_048_576;
 const modes = [...mapModes, "sync", "unknown"];
@@ -144,7 +152,7 @@ export function recordUsage(
     fd = optionalOpen(folder, "usage.json", constants.O_RDONLY);
     const data: Usage = fd === undefined ? { workspace: {}, runs: {} } : locked(fd);
     update(data.workspace, bucket, size, ms);
-    const { keys, complete } = active(folder);
+    const { keys, complete } = active(folder, join(dirname(database), "ledger.db"));
     const key = keys.values().next().value;
     if (complete && keys.size === 1 && key) {
       data.runs[key] ??= {};
@@ -172,9 +180,15 @@ function started(runs: number, run: string) {
   }
 }
 
-function active(folder: number) {
+function active(folder: number, ledger: string) {
   try {
-    return scan(folder);
+    if (!lstatSync(entry(folder, "ledger.db"), { throwIfNoEntry: false })) return scan(folder);
+    const { rows } = snapshot(ledger, { kind: "ledger", sql: `${activeRunsSql} LIMIT 4097` });
+    const keys = new Set<string>();
+    for (const { run_id, started } of rows ?? []) {
+      if (started === 1 && typeof run_id === "string" && runName.test(run_id)) keys.add(runKey(run_id));
+    }
+    return { keys, complete: keys.size === rows?.length && keys.size <= 4096 };
   } catch {
     return { keys: new Set<string>(), complete: false };
   }

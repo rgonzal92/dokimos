@@ -14,6 +14,20 @@ function systemLibraries(parser: string, timeoutMs: number) {
 }
 
 type Sandbox = { infoFd: number; policyFd: number; timeoutMs: number };
+export function bubblewrap(options: { network?: boolean } = {}) {
+  return [
+    trustedSystemFile("/usr/bin/bwrap"),
+    "--unshare-all",
+    "--unshare-user",
+    ...(options.network ? ["--share-net", "--new-session"] : []),
+    "--disable-userns",
+    "--die-with-parent",
+    "--clearenv",
+    "--chdir",
+    "/",
+  ] as const;
+}
+
 export function bwrapCommand(tool: "pdfinfo" | "pdftotext", options: Sandbox, inspect = systemLibraries) {
   const { infoFd, policyFd, timeoutMs } = options;
   if (infoFd === policyFd || [infoFd, policyFd].some((fd) => fd < 3 || !Number.isSafeInteger(fd)))
@@ -26,16 +40,11 @@ export function bwrapCommand(tool: "pdfinfo" | "pdftotext", options: Sandbox, in
     .sort()
     .flatMap((path) => ["--ro-bind", trustedSystemFile(path), path]);
   const limits = ["--as=268435456", "--cpu=3", "--core=0", "--fsize=0"];
-  const isolate = ["--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent"];
   return [
     trustedSystemFile("/usr/bin/prlimit"),
     ...limits,
     "--",
-    trustedSystemFile("/usr/bin/bwrap"),
-    ...isolate,
-    "--clearenv",
-    "--chdir",
-    "/",
+    ...bubblewrap(),
     "--info-fd",
     String(infoFd),
     "--seccomp",

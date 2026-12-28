@@ -1,0 +1,226 @@
+import { hash } from "node:crypto";
+import * as v from "valibot";
+import { knownId } from "../config.ts";
+import { mask } from "../sanitize.ts";
+
+const text = v.string(),
+  blank = v.optional(text, ""),
+  items = v.array(text),
+  list = v.optional(items, () => []);
+const required = v.pipe(
+    text,
+    v.check((x) => !!x.trim()),
+  ),
+  id = v.pipe(text, v.check(knownId));
+const num = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const flag = v.optional(v.boolean(), false);
+const intent = v.picklist(["CHECK BEHAVIOR", "REPRODUCE", "VERIFY FIX", "UNCONFIRMED"]);
+const disposition = v.picklist([
+  "covered",
+  "automated",
+  "partial",
+  "uncovered",
+  "deferred",
+  "blocked",
+  "needs_confirmation",
+  "outside_browser",
+  "excluded",
+  "unknown",
+]);
+const line = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
+const citation = v.strictObject({
+  page: required,
+  file: required,
+  line,
+  revision: required,
+  declaration: line,
+  check: blank,
+});
+const gap = v.strictObject({
+  text: required,
+  advisory: v.optional(v.picklist(["", "mapping", "automation", "lead"]), ""),
+});
+const claim = { id: required, text: required, page: blank, source: blank };
+const ruling = {
+  disposition,
+  reason: blank,
+  citation: v.nullish(citation),
+  outside: v.optional(v.picklist(["", "API", "manual", "unit"]), ""),
+};
+const obligation = v.strictObject({
+  ...claim,
+  ...ruling,
+  origin: v.picklist(["map", "ai", "jira"]),
+  disposition: v.optional(disposition, "unknown"),
+  kind: v.nullish(text),
+  digest: blank,
+  also: list,
+  parent: blank,
+  kept_for_confirmation: flag,
+});
+const fields = {
+  id,
+  obligation_ids: v.pipe(items, v.minLength(1)),
+  status: v.picklist(["PLANNED", "UNCONFIRMED", "BLOCKED"]),
+  intent,
+  priority: v.picklist(["P0", "P1", "P2", "P3"]),
+  category: blank,
+  source: blank,
+  pages: list,
+  prerequisites: list,
+  steps: blank,
+  expected: blank,
+  proof: blank,
+  reason: blank,
+  protected: flag,
+  transition: flag,
+  shared: list,
+  dependencies: list,
+  fix_components: list,
+  intent_basis: blank,
+  infer: flag,
+  code: v.nullish(v.strictObject({ file: required, line, text: required })),
+  api: v.nullish(
+    v.strictObject({
+      method: v.picklist(["PATCH", "POST", "PUT", "DELETE"]),
+      path: required,
+      status: num,
+      requires: v.optional(v.picklist(["status", "readback", "json", "graphql"]), "status"),
+    }),
+  ),
+  accessibility: v.nullish(
+    v.strictObject({
+      region: blank,
+      frames: list,
+      required: v.nullish(v.picklist(["button-name", "label", "image-alt", "color-contrast"])),
+    }),
+  ),
+};
+const planned = v.strictObject({ ...fields, deferred: blank, after_runs: v.optional(num, 0), edited: flag });
+const proposed = v.strictObject({
+  case: required,
+  value: blank,
+  measure: blank,
+  status: v.optional(v.literal("UNCONFIRMED")),
+});
+const fact = v.object({
+  id: required,
+  kind: text,
+  text: required,
+  digest: required,
+  source: blank,
+  also: list,
+  seeds: v.optional(v.array(proposed), () => []),
+});
+const page = v.object({
+  route: required,
+  component: blank,
+  location: blank,
+  reason: blank,
+  views: list,
+  tests: v.optional(v.array(v.unknown()), () => []),
+  findings: v.optional(v.array(v.unknown()), () => []),
+  obligations: v.optional(v.array(fact), () => []),
+});
+const pages = v.optional(v.array(page), () => []);
+export const inventory = v.object({
+  generation: blank,
+  pages,
+  general: v.optional(v.array(fact), () => []),
+  gaps: list,
+  omitted_routes: list,
+  omitted: v.optional(v.record(text, v.union([num, v.record(text, num)])), () => ({})),
+});
+const schema = v.strictObject({
+  schema_version: v.literal(1),
+  plan_id: id,
+  ticket: text,
+  target: text,
+  dokimos_build: text,
+  generation: blank,
+  created_ms: v.optional(num, 0),
+  base: blank,
+  pasted: flag,
+  final: flag,
+  pages,
+  obligations: v.optional(v.array(obligation), () => []),
+  cases: v.optional(v.array(planned), () => []),
+  gaps: v.optional(v.array(gap), () => []),
+  notes: list,
+  run_ids: list,
+  run_links: list,
+  default_goal: v.nullish(v.strictTuple([intent, text])),
+  explicit_goal: flag,
+  inferred: v.optional(v.record(text, text), () => ({})),
+});
+export const edit = v.strictObject({
+  obligations: v.optional(
+    v.array(v.strictObject({ ...claim, origin: v.picklist(["jira", "ai"]) })),
+    () => [],
+  ),
+  cases: v.optional(v.array(v.strictObject(fields)), () => []),
+  dispositions: v.optional(
+    v.array(v.strictObject({ ...ruling, ids: v.pipe(items, v.minLength(1)) })),
+    () => [],
+  ),
+  rest: v.optional(
+    v.array(
+      v.strictObject({
+        disposition: v.picklist(["uncovered", "deferred", "blocked", "needs_confirmation"]),
+        reason: required,
+        kinds: list,
+        pages: list,
+      }),
+    ),
+    () => [],
+  ),
+  gaps: v.optional(v.array(gap), () => []),
+  notes: list,
+  final: flag,
+});
+export const answers = v.pipe(
+  v.array(v.strictObject({ id, source: required, expected: blank, intent: v.optional(intent) })),
+  v.minLength(1),
+);
+export type Plan = v.InferOutput<typeof schema>;
+export type Item = Plan["obligations"][number];
+export type Planned = Plan["cases"][number];
+export type Citation = v.InferOutput<typeof citation>;
+export type Proof = (c: Citation) => boolean;
+export function insist(
+  value: unknown,
+  msg = "Review the plan fields and IDs in skills/run/ledger.md.",
+): asserts value {
+  if (!value) throw new Error(msg);
+}
+export function clean<T extends v.GenericSchema>(model: T, value: unknown): v.InferOutput<T> {
+  const parsed = v.safeParse(model, value);
+  insist(parsed.success);
+  const raw = JSON.stringify(value);
+  insist(Buffer.byteLength(raw) <= 1048576 && mask(raw) === raw, "Use redacted plan content of up to 1 MiB.");
+  return parsed.output;
+}
+export function digest(data: unknown) {
+  return hash("sha256", JSON.stringify(data)).slice(0, 32);
+}
+export function checked(value: unknown) {
+  const saved = v.safeParse(schema, value);
+  insist(saved.success, "Invalid plan. Keep the original.");
+  const plan = saved.output;
+  const rows = new Set(plan.obligations.map((o) => o.id));
+  insist(
+    rows.size === plan.obligations.length && new Set(plan.cases.map((c) => c.id)).size === plan.cases.length,
+  );
+  if (!plan.run_links.length) plan.run_links = plan.run_ids.map(() => "");
+  const linked = plan.run_links.filter(Boolean);
+  insist(
+    plan.run_links.length === plan.run_ids.length &&
+      new Set(linked).size === linked.length &&
+      new Set(plan.run_ids).size === plan.run_ids.length,
+  );
+  insist(
+    plan.cases.every((c) => c.obligation_ids.every((k) => rows.has(k))) &&
+      (!plan.final || plan.obligations.every((o) => o.disposition !== "unknown")),
+  );
+  return plan;
+}

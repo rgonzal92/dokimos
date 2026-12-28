@@ -366,3 +366,74 @@ test("local disconnect stops a running batch before the next action", async ({ o
   expect(outcome.result?.ok).toBe(false);
   expect(attempts).toBe(0);
 });
+
+import { connectLedger, connectMap } from "../src/store/db.ts";
+import { ensurePage } from "../src/store/navigation.ts";
+import { readRun, record, startRun } from "../src/store/report.ts";
+import { report } from "../src/surface/report/index.ts";
+
+test("an active report requires its batch even on the first navigation and never replays the issued ID", async () => {
+  let visits = 0;
+  const app = await serve(async (path) => {
+    if (path === "/items") {
+      visits++;
+      await expect(report(["flow", "--finish"], "", workspace)).rejects.toThrow(/in progress/);
+    }
+  });
+  setup("", app.url);
+  const client = new Browser(workspace),
+    db = connectLedger(join(workspace, ".dokimos/ledger.db"));
+  const map = connectMap(join(workspace, ".dokimos/map.db"));
+  ensurePage(map, "/items");
+  map.close();
+  try {
+    await client.execute({ reload_auth: false });
+    const c = {
+      id: "C1",
+      intent: "CHECK BEHAVIOR",
+      criteria: ["Shown"],
+      pages: ["/items"],
+      prerequisites: [],
+    };
+    startRun(
+      db,
+      "flow",
+      {
+        kind: "start",
+        command: "run",
+        ticket: "",
+        criteria: c.criteria,
+        pages: c.pages,
+        cases: [c],
+        selected: [c.id],
+      },
+      workspace,
+    );
+    const decision = {
+      kind: "decision",
+      case: "C1",
+      attempt: 1,
+      rule: "Current",
+      note: "Viewer verified",
+      expected: "Shown",
+      source: "User this run",
+      authorized: true,
+      verified: true,
+    };
+    const batch = { kind: "batch", case: "C1", attempt: 1, revision: "abc", record: "item1" };
+    const id = record(db, "flow", [decision, batch], { workspace }).batch;
+    const go = (run_id: string) =>
+      client.execute(v.parse(act, { run_id, steps: [{ op: "goto", target: "/items" }], screenshot: true }));
+    expect((await go("flow")).result?.ok).toBe(false);
+    expect(visits).toBe(0);
+    const first = await go(id);
+    expect(first.result, first.error).toMatchObject({ ok: true, matched_route: "/items" });
+    expect((await go(id)).result?.ok).toBe(false);
+    expect(visits).toBe(1);
+    expect(readRun(db, "flow").at(-1)).toMatchObject({ kind: "observation", route: "/items", completed: 1 });
+  } finally {
+    db.close();
+    await client.close();
+    app.close();
+  }
+}, 20000);

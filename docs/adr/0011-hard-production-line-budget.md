@@ -3,10 +3,10 @@
 Status: Accepted
 
 Most of Dokimos is written by agents, which add code much more readily than they
-remove it. A hard limit on production Python under `lib/` and `hooks/` makes
+remove it. A hard limit on production TypeScript under `src/` makes
 deleting code the default way to make room. The limit counts non-blank code
-lines only, so docstrings and comments are free. `scripts/check` and CI enforce
-it through `LINE_LIMIT` in `tests/check_release.py`.
+lines only, so comments are free. `scripts/check` and CI enforce
+it through `LINE_LIMIT` in `scripts/check-release.ts`.
 
 The limit started at 10,000 lines and rose to 15,000 when a planned roadmap
 could not fit after cleanup.
@@ -24,7 +24,7 @@ still apply.
 ## Approval for production cap changes
 
 The user's explicit approval of the proposed value is the only prerequisite
-for changing `LINE_LIMIT` in `tests/check_release.py`, in either direction.
+for changing `LINE_LIMIT` in `scripts/check-release.ts`, in either direction.
 The agent can make the edit after approval. A cleanup audit and a manual
 edit by the user are optional. A lower line count leaves more room under
 the same cap.
@@ -84,12 +84,12 @@ approved a 34,000-line limit for API verification and accessibility testing.
 The estimated 2,250–3,700 additional lines leave 491–1,941 lines of headroom.
 Individual module, function and tool definition limits stay unchanged.
 
-## Count each implementation during migration
+## Count the shipped source
 
-Apply the same 34,000-line cap independently to Python and TypeScript.
+The cap is 34,000 production lines.
 Count TypeScript under `src/` from source tokens, including multiline
 strings. Ignore blank and comment-only lines. Include new non-ignored
 files in the working check. Compare committed files at each revision in
 the release check. Generated Guard assets are checked against their
-sources and excluded from the source count. Retire the Python count
-when that implementation is removed.
+sources and excluded from the source count. From 0.2.3 onward only TypeScript
+is counted.

@@ -102,6 +102,9 @@ export class View {
     } else await this.#guard.dispatch(step, item.element, pin);
     return this.#controls.commit(item, this.#at);
   }
+  nonWriting(step: Step) {
+    return this.#controls.nonWriting(step);
+  }
   inspect(step: Step) {
     return this.#refs.validate([step]).then(() => this.#controls.inspect(step));
   }

@@ -1,5 +1,6 @@
 import type { Locator, Page } from "playwright-core";
-import { pageRoute } from "../core/endpoints.ts";
+import { normalizeRoute, pageRoute } from "../core/endpoints.ts";
+import type { Batch, Decision, Live } from "../core/report/index.ts";
 import { isPrivate } from "../core/sanitize.ts";
 import { ApprovalError, type Approvals, type Preparation } from "./approval.ts";
 import type { AccessibilityCheck, ApiCheck, ApiResult, Monitor, ScanResult } from "./passive/index.ts";
@@ -20,6 +21,7 @@ export type Binding = Observed & {
   id: string;
   pages: string[];
   change?: Change;
+  checks?: { transitionRead: boolean; batch: Batch; decision: Decision; verified?: boolean };
   // The run journal must commit this claim before any action. A stopped attempt is consumed.
   claim: (operations: string[]) => boolean;
   diagnostics?: (observed: Pick<ReturnType<Monitor["take"]>, "details" | "dropped" | "raw">) => void;
@@ -144,10 +146,62 @@ export class DispatchGuard {
       sameGrants(change);
     }
   }
+  #target(cmd: Act, binding: Binding) {
+    const s = cmd.steps[0];
+    if (binding.checks && s?.op === "goto" && s.target) {
+      const target = new URL(s.target, binding.checks.batch.environment);
+      ensure(target.origin === new URL(binding.checks.batch.environment).origin);
+      return normalizeRoute(target.pathname);
+    }
+    return this.#route();
+  }
+  async #preflight(cmd: Act, binding: Binding) {
+    const checks = binding.checks;
+    if (!checks) return;
+    const { batch: b, decision: d } = checks;
+    if (b.snapshot_id) ensure(cmd.snapshot_id === b.snapshot_id, "Use the approved Snapshot.");
+    if (b.navigation) {
+      const step = cmd.steps[0];
+      ensure(step && new URL(this.#page.url()).pathname === b.navigation.path);
+      const info = await this.#view.inspect(step);
+      ensure(info.main && `role:${info.role}:${info.name}` === b.navigation.target);
+      ensure(await this.#view.nonWriting(step), "Use a single verified navigation outside a form.");
+    }
+    if (d.live && !binding.change) await this.#bound(cmd, binding, false);
+  }
+  async #bound(cmd: Act, binding: Binding, after: boolean) {
+    const checks = binding.checks;
+    ensure(checks);
+    const { batch: b, decision: d } = checks;
+    const v = b.visit,
+      live = d.live ?? v?.live;
+    ensure(live && live.route === this.#route());
+    const body = this.#page.locator("body");
+    await verify(body, [live.account, live.agency, live.role]);
+    if (v)
+      ensure(this.#page.url() === new URL(live.route.replace(":id", String(v.number)), b.environment).href);
+    else ensure(cmd.steps.every((s) => !s.save_as && (s.scope ?? "") === (b.row || b.frame)));
+    const frame = v?.frame
+      ? this.#page.frameLocator(v.frame).locator("body")
+      : b.frame
+        ? await this.#view.frame(b.frame)
+        : body;
+    if (live.frame_origin)
+      ensure((await frame.evaluate((el) => el.ownerDocument.location.origin)) === live.frame_origin);
+    await verifyComponent(frame, live, d, after);
+    if (b.row) {
+      ensure(live.identity && live.state);
+      if (!after) await this.#view.validate(b.row);
+      const row = this.#view.root(b.row);
+      await inFrame(frame, row);
+      await verify(row, [live.identity, live.state], true);
+    }
+  }
   async #admit(cmd: Act, binding: Binding) {
-    const route = this.#route();
+    const route = this.#target(cmd, binding);
     ensure(
-      route && binding.pages.some((p) => pageRoute(p) === pageRoute(route)),
+      route &&
+        (binding.checks?.transitionRead || binding.pages.some((p) => pageRoute(p) === pageRoute(route))),
       "Verify this check on a Page from its case.",
     );
     const step = cmd.steps[0];
@@ -168,6 +222,7 @@ export class DispatchGuard {
       );
       ensure((await this.#view.inspect(step)).main, "Use a current main-frame Ref.");
     }
+    await this.#preflight(cmd, binding);
     if (binding.change) await this.#record(cmd, binding.change, false);
     await this.#monitor.check();
     if (binding.change) sameGrants(binding.change);
@@ -190,5 +245,26 @@ export class DispatchGuard {
       return result;
     } else await action();
     if (binding.change) await this.#record(cmd, binding.change, true);
+    else if (binding.checks?.decision.live || binding.checks?.batch.visit)
+      await this.#bound(cmd, binding, true);
+    if (binding.checks) binding.checks.verified = true;
   }
+}
+
+async function verifyComponent(frame: Locator, live: Live, d: Decision, after: boolean) {
+  const sample = d.intermittent;
+  const markers = [live.ready, ...live.settings, ...live.flags, ...(live.comparison ?? [])];
+  if (live.release) markers.push(live.release);
+  if (sample) {
+    const [sel, value] = sample.generation;
+    const generation = String(Number(value) + d.offset);
+    ensure(/^[#.]?[a-zA-Z_][\w-]{0,79}$/.test(sel));
+    if (!after)
+      await frame
+        .locator(sel)
+        .filter({ hasText: new RegExp(`^\\s*${generation}\\s*$`) })
+        .waitFor({ state: "visible", timeout: 1500 });
+    markers.push([sel, generation]);
+  }
+  await verify(frame, markers);
 }

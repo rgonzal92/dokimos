@@ -41,7 +41,7 @@ and cite it in `intent_basis`. Recheck during execution. No inferred goal
 establishes a rule or authorizes a Live Effect.
 
 `/dokimos:bug-hunt` defaults to exploratory CHECK BEHAVIOR. Elsewhere a
-ticket, route, plan path or case ID alone leaves Intent UNCONFIRMED.
+ticket, route, plan ID or case ID alone leaves Intent UNCONFIRMED.
 
 - An independently established new feature or existing rule supports CHECK BEHAVIOR.
 - A reported symptom without a confirmed deployed correction supports REPRODUCE.

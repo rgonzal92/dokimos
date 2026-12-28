@@ -22,7 +22,12 @@ function traceError(q: Query) {
     return "Select one trace target. Use focus with a route or page with cite.";
 }
 
-function answer(map: string, ledger: string, input: v.InferInput<typeof schema>, run: Runner): Answer {
+export function answer(
+  map: string,
+  ledger: string,
+  input: v.InferInput<typeof schema>,
+  run: Runner = spawnSync,
+): Answer {
   const parsed = v.safeParse(schema, input);
   if (!parsed.success) return { text: "Check the Map Lookup options.", outcome: "invalid" };
   const q = parsed.output;
@@ -36,12 +41,14 @@ export function lookupMap(
   query: v.InferInput<typeof schema>,
   {
     surface = "cli",
+    strict = false,
     clock = () => performance.now(),
     run = spawnSync,
-  }: { surface?: "cli" | "mcp"; clock?: () => number; run?: Runner } = {},
+  }: { strict?: boolean; surface?: "cli" | "mcp"; clock?: () => number; run?: Runner } = {},
 ) {
   const start = clock();
   const result = answer(mapDbPath, ledgerDbPath, query, run);
+  if (strict && result.outcome === "invalid") throw new Error(result.text);
   if (query.mode === "context" && (query.details || query.inventory) && result.outcome !== "ok")
     result.text = emptyInventory(result.text);
   if (result.saved !== undefined)

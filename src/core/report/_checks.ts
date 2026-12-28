@@ -1,0 +1,152 @@
+import { hash } from "node:crypto";
+import * as v from "valibot";
+import type { act } from "../models.ts";
+import { request } from "./_admission.ts";
+import { hasCounts } from "./_grade.ts";
+import { activity, type State, selected } from "./_state.ts";
+import { type Batch, type Decision, type Entry, ensure, parse } from "./_types.ts";
+
+const text = v.string();
+const choice = v.strictObject({
+  case: text,
+  attempt: v.number(),
+  expected: text,
+  target: text,
+  value: text,
+  authorized: v.literal(true),
+  independent: v.literal(true),
+});
+const checks = v.strictObject({
+  kind: v.literal("checks"),
+  batch: v.record(text, v.unknown()),
+  items: v.array(choice),
+});
+const digest = (target: string, value: string, row: string) =>
+  hash("sha256", JSON.stringify([target, value, row]));
+export function inputs(data: unknown) {
+  if (!data || typeof data !== "object" || !("kind" in data) || data.kind !== "checks") return request(data);
+  const { batch, items } = parse(checks, data),
+    e = request({ ...batch, kind: "batch" })[0];
+  ensure(
+    e?.kind === "batch" && !batch.kind && !e.visit && items.length >= 2 && items.length <= 3,
+    "Group two or three independent checks.",
+  );
+  e.checks = items.map(({ target, value, expected, ...item }) => {
+    ensure(target && value, "Bind a complete independent check.");
+    return { case: item.case, attempt: item.attempt, expected, digest: digest(target, value, e.row) };
+  });
+  return [e];
+}
+export function verifyChecks(b: Batch, cmd: v.InferOutput<typeof act>) {
+  ensure(
+    cmd.steps.length === b.checks.length && !cmd.burst && cmd.screenshot && cmd.snapshot_id === b.snapshot_id,
+    "Check the selected row in order with a screenshot.",
+  );
+  for (const [i, step] of cmd.steps.entries())
+    ensure(
+      step.op === "check" &&
+        step.target &&
+        step.value &&
+        !step.save_as &&
+        step.scope === b.row &&
+        b.checks[i]?.digest === digest(step.target, step.value, b.row),
+      "Match each authorized check exactly.",
+    );
+}
+function eligible(d: Decision, b: Batch) {
+  const { prepare: change } = d.live ?? {};
+  return (
+    d.rule === "Current" &&
+    d.source === "User this run" &&
+    !d.general &&
+    !d.confirmed_intent &&
+    !d.intermittent &&
+    !d.deployment &&
+    !d.deployment_fix &&
+    d.live?.identity &&
+    d.live.release?.[1] === b.revision &&
+    !change &&
+    (!d.checkpoint || d.checkpoint === d.expected) &&
+    b.row
+  );
+}
+function clean(s: State) {
+  if (
+    s.start.questions.length ||
+    s.start.gaps.length ||
+    s.events.some((e) => ["fault", "review", "deployment"].includes(e.kind))
+  )
+    return false;
+  return [...s.observed.values()].every((o) => !o.error && !activity(o).length && !o.errors_observed.length);
+}
+export function group(s: State, d: Decision, b: Batch) {
+  const first = b.checks[0];
+  if (!first) return;
+  ensure(
+    first.case === d.case &&
+      first.attempt === d.attempt &&
+      first.expected === d.expected &&
+      eligible(d, b) &&
+      clean(s),
+    "Use independent checks on one verified row with no open decisions.",
+  );
+  const seen = new Set<string>(),
+    steps = new Set<string>(),
+    base = selected(s.start, d.case);
+  for (const item of b.checks) {
+    const c = selected(s.start, item.case);
+    const prior = s.attempts.get(item.case)?.filter((a) => a.decision !== d) ?? [];
+    ensure(
+      !seen.has(item.case) &&
+        !steps.has(item.digest) &&
+        c.intent === "CHECK BEHAVIOR" &&
+        c.protected &&
+        !c.transition &&
+        !c.dependencies.length &&
+        !c.shared.length &&
+        c.criteria.length === 1 &&
+        c.criteria[0] === item.expected &&
+        c.pages.length === 1 &&
+        c.pages[0] === d.live?.route &&
+        c.prerequisites.length &&
+        JSON.stringify(c.prerequisites) === JSON.stringify(base.prerequisites) &&
+        prior.every((a) => a.decision.rule === "Prerequisite") &&
+        item.attempt === (prior.at(-1)?.decision.attempt ?? 0) + 1,
+      "Require distinct checks with common prerequisites.",
+    );
+    seen.add(item.case);
+    steps.add(item.digest);
+  }
+}
+export function continuation(s: State, id: string) {
+  const o = s.last,
+    d = s.current?.decision;
+  ensure(
+    d && o?.kind === "observation" && o.began.binding.batch === id,
+    "Check the latest observation. Never replay.",
+  );
+  const old = o.began.binding;
+  if (!o.live_checked || !hasCounts(o) || o.errors_observed.length || activity(o).length || !o.screenshot)
+    return;
+  const next = { ...old, checks: old.checks.slice(1) };
+  const item = next.checks[0];
+  const plan = d.intermittent;
+  let decision: Decision;
+  if (plan) {
+    if (o.error || d.offset + 1 >= plan.threshold || o.generation !== Number(plan.generation[1]) + d.offset)
+      return;
+    decision = { ...d, attempt: d.attempt + 1, offset: d.offset + 1 };
+  } else if (item && (!o.error || o.error === "check_failed")) {
+    decision = {
+      ...d,
+      case: item.case,
+      attempt: item.attempt,
+      expected: item.expected,
+      checkpoint: d.checkpoint ? item.expected : "",
+    };
+  } else return;
+  return [
+    decision,
+    { ...next, case: decision.case, attempt: decision.attempt },
+  ] as const satisfies readonly Entry[];
+}

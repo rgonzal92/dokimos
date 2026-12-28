@@ -1,0 +1,159 @@
+import { extname, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { loadConfig } from "../core/config.ts";
+import { fence, isPrivate, shown } from "../core/sanitize.ts";
+import { readMap } from "../store/codemap/lookup.ts";
+import { declarations, publishDeclarations } from "../store/codemap/lookup-grants.ts";
+import { connectLedger } from "../store/db.ts";
+import { recordUsage } from "../store/usage.ts";
+import { lookupMap } from "./map-lookup.ts";
+
+export const paths = () => ({ map: resolve(".dokimos/map.db"), ledger: resolve(".dokimos/ledger.db") });
+export function requireOption(x: unknown, msg = "Check the command arguments."): asserts x {
+  if (!x) throw new Error(msg);
+}
+function proposal(file: string) {
+  const { map, ledger } = paths();
+  const { entries } = declarations(process.cwd(), loadConfig(undefined, { safe: true }), file);
+  const item = entries[0];
+  requireOption(item);
+  const { row, grant } = item;
+  requireOption(
+    readMap(
+      map,
+      200,
+      ledger,
+      (m) => !!m.generation && (row.purpose !== "link" || m.digest(row.repo, row.path) === row.digest),
+    ),
+    "Refresh the map first.",
+  );
+  return `${fence(row.declaration)}\nUnreviewed proposal. Review personally before granting this digest: ${grant}`;
+}
+type Sync = ReturnType<typeof import("../codemap/sync.ts").syncMap>;
+function sourceReport(result: Sync, detailed: boolean) {
+  const { sources, generation } = result;
+  const heading = detailed ? [`Generation ${generation}`] : [];
+  for (const [i, { id, missing, files, nodes }] of sources.entries()) {
+    if (missing) heading.push(`Gap: Source ${i + 1} (${shown(id)}) offline. Run map sync when available.`);
+    else if (detailed && i < 20) heading.push(`Source ${i + 1} files=${files} nodes=${nodes} (${shown(id)})`);
+  }
+  if (!detailed) return heading;
+  if (sources.length > 20) heading.push(`${sources.length - 20} additional source summaries omitted.`);
+  return [...heading, ...warningReport(result)];
+}
+function warningReport({ sources, warnings }: Sync) {
+  const notes = new Map<string, number>();
+  const indexes = new Map(sources.map(({ id }, i) => [id, i + 1]));
+  for (const { repo, reason, path } of warnings) {
+    if (reason === "Gap: repository unavailable") continue;
+    const label = reason.startsWith("Note: ") ? "Note" : "Gap";
+    const text = isPrivate(reason)
+      ? "[withheld]"
+      : reason
+          .slice(0, 128)
+          .replace(/^(?:Gap|Note): /, "")
+          .replace(/[^a-zA-Z0-9 ,./_-]/g, " ");
+    const ext = shown(extname(path) || "other");
+    const key = `${label}: Source ${indexes.get(repo)} ${ext} ${text}`;
+    notes.set(key, (notes.get(key) ?? 0) + 1);
+  }
+  const heading = [...notes].slice(0, 20).map(([key, n]) => `${key}=${n}`);
+  if (notes.size > 20) heading.push("Gap: Additional warning groups omitted. Use map unresolved --source.");
+  return heading;
+}
+async function sync(full: boolean) {
+  const start = performance.now();
+  let text = "";
+  try {
+    text = await refresh(full, true);
+    return text;
+  } finally {
+    recordUsage(
+      paths().map,
+      "cli",
+      "sync",
+      text ? "ok" : "failed",
+      Buffer.byteLength(text),
+      Math.round(performance.now() - start),
+    );
+  }
+}
+export async function refresh(full = false, detailed = false) {
+  const { map, ledger } = paths();
+  const cfg = loadConfig(undefined, { safe: true });
+  const { entries, gaps } = declarations(process.cwd(), cfg);
+  const db = connectLedger(ledger);
+  try {
+    publishDeclarations(
+      db,
+      entries.map((e) => e.row),
+    );
+  } finally {
+    db.close();
+  }
+  const { syncMap } = await import("../codemap/sync.ts");
+  const result = syncMap(map, cfg.repos, { full });
+  const { pages, parsed, reused, warnings } = result;
+  return [
+    `map synced pages=${pages} parsed=${parsed} reused=${reused} warnings=${warnings.length}`,
+    ...sourceReport(result, detailed),
+    ...gaps,
+  ].join("\n");
+}
+const str = { type: "string" } as const,
+  flag = { type: "boolean" } as const;
+function query(mode: "unresolved" | "trace" | "find" | "impact", args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      top: str,
+      source: str,
+      files: flag,
+      details: flag,
+      reason: str,
+      after: str,
+      page: str,
+      focus: str,
+      gaps: str,
+      criterion: str,
+      setting: str,
+      cite: str,
+      timeout: str,
+      "max-nodes": str,
+    },
+  });
+  const [target, ...extra] = positionals;
+  requireOption(!extra.length && (mode !== "unresolved" || values.source));
+  const number = (s?: string) => (s === undefined ? undefined : Number(s));
+  const { top, source, page, timeout, "max-nodes": max, ...rest } = values;
+  return {
+    mode,
+    target,
+    ...rest,
+    top: number(top),
+    page: number(page),
+    source: number(source),
+    timeout: number(timeout),
+    max_nodes: number(max),
+  };
+}
+export async function mapping(cmd: string, args: string[]) {
+  if (cmd === "knowledge") {
+    const file = args[1];
+    requireOption(args[0] === "record" && args.length === 2 && file);
+    return proposal(file);
+  }
+  if (cmd === "map" && args[0] === "sync") {
+    requireOption(args.length === 1 || (args.length === 2 && args[1] === "--full"));
+    return sync(args.length === 2);
+  }
+  const mode = cmd === "map" ? args.shift() : cmd;
+  requireOption(
+    mode === "trace" || mode === "find" || mode === "impact" || (cmd === "map" && mode === "unresolved"),
+  );
+  const q = query(mode, args),
+    { map, ledger } = paths();
+
+  return lookupMap(map, ledger, q, { strict: true });
+}

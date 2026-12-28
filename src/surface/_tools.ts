@@ -6,6 +6,7 @@ import { act, mapQuery, reset, snapshot } from "../core/models.ts";
 import { recordUsage } from "../store/usage.ts";
 import type { BrowserPort, Options } from "./_protocol.ts";
 import { buildInfo, content, error, hint, object, type Payload } from "./_protocol.ts";
+import { lookupMap } from "./map-lookup.ts";
 
 const schemas = { browser_act: act, browser_snapshot: snapshot, browser_reset: reset, map_query: mapQuery };
 const elapsed = (start: number) => Math.floor(performance.now() - start);
@@ -68,8 +69,11 @@ export class Dispatch {
     return result.result ? compact(result.result, start) : measured(start, result.text);
   }
   #lookup(query: v.InferOutput<typeof mapQuery>, start: number) {
-    if (!this.#options.lookup) return content("Map lookup requires the connected CLI.", true);
-    const answer = this.#options.lookup(this.#map, join(this.#workspace, ".dokimos/ledger.db"), query);
+    const lookup =
+      this.#options.lookup ??
+      ((map: string, ledger: string, query: v.InferOutput<typeof mapQuery>) =>
+        lookupMap(map, ledger, query, { surface: "mcp" }));
+    const answer = lookup(this.#map, join(this.#workspace, ".dokimos/ledger.db"), query);
     return typeof answer === "string" ? measured(start, answer) : measured(start, answer.text, answer.failed);
   }
   async call(params: Record<string, unknown>): Promise<Payload> {

@@ -384,7 +384,7 @@ correction). Tested Attempts, `Preparation`, verified visits,
 
 ## 2026-12-23 amendment — Opt-in private raw console log
 
-`report.jsonl`, rendered Run Reports, `audit`, `debrief`, and MCP replies keep
+Journal events, rendered Run Reports, `audit`, `debrief`, and MCP replies keep
 only the redacted preview and digest. A Workspace may opt in with
 `[browser] keep_raw_console = true` in `.dokimos/config.toml` to record bounded
 raw console error text and script location from allowed, non-sign-in,
@@ -480,3 +480,11 @@ Reject updates, deletes and replacement of an existing event. A correction
 gets a new event. A group of related writes commits in one transaction.
 Preserve the original journal and its meaning during migration. Importing
 history cannot issue a batch, authorize an action or replay a request.
+
+## Journal storage in 0.2.3
+
+Append events to the ledger in sequence. At dispatch, check the latest
+batch and commit Began before the browser acts. Only the owner of the live
+page records its observation. A client disconnect cannot make that batch
+available again. Render the report from committed records. Imported
+runs remain sealed and may carry a separate outstanding finish marker.
