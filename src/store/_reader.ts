@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Database } from "better-sqlite3";
-import { openDatabase } from "./_open.ts";
+import { reusableIntent } from "./_bounds.ts";
+import { verifiedSnapshot } from "./_open.ts";
 import { ledgerSchema, mapSchema } from "./_schema.ts";
 
 export type ReadRequest = {
@@ -27,11 +28,8 @@ function query(db: Database, { sql, params = [] }: ReadRequest) {
 }
 
 function read(request: ReadRequest) {
-  const db = openDatabase(request.path, true);
+  const db = verifiedSnapshot(request.path, request.kind === "map" ? mapSchema : ledgerSchema);
   try {
-    db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN");
-    if (request.kind === "map") mapSchema(db);
-    else ledgerSchema(db);
     return query(db, request);
   } finally {
     db.close();
@@ -50,7 +48,7 @@ function inventory(db: Database) {
       (SELECT count(*) FROM indexed_files) AS files,
       (SELECT count(DISTINCT page_id) FROM page_nodes) AS pages,
       count(*) AS controls, coalesce(sum(hit_count),0) AS hits, coalesce(sum(heal_count),0) AS repairs,
-      coalesce(sum(a11y_regressed),0) AS a11y_regressed FROM locator_cache
+      coalesce(sum(a11y_regressed),0) AS a11y_regressed FROM locator_cache WHERE ${reusableIntent}
     HAVING count(*) FILTER (WHERE hit_count>=0 AND heal_count>=0
       AND a11y_regressed IN (0,1))=count(*)`)
     .get();

@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import { journeyStep } from "../journey.ts";
 
 const text = v.string(),
   flag = v.optional(v.boolean(), false),
@@ -270,6 +271,7 @@ const summary = v.record(text, num);
 const fingerprint = v.optional(v.pipe(text, v.regex(/^[a-f0-9]{64}$/)));
 const observation = v.strictObject({
   kind: v.literal("observation"),
+  journey: v.optional(v.pipe(v.array(journeyStep), v.maxLength(20))),
   began,
   duration_ms: num,
   completed: num,

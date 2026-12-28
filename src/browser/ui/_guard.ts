@@ -1,5 +1,6 @@
+import type { JourneyStep } from "../../core/journey.ts";
 import type { Step } from "../types.ts";
-import type { Controls } from "./_control.ts";
+import type { Control, Controls } from "./_control.ts";
 import { key, Records } from "./_records.ts";
 import { type Refs, ref } from "./_snapshot.ts";
 import { UiError } from "./_types.ts";
@@ -53,7 +54,7 @@ function advance(step: Step, found: string, at: Progress, records: Records, lock
   return plan;
 }
 
-import type { ElementHandle, Locator } from "playwright-core";
+import type { ElementHandle } from "playwright-core";
 import { checkInput, choose, Edits } from "./_edit.ts";
 import { focused as focus } from "./_editProbes.ts";
 import { moved } from "./_records.ts";
@@ -162,9 +163,14 @@ export class Guard {
     this.#entered ||= enters(step);
     return guarded ? plan : undefined;
   }
-  async dispatch(step: Step, element: Locator, guarded?: Plan) {
-    const node = await element.elementHandle();
+  #after(step: Step, node: ElementHandle) {
+    if ((step.op === "fill" || step.op === "press") && !tabs(step)) this.#hold(node);
+    else if (step.op !== "hover") this.#hold();
+  }
+  async dispatch(step: Step, item: Control, guarded?: Plan, journey?: JourneyStep[]) {
+    const node = await item.element.elementHandle();
     try {
+      if (journey) await this.#controls.record(journey, step, node, item.anchor);
       if (guarded) await this.#checkIdentity(step, node, guarded);
       const confirm = await this.#refs.edit(step);
       await this.#options.check();
@@ -178,8 +184,7 @@ export class Guard {
         confirm?.(selected);
       } else if (step.op === "click") await node.click();
       else if (step.op === "hover") await node.hover();
-      if ((step.op === "fill" || step.op === "press") && !tabs(step)) this.#hold(node);
-      else if (step.op !== "hover") this.#hold();
+      this.#after(step, node);
     } finally {
       if (node !== this.#held) await node.dispose().catch(() => {});
     }

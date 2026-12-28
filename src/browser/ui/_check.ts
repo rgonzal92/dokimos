@@ -1,4 +1,5 @@
 import type { ElementHandle, Locator } from "playwright-core";
+import type { JourneyStep } from "../../core/journey.ts";
 import type { Step } from "../types.ts";
 import { type Controls, fields } from "./_control.ts";
 import type { Edits } from "./_edit.ts";
@@ -65,14 +66,27 @@ export async function precheck(controls: Controls, steps: Step[]) {
       );
   }
 }
-async function matches(element: Locator, value: string, count: number) {
-  if (value.startsWith("count=")) return count === Number(value.slice(6));
-  if (count > 1) throw new UiError("UI check unavailable. More than one match.");
-  if (value === "visible" || value === "hidden") return (await element.isVisible()) === (value === "visible");
+async function matches(
+  element: Locator,
+  value: string,
+  count: number,
+  record?: (node: ElementHandle<Element>) => Promise<void>,
+) {
+  const counting = value.startsWith("count=");
+  if (!counting && count > 1) throw new UiError("UI check unavailable. More than one match.");
+  const simple = counting || value === "visible" || value === "hidden";
+  const test = async (target: Locator | ElementHandle) =>
+    counting ? count === Number(value.slice(6)) : (await target.isVisible()) === (value === "visible");
+  if (simple && (!record || count !== 1)) return test(element);
   if (!count) return false;
-  const node = await element.elementHandle();
+  const node = simple
+    ? await element.elementHandle({ timeout: 500 }).catch(() => null)
+    : await element.elementHandle();
+  if (!node) return test(element);
   try {
-    return await match(node, value);
+    const passed = simple ? await test(node) : await match(node, value);
+    if (record) await record(node);
+    return passed;
   } finally {
     await node.dispose();
   }
@@ -81,6 +95,7 @@ export async function check(
   controls: Controls,
   step: Step,
   edits: Edits,
+  journey?: JourneyStep[],
   reveal?: (element: Locator) => Promise<void>,
 ) {
   const { element, cached } = await controls.resolve(step);
@@ -96,7 +111,14 @@ export async function check(
   try {
     if (count === 1 && ["valid", "invalid", "retained"].includes(value))
       return (await edits.check(element, value)) ? {} : failed(value);
-    return (await matches(element, value, count)) ? {} : failed(value);
+    const location = journey && controls.location();
+    const passed = await matches(
+      element,
+      value,
+      count,
+      journey && ((node) => controls.record(journey, step, node, cached, location)),
+    );
+    return passed ? {} : failed(value);
   } catch (error) {
     if (error instanceof UiError) throw error;
     throw new UiError("UI check unavailable. Verify target and readiness.");

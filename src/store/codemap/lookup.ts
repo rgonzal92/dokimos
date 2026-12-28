@@ -3,7 +3,8 @@ import * as v from "valibot";
 import { matches } from "../../core/endpoints.ts";
 import { codeSymbol } from "../../core/models.ts";
 import { shown } from "../../core/sanitize.ts";
-import { openDatabase } from "../_open.ts";
+import { reusableIntent } from "../_bounds.ts";
+import { verifiedSnapshot } from "../_open.ts";
 import { ledgerSchema, mapSchema } from "../_schema.ts";
 import { existingTests, mappedRoute, pageHints, pageMemories, unlistedTests } from "../navigation.ts";
 import { claims } from "./lookup-grants.ts";
@@ -50,7 +51,7 @@ class SavedMap {
     const [samples, controls, regressed] = pageHints(this.#db, page.id, page.route, "", "", 100);
     const counts = this.#db
       .prepare<[number, string], number>(
-        "SELECT max((SELECT count(*) FROM locator_cache WHERE page_id=?),(SELECT count(*) FROM route_samples WHERE route_pattern=?))",
+        `SELECT max((SELECT count(*) FROM locator_cache WHERE page_id=? AND ${reusableIntent}),(SELECT count(*) FROM route_samples WHERE route_pattern=?))`,
       )
       .pluck()
       .get(page.id, page.route);
@@ -248,21 +249,9 @@ class SavedMap {
 }
 export type Lookup = SavedMap;
 
-function open(path: string, validate: (db: Database) => void) {
-  const db = openDatabase(path, true);
-  try {
-    db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN");
-    validate(db);
-    return db;
-  } catch {
-    db.close();
-    throw new Error("Could not open a verified read-only snapshot.");
-  }
-}
-
 function optionalLedger(path: string) {
   try {
-    return open(path, ledgerSchema);
+    return verifiedSnapshot(path, ledgerSchema);
   } catch {
     return;
   }
@@ -274,7 +263,7 @@ export function readMap<T>(
   ledgerPath: string | undefined,
   read: (map: Lookup) => T,
 ) {
-  const db = open(path, mapSchema);
+  const db = verifiedSnapshot(path, mapSchema);
   const ledger = ledgerPath ? optionalLedger(ledgerPath) : undefined;
   try {
     const map = new SavedMap(db, maxNodes, path, ledger);

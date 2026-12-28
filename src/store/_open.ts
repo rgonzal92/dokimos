@@ -43,3 +43,15 @@ export function openDatabase(path: string, readonly = false) {
     closeSync(folder);
   }
 }
+
+export function verifiedSnapshot(path: string, validate: (db: Database.Database) => void) {
+  const db = openDatabase(path, true);
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN");
+    validate(db);
+    return db;
+  } catch {
+    db.close();
+    throw new Error("Could not open a verified read-only snapshot.");
+  }
+}

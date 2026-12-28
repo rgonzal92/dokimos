@@ -152,25 +152,31 @@ function sourcePages(graph: Graph) {
     if (conflicts.size) graph.warnings.push({ repo, path, line, reason: "Gap: ambiguous control" });
     if (result.limited) graph.warnings.push({ repo, path, line, reason: "Gap: component traversal limit" });
   }
-  return { links, headings, rejected };
+  return { links, headings, rejected, ambiguous };
 }
 
 function addresses(links: Links, headings: Links, spec: Spec) {
-  const urls = new Set(spec.visits);
-  for (const label of spec.clicks) {
+  const urls: Links = new Map();
+  for (const [url, name] of spec.visits) record(urls, url, name);
+  for (const [label, name] of spec.clicks) {
     const targets = links.get(label) ?? headings.get(label);
-    if (targets?.size === 1) for (const href of targets) urls.add(href);
+    if (targets?.size === 1) for (const href of targets) record(urls, href, name);
   }
   return urls;
 }
 export function seedPages(graph: Graph, specs: Spec[]) {
-  const { links, headings, rejected } = sourcePages(graph);
+  const { links, headings, rejected, ambiguous } = sourcePages(graph);
   for (const spec of specs) {
     const urls = addresses(links, headings, spec);
-    for (const url of urls) {
+    for (const [url, names] of urls) {
       const route = routeFor(graph, url);
       const seeds = route && graph.seeds.get(route);
       if (!seeds) continue;
+      names.delete("");
+      if (names.size && !ambiguous.has(route)) {
+        seeds.pageObjects ??= new Set();
+        for (const name of names) seeds.pageObjects.add(name);
+      }
       if (!seeds.tests.includes(spec)) seeds.tests.push(spec);
       if (!url.includes(":")) seeds.samples.add(url);
       for (const [location, control] of spec.controls) {

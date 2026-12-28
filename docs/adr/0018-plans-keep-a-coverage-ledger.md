@@ -126,3 +126,9 @@ Link each schema Obligation to its source, operation or form, field and
 rule. Compare its semantic digest on refresh. A changed bound or unit
 makes affected cases stale. A case about a specific enum value keeps
 its identity if the same option remains available.
+
+## Playwright Drafts in 0.2.6
+
+Export opens read-only snapshots. A draft confers no coverage. Review and
+enable it in a safe test environment, run it, commit it and sync the map.
+The existing assertion-line check still applies to any automated Disposition.

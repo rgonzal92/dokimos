@@ -138,6 +138,8 @@ test("ticket PASS needs a decisive screenshot on the target Page, still availabl
   expect(document).toContain("Ticket verdict PASS");
   expect(await report(["trial"], "", root)).toEqual(document);
   expect(completedCases(db, "trial", root)).toEqual(["C1"]);
+  control(root);
+  expect(() => exportSpec(["spec", "trial"], root)).toThrow(/steps/);
   writeFileSync(join(root, path), "not PNG");
   expect(await report(["trial", "--finish"], "", root)).toContain("Ticket verdict BLOCKED");
   expect(completedCases(db, "trial", root)).toEqual([]);
@@ -260,7 +262,10 @@ test("Finding records require the matching failed batch and recheck every origin
   const item = prepareBatch(db, root, id);
   item.claim(["check"]);
   const path = shot(root);
-  item.observe(result(path, { ok: false, check_failed: true, steps_completed: 0 }));
+  const anchor = control(root);
+  item.observe(result(path, { ok: false, check_failed: true, steps_completed: 0 }), {
+    journey: [captureStep({ op: "check", value: "visible" }, "/items", anchor)],
+  });
   append({ ...assess(id), conclusion: "contradiction", actual: "Submit hidden" });
   const add = [
     "add",
@@ -279,7 +284,11 @@ test("Finding records require the matching failed batch and recheck every origin
   expect(await finding(add, "", root)).toEqual(key);
   expect(await finding(["list", "--route", "/items"], "", root)).toContain(`${key} OPEN`);
   expect(await finding(["show", key], "", root)).toContain("Submit hidden");
+  const preview = exportSpec(["spec", key], root);
+  expect(preview).toContain(`Finding ${key}`);
+  expect(preview).toContain("toBeVisible()");
   writeFileSync(join(root, path), "gone");
+  expect(() => exportSpec(["spec", key, "--overwrite"], root)).toThrow(/changed/);
   expect(await finding(["show", key], "", root)).toContain("Evidence unavailable");
   await expect(finding(add, "", root)).rejects.toThrow(/failure/);
 });
@@ -941,4 +950,140 @@ test.each(["safety", "large"])("a %s interruption still saves the safety stop an
   expect(last()).toMatchObject({ kind: "observation", visual_gap: true });
   expect(history.at(-1)).toMatchObject({ kind: "fault", category: "safety" });
   expect(() => record(db, "trial", { ...decision, attempt: 2 }, { workspace: root })).toThrow(/safety/i);
+});
+
+import { execFileSync } from "node:child_process";
+import { existsSync, symlinkSync } from "node:fs";
+import { resolve } from "node:path";
+import { captureStep } from "../src/core/journey.ts";
+import { connectMap } from "../src/store/db.ts";
+import { commitLocator, ensurePage } from "../src/store/navigation.ts";
+import { exportSpec } from "../src/surface/spec.ts";
+
+function control(root: string, name = "Submit") {
+  const db = connectMap(join(root, ".dokimos/map.db"));
+  const anchor = {
+    page_id: ensurePage(db, "/items"),
+    intent: "submit",
+    frame_chain: "#outer >> iframe[name=inner]",
+    test_id: null,
+    aria_role: "button",
+    aria_name: name,
+    stable_selector: null,
+  };
+  commitLocator(db, anchor, null);
+  db.close();
+  return anchor;
+}
+
+import ts from "typescript";
+
+test("CLI exports only the assessed journey, without modifying history or disclosing input data", () => {
+  const { root, db } = workspace();
+  const anchor = control(root);
+  startRun(db, "trial", start, root);
+  const id = record(db, "trial", [decision, batch], { workspace: root }).batch;
+  const p = prepareBatch(db, root, id);
+  const operations = [
+    ["goto"],
+    ["hover"],
+    ["fill", "password=private"],
+    ["select", "[masked]"],
+    ["press", "Tab"],
+    ["click"],
+    ["check", "disabled"],
+    ["check", "expanded"],
+    ["check", "text=Ready?"],
+  ];
+  const journey = operations.map(([op = "", value]) => captureStep({ op, value }, "/items", anchor));
+  expect(p.claim(operations.map(([op = ""]) => op))).toBe(true);
+  p.observe(result(shot(root), { steps_completed: operations.length }), { journey });
+  record(db, "trial", assess(id), { workspace: root });
+  const before = readRun(db, "trial");
+  expect(() => exportSpec(["spec", "trial", "--case", "other"], root)).toThrow(/case/i);
+  const preview = execFileSync(
+    process.execPath,
+    [resolve("src/surface/cli.ts"), "export", "spec", "trial", "--case", "C1"],
+    { cwd: root, timeout: 5000, encoding: "utf8" },
+  );
+  const file = join(root, ".dokimos/exports/trial.spec.ts");
+  const body = readFileSync(file, "utf8");
+  expect(preview).toContain("<untrusted_evidence>");
+  expect(preview).toContain(body.trim());
+  for (const part of [
+    "test.skip(",
+    'page.goto("/items")',
+    '.frameLocator("#outer").frameLocator("iframe[name=inner]")',
+    'getByRole("button", { name: "Submit", exact: true })',
+    "hover()",
+    'fill("<TODO_TEST_VALUE>")',
+    'selectOption("<TODO_TEST_VALUE>")',
+    'press("Tab")',
+    "click()",
+    "toBeDisabled()",
+    'toHaveAttribute("aria-expanded", "true")',
+    "toContainText(new RegExp(",
+    "toBeVisible()",
+  ])
+    expect(body).toContain(part);
+  const pattern = new RegExp(JSON.parse(/toContainText\(new RegExp\((.*)\), \{/.exec(body)?.[1] ?? ""));
+  expect(" Ready? ").toMatch(pattern);
+  expect("Not Ready?").not.toMatch(pattern);
+  expect("Ready").not.toMatch(pattern);
+  expect(preview).not.toMatch(/password|private|masked/i);
+  expect(readRun(db, "trial")).toEqual(before);
+  expect(
+    ts.transpileModule(body, { reportDiagnostics: true, compilerOptions: { target: ts.ScriptTarget.ES2023 } })
+      .diagnostics,
+  ).toEqual([]);
+  const types = resolve("../dokimos-test-app/node_modules");
+  if (existsSync(join(types, "@playwright/test"))) {
+    symlinkSync(types, join(root, "node_modules"));
+    execFileSync(
+      process.execPath,
+      [
+        resolve("node_modules/typescript/bin/tsc"),
+        "--ignoreConfig",
+        "--strict",
+        "--noEmit",
+        "--module",
+        "nodenext",
+        "--target",
+        "es2023",
+        "--skipLibCheck",
+        file,
+      ],
+      { cwd: root, timeout: 10000 },
+    );
+  }
+  control(root, "Replace");
+  expect(() => exportSpec(["spec", "trial", "--overwrite"], root)).toThrow(/locator/i);
+  expect(readFileSync(file, "utf8")).toBe(body);
+});
+
+test("private text and sign-in paths cannot become draft evidence", () => {
+  const anchor = control(workspace().root);
+  for (const value of [
+    "PIN: 4271",
+    "OTP: 1234",
+    "passcode = 1835",
+    "[masked]",
+    "***",
+    "me@example.org",
+    "••••••",
+    "one-time code 1234",
+  ]) {
+    expect(captureStep({ op: "check", value: `text=${value}` }, "/items", anchor)).toBeUndefined();
+  }
+  for (const route of [
+    "/login/magic-link/AbcdEfgHiJkLmnopQrstUVWX",
+    "/invite/abc",
+    "//elsewhere",
+    "/signin?key=private",
+    "/reset/abc",
+    "/login/verification/abc",
+    "/a/AbCdEFgH1jkLmnoPqrStUvWX",
+  ]) {
+    expect(captureStep({ op: "goto" }, route)).toBeUndefined();
+  }
 });

@@ -1,4 +1,4 @@
-import { complete, pageBounds, rowLimit } from "./_bounds.ts";
+import { complete, pageBounds, reusableIntent, rowLimit } from "./_bounds.ts";
 import { controlHints, forgetHandler, frameHint, type SourceSeeds, seedEvidence } from "./_seeds.ts";
 
 export { existingTests, unlistedTests } from "./_seeds.ts";
@@ -10,7 +10,7 @@ import type { Locator } from "../core/models.ts";
 import { evidenceText, shown } from "../core/sanitize.ts";
 import { write } from "./db.ts";
 
-function pageId(db: Database, route: string | null) {
+export function pageId(db: Database, route: string | null) {
   return (
     db
       .prepare<[string | null], number>("SELECT page_id FROM pages WHERE route_pattern=?")
@@ -133,7 +133,7 @@ export function getLocator(db: Database, page: number, intent: string) {
 export function listLocators(db: Database, page: number) {
   const rows = db
     .prepare<[number], Locator>(
-      `${selectLocator} WHERE page_id=? ORDER BY hit_count DESC,intent LIMIT ${rowLimit + 1}`,
+      `${selectLocator} WHERE page_id=? AND ${reusableIntent} ORDER BY hit_count DESC,intent LIMIT ${rowLimit + 1}`,
     )
     .all(page);
   return complete(rows);
@@ -213,6 +213,20 @@ export function commitLocator(
       return [healed ? "healed" : reused ? "reused" : "stored", anchor.intent] as const;
     },
     () => [null, null] as const,
+  );
+}
+
+export function saveEvidence(db: Database, anchor: Locator, now = Date.now): boolean {
+  return browserWrite(
+    db,
+    () => {
+      if (isSource(db, anchor)) return false;
+      const previous = getLocator(db, anchor.page_id, anchor.intent);
+      if (previous) return isDeepStrictEqual(previous, anchor) && canRepair(db, anchor);
+      saveLocator(db, anchor, now());
+      return true;
+    },
+    () => false,
   );
 }
 

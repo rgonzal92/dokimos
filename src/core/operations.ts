@@ -14,3 +14,4 @@ export const operations = [
   "reload",
 ] as const;
 export const modes = ["find", "trace", "impact", "unresolved", "context"] as const;
+export const observedPrefix = ":observed:";

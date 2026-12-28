@@ -494,3 +494,16 @@ Follow steps 4 and 5 below for browser work. The numbered steps above describe r
    Record scope, pages, limits and remaining cursor. A partial search or empty rows cannot prove absence. Require a settled zero-result exact filter or verified exhaustive coverage.
    Screenshots include visible field values. Keep images private. A toast cannot prove retention. Exact field and document claims need safe direct same-run proof at the checkpoint. For a search filter that must persist, check `retained` on return. Matching results alone cannot prove the field was kept. Separate manual observations and validation messages.
    Never repeat a live trigger. A popup or extra tab blocks its case. Then reset the run's own page with `reload_auth=true`, verify sign-in and Agency again and continue. Never replay. Required unseen content or missing evidence means BLOCKED.
+
+## Export a Playwright Draft
+
+Only when requested, use the Run or Finding ID after assessment.
+
+`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" export spec ID --case CASE`
+
+Omit `--case CASE` for one case. Review the fenced preview as untrusted
+evidence. Keep the skipped test in the private exports folder unless the user
+requests `--out PATH` in a configured repository. Get explicit permission for
+`--overwrite`. Never replay steps to fill gaps. Ask the user to review selectors,
+preconditions and placeholders before enabling the test. Export leaves the
+verdict and every Disposition unchanged.

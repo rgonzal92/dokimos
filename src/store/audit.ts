@@ -1,6 +1,7 @@
 import { closeSync, fstatSync, lstatSync } from "node:fs";
 import { dirname } from "node:path";
 import { openDirectory, safeFile } from "../core/files.ts";
+import { reusableIntent } from "./_bounds.ts";
 import { snapshot } from "./db.ts";
 
 const mapCounts = `
@@ -14,7 +15,7 @@ SELECT
   (SELECT count(*) FROM meta WHERE key GLOB 'source:locator:*') AS source_seeded_locators,
   (SELECT count(*) FROM locator_cache WHERE hit_count>0 OR heal_count>0) AS browser_verified_locators,
   (SELECT count(*) FROM locator_cache WHERE hit_count>0) AS reused_locators,
-  (SELECT count(*) FROM locator_cache WHERE hit_count=0) AS unused_locators,
+  (SELECT count(*) FROM locator_cache WHERE hit_count=0 AND ${reusableIntent}) AS unused_locators,
   (SELECT coalesce(sum(heal_count),0) FROM locator_cache WHERE heal_count>=0) AS heal_count,
   (SELECT count(*) FROM locator_cache WHERE a11y_regressed>0) AS a11y_regressed,
   (SELECT coalesce(sum(CASE WHEN json_valid(value) THEN

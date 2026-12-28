@@ -2,6 +2,7 @@ import type { Database } from "better-sqlite3";
 import * as v from "valibot";
 import type { Locator } from "../core/models.ts";
 import { isPrivate, mask } from "../core/sanitize.ts";
+import { reusableIntent } from "./_bounds.ts";
 
 const spec = v.tupleWithRest([v.string(), v.string()], v.union([v.number(), v.string()]));
 type Spec = v.InferOutput<typeof spec>;
@@ -83,7 +84,7 @@ export function controlHints(db: Database, page: number, limit: number) {
     .prepare<[number, number], Locator & { seed: number; regressed: number }>(`
    SELECT *,sum(a11y_regressed) OVER () AS regressed,
      EXISTS(SELECT 1 FROM meta WHERE key='source:locator:' || page_id || ':' || intent) AS seed
-     FROM locator_cache WHERE page_id=? ORDER BY hit_count DESC,intent LIMIT ?`)
+     FROM locator_cache WHERE page_id=? AND ${reusableIntent} ORDER BY hit_count DESC,intent LIMIT ?`)
     .all(page, limit);
   const labels = rows.map((item) => {
     const fields = [hint(item.intent), item.seed ? "source" : "browser"];

@@ -237,7 +237,14 @@ function reservation(db: Database, run: string, s: ReturnType<typeof active>, wo
       const base = decision.general?.application.replace(/\/+$/, "");
       const mismatch = base && !`${result.current_url}/`.startsWith(`${base}/`);
       const reason = safety ? "safety" : mismatch ? "application mismatch" : undefined;
-      const item = observation(began, result, proof, reason);
+      const { journey, ...rest } = proof;
+      let item = observation(began, result, proof, reason);
+      if (
+        journey &&
+        (Buffer.byteLength(JSON.stringify(journey)) > 8192 ||
+          Buffer.byteLength(JSON.stringify(item)) > 65536 - 1024)
+      )
+        item = observation(began, result, rest, reason);
       const entries: Entry[] = [transition ? comparison(workspace, run, prior[0], item) : item];
       if (safety) entries.push(safetyFault(began));
       persist(db, run, entries);

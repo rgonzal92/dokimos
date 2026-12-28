@@ -21,6 +21,11 @@ navigation in source, with a short summary of what each test asserts. A link
 shows a possible check to review. It cannot establish which assertions ran or
 whether they passed.
 
+**Playwright Draft** is a skipped TypeScript test exported from a recorded
+Test Case or a Finding's linked evidence. It uses the browser's verified
+Intent Locators. Review the actions, replace placeholders and run it safely
+before committing. Export gives no credit toward an Obligation.
+
 **Route Sample**: A concrete visited or tested URL saved against a Page's route
 pattern, used as its example link.
 

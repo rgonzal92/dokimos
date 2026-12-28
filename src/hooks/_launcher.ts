@@ -16,6 +16,12 @@ const allowed = new Set([
 ]);
 
 function safe(sub: string, rest: string[]) {
+  if (sub === "export")
+    return (
+      rest[0] === "spec" &&
+      !rest[1]?.startsWith("-") &&
+      (rest.length === 2 || (rest.length === 4 && rest[2] === "--case" && !rest[3]?.startsWith("-")))
+    );
   if (sub === "auth")
     return rest[0] === "status" && (rest.length === 1 || (rest.length === 2 && rest[1] === "--live"));
   if (sub === "map") return rest[0] === "sync" || rest[0] === "unresolved";

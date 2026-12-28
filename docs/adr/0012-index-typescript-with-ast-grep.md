@@ -66,3 +66,9 @@ platform-specific native library and grammar before loading either file.
 An optional local index.scip can supply additional cross-file references.
 The analyzer never launches .NET. Preserve the Existing Test citation
 rules above and the lookup limits in ADR-0003.
+
+## Page Object hints in 0.2.6
+
+Retain resolved Page Object class names alongside direct visits to a Page.
+They can suggest refactoring a Playwright Draft. The export does not infer
+constructor arguments, method calls or assertions from those names.

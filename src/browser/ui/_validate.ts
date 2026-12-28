@@ -1,15 +1,13 @@
 import type { Locator } from "playwright-core";
-import { SHORT_REF } from "../../core/models.ts";
+import { roles, SHORT_REF } from "../../core/models.ts";
 import { isPrivate, mask } from "../../core/sanitize.ts";
 import type { Act, Step } from "../types.ts";
 import { ref } from "./_snapshot.ts";
 import { UiError } from "./_types.ts";
 
 type Role = Parameters<Locator["getByRole"]>[0];
-export const roles =
-  "alert alertdialog application article banner blockquote button caption cell checkbox code columnheader combobox complementary contentinfo definition deletion dialog directory document emphasis feed figure form generic grid gridcell group heading img insertion link list listbox listitem log main marquee math menu menubar menuitem menuitemcheckbox menuitemradio meter navigation none note option paragraph presentation progressbar radio radiogroup region row rowgroup rowheader scrollbar search searchbox separator slider spinbutton status strong subscript superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem".split(
-    " ",
-  );
+
+export { roles };
 export function named(value: string) {
   const [, role, name] = /^role:([^:]+):(.+)$/s.exec(value) ?? [];
   if (role && roles.includes(role) && name?.trim()) return { role: role as Role, name };

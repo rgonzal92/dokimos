@@ -1,4 +1,5 @@
 import type { Page } from "playwright-core";
+import { captureStep, type JourneyStep } from "../../core/journey.ts";
 import type { Act, MapDb as Database, Snapshot, Step } from "../types.ts";
 import { Refs } from "./_snapshot.ts";
 import { type Config, type Options, type StepObservation, UiError } from "./_types.ts";
@@ -32,7 +33,7 @@ export class View {
     this.#cfg = cfg;
     this.#options = options;
     this.#refs = new Refs(page, nextId, () => this.#guard.edits.reset());
-    this.#controls = new Controls(this.#refs, map, cfg, options);
+    this.#controls = new Controls(this.#refs, map, cfg, options, () => this.#steps);
     this.#guard = new Guard(this.#refs, this.#controls, options, cfg.browser.wait_timeout_seconds * 1000);
   }
   async snapshot(cmd: Snapshot) {
@@ -53,7 +54,7 @@ export class View {
     await precheck(this.#controls, cmd.steps);
     await this.#guard.plan(cmd.steps);
   }
-  async step(step: Step): Promise<StepObservation> {
+  async step(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
     const pin = await this.#guard.admit(step, this.#steps.slice(this.#at));
     this.#at++;
     if (step.op === "field_state") {
@@ -67,7 +68,9 @@ export class View {
       return evaluate(this.#refs.root(step.scope, true), step.value ?? step.target ?? "");
     }
     if (["goto", "back", "reload"].includes(step.op)) {
-      await navigate(this.#refs.page, step, this.#cfg, this.#options);
+      const direct = await navigate(this.#refs.page, step, this.#cfg, this.#options);
+      const entry = journey && direct && captureStep(step, this.#controls.location()[0], null, this.#steps);
+      if (entry) journey?.push(entry);
       return {};
     }
     if (step.op === "check") {
@@ -75,6 +78,7 @@ export class View {
         this.#controls,
         step,
         this.#guard.edits,
+        journey,
         this.#at === this.#proof ? (el) => this.#checkpoint.reveal(this.#refs, el, step) : undefined,
       );
     }
@@ -82,9 +86,9 @@ export class View {
       await this.#guard.press(step);
       return {};
     }
-    return this.#act(step, pin);
+    return this.#act(step, pin, journey);
   }
-  async #act(step: Step, pin: Awaited<ReturnType<Guard["admit"]>>) {
+  async #act(step: Step, pin: Awaited<ReturnType<Guard["admit"]>>, journey?: JourneyStep[]) {
     const item = await this.#controls.control(step);
     if (!item) throw new UiError("Unknown target.");
     if (step.op === "wait") {
@@ -99,8 +103,9 @@ export class View {
         );
       }
       if (this.#at === this.#proof) await this.#checkpoint.reveal(this.#refs, item.element, step);
-    } else await this.#guard.dispatch(step, item.element, pin);
-    return this.#controls.commit(item, this.#at);
+      if (journey) await this.#controls.recordWait(journey, step, item.element, item.anchor);
+    } else await this.#guard.dispatch(step, item, pin, journey);
+    return this.#controls.commit(item, this.#at, journey);
   }
   nonWriting(step: Step) {
     return this.#controls.nonWriting(step);

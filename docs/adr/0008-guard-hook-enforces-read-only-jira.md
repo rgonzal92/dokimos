@@ -197,3 +197,10 @@ own document helpers separately under ADR-0009.
 
 Validate the bundled assets against a fresh build and run
 the Guard tests without installed packages in the plugin directory.
+
+## Playwright Drafts in 0.2.6
+
+The verified launcher may create a new private draft with the default path.
+Guard asks for every explicit destination or overwrite. Dokimos independently
+refuses linked paths and requires an existing visible folder in a configured
+repository for application tests. It publishes owner-only files.

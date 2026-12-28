@@ -10,6 +10,7 @@ import { EXTRACTION_REVISION, type Graph, type Scan, type Summary } from "./type
 
 const text = v.string();
 const list = v.array(text);
+const destinations = v.array(v.tuple([text, text]));
 const summary = v.object({
   symbols: v.array(codeSymbol),
   dependencies: text,
@@ -23,8 +24,8 @@ const summary = v.object({
         line: v.number(),
         assertions: list,
         lines: v.optional(v.array(v.number())),
-        visits: list,
-        clicks: list,
+        visits: destinations,
+        clicks: destinations,
         controls: v.array(v.tuple([text, locator])),
       }),
     ),
@@ -168,6 +169,8 @@ function citedPages(path: string) {
 type Update = { scans: Scan[]; graph: Graph; generation: string; stamp: string | undefined; now: number };
 function saveMeta(db: Database, { scans, graph, generation, now }: Update) {
   const put = db.prepare("INSERT OR REPLACE INTO meta VALUES (?,?)");
+  for (const [route, seeds] of graph.seeds)
+    if (seeds.pageObjects) put.run(`spec_objects:${route}`, JSON.stringify([...seeds.pageObjects].sort()));
   put.run("sources", JSON.stringify(scans.map((s) => s.repo.id)));
   put.run("git_sources", JSON.stringify(scans.filter((s) => s.tracked).map((s) => s.repo.id)));
   put.run("warning_count", String(graph.warnings.length));
