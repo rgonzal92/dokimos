@@ -87,27 +87,41 @@ function resolve(c: Catalog, item: Point, kind: string, name: string) {
         })
       : raw;
   const local = found.filter((id) => c.nodes[id]?.repo === item.repo);
-  if (local.length || !["api", "request", "resolver"].includes(kind)) return local;
-  if (item.repo !== c.pair?.frontend) return [];
-  return found.filter((id) => c.nodes[id]?.repo === c.pair?.backend);
+  if (!["api", "request", "resolver"].includes(kind) || item.repo !== c.pair?.frontend) return local;
+  const backend = found.filter((id) => c.nodes[id]?.repo === c.pair?.backend);
+  if (kind === "resolver" || !local.length) return local.length ? local : backend;
+  const sources = new Set(local.map((id) => isContract(c, id)));
+  return [...local, ...backend.filter((id) => !sources.has(isContract(c, id)))];
+}
+
+function isContract(c: Catalog, id: number) {
+  return c.nodes[id]?.symbol.owner === "openapi";
 }
 
 function warning(node: Point, reason: string, target?: string): Warning {
   return { repo: node.repo, path: node.path, line: node.symbol.line, reason, target };
 }
+function groups(c: Catalog, kind: string, found: number[]) {
+  return found.length > 1 && (kind === "api" || kind === "request")
+    ? Map.groupBy(found, (id) => isContract(c, id)).values()
+    : [found];
+}
 function connect(c: Catalog, graph: Graph, id: number, item: Point) {
   const symbol = item.symbol;
-  for (const issue of symbol.issues) graph.warnings.push(warning(item, issue));
+  if (symbol.owner !== "openapi")
+    for (const issue of symbol.issues) graph.warnings.push(warning(item, issue));
   if (symbol.reason) graph.warnings.push(warning(item, symbol.reason, symbol.name));
   for (const [kind, ref] of symbol.refs) {
     const found = resolve(c, item, kind, ref);
-    const candidate = found[0];
-    if (candidate === undefined || found.length !== 1 || c.nodes[candidate]?.symbol.ambiguous) {
-      if (!found.length && ["input", "enum", "handler", "validator", "consumer"].includes(kind)) continue;
-      graph.warnings.push(warning(item, found.length ? "ambiguous reference" : "unresolved reference", ref));
-      continue;
+    if (!found.length && ["input", "enum", "handler", "validator", "consumer"].includes(kind)) continue;
+    for (const group of groups(c, kind, found)) {
+      const candidate = group[0];
+      if (candidate === undefined || group.length !== 1 || c.nodes[candidate]?.symbol.ambiguous)
+        graph.warnings.push(
+          warning(item, group.length ? "ambiguous reference" : "unresolved reference", ref),
+        );
+      else if (id !== candidate) graph.edges.push([id, candidate, kind]);
     }
-    if (id !== candidate) graph.edges.push([id, candidate, kind]);
   }
 }
 

@@ -129,7 +129,7 @@ class SavedMap {
   named(target: string) {
     const [file = "", symbol] = target.split("#");
     const colon = file.indexOf(":");
-    if (symbol || /\.(?:[mc]?[jt]sx?|gql|graphql|cs|json)$/i.test(file)) {
+    if (symbol || /\.(?:[mc]?[jt]sx?|gql|graphql|cs|json|ya?ml)$/i.test(file)) {
       const nodes =
         colon < 0
           ? this.select("rel_path=?", [file])

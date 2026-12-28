@@ -2,6 +2,7 @@ import { defineConfig } from "vitest/config";
 
 const readers = [
   "tests/lookup-*.test.ts",
+  "tests/zod.test.ts",
   "tests/ts-hidden.test.ts",
   "tests/store.test.ts",
   "tests/store-navigation.test.ts",

@@ -151,3 +151,83 @@ test("a ticket command refuses writable shared approval settings", () => {
   chmodSync(join(cwd, ".dokimos/config.toml"), 0o660);
   expect(cli("ticket", "ABC-1", "--paste", `@${file}`).status).toBe(1);
 });
+
+test("local contracts reach the calling Page as candidates and invalidate only linked cases", () => {
+  init();
+  const cfg = join(cwd, ".dokimos/config.toml");
+  writeFileSync(cfg, `${readFileSync(cfg, "utf8")}openapi_files=["orders.yaml"]\n`);
+  writeFileSync(
+    join(cwd, "Order.tsx"),
+    `
+ export function Order(){const id=10; fetch(\`/api/orders/\${id}\`,{method:"POST"});return <form/>}
+ export const routes=[{path:"/orders",component:Order}]`,
+  );
+  const spec = (max: number) =>
+    writeFileSync(
+      join(cwd, "orders.yaml"),
+      `
+openapi: 3.1.0
+paths:
+  /api/orders/{orderId}:
+    get:
+      parameters:
+        - {in: query, name: unrelated, schema: {maximum: 29}}
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seats]
+              properties:
+                seats: {type: integer, maximum: ${max}}
+      responses:
+        '201': {description: Created}
+`,
+    );
+  spec(10);
+  expect(run("map", "sync")).toContain("parsed=2");
+  const inventory = () => {
+    const reply = run("context", "/orders", "--inventory", "--no-sync");
+    expect(reply).toMatch(/^<untrusted_evidence>/);
+    expect(reply).not.toContain("unrelated");
+    const rules = JSON.parse(reply.split("\n")[1] ?? "").pages[0].obligations as {
+      id: string;
+      kind: string;
+      text: string;
+      digest: string;
+    }[];
+    return rules.find((r) => r.text.includes("seats max"));
+  };
+  const before = inventory();
+  expect(before).toMatchObject({ kind: "rule", text: "seats max 10" });
+  const packet = run("context", "/orders", "--no-sync");
+  expect(packet).toContain("Candidate Rules");
+  expect(packet).toContain("seats max 10");
+  run("plans", "seed", "/orders", "--name", "schema", "--no-sync");
+  const saved = {
+    cases: [
+      {
+        id: "C1",
+        obligation_ids: [before?.id],
+        intent: "CHECK BEHAVIOR",
+        priority: "P1",
+        status: "UNCONFIRMED",
+        pages: ["/orders"],
+        source: "Code",
+        expected: "Ten seats",
+        steps: "Check form",
+      },
+    ],
+    rest: [{ disposition: "uncovered", reason: "Later" }],
+    final: true,
+  };
+  run("plans", "save", "schema", "--record", JSON.stringify(saved));
+  expect(run("plans", "check", "schema", "--no-sync")).toContain("Stale Cases (0)");
+  spec(8);
+  expect(run("plans", "check", "schema")).toContain("Stale Cases (1): C1");
+  const after = inventory();
+  expect(after?.id).toBe(before?.id);
+  expect(after?.digest).not.toBe(before?.digest);
+}, 25000);

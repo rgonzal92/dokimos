@@ -13,6 +13,7 @@ const list = v.array(text);
 const summary = v.object({
   symbols: v.array(codeSymbol),
   dependencies: text,
+  notes: v.optional(list),
   specs: v.optional(
     v.array(
       v.object({

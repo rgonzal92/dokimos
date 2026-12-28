@@ -115,12 +115,6 @@ export function call(node: ts.CallExpression, scope: Scope) {
     called,
   );
   if (called === "fetch" || method) return request(node, method?.[1] ?? "", scope);
-  if (ts.isPropertyAccessExpression(node.expression)) {
-    const receiver = node.expression.expression;
-    const local = declaration(receiver, checker);
-    if (local && ts.isVariableDeclaration(local) && local.name.getText().endsWith("Schema"))
-      owner.refs.push(["call", reference(receiver, checker)]);
-  }
   const target = declaration(node.expression, checker);
   if (
     target &&

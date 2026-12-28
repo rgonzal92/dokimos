@@ -2,7 +2,7 @@ import ts from "typescript";
 import { isPrivate, shown } from "../../core/sanitize.ts";
 import type { CodeSymbol } from "../../store/codemap/types.ts";
 import { ancestor } from "./controls.ts";
-import { line, type Opening, opening, properties, string, unwrap } from "./syntax.ts";
+import { line, type Opening, opening, properties, string } from "./syntax.ts";
 
 function formId(node: Opening) {
   if (node.attributes.properties.some(ts.isJsxSpreadAttribute)) return "";
@@ -59,45 +59,6 @@ function controls(owner: CodeSymbol, field: string, props: Map<string, ts.Node>,
   if (owner.rules.length > start)
     owner.control_rules.push([start, owner.rules.length, lengths, "", node ? formId(node) : ""]);
 }
-const methods = new Map(
-  Object.entries({
-    min: "min",
-    max: "max",
-    regex: "regex",
-    required: "required",
-    nonempty: "required",
-    email: "email",
-    positive: "positive",
-    int: "int",
-    url: "url",
-    gt: "GreaterThan",
-    gte: "min",
-    lt: "LessThan",
-    lte: "max",
-  }),
-);
-function schema(owner: CodeSymbol, field: string, value: ts.Node) {
-  const rules: CodeSymbol["rules"] = [];
-  let implied = true;
-  let transformed = 0;
-  while (ts.isCallExpression(value) && ts.isPropertyAccessExpression(value.expression)) {
-    const method = value.expression.name.text;
-    const rule = methods.get(method);
-    if (rule) rules.push([field, rule, value.arguments[0]?.getText() ?? ""]);
-    if (/^(optional|default|nullish|catch|required|nonempty)$/.test(method)) implied = false;
-    if (/^(array|pipe|transform|or|and)$/.test(method)) transformed = rules.length;
-    value = unwrap(value.expression.expression);
-    if (!/^(?:z|z\.coerce)$/.test(value.getText())) continue;
-    const start = owner.rules.length;
-    owner.rules.push(...rules.reverse());
-    const end = owner.rules.length - transformed;
-    const type = method === "string" || method === "number" ? method : "";
-    if (end > start) owner.control_rules.push([start, end, [], type, ""]);
-    if (transformed) owner.control_rules.push([end, owner.rules.length, [], "", ""]);
-    if (implied) owner.rules.push([field, "required", ""]);
-    break;
-  }
-}
 export function fields(node: ts.Node, owner: CodeSymbol) {
   if (opening(node)) {
     const props = properties(node);
@@ -110,6 +71,4 @@ export function fields(node: ts.Node, owner: CodeSymbol) {
     if (string(name) && options && ts.isObjectLiteralExpression(options))
       controls(owner, string(name), properties(options));
   }
-  if (ts.isPropertyAssignment(node))
-    schema(owner, string(node.name) || node.name.getText(), unwrap(node.initializer));
 }

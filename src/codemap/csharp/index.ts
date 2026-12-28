@@ -1,10 +1,11 @@
 import type { SgNode } from "@ast-grep/napi";
 import type { CodeSymbol } from "../../store/codemap/types.ts";
+import { parse } from "../_parser.ts";
 import { references } from "./_guards.ts";
 import { declaration, enums } from "./_inputs.ts";
 import { bindCsharp, registrations, resolver, typeHeader } from "./_roots.ts";
 import { endpoints, separateVerbs } from "./_routes.ts";
-import { type Attributes, attributes, children, hasModifier, nameOf, parse } from "./_syntax.ts";
+import { type Attributes, attributes, children, hasModifier, nameOf } from "./_syntax.ts";
 
 export { bindCsharp };
 
@@ -24,7 +25,7 @@ function members(cls: SgNode, parents: Attributes, method: SgNode, item: CodeSym
 }
 
 export function extractCsharp(source: string, path: string, raw = false): CodeSymbol[] {
-  const root = parse(source);
+  const root = parse(source, "csharp");
   const types = root.findAll({
     rule: { any: [{ kind: "class_declaration" }, { kind: "record_declaration" }] },
   });

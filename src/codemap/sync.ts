@@ -11,6 +11,7 @@ import { capture, digest, type Git } from "./_files.ts";
 import { link } from "./_graph.ts";
 import { discover } from "./_specs.ts";
 import * as cs from "./csharp/index.ts";
+import { openapi } from "./openapi.ts";
 import { bindInputs, project } from "./ts/index.ts";
 
 type Options = { full?: boolean; git?: Git; now?: () => number };
@@ -39,6 +40,8 @@ function inputs(program: Analysis, repo: Repo, path: string) {
 }
 function extract(data: Inputs, program: Analysis, path: string, dependencies: string): Summary {
   const repo = data.repo;
+  const contract = data.contracts.get(path);
+  if (contract !== undefined) return { dependencies, ...openapi(contract) };
   if (path.endsWith(".md")) return { dependencies, symbols: [] };
   if (path.endsWith(".cs"))
     return { dependencies, symbols: cs.extractCsharp(data.files.get(path) ?? "", path, true) };
@@ -50,11 +53,16 @@ function extract(data: Inputs, program: Analysis, path: string, dependencies: st
 function analyze(data: Inputs, cache: Previous) {
   const { repo, hashes, files } = data;
   const analyzer = project(repo.root, files);
-  const config = digest(JSON.stringify([repo, [...hashes].filter(([path]) => path.endsWith(".json"))]));
+  const config = digest(
+    JSON.stringify([
+      repo,
+      [...hashes].filter(([path]) => path.endsWith(".json") && !data.contracts.has(path)),
+    ]),
+  );
   const indexed: Indexed[] = [];
   let reused = 0;
   for (const [path, hash] of hashes) {
-    if (path.endsWith(".json") || path === "index.scip") continue;
+    if (!data.contracts.has(path) && (path.endsWith(".json") || path === "index.scip")) continue;
     const deps = inputs(analyzer, repo, path).map((ref) => [ref, hashes.get(ref)]);
     const dependencies = digest(JSON.stringify([config, deps]));
     const prior = cache.saved.get(`${repo.id}/${path}`);
@@ -63,6 +71,8 @@ function analyze(data: Inputs, cache: Previous) {
       summary = prior.summary;
       reused++;
     } else summary = extract(data, analyzer, path, dependencies);
+    for (const note of summary.notes ?? [])
+      data.warnings.push({ repo: repo.id, path, line: 1, reason: `Note: ${note}` });
     indexed.push({
       path,
       hash,

@@ -11,6 +11,7 @@ import { uses, writes } from "./inputs.ts";
 import { route } from "./routes.ts";
 import { issue, ownerOf, type Scope, symbol } from "./syntax.ts";
 import { offered, validation } from "./validation.ts";
+import { zod, zodOwner } from "./zod.ts";
 
 function nested(node: ts.Node, scope: Scope) {
   const parent = node.parent;
@@ -40,7 +41,7 @@ function extractFile(
   const ui = controls();
   const sites = new Set<ts.Node>();
   function within(node: ts.Node, parent: Scope) {
-    const owner = ownerOf(node) ?? commonOwner(node);
+    const owner = zodOwner(node, parent) ?? ownerOf(node) ?? commonOwner(node);
     let scope = nested(node, parent);
     if (owner) {
       if (parent.owner !== module && owner.kind === "function") parent.owner.refs.push(["inner", owner.name]);
@@ -76,6 +77,7 @@ function extractFile(
     binding(node, scope);
     uses(node, scope);
     fields(node, scope.owner);
+    if (zod(node, scope)) return;
     offered(node, scope.owner);
     render(node, scope);
     ui.collect(node, scope);

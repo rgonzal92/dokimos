@@ -78,7 +78,7 @@ cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
     JSON.parse(readFileSync("package-lock.json", "utf8"));
   for (const [path, { dev, devOptional, optional }] of Object.entries(lock.packages)) {
     if (!path || dev || devOptional || optional) continue;
-    cpSync(path, join(root, path), { recursive: true });
+    cpSync(path, join(root, path), { recursive: true, filter: (p) => !p.endsWith("/node_modules/.bin") });
   }
   for (const binary of [
     `@koromix/koffi-linux-${process.arch}`,

@@ -1,6 +1,6 @@
 {
   "name": "dokimos",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,6 +11,7 @@
     "@ast-grep/napi": "0.51.4",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@noble/hashes": "2.5.1",
+    "@scalar/openapi-parser": "0.29.38",
     "axe-core": "4.14.1",
     "better-sqlite3": "13.2.0",
     "graphql": "17.1.0",

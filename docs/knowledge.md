@@ -474,6 +474,22 @@ update the digest before syncing again.
    proposals. Remove an input from configuration and sync to stop publishing it.
    The original files remain yours.
 
+## Local schemas
+
+Sync looks for `openapi` and `swagger` files with a `.json`, `.yaml` or
+`.yml` extension under each configured source. For a different filename,
+add `openapi_files = ["contracts/orders.yaml"]` under the corresponding
+`[[repos]]` entry. Use a regular file up to 2 MiB that the normal source
+listing includes. Keep each document self-contained. Sync follows up to
+32 internal references, refuses external ones and never contacts a server.
+
+Use `dokimos context /orders --inventory` to inspect field bounds, allowed
+values and expected status codes linked to a Page. Trace shows gaps when
+a reference cannot be resolved. For Zod, check the static object schema
+and its use by the form or handler. A Candidate Rule can help with a test
+idea. Check the intended result separately and get approval for any
+Live Effect. Run `dokimos plans check <name>` after the schema changes.
+
 ## Supported scope and costs
 
 The index covers selected TS/JS functions, direct JSX events and renders, simple
