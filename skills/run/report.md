@@ -516,12 +516,18 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Keep Observations visible. They do not block independent results. Explain errors
    in the tested batch through a review citing independent evidence. A user's
    acknowledgment alone cannot explain a required failure. Never relay diagnostic text.
-   Omit `--record` and its argument to render Markdown for recovery or the final
-   response. Report its totals and verdicts unchanged. Only test grades a ticket.
-   State observed limits for hunts. Do not rerun actions or update Findings
-   when rendering. Read legacy Markdown directly without regrading.
-   After final rendering and all browser work, use the same launcher with
-   `report RUN --finish`. Never finish to bypass a refusal or during recovery.
+   Use `report RUN` for an explicit preview when a review needs it or for recovery.
+   Never finish to bypass a refusal or during recovery. After all reviews and
+   required browser cleanup, use the same launcher with `report RUN --finish`
+   directly. This closes the run, grades the evidence and publishes the full
+   Markdown report. Report its totals and verdicts unchanged. Only test grades
+   a ticket. State observed limits for hunts. Read legacy Markdown directly
+   without regrading. When only the outcome and file location are needed,
+   `report RUN --finish --summary-only` returns JSON with the command, verdict,
+   display label, report path and publication status. Use the label for scope.
+   If publication failed and the run is already closed, correct the storage
+   problem and regenerate with `report RUN` alone. Never repeat browser steps
+   or update Findings to regenerate a report.
 
 On a read-only interruption, refused batch, ambiguous check, timeout or cropped proof, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/recovery.md` before attempting recovery. Preserve the original failure. Never retry an uncertain effect.
 

@@ -149,6 +149,25 @@ test("ticket PASS needs a decisive screenshot on the target Page, still availabl
   await expect(append({ ...decision, attempt: 2 })).rejects.toThrow(/closed/);
 });
 
+test("summary-only finish publishes the complete report and preserves the full grade", async () => {
+  const { root, db } = workspace();
+  startRun(db, "trial", start, root);
+  await expect(report(["trial", "--summary-only"], "", root)).rejects.toThrow(/Use report/);
+  await expect(report(["trial", "--finish", "--summary-only", "extra"], "", root)).rejects.toThrow(
+    /Use report/,
+  );
+  const summary = JSON.parse(await report(["trial", "--finish", "--summary-only"], "", root));
+  const path = ".dokimos/runs/trial/report.md";
+  expect(summary).toMatchObject({ command: "test", verdict: "BLOCKED", path, published: true });
+  expect(summary.label).toContain("Ticket verdict BLOCKED");
+  const saved = readFileSync(join(root, path), "utf8");
+  const ordinary = await report(["trial", "--finish"], "", root);
+  expect(ordinary).toContain(summary.label);
+  expect(saved).toContain(ordinary);
+  expect(readFileSync(join(root, path), "utf8")).toEqual(saved);
+  expect(readRun(db, "trial").map((e) => e.kind)).toEqual(["start", "finish"]);
+});
+
 test("failed publication keeps the run closed and allows regeneration without replay", async () => {
   const { root, db } = workspace();
   startRun(db, "trial", start, root);

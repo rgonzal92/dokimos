@@ -33,7 +33,7 @@ function status({ results, s: { start }, review }: Evaluation, uncovered: number
       ? "BLOCKED"
       : "PASS";
   const detail = verdict === "BLOCKED" && causes.length ? ` · ${causes.join(", ")}` : "";
-  return label(start, verdict, detail);
+  return { command: start.command, verdict, label: label(start, verdict, detail) };
 }
 function label(start: Evaluation["s"]["start"], verdict: "PASS" | "FAIL" | "BLOCKED", detail: string) {
   if (start.command === "bug-hunt") {
@@ -222,6 +222,7 @@ export function render(run: string, report: Evaluation) {
   const { s, review, results } = report,
     { start } = s;
   const scope = coverage(report);
+  const summary = status(report, scope.missing.length);
   const advisories = Object.fromEntries(
     Object.entries(start.advisories).map(([key, kind]) => [
       `${key} ${kind}`,
@@ -230,7 +231,7 @@ export function render(run: string, report: Evaluation) {
   );
   const lines = [
     `# Run Report ${run}`,
-    status(report, scope.missing.length),
+    summary.label,
     ...results.map(caseLines),
     "## Scope",
     fenceJson({
@@ -251,5 +252,5 @@ export function render(run: string, report: Evaluation) {
     "## Journal",
     ...s.events.map((e, i) => `### ${run}:${i + 1} · ${e.kind}\n${event(e)}`),
   ];
-  return `${lines.join("\n\n").slice(0, MAX_RUN * 3)}\n`;
+  return { text: `${lines.join("\n\n").slice(0, MAX_RUN * 3)}\n`, summary };
 }

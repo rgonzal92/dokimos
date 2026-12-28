@@ -98,14 +98,15 @@ function append(db: Database, run: string, data: unknown, workspace: string) {
   const detail = "case" in e ? ` for ${e.case} attempt ${e.attempt}` : "";
   return `Recorded ${e.kind}${detail} (entry ${entry}).`;
 }
-function show(db: Database, run: string, workspace: string, finish: boolean) {
+function show(db: Database, run: string, workspace: string, finish: boolean, concise: boolean) {
   if (finish) write(db, () => finishRun(db, run));
   const result = evaluateRun(db, run, workspace);
-  const text = render(run, result);
+  const { text, summary } = render(run, result);
   const path = `.dokimos/runs/${run}/report.md`;
   try {
     privateFolder(join(workspace, ".dokimos/runs", run), true);
     const backup = publishText(join(workspace, path), text);
+    if (concise) return JSON.stringify({ ...summary, path, published: true, backup: backup || undefined });
     return text + (backup ? `Previous report preserved in ${backup}.\n` : "");
   } catch (error) {
     const last = result.s.last;
@@ -125,21 +126,23 @@ function parseJson(text: string) {
 }
 export async function report(args: string[], input: string, workspace = process.cwd(), open = runLedger) {
   const [run, action, value] = args;
+  const concise = action === "--finish" && args.length === 3 && value === "--summary-only";
   ensure(
     run &&
-      (!action ||
+      (args.length === 1 ||
+        concise ||
         (action === "--record" && args.length === 3) ||
         (action === "--finish" && args.length === 2)),
-    "Use report RUN [--record JSON | --finish].",
+    "Use report RUN [--record JSON | --finish [--summary-only]].",
   );
   identifier(run);
-  const data = value === undefined ? undefined : parseJson(value === "-" ? input : value);
+  const data = value === undefined || concise ? undefined : parseJson(value === "-" ? input : value);
   if (data && typeof data === "object" && "kind" in data && data.kind === "plan")
     return preview(data, previewContext(workspace));
   const { db, close } = open(workspace);
   try {
     return data === undefined
-      ? show(db, run, workspace, action === "--finish")
+      ? show(db, run, workspace, action === "--finish", concise)
       : append(db, run, data, workspace);
   } finally {
     close();

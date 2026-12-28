@@ -16,6 +16,8 @@ const metrics = {
   writeTransactions: 0,
   refreshes: 0,
   markdownRenames: 0,
+  reportRenames: 0,
+  reportImageReads: 0,
   renameMs: 0,
   readerCalls: 0,
   readerMs: 0,
@@ -56,12 +58,29 @@ for (const method of ["run", "get", "all", "iterate"]) {
     },
   });
 }
+if (process.argv[2] === "report" && process.argv[4] !== "--record") {
+  fs.readSync = new Proxy(fs.readSync, {
+    apply(target, self, args) {
+      const bytes = Reflect.apply(target, self, args);
+      const buffer = args[1];
+      if (
+        bytes >= 8 &&
+        args[2]?.offset === 0 &&
+        Buffer.isBuffer(buffer) &&
+        buffer.readBigUInt64BE() === 0x89504e470d0a1a0an
+      )
+        metrics.reportImageReads++;
+      return bytes;
+    },
+  });
+}
 fs.renameSync = new Proxy(fs.renameSync, {
   apply(target, self, args) {
     const at = performance.now();
     const result = Reflect.apply(target, self, args);
     if (String(args[1]).endsWith(".md")) {
       metrics.markdownRenames++;
+      if (String(args[1]).endsWith("/report.md")) metrics.reportRenames++;
       metrics.renameMs += performance.now() - at;
     }
     return result;
