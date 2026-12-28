@@ -235,3 +235,35 @@ Map Lookups and `map sync` once counted calls, sizes and times in
 `.dokimos/usage.json`. Only `/dokimos:audit` and its redacted summary read them.
 Both were removed, so a Map Lookup now writes nothing. Dokimos ignores a
 `usage.json` left by an earlier version and it can be deleted.
+
+## Source Map schema 2 (0.2.11)
+
+Schema 1 kept warnings, source ownership and Page Object names in `meta`,
+joined tables on text and had no index for reverse links. On a synthetic
+5,000-component application an unchanged sync took 19.5 seconds. With the
+reverse index it takes under 6.
+
+Key files by `file_id` and Route Samples by `page_id`. Keep links unique on
+`(src, kind, dst)` and index them in reverse. Store unresolved references as
+rows that name the declaration where resolution stopped. A warning about a
+whole repository has no declaration or file.
+
+A control read from source belongs to its component. `page_locators` attaches
+it to each Page and holds that Page's Frame Chain, use counts and repairs, so
+a repair on one Page never changes another. A sync replaces only links the
+browser has not used. The selector strategy is computed from the saved
+identity, because the browser compares every identity field before acting.
+
+Upgrade a version 1 map when a client first opens it for writing. Save a
+private `map-v1.db` beside it, then rebuild the tables in one transaction.
+Keep Pages, Route Samples, learned controls, counters and Frame Chains. An
+interruption leaves version 1 in place. The upgraded map asks for a sync
+before a lookup. Older releases cannot open it. To go back, close every
+client and restore `map-v1.db` as `map.db`, without its `-wal` and `-shm`
+files. Anything learned since the upgrade is lost.
+
+A source file edited during a sync no longer discards the whole refresh.
+Save the text that was read and report a Gap on that file. The next sync
+reads it again because its digest differs. A replaced folder, failed listing,
+changed Git commit or newer completed sync still stops the refresh, because
+the result could mix two revisions.

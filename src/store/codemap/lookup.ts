@@ -23,7 +23,11 @@ type Row = {
 export type Node = Omit<Row, "attrs"> & { item: CodeSymbol };
 export type Page = { id: number; route: string; churn: number; frame: string };
 export type Edge = { src: number; dst: number; kind: string };
-const fields = "node_id id,repo_id repo,rel_path path,kind,name,coalesce(line,1) line,attrs";
+const selectNodes = `SELECT node_id id,repo_id repo,rel_path path,kind,name,coalesce(line,1) line,attrs
+  FROM code_nodes JOIN indexed_files USING(file_id)`;
+
+const selectWarnings =
+  "SELECT repo_id repo,rel_path path,line,reason,target_symbol target FROM unresolved_refs";
 
 function decode({ attrs, ...row }: Row): Node {
   const item = v.parse(codeSymbol, {
@@ -50,11 +54,11 @@ class SavedMap {
   details(page: Page, route: string) {
     const [samples, controls, regressed] = pageHints(this.#db, page.id, page.route, "", "", 100);
     const counts = this.#db
-      .prepare<[number, string], number>(
-        `SELECT max((SELECT count(*) FROM locator_cache WHERE page_id=? AND ${reusableIntent}),(SELECT count(*) FROM route_samples WHERE route_pattern=?))`,
+      .prepare<[number, number], number>(
+        `SELECT max((SELECT count(*) FROM page_locators WHERE page_id=? AND ${reusableIntent}),(SELECT count(*) FROM route_samples WHERE page_id=?))`,
       )
       .pluck()
-      .get(page.id, page.route);
+      .get(page.id, page.id);
     if (counts && counts > 100) this.gaps.add("Additional route samples or controls omitted.");
     const [count, preview] = existingTests(this.#db, page.id);
     const all = count > preview.length ? [...preview, ...unlistedTests(this.#db, page.id)] : preview;
@@ -77,7 +81,7 @@ class SavedMap {
   supported(repo: string, patterns: string[]) {
     return this.#db
       .prepare<[string, string], string>(`SELECT route_pattern FROM pages
-      JOIN page_nodes USING(page_id) JOIN code_nodes USING(node_id)
+      JOIN page_nodes USING(page_id) JOIN code_nodes USING(node_id) JOIN indexed_files USING(file_id)
       WHERE route_pattern IN (SELECT value FROM json_each(?)) GROUP BY route_pattern
       HAVING count(*)=1 AND repo_id=? AND attrs IS NOT NULL AND kind='route'
       AND NOT coalesce(json_extract(attrs,'$.ambiguous'),0) ORDER BY route_pattern`)
@@ -110,11 +114,26 @@ class SavedMap {
       .all();
   }
 
-  warnings(): Warning[] {
-    const rows = JSON.parse(this.meta("warnings") || "[]");
-    if (Number(this.meta("warning_count")) > rows.length || rows.length > 10000)
-      this.gaps.add("Additional warnings omitted.");
+  warnings(repo: string) {
+    const rows = this.#db
+      .prepare<[string], Warning>(`${selectWarnings} WHERE repo_id=? ORDER BY ref_id LIMIT 10001`)
+      .all(repo);
+    if (rows.length > 10000) this.gaps.add("Additional warnings omitted.");
     return rows.slice(0, 10000);
+  }
+
+  unresolved(nodes: Node[]) {
+    const ids = JSON.stringify(nodes.map((n) => n.id));
+    const rows = this.#db
+      .prepare<
+        [string, string],
+        Warning
+      >(`${selectWarnings} WHERE src_node_id IN (SELECT value FROM json_each(?))
+      UNION ALL ${selectWarnings} WHERE src_node_id IS NULL AND reason LIKE 'Gap: file changed%' AND file_id IN
+      (SELECT file_id FROM code_nodes WHERE node_id IN (SELECT value FROM json_each(?))) LIMIT 1001`)
+      .all(ids, ids);
+    if (rows.length > 1000) this.gaps.add("Additional unresolved references omitted.");
+    return rows.slice(0, 1000);
   }
 
   page(target: string) {
@@ -205,9 +224,7 @@ class SavedMap {
   }
 
   private select(where: string, params: (string | number)[]) {
-    const stmt = this.#db.prepare<(string | number)[], Row>(
-      `SELECT ${fields} FROM code_nodes WHERE ${where} LIMIT ?`,
-    );
+    const stmt = this.#db.prepare<(string | number)[], Row>(`${selectNodes} WHERE ${where} LIMIT ?`);
     const found: Node[] = [];
     for (const row of stmt.iterate(...params, this.#maxNodes + 1)) {
       let node = this.#nodes.get(row.id);

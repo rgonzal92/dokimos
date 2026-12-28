@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash, hash } from "node:crypto";
+import { hash } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
@@ -168,7 +168,7 @@ function collect(repo: Repo, paths: string[], warnings: Warning[], cited: Readon
     hashes = new Map<string, string>();
   const contracts = new Map<string, string>();
   const requested = new Set(repo.openapi_files);
-  const revisions = createHash("sha256");
+  const stamps = new Map<string, string>();
   let scip: Buffer | undefined;
   for (const path of paths) {
     const contract =
@@ -182,7 +182,7 @@ function collect(repo: Repo, paths: string[], warnings: Warning[], cited: Readon
       if (!doc) continue;
       contracts.set(path, doc.text);
       hashes.set(path, doc.hash);
-      revisions.update(JSON.stringify([path, doc.hash]));
+      stamps.set(path, doc.hash);
       continue;
     }
     const info = lstatSync(name, { throwIfNoEntry: false });
@@ -190,7 +190,7 @@ function collect(repo: Repo, paths: string[], warnings: Warning[], cited: Readon
     const { bytes, stamp } = read(name);
     const hash = digest(bytes);
     hashes.set(path, hash);
-    revisions.update(JSON.stringify([path, stamp, hash]));
+    stamps.set(path, `${stamp}:${hash}`);
     if (path === "index.scip") scip = bytes;
     else if (!path.endsWith(".md")) files.set(path, bytes.toString("utf8"));
   }
@@ -201,7 +201,7 @@ function collect(repo: Repo, paths: string[], warnings: Warning[], cited: Readon
       line: 0,
       reason: "Note: Configured OpenAPI document unavailable or excluded",
     });
-  return { files, hashes, contracts, scip, stamp: revisions.digest("hex") };
+  return { files, hashes, contracts, scip, stamps };
 }
 
 function history(root: string, run: Git) {
@@ -255,12 +255,15 @@ export function capture(input: Repo, known: boolean, run: Git = git, cited: Read
   );
   function validate() {
     if (identity(repo.root) !== root) throw new Error("Repository changed during scan.");
-    if (!root) return;
+    if (!root) return [];
     const again = listing(repo.root, run, listed.tracked);
-    if (again.tracked !== listed.tracked || collect(repo, again.paths, [], cited).stamp !== data.stamp)
-      throw new Error("Map inputs changed during scan.");
+    if (again.tracked !== listed.tracked) throw new Error("Map inputs changed during scan.");
     if (again.tracked && (run(repo.root, "rev-parse", "--verify", "HEAD")?.trim() ?? null) !== stats.head)
       throw new Error("Git history changed during scan.");
+    const { stamps } = collect(repo, again.paths, [], cited);
+    return [...new Set([...data.stamps.keys(), ...stamps.keys()])]
+      .filter((path) => data.stamps.get(path) !== stamps.get(path))
+      .map((path) => ({ repo: repo.id, path, line: 1, reason: "Gap: file changed during sync. Sync again" }));
   }
   return { ...data, ...stats, validate, repo, generation, warnings, tracked: listed.tracked, missing: !root };
 }

@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Database } from "better-sqlite3";
 
-const mapHash = "9752d15b204a8cb9cd8150ad813b2515f41af96871bb9c81d6992b392ac5cda9";
+const MAP_VERSION = 2;
+const mapHash = "f8f864d2ccfbf1662bf41cff2a853096e93ea256682a6953284c67bdce8d02ed";
+const upgradeHash = "5724f45f8c883875ffffa82fed01656a0db81087925e107a4635e4e150077956";
 const migrations = [
   ["001-ledger.sql", "a59ad7bc0f47c51487119d0733feac720489e4f82a1634717b41f9cc80e85fe3"],
   ["002-findings.sql", "d42d628735e977b13e0950f0fdeab6d2815120cc71eeb66871e244a9d77166d9"],
@@ -45,7 +47,7 @@ function version(db: Database) {
 
 export function initialize(db: Database, kind: "map" | "ledger") {
   const setup = db.transaction(kind === "map" ? mapSchema : ledgerSchema);
-  const latest = kind === "map" ? 1 : migrations.length;
+  const latest = kind === "map" ? MAP_VERSION : migrations.length;
   if (db.pragma("user_version", { simple: true }) === latest) setup.deferred(db);
   else setup.immediate(db);
 }
@@ -54,8 +56,30 @@ export function mapSchema(db: Database) {
   const sql = sqlFile("map.sql", mapHash);
   const current = version(db);
   if (current === 0 && !db.readonly) db.exec(sql);
-  else if (current !== 1) throw new Error("Unsupported Source Map version.");
+  else if (current === 1 && !db.readonly) upgradeMap(db, sql);
+  else if (current !== MAP_VERSION) throw new Error("Unsupported Source Map version.");
   verify(db, sql);
+}
+
+const firstMap = [
+  "page_nodes",
+  "schema_constraints",
+  "code_edges",
+  "code_nodes",
+  "indexed_files",
+  "locator_cache",
+  "route_samples",
+  "pages",
+  "repos",
+  "meta",
+];
+function upgradeMap(db: Database, sql: string) {
+  for (const table of firstMap) db.exec(`CREATE TEMP TABLE v1_${table} AS SELECT * FROM main.${table}`);
+  db.exec("DROP TABLE code_fts");
+  for (const table of firstMap) db.exec(`DROP TABLE main.${table}`);
+  db.exec(sql);
+  db.exec(sqlFile("map-upgrade.sql", upgradeHash));
+  for (const table of firstMap) db.exec(`DROP TABLE temp.v1_${table}`);
 }
 
 function checkHistory(db: Database, current: number) {

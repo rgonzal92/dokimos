@@ -31,8 +31,8 @@ test("visits share one Page, keep the latest two browser paths and discard query
 
 function declare(...patterns: string[]) {
   db.exec(`INSERT OR IGNORE INTO repos(repo_id,root,role) VALUES('web','.','frontend');
-   INSERT OR IGNORE INTO indexed_files VALUES('web','a.ts','hash','ts',1,NULL);
-   INSERT OR IGNORE INTO code_nodes VALUES(1,'web','a.ts','component','Editor','save',1,NULL)`);
+   INSERT OR IGNORE INTO indexed_files(repo_id,rel_path,blake3_hash,lang,last_synced_ms,module_json) VALUES('web','a.ts','hash','ts',1,NULL);
+   INSERT OR IGNORE INTO code_nodes VALUES(1,1,'component','Editor','save',1,NULL)`);
   const save = db.prepare("INSERT INTO page_nodes VALUES(?,1)");
   for (const route of patterns) save.run(nav.ensurePage(db, route));
 }
@@ -98,7 +98,7 @@ test("a regression flag stays on the current identity across repairs", () => {
   nav.markRegressed(db, repaired);
   nav.recordHeal(db, { ...repaired, test_id: "c" });
   expect(nav.canRepair(db, repaired)).toBe(false);
-  expect(db.prepare("SELECT hit_count,heal_count,a11y_regressed FROM locator_cache").all()).toEqual([
+  expect(db.prepare("SELECT hit_count,heal_count,a11y_regressed FROM page_locators").all()).toEqual([
     { hit_count: 1, heal_count: 2, a11y_regressed: 1 },
   ]);
 });
@@ -112,12 +112,11 @@ test("refresh removes only unused source evidence and keeps browser visits and c
     db,
     {
       frames: new Map([[removed, "#app"]]),
-      controls: [seed],
+      controls: [{ ...seed, handler: "onSave" }],
       samples: new Map([
-        ["/orders", "/orders"],
-        ["/unused", "/unused"],
+        ["/orders", kept],
+        ["/unused", removed],
       ]),
-      handlers: new Map([[removed, { save: "onSave" }]]),
       tests: new Map([
         [
           removed,
@@ -148,7 +147,7 @@ test("refresh removes only unused source evidence and keeps browser visits and c
 test("Page hints withhold sensitive browser names and remove old handlers when the control identity changes", () => {
   const [route, id] = nav.locate(db, "/items/42?key=secret");
   const control = v.parse(locator, { page_id: id, intent: "save", aria_role: "button", aria_name: "Save" });
-  nav.replaceSourceSeeds(db, { controls: [control], handlers: new Map([[id, { save: "saveOrder" }]]) }, 1);
+  nav.replaceSourceSeeds(db, { controls: [{ ...control, handler: "saveOrder" }] }, 1);
   const changed = { ...control, aria_name: "password=secret" };
   nav.commitLocator(db, changed, control);
   expect(nav.pageHints(db, id, route ?? "", "", "https://example.test")).toEqual([

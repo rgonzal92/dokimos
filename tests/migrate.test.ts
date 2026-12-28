@@ -53,7 +53,7 @@ test("resuming after interruption imports the original plan, finding and learned
     expect(ledger.prepare("SELECT count(*) n FROM findings").get()).toEqual({ n: 1 });
     const row = map.prepare("SELECT page_id FROM pages WHERE route_pattern='/a'").pluck().get();
     expect(getLocator(map, Number(row), "save")).toMatchObject({ aria_name: "Save" });
-    expect(map.prepare("SELECT hit_count FROM locator_cache").pluck().get()).toBe(5);
+    expect(map.prepare("SELECT hit_count FROM page_locators").pluck().get()).toBe(5);
   } finally {
     ledger.close();
     map.close();

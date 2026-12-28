@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import Database from "better-sqlite3";
 import { openDirectory, safeFile } from "../core/files.ts";
@@ -39,6 +39,26 @@ export function openDatabase(path: string, readonly = false) {
       timeout: readonly ? 50 : 5000,
       nativeBinding: verifiedBinding(),
     });
+  } finally {
+    closeSync(folder);
+  }
+}
+
+export function backupDatabase(db: Database.Database, path: string, target: string, version: number) {
+  const folder = openDirectory(dirname(path));
+  try {
+    const draft = `${target}.${process.pid}`;
+    const at = (name: string) => `/proc/self/fd/${folder}/${name}`;
+    create(folder, draft);
+    try {
+      db.prepare("VACUUM INTO ?").run(at(draft));
+      const copy = new Database(at(draft), { readonly: true, nativeBinding: verifiedBinding() });
+      const saved = copy.pragma("user_version", { simple: true });
+      copy.close();
+      if (saved === version) renameSync(at(draft), at(target));
+    } finally {
+      rmSync(at(draft), { force: true });
+    }
   } finally {
     closeSync(folder);
   }

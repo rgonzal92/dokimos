@@ -112,7 +112,7 @@ function unresolvedReport(map: Lookup, path: string, q: Warnings) {
   const ids = map.sources(),
     repo = ids[(q.source ?? 0) - 1];
   if (!repo) return { text: `Use a source from 1 to ${ids.length}.`, outcome: "invalid" as const };
-  const entries = map.warnings().filter((w) => w.repo === repo);
+  const entries = map.warnings(repo);
   if (q.reason !== null && !entries.some((w) => w.reason === q.reason))
     return { text: "Use an exact reason label from the saved warning counts.", outcome: "invalid" as const };
   return renderWarnings(map, q, entries, fingerprint(path, repo, q.source, q.details, q.reason));

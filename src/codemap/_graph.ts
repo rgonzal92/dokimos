@@ -98,8 +98,8 @@ function isContract(c: Catalog, id: number) {
   return c.nodes[id]?.symbol.owner === "openapi";
 }
 
-function warning(node: Point, reason: string, target?: string): Warning {
-  return { repo: node.repo, path: node.path, line: node.symbol.line, reason, target };
+function warning(id: number, node: Point, reason: string, target?: string, kind?: string): Warning {
+  return { repo: node.repo, path: node.path, line: node.symbol.line, reason, target, kind, node: id };
 }
 function groups(c: Catalog, kind: string, found: number[]) {
   return found.length > 1 && (kind === "api" || kind === "request")
@@ -109,8 +109,8 @@ function groups(c: Catalog, kind: string, found: number[]) {
 function connect(c: Catalog, graph: Graph, id: number, item: Point) {
   const symbol = item.symbol;
   if (symbol.owner !== "openapi")
-    for (const issue of symbol.issues) graph.warnings.push(warning(item, issue));
-  if (symbol.reason) graph.warnings.push(warning(item, symbol.reason, symbol.name));
+    for (const issue of symbol.issues) graph.warnings.push(warning(id, item, issue));
+  if (symbol.reason) graph.warnings.push(warning(id, item, symbol.reason, symbol.name));
   for (const [kind, ref] of symbol.refs) {
     const found = resolve(c, item, kind, ref);
     if (!found.length && ["input", "enum", "handler", "validator", "consumer"].includes(kind)) continue;
@@ -118,7 +118,7 @@ function connect(c: Catalog, graph: Graph, id: number, item: Point) {
       const candidate = group[0];
       if (candidate === undefined || group.length !== 1 || c.nodes[candidate]?.symbol.ambiguous)
         graph.warnings.push(
-          warning(item, group.length ? "ambiguous reference" : "unresolved reference", ref),
+          warning(id, item, group.length ? "ambiguous reference" : "unresolved reference", ref, kind),
         );
       else if (id !== candidate) graph.edges.push([id, candidate, kind]);
     }

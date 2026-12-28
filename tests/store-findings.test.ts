@@ -55,8 +55,8 @@ test("legacy numeric groupings stay uncertain after a fixed step appears and dis
   const old = findings.addFinding(store, first);
   const { map } = store;
   map.exec(`INSERT INTO repos(repo_id,root,role) VALUES('web','.','frontend');
-    INSERT INTO indexed_files VALUES('web','a.ts','hash','ts',1,NULL);
-    INSERT INTO code_nodes VALUES(1,'web','a.ts','component','Editor','save',1,NULL)`);
+    INSERT INTO indexed_files(repo_id,rel_path,blake3_hash,lang,last_synced_ms,module_json) VALUES('web','a.ts','hash','ts',1,NULL);
+    INSERT INTO code_nodes VALUES(1,1,'component','Editor','save',1,NULL)`);
   for (const route of ["/items/1", "/items/:item", "/area/:zone/2", "/area/1/:record", "/items/:item?/*"])
     map.prepare("INSERT INTO page_nodes VALUES(?,1)").run(ensurePage(map, route));
   expect(findings.refreshFindingRoutes(store)).toContain("/items/:id");

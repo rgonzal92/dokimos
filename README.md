@@ -27,7 +27,8 @@ records, imports them once into `.dokimos/ledger.db` and preserves the
 original files. Keep those files if setup stops. After correcting the
 reported problem, run setup again. Finish any open earlier runs before
 starting new browser work. Refresh the Source Map in `.dokimos/map.db`
-with `/dokimos:map`.
+with `/dokimos:map`. Updating from 0.2.10 or earlier upgrades that file and
+keeps the original as `.dokimos/map-v1.db`.
 
 Optional Jira and GitLab access uses the sign-in saved by `acli` and
 `glab`. These commands need Bubblewrap. User-run PDF checks also need

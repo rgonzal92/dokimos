@@ -11,10 +11,10 @@ export function pageObjects(db: Database, route: string): string[] {
   if (!pattern) return [];
   const raw = db
     .prepare<[string], string>(
-      "SELECT CASE WHEN length(value)>4096 THEN 'oversize' WHEN json_valid(value) THEN value END FROM meta WHERE key=?",
+      "SELECT CASE WHEN length(page_objects)>4096 THEN 'oversize' WHEN json_valid(page_objects) THEN page_objects END FROM pages WHERE route_pattern=?",
     )
     .pluck()
-    .get(`spec_objects:${pattern}`);
+    .get(pattern);
   if (raw === "oversize") throw new Error("Page Object hints exceed 4 KiB. Narrow the mapped scope.");
   const names: unknown = raw && JSON.parse(raw);
   return Array.isArray(names) ? names.filter(safePageObject) : [];

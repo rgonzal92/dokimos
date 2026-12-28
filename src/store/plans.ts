@@ -63,7 +63,7 @@ function asserted(db: Database, c: Citation) {
     .prepare<
       [string, string],
       number
-    >(`SELECT page_id FROM pages JOIN page_nodes USING(page_id) JOIN code_nodes USING(node_id)
+    >(`SELECT page_id FROM pages JOIN page_nodes USING(page_id) JOIN code_nodes USING(node_id) JOIN indexed_files USING(file_id)
  WHERE route_pattern=? AND repo_id=?`)
     .pluck()
     .get(pageRoute(c.page), key ?? "");

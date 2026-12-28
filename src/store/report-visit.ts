@@ -14,7 +14,7 @@ function example(workspace: string, v: Visit, target: string) {
     const saved = Number(db.prepare("SELECT value FROM meta WHERE key='saved_ms'").pluck().get());
     if (!saved || mappedRoute(db, target) !== route || mappedRoute(db, sample) !== route) return;
     const rows = db
-      .prepare(`SELECT frame_chain FROM pages JOIN page_nodes USING(page_id) JOIN route_samples USING(route_pattern)
+      .prepare(`SELECT frame_chain FROM pages JOIN page_nodes USING(page_id) JOIN route_samples USING(page_id)
     WHERE route_pattern=? AND sample_path=? AND (
     (source='playwright' AND updated_ms=?) OR (source='browser' AND EXISTS (
      SELECT 1 FROM indexed_files,json_each(module_json) AS seed

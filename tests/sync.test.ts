@@ -5,6 +5,7 @@ import { afterEach, expect, test } from "vitest";
 import { syncMap } from "../src/codemap/sync.ts";
 import { connectMap } from "../src/store/db.ts";
 import * as nav from "../src/store/navigation.ts";
+import { lookupMap } from "../src/surface/map-lookup.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -92,29 +93,94 @@ test("only assertions that always execute are linked and secrets never reach the
   }
 });
 
-test("a change to a file mid-transaction rolls back the whole refresh for another connection", () => {
+test("a file edited during a sync keeps the text that was read, shows a Gap and is read again next time", () => {
   const { path, run, repos, file } = sample();
   const generation = run().generation;
   const reader = connectMap(path);
-  const current = () => reader.prepare("SELECT value FROM meta WHERE key='generation'").pluck().get();
+  const read = (sql: string) => reader.prepare<[], string>(sql).pluck().all();
+  const list = (op: string) => (op === "ls-files" ? "order.tsx\0edit.tsx\0util.ts" : "");
   try {
     let calls = 0;
-    expect(() =>
-      syncMap(path, repos, {
-        git(_cwd, op) {
-          if (op !== "ls-files") return "";
-          if (++calls === 2) {
-            expect(current()).toBe(generation);
-            file("order.tsx", "export const x=7;");
-          }
-          return "order.tsx\0";
-        },
-      }),
-    ).toThrow(/inputs changed/);
-    expect(current()).toEqual(generation);
-    expect(reader.prepare("SELECT count(*) FROM indexed_files").pluck().get()).toBe(3);
+    file("order.tsx", 'export const views = <Route path="/first" element={<Edit/>} />;');
+    const result = syncMap(path, repos, {
+      git(_cwd, op) {
+        if (op === "ls-files" && ++calls === 2) {
+          expect(read("SELECT value FROM meta WHERE key='generation'")).toEqual([generation]);
+          file("order.tsx", 'export const views = <Route path="/second" element={<Edit/>} />;');
+        }
+        return list(op);
+      },
+    });
+    expect(result.warnings).toContainEqual(
+      expect.objectContaining({ path: "order.tsx", reason: expect.stringContaining("changed during sync") }),
+    );
+    expect(read("SELECT name FROM code_nodes WHERE kind='route'")).toEqual(["/first"]);
+    const trace = () =>
+      lookupMap(path, join(path, "../ledger.db"), { mode: "trace", target: read(routes)[0] });
+    const routes = "SELECT name FROM code_nodes WHERE kind='route'";
+    expect(trace()).toContain("file changed during sync");
+    expect(syncMap(path, repos, { git: (_cwd, op) => list(op) }).parsed).toBe(1);
+    expect(read(routes)).toEqual(["/second"]);
+    expect(trace()).not.toContain("changed during sync");
   } finally {
     reader.close();
+  }
+});
+
+test.each(["listing", "commit"])("a %s change during a sync keeps the earlier Generation", (part) => {
+  const { path, run, repos } = sample();
+  const generation = run().generation;
+  let calls = 0;
+  const git = (_cwd: string, op: string) => {
+    if (op === "ls-files") return ++calls === 2 && part === "listing" ? null : "order.tsx";
+    return op === "rev-parse" ? `commit${part === "commit" ? calls : ""}` : "";
+  };
+  expect(() => syncMap(path, repos, { git })).toThrow(/Git|changed during scan/);
+  const db = connectMap(path);
+  try {
+    expect(db.prepare("SELECT value FROM meta WHERE key='generation'").pluck().get()).toBe(generation);
+  } finally {
+    db.close();
+  }
+});
+
+test("a component on two Pages owns its controls once, and a repair on one Page leaves the other alone", () => {
+  const { file, run, path } = sample();
+  file(
+    "edit.tsx",
+    'export function Edit(){return <button data-testid="save" onClick={()=>store()}>Save</button>}',
+  );
+  file(
+    "order.tsx",
+    'import {Edit} from "./edit";const pages=[{path:"/a",Component:Edit},{path:"/b",Component:Edit}]',
+  );
+  run();
+  const db = connectMap(path);
+  const owners = () =>
+    db
+      .prepare(`SELECT route_pattern route,n.name owner,strategy,selector_value,test_id FROM page_locators
+      JOIN locator_cache USING(locator_id) JOIN pages USING(page_id) JOIN code_nodes n ON node_id=owner_node_id
+      ORDER BY 1`)
+      .all();
+  const shared = { owner: "Edit", strategy: "testId", selector_value: "save", test_id: "save" };
+  try {
+    expect(owners()).toEqual([
+      { route: "/a", ...shared },
+      { route: "/b", ...shared },
+    ]);
+    expect(db.prepare("SELECT count(*) FROM locator_cache").pluck().get()).toBe(1);
+    const seed = nav.getLocator(db, nav.pageId(db, "/a"), "save");
+    if (!seed) throw new Error("Expected a source control");
+    nav.recordHeal(db, { ...seed, test_id: "store" });
+    const repaired = [
+      { route: "/a", ...shared, selector_value: "store", test_id: "store" },
+      { route: "/b", ...shared },
+    ];
+    expect(owners()).toEqual(repaired);
+    run(true);
+    expect(owners()).toEqual(repaired);
+  } finally {
+    db.close();
   }
 });
 
@@ -153,7 +219,7 @@ test("Page Object navigation and control ownership follow an edit to an imported
       run();
       const rows = db
         .prepare(
-          "SELECT route_pattern,intent FROM locator_cache JOIN pages USING(page_id) WHERE intent IN ('apply','stale')",
+          "SELECT route_pattern,intent FROM page_locators JOIN pages USING(page_id) WHERE intent IN ('apply','stale')",
         )
         .all();
       expect(rows).toEqual([{ route_pattern: target, intent: "apply" }]);
@@ -193,7 +259,7 @@ test("a Page Object click requires a unique destination and never seeds later co
         .pluck()
         .all();
     expect(titles()).toEqual(["/checkout"]);
-    expect(db.prepare("SELECT 1 FROM locator_cache WHERE intent='wrong'").get()).toBeUndefined();
+    expect(db.prepare("SELECT 1 FROM page_locators WHERE intent='wrong'").get()).toBeUndefined();
     file("other.tsx", 'function Other(){return <a href="/orders">Continue</a>}');
     run();
     expect(titles()).toEqual([]);

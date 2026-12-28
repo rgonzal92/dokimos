@@ -35,8 +35,8 @@ test("map search stems words, tracks edits and removes deleted source files", ()
     expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
     expect(db.pragma("synchronous", { simple: true })).toBe(1);
     db.exec(`INSERT INTO repos(repo_id,root,role) VALUES('web','.','frontend');
-      INSERT INTO indexed_files VALUES('web','a.ts','hash','ts',1,NULL);
-      INSERT INTO code_nodes VALUES(1,'web','a.ts','component','Editor','save',1,NULL)`);
+      INSERT INTO indexed_files(repo_id,rel_path,blake3_hash,lang,last_synced_ms,module_json) VALUES('web','a.ts','hash','ts',1,NULL);
+      INSERT INTO code_nodes VALUES(1,1,'component','Editor','save',1,NULL)`);
     const search = db.prepare("SELECT name FROM code_fts(?)");
     expect(search.all("saving")).toEqual([{ name: "Editor" }]);
     db.exec("UPDATE code_nodes SET terms='submit'");
@@ -47,6 +47,103 @@ test("map search stems words, tracks edits and removes deleted source files", ()
   } finally {
     db.close();
   }
+});
+
+function firstMap() {
+  const db = new Database(mapPath, { nativeBinding: verifyRuntime() });
+  db.exec(readFileSync("tests/fixtures/map-v1.sql", "utf8"));
+  db.exec(`INSERT INTO repos VALUES('web','/app','frontend',NULL,1);
+    INSERT INTO indexed_files VALUES('web','a.ts','hash','ts',1,'{}');
+    INSERT INTO code_nodes VALUES(4,'web','a.ts','route','/a/:key','save',1,NULL),(5,'web','a.ts','component','Editor','save',1,NULL);
+    INSERT INTO code_edges VALUES(4,5,'render');
+    INSERT INTO pages(page_id,route_pattern,frame_chain,last_tested_ms) VALUES(21,'/a/:id','#app',9),(22,'/b','#own',NULL);
+    INSERT INTO page_nodes VALUES(21,4);
+    INSERT INTO route_samples VALUES('/a/:id','/a/7','browser',5),('/gone','/gone','browser',5);
+    INSERT INTO locator_cache(page_id,intent,aria_role,aria_name,hit_count,heal_count,a11y_regressed,updated_ms)
+      VALUES(21,'learned','button','Learned',5,2,1,1000),(21,'seed','button','Seed',0,0,0,1000);
+    INSERT INTO meta VALUES('source:locator:21:seed','{}'),('source:frame:21','#app'),
+      ('source:handlers:21','{"seed":"onSeed"}'),('spec_objects:/a/:id','["Page"]'),('git_sources','["web"]'),
+      ('extraction_revision','5'),('warnings','[{"repo":"web","path":"a.ts","line":3,"reason":"unresolved reference","target":"X"}]')`);
+  db.close();
+  chmodSync(mapPath, 0o600);
+}
+
+test("a version 1 map is backed up, then upgraded with everything the browser learned", () => {
+  firstMap();
+  const db = connectMap(mapPath);
+  const rows = (sql: string) => db.prepare(sql).all();
+  try {
+    expect(rows("SELECT name FROM code_fts('saving') ORDER BY name")).toHaveLength(2);
+    expect(rows("SELECT src,dst,kind FROM code_edges")).toEqual([{ src: 4, dst: 5, kind: "render" }]);
+    expect(rows("SELECT page_id,frame_from_source,page_objects,last_tested_ms FROM pages LIMIT 2")).toEqual([
+      { page_id: 21, frame_from_source: 1, page_objects: '["Page"]', last_tested_ms: 9 },
+      { page_id: 22, frame_from_source: 0, page_objects: null, last_tested_ms: null },
+    ]);
+    expect(rows("SELECT route_pattern,sample_path FROM route_samples JOIN pages USING(page_id)")).toEqual([
+      { route_pattern: "/a/:id", sample_path: "/a/7" },
+      { route_pattern: "/gone", sample_path: "/gone" },
+    ]);
+    expect(
+      rows(`SELECT p.intent,aria_name,seeded,handler,hit_count,heal_count,a11y_regressed FROM page_locators p
+        JOIN locator_cache USING(locator_id) ORDER BY 1`),
+    ).toEqual([
+      {
+        intent: "learned",
+        aria_name: "Learned",
+        seeded: 0,
+        handler: null,
+        hit_count: 5,
+        heal_count: 2,
+        a11y_regressed: 1,
+      },
+      {
+        intent: "seed",
+        aria_name: "Seed",
+        seeded: 1,
+        handler: "onSeed",
+        hit_count: 0,
+        heal_count: 0,
+        a11y_regressed: 0,
+      },
+    ]);
+    expect(
+      rows(
+        "SELECT rel_path,line,target_symbol FROM unresolved_refs JOIN indexed_files USING(file_id,rel_path)",
+      ),
+    ).toEqual([{ rel_path: "a.ts", line: 3, target_symbol: "X" }]);
+    expect(rows("SELECT key FROM meta")).toEqual([{ key: "git_sources" }]);
+    expect(db.pragma("foreign_key_check")).toEqual([]);
+  } finally {
+    db.close();
+  }
+  const saved = join(dir, "map-v1.db");
+  expect(statSync(saved).mode & 0o777).toBe(0o600);
+  const backup = new Database(saved, { readonly: true, nativeBinding: verifyRuntime() });
+  try {
+    expect(backup.pragma("user_version", { simple: true })).toBe(1);
+    expect(backup.prepare("SELECT count(*) FROM locator_cache").pluck().get()).toBe(2);
+  } finally {
+    backup.close();
+  }
+});
+
+test("an upgrade that fails leaves the version 1 map unchanged", () => {
+  firstMap();
+  const old = new Database(mapPath, { nativeBinding: verifyRuntime() });
+  try {
+    old.exec(
+      "INSERT INTO meta VALUES('warnings:x','1'); UPDATE meta SET value='{broken' WHERE key='warnings'",
+    );
+    expect(() => connectMap(mapPath)).toThrow();
+    expect(old.pragma("user_version", { simple: true })).toBe(1);
+    expect(old.prepare("SELECT hit_count FROM locator_cache WHERE intent='learned'").pluck().get()).toBe(5);
+    old.exec("UPDATE meta SET value='[]' WHERE key='warnings'");
+  } finally {
+    old.close();
+  }
+  const db = connectMap(mapPath);
+  expect(db.pragma("user_version", { simple: true })).toBe(2);
+  db.close();
 });
 
 test("ledger stores append-only run history separately and refuses changed migrations", () => {
