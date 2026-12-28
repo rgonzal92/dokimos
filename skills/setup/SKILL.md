@@ -4,7 +4,7 @@ description: Prepare Dokimos for this application, check local settings and guid
 disable-model-invocation: true
 ---
 
-Use only the installed plugin for guides and commands. Append each command to this prefix.
+Use only the installed plugin for guides and Dokimos commands. Append each command to this prefix.
 If variables are missing, reopen the project and type /dokimos:setup.
 ```sh
 "${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"
@@ -27,15 +27,16 @@ On `READY` from either command continue immediately in this conversation.
 Install and `init` import earlier workspace records into the private ledger. Preserve all old files.
 If migration fails, stop and report the problem. Never delete or reset the earlier workspace.
 Run `init`. Unless it reports `Git ignores .dokimos`, stop and explain privacy risks before
-collecting private details. Summarize fresh or configured state, installed browsers, optional
-tools (`acli`, `glab`) and project markers. Follow `skills/setup/workspace.md` for questions.
+collecting private details. Follow `skills/setup/workspace.md` to look up and summarize the
+local facts, then ask its questions.
 Skip unavailable or configured options unless requested. Apply confirmed changes in one Edit to
 `.dokimos/config.toml`. The Guard's diff confirms exact `[standing_approval]` text
 and any Jira site, project and criteria sources verified per `skills/setup/jira.md`. Skip duplicate
 chat confirmation. Stop if the edit prompt is missing or declined.
-Run `doctor --jira` for requested Jira, otherwise `doctor`. Resolve failures except offline sources
-before running `map sync` once for all configured sources. Report Generation and indexed files by
-source. Use available results, retain Gaps and offline sources and separate informational Notes.
+Run `doctor --jira` for requested Jira, otherwise `doctor`. Resolve failures before running
+`map sync` once for all configured sources. It reports offline sources as Gaps. Report
+Generation and indexed files by source. Use available results, retain Gaps and offline sources
+and separate informational Notes.
 On failure label saved results historical. Suggest /dokimos:map when folders return.
 
 ## 3. Verify sign-in and Agency

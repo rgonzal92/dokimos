@@ -1,9 +1,10 @@
 # Shared Browser
 
 Default is per connection. WSL needs WSLg and default mode. Only with consent set `[browser]
-shared = true` with `headless = false`. Let doctor verify the browser executable and, for
-sharing, native Linux. Later sessions can see earlier drafts, history and Agency choices. Real
-Claude Code exit and `/clear` are unverified. Stopping the entire session may stop Chrome.
+shared = true` with `headless = false`. Dokimos verifies native Linux, the display and the
+browser executable when the Shared Browser first opens. Later sessions can see earlier drafts,
+history and Agency choices. Real Claude Code exit and `/clear` are unverified. Stopping the
+entire session may stop Chrome.
 Recommend saving work and requesting release before logout, shutdown or update. Interrupted
 cleanup can permanently block sharing. Never replace a blocked profile. Returning to default
 mode (`shared = false`) does not repair or close the old window. For reconnects follow
