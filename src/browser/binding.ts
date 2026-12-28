@@ -42,16 +42,17 @@ function ensure(
   if (!valid) throw new ApprovalError(message);
 }
 async function verify(root: Locator, markers: Marker[], row = false) {
+  const valid = markers.every(([selector]) => /^[#.]?[a-zA-Z_][\w-]{0,79}$/.test(selector));
+  ensure(valid && (await matching(root, markers, row)).every(Boolean));
+}
+export async function matching(root: Locator, markers: Marker[], row = false) {
   ensure(markers.length <= 20 && new Set(markers.map((m) => m[0])).size === markers.length);
-  for (const [selector, label] of markers)
-    ensure(
-      /^[#.]?[a-zA-Z_][\w-]{0,79}$/.test(selector) && /^[\w .:/-]{1,80}$/.test(label) && !isPrivate(label),
-    );
-  const valid = await root.evaluate(
+  for (const [, label] of markers) ensure(/^[\w .:/-]{1,80}$/.test(label) && !isPrivate(label));
+  return root.evaluate(
     (root, { markers, row }) => {
       const field = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]";
       const seen = new Set<Element>();
-      return markers.every(([selector, value], i) => {
+      return markers.map(([selector, value], i) => {
         const matches = (node: Element) =>
           node instanceof HTMLElement &&
           node.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
@@ -75,7 +76,6 @@ async function verify(root: Locator, markers: Marker[], row = false) {
     { markers, row },
     { timeout: 1000 },
   );
-  ensure(valid);
 }
 async function inFrame(frame: Locator, row: Locator) {
   const handle = await row.elementHandle({ timeout: 500 });

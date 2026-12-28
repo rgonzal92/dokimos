@@ -3,7 +3,7 @@ import { knownId } from "../config.ts";
 import { background, grade, images, type ReadImage, type Verdict } from "./_grade.ts";
 import { supportedReview } from "./_saved-review.ts";
 import { opening } from "./_scope.ts";
-import { type Attempt, activity, type State, selected, settings } from "./_state.ts";
+import { type Attempt, activity, type State, selected, sessionActivity, settings } from "./_state.ts";
 import type { Batch, Case, Decision, Review, Rollout } from "./_types.ts";
 
 function legacyAnswer(
@@ -41,6 +41,10 @@ export function reviews(s: State) {
   }
   const book = { items, answers, accepted, resets: new Set<string>() };
   s.events.forEach((e, i) => {
+    for (const k of sessionActivity(e))
+      (background(k) || (e.kind === "session" && e.auth_expired) ? incidental : pending).add(
+        `${k} in start-check.${i + 1}`,
+      );
     if (e.kind !== "review") return;
     if (!supportedReview(s, e, i, book)) {
       pending.add(`Invalid saved review at entry ${i + 1}`);

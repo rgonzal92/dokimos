@@ -53,3 +53,21 @@ Dokimos covers password and card fields and any element marked `data-pii`. Ask t
 places show personal data, such as a customer name or account number. Propose their simple CSS
 selectors for `mask_selectors` in `[browser]`, for example `[".customer-name", "[data-testid=\"ssn\"]"]`.
 Covered text cannot support a visual check. The selectors do not change the text of a Snapshot.
+
+## Start Check
+
+Offer this when the application shows the signed-in account, role or Agency as plain text on one page.
+Dokimos then verifies them at the start of every run without a separate round. Ask which page shows
+them. Find each label's element in a Snapshot and in source, and propose one simple CSS selector with
+its exact visible text. Each selector must match one visible element outside any input or frame.
+
+`[start_check]`
+`path = "/home"`
+`account = ["[data-testid=\"account\"]", "Sandbox"]`
+`role = ["#role", "Dispatcher"]`
+`agency = ["#agency", "Staging"]`
+
+Use one to three of these labels, each from a different element, never a personal name. A label holds
+plain letters, digits, spaces and `. : / _ -`. Dokimos refuses one that looks private, such as six digits
+in a row or the word "secret". Omit `path` to use `base_url`. A run can name another role or Agency, never
+another account. This check grants no approval.

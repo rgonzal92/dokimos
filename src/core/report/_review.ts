@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { hasCounts, incomplete, type ReadImage } from "./_grade.ts";
 import { outcome, reviews } from "./_outcomes.ts";
-import { activity, type State, same } from "./_state.ts";
+import { activity, type State, same, sessionActivity, sessionEntry } from "./_state.ts";
 import { type Decision, ensure, type Observation, type Review } from "./_types.ts";
 
 type Authority = { read: ReadImage; rule: (d: Decision) => boolean };
@@ -101,9 +101,20 @@ function explain(s: State, e: Review, auth: Authority, o: Observation) {
     "Use a decisive clean check.",
   );
 }
+function accepted(e: Review, key: string) {
+  ensure(
+    e.source === "user" &&
+      ["console", "incomplete_requests"].includes(key) &&
+      e.resolved.length === 1 &&
+      !e.acknowledged.length &&
+      e.reference.trim(),
+    "Only the user can accept console activity or unfinished requests from a Start Check. Leave the rest open.",
+  );
+}
 function resolve(s: State, e: Review, auth: Authority) {
   const [key, batch] = e.resolved[0]?.split(" in ") ?? [],
     o = s.observed.get(batch ?? "");
+  if (key && sessionActivity(sessionEntry(s, batch)).includes(key)) return accepted(e, key);
   ensure(
     !e.after &&
       e.resolved.length === 1 &&

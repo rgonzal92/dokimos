@@ -85,7 +85,7 @@ Send it as `plan` with screenshot=true and only these matching steps.
 [{"op":"goto","target":"/items/1073"},{"op":"wait","target":"css:h1"},{"op":"check","target":"css:#number","value":"text=1073"}]
 ```
 
-Inspect destination, counts and image. Arrival proves no business result.
+Inspect the destination, checks and counts. Arrival proves no business result.
 
 ### Two or three independent cases on one row
 
@@ -107,6 +107,6 @@ Match each sole criterion exactly. Verify each permission and independence.
 Add screenshot=true and the same snapshot_id to the call. Send one check per
 item in order with the same target and value and the row as scope. Include
 frame and frame_origin as above for framed rows. Inspect each returned
-entry, original image and counts. A clean mismatch may precede independent
+entry and its counts. A clean mismatch may precede independent
 results. Assess each separately with its own batch ID. Never grade
 unattempted cases or resend a group.

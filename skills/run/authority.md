@@ -47,6 +47,7 @@
    saved change without refilling. Never repeat the save. If the effect,
    confirmation or safe reopening is uncertain, keep the case BLOCKED.
 
+   Declare a `Render` case with `"visual":true` at start and open its picture.
    For General QA finish with a successful read-only check or wait and
    screenshot on the reviewed Page. For `Interact` first perform the
    independently permitted ordinary interaction. Require a reproducible

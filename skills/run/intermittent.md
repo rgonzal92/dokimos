@@ -34,8 +34,8 @@ after 30 seconds. It keeps the first and last clean images, changes and
 failures when safe. `last_clean` pairs an earlier batch ID with its image
 when the sequence stops unexpectedly.
 
-Render the report. Review each Attempt, including passive activity and
-original images. Use the last Attempt number and batch ID for one assessment.
+Render the report. Review each Attempt, including passive activity. Open the
+images only when `visual` is true. Use the last Attempt number and batch ID for one assessment.
 Confirm a recurrence only with decisive evidence of the symptom. A timeout
 or insufficient samples leave verification BLOCKED. Never retry automatically.
 

@@ -1,4 +1,4 @@
-import { activity, type State, same } from "./_state.ts";
+import { activity, type State, same, sessionActivity, sessionEntry } from "./_state.ts";
 import type { Review } from "./_types.ts";
 
 type Book = {
@@ -42,6 +42,15 @@ function answer(s: State, e: Review, i: number, book: Book) {
 function resolved(s: State, e: Review, i: number) {
   const [kind, batch] = e.resolved[0]?.split(" in ") ?? [];
   const o = s.observed.get(batch ?? "");
+  const session = sessionEntry(s, batch);
+  if (kind && session && sessionActivity(session).includes(kind))
+    return (
+      s.events.indexOf(session) < i &&
+      e.source === "user" &&
+      ["console", "incomplete_requests"].includes(kind) &&
+      e.resolved.length === 1 &&
+      !!e.reference.trim()
+    );
   if (
     !kind ||
     !o ||

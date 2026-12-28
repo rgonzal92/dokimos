@@ -6,6 +6,7 @@ import type { JourneyStep } from "../core/journey.ts";
 import { snapshot } from "../core/models.ts";
 import { mappedRoute } from "../store/navigation.ts";
 import { capture, location, pageAddress, stopPicture, tabPicture } from "./_capture.ts";
+import { differing, type StartCheck } from "./_start.ts";
 import { ApprovalError } from "./approval.ts";
 import { type Binding, DispatchGuard } from "./binding.ts";
 import { HealthError, Monitor } from "./passive/index.ts";
@@ -55,6 +56,7 @@ export class LivePage {
   readonly #active: () => boolean;
   #expiry = "";
   #pictured = false;
+  #matched = "";
   constructor(
     page: Page,
     cfg: Config,
@@ -105,6 +107,40 @@ export class LivePage {
   boot() {
     return this.#view.boot();
   }
+  get blank() {
+    return this.#page.url() === "about:blank";
+  }
+  address(step?: Step) {
+    return this.#view.address(step);
+  }
+  started(run: string, check: StartCheck) {
+    return this.#matched === JSON.stringify([run, check]);
+  }
+  async start(cmd: Act, check: StartCheck, opening: boolean) {
+    let result = initial(),
+      missing = check.fields.map((field) => field.name);
+    this.#monitor.begin(cmd.run_id, "start-check");
+    this.#monitor.advance("start check, no test step ran", opening ? "goto" : "check");
+    try {
+      await this.#check();
+      if (opening) await this.#view.open(check.path);
+      await this.#monitor.settle();
+      await this.#check();
+      missing = await differing(
+        this.#page,
+        check,
+        opening ? this.#cfg.browser.wait_timeout_seconds * 1000 : 1000,
+      );
+      await this.#check();
+      location(this.#cfg, this.#map, this.#page, result);
+      if (missing.length) result.snapshot = await this.#shot();
+    } catch (e) {
+      result = await this.#interrupted(e, result, cmd, false);
+    }
+    const seen = this.#monitor.take();
+    if (!missing.length && !result.error) this.#matched = JSON.stringify([cmd.run_id, check]);
+    return { missing, seen, result: { ...result, evidence: seen.counts, errors_observed: seen.errors } };
+  }
   get newest() {
     return this.#view.newest;
   }
@@ -122,6 +158,7 @@ export class LivePage {
   drain(reason?: string) {
     if (reason) this.#view.clear(reason);
     if (reason) this.#view.forget();
+    if (reason) this.#matched = "";
     return this.#monitor.checkpoint();
   }
   async close() {

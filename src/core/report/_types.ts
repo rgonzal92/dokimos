@@ -35,6 +35,7 @@ const testCase = v.strictObject({
   intent_basis: blank,
   plan_digest: blank,
   blocked: flag,
+  visual: v.optional(v.boolean()),
   api: v.nullish(api),
   accessibility: v.nullish(accessibility),
 });
@@ -75,6 +76,7 @@ const start = v.strictObject({
   unrecorded: dict,
   configured_revision: blank,
   outside_browser: list,
+  start_check: v.optional(v.strictObject({ role: v.optional(text), agency: v.optional(text) })),
   jira: v.nullish(jira),
   plan_link: blank,
 });
@@ -158,6 +160,23 @@ const series = v.strictObject({
   value: text,
   visual: v.optional(v.boolean(), true),
 });
+const resume = v.strictObject({
+  path: text,
+  needs_record: flag,
+  steps: v.optional(
+    v.pipe(
+      v.array(
+        v.strictObject({
+          op: v.picklist(["click", "hover", "fill", "select", "press", "wait", "check"]),
+          target: text,
+          value: v.optional(text),
+        }),
+      ),
+      v.maxLength(20),
+    ),
+    () => [],
+  ),
+});
 const key = { case: text, attempt: positive };
 const decision = v.strictObject({
   kind: v.literal("decision"),
@@ -189,6 +208,7 @@ const decision = v.strictObject({
   live: v.nullish(live),
   intermittent: v.nullish(series),
   offset: zero,
+  resume: v.optional(resume),
 });
 const confirmation = v.strictObject({
   revision: text,
@@ -214,6 +234,7 @@ const assessment = v.strictObject({
   cause: blank,
   independent_evidence: blank,
   require_same_record: flag,
+  viewed: v.optional(v.boolean()),
   general: v.nullish(general),
 });
 const visit = v.strictObject({
@@ -327,6 +348,26 @@ const review = v.strictObject({
   reference: blank,
   after: zero,
 });
+const session = v.strictObject({
+  kind: v.literal("session"),
+  at: num,
+  route: v.nullable(text),
+  matched: array,
+  missing: array,
+  labels: dict,
+  error: v.nullable(text),
+  auth_expired: v.optional(v.literal(true)),
+  ...v.pick(observation, [
+    "counts",
+    "errors_observed",
+    "diagnostics",
+    "dropped",
+    "raw_console",
+    "dialogs",
+    "tabs",
+    "stop_screenshot",
+  ]).entries,
+});
 const finish = v.strictObject({ kind: v.literal("finish"), imported: flag, active: flag });
 const all = v.variant("kind", [
   start,
@@ -339,6 +380,7 @@ const all = v.variant("kind", [
   fault,
   rollout,
   refresh,
+  session,
   finish,
 ]);
 export function decode(data: unknown) {
@@ -348,6 +390,7 @@ export type Entry = v.InferOutput<typeof all>;
 export type Decision = v.InferOutput<typeof decision>;
 export type Batch = v.InferOutput<typeof batch>;
 export type Began = v.InferOutput<typeof began>;
+export type Session = v.InferOutput<typeof session>;
 export type Observation = v.InferOutput<typeof observation>;
 export type Assessment = v.InferOutput<typeof assessment>;
 export type Rollout = v.InferOutput<typeof rollout>;

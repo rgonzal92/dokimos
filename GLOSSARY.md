@@ -230,6 +230,10 @@ check beyond the passive, single-tab browser. It stays visible in the plan
 and Run Report without using a browser Test Case slot. A passing browser
 verdict shows how many Outside-Browser Checks remain.
 
+**Start Check**: An optional comparison of the visible account, role and Agency
+with the Workspace settings. Dokimos runs it on the first page of a run and
+records the result. It grants no approval. _Avoid_: login check, identity check
+
 **Prerequisite**: A condition that must hold before a Test Case can run, such as
 a role, Agency, flag, data or earlier state. Unobserved values stay unknown.
 _Avoid_: precondition, setup step
@@ -274,7 +278,8 @@ individual **Test Case** verdicts and an overall ticket verdict.
 
 **Case Evidence**: A PASS or FAIL needs the expected and actual results, a
 complete PNG screenshot of the decisive browser state and passive error
-counts. A transition also needs two checkpoints on the same record.
+counts. The agent judges from UI Checks and the Snapshot and opens the
+picture only for a case marked `visual`. A transition also needs two checkpoints on the same record.
 The **Visual Comparison** reports how many pixels changed, the rectangle
 containing them and the private diff image. Review both original states.
 _Avoid_: proof (except as the plan column name)

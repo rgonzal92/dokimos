@@ -217,7 +217,8 @@ For relevant media, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/attachmen
 - In headless checks a manual report cannot establish the agent's actual result.
   Never request another export, sign-in or mode change for proof. Keep values
   and files local.
-- Original browser screenshots are independent of the map. Eligible runtime failures
+- Screenshots are independent of the map. Cite their path. Open one only under step 4
+  of `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`. Eligible runtime failures
   attempt one even if unrequested. Early rejection, expiry or a write failure
   can leave none. Fresh snapshots combine the live tree and cached names. Paging
   reuses rows. A source hint can use the known Page frame. UI Checks cannot

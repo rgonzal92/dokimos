@@ -3,7 +3,7 @@ import { knownId } from "../config.ts";
 import { pageRoute } from "../endpoints.ts";
 import { interaction } from "../operations.ts";
 import { exceeded } from "../stability.ts";
-import { type Attempt, activity, type State } from "./_state.ts";
+import { type Attempt, activity, isPassive, mismatched, type State } from "./_state.ts";
 import type { Assessment, Batch, Case, Decision, Observation, Start } from "./_types.ts";
 
 export type Verdict = "PASS" | "FAIL" | "BLOCKED";
@@ -181,8 +181,25 @@ function transition(first: Observation, last: Observation, a: Assessment) {
   if (!first.screenshot || first.screenshot === last.screenshot || !read(first)) return false;
   return a.conclusion !== "match" || !!(last.diff_path && last.changed_pixels);
 }
-function decisive(c: Case, d: Decision, first: Observation, last: Observation, a: Assessment) {
+function checked({ began, completed }: Observation) {
+  const tried = began.ops.slice(0, completed + 1),
+    at = tried.lastIndexOf("check");
+  return at >= 0 && isPassive(tried.slice(at));
+}
+function examined(c: Case, d: Decision, proof: Observation[], a: Assessment) {
+  if (a.viewed === undefined) return true;
+  const series = d.intermittent?.visual;
+  const needed = proof.filter((o, i) =>
+    series ? o.screenshot : i === proof.length - 1 || (c.transition && i === 0),
+  );
+  return needed.every((o) => (a.viewed && o.covered !== "proof") || (!c.visual && !series && checked(o)));
+}
+function decisive(c: Case, d: Decision, proof: Observation[], a: Assessment) {
+  const first = proof[0],
+    last = proof.at(-1);
   if (
+    !first ||
+    !last ||
     c.blocked ||
     (c.intent === "UNCONFIRMED" && !d.confirmed_intent) ||
     (c.protected && !d.live) ||
@@ -190,7 +207,7 @@ function decisive(c: Case, d: Decision, first: Observation, last: Observation, a
     !d.authorized
   )
     return false;
-  if (c.transition && !transition(first, last, a)) return false;
+  if (!examined(c, d, proof, a) || (c.transition && !transition(first, last, a))) return false;
   if (d.rule === "Suggestion") {
     const { revision, build } = last.began.binding;
     return isDeepStrictEqual(a.confirmation, {
@@ -204,16 +221,18 @@ function decisive(c: Case, d: Decision, first: Observation, last: Observation, a
   return d.rule === "Current" || d.rule === "Ticket + Code";
 }
 export function grade(s: State, c: Case, attempt: Attempt): Verdict {
-  if (attempt.issued !== attempt.proof.length) return "BLOCKED";
+  if (
+    attempt.issued !== attempt.proof.length ||
+    attempt.proof.some((o) => mismatched(s.events.slice(0, s.events.indexOf(o))))
+  )
+    return "BLOCKED";
   const { decision: d, proof, assessment: a } = attempt;
-  const first = proof[0],
-    last = proof.at(-1);
+  const last = proof.at(-1);
   if (
     !a ||
-    !first ||
     !last?.screenshot ||
     a.batch !== last.began.binding.batch ||
-    !decisive(c, d, first, last, a) ||
+    !decisive(c, d, proof, a) ||
     !supported(c, d, a, proof) ||
     !independent(d, proof, a) ||
     !consistent(s, c, attempt, a, last.began.binding)

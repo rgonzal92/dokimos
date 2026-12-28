@@ -5,6 +5,8 @@ import {
   normalizeRoute,
   pageRoute,
   recordId,
+  sameAddress,
+  unfilled,
   urlPath,
 } from "../src/core/endpoints.ts";
 
@@ -41,4 +43,39 @@ test.each([
 
 test("extract a concrete URL path without query, fragment or host", () => {
   expect(urlPath("https://example.test/orders/42?actor=1#info")).toBe("/orders/42");
+});
+test.each([
+  ["/orders/17", "/orders/17", true],
+  ["/orders/17", "/orders/18", false],
+  ["/orders#", "/orders", true],
+  ["/orders?status=In Progress", "/orders?status=In%20Progress", true],
+  ["/orders?status=Open", "/orders?status=Closed", false],
+  ["/orders/:id", "/orders/123456789", true],
+  ["/orders/:id", "/orders/1/edit", false],
+  ["/orders/:id", "/orders", false],
+  ["/orders/[id]/lines", "/orders/9/lines", true],
+  ["/orders/:id?tab=lines", "/orders/9?tab=notes", false],
+  ["/orders?id={id}", "/orders?id=9", true],
+  ["/orders?id={id}", "/orders?id=9&all=1", false],
+  ["/#/orders/:id", "/#/orders/9", true],
+  ["/#/orders/:id", "/#/users/9", false],
+  ["/a.b/:id", "/axb/9", false],
+  ["/orders?q=a%2526b", "/orders?q=a%26b", false],
+  ["/orders?q=a%2526b", "/orders?q=a%2526b", true],
+  ["/orders/a%3Ab", "/orders/a%3ab", true],
+  ["/orders/%7Bid%7D", "/orders/9", true],
+])("the saved address %s and %s name the same place: %s", (saved, target, same) => {
+  expect(sameAddress(saved, `https://app.test${target}`)).toBe(same);
+});
+test.each([
+  ["/orders/:id", true],
+  ["/orders/%7Bid%7D", true],
+  ["/orders/%3Aid", true],
+  ["/docs/[...slug]", true],
+  ["/orders/%7Bid%7D?q=100%", true],
+  ["/search?q=100%", false],
+  ["/find?name=Jos%E9", false],
+  ["https://app.test:8080/orders", false],
+])("%s still has a blank to fill in: %s", (address, blank) => {
+  expect(unfilled(address)).toBe(blank);
 });

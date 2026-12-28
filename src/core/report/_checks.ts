@@ -119,7 +119,7 @@ export function group(s: State, d: Decision, b: Batch) {
   }
 }
 export function continuation(s: State, id: string) {
-  const o = s.last,
+  const o = s.recent,
     d = s.current?.decision;
   ensure(
     d && o?.kind === "observation" && o.began.binding.batch === id,

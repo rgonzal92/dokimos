@@ -298,6 +298,21 @@ test("labels, links over two lines and shadow content are not mistaken for cover
   expect(page.url()).toContain("#x");
   expect(await page.title()).toBe("2");
 });
+test.each([
+  ["/orders/:id", true],
+  ["/orders/{orderId}/lines", true],
+  ["/orders/[id]", true],
+  ["#/orders/:id", true],
+  ["/orders?id={id}", true],
+  ["/slots/12:30", false],
+  ["/orders?state=[open]&at=10:15", false],
+])("goto %s is refused as unfilled: %s", async (target, refused) => {
+  const { run, page } = await live("Ready");
+  const start = page.url();
+  if (refused) await expect(run([{ op: "goto", target }])).rejects.toThrow(/Fill in the record/);
+  else await run([{ op: "goto", target }]);
+  expect(page.url() === start).toBe(refused);
+});
 test("navigation stays within configured hosts and history", async () => {
   const { run, page } = await live("Ready");
   await run([{ op: "goto", target: "/?region=west" }]);

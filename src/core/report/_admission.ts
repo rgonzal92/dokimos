@@ -255,7 +255,7 @@ function issue(s: State, c: Case, b: Batch) {
   const a = exact(s, b),
     d = a.decision;
   ensure(!s.ids.has(b.batch), "Use a fresh batch ID.");
-  ensure(!d.intermittent || s.last === d, "Use an intermittent batch immediately after its decision.");
+  ensure(!d.intermittent || s.recent === d, "Use an intermittent batch immediately after its decision.");
   ensure(
     !["Gap", "Stale Case"].includes(d.rule) &&
       d.authorized &&
@@ -308,6 +308,7 @@ function assess(s: State, c: Case, a: Assessment) {
   ensure(a.relevance !== "unrelated" || a.exclusion.trim(), "Explain unrelated activity.");
   if (!isDeepStrictEqual(a.general, current.decision.general)) a.decisive = false;
   a.require_same_record = true;
+  a.viewed ??= false;
 }
 function fault(s: State, f: Fault) {
   const a = s.current;
@@ -315,7 +316,7 @@ function fault(s: State, f: Fault) {
     a &&
       same(a.decision, f) &&
       !a.assessment &&
-      (!a.fault || (s.last === a.fault && a.fault.category === "unknown")),
+      (!a.fault || (s.recent === a.fault && a.fault.category === "unknown")),
     "Classify only the active attempt before assessment.",
   );
   ensure(

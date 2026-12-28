@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type * as v from "valibot";
 import { buildHash } from "../core/build.ts";
-import { currentSourceLine, knownId, loadConfig } from "../core/config.ts";
+import { allowed, currentSourceLine, knownId, loadConfig, signInUrl } from "../core/config.ts";
+import { declaredPageRoute, normalizeRoute } from "../core/endpoints.ts";
 import type { act } from "../core/models.ts";
 import {
   admit,
@@ -24,6 +25,7 @@ import {
   selected,
   settings,
   type Ticket,
+  validateResume,
 } from "../core/report/index.ts";
 import { readMap } from "./codemap/lookup.ts";
 
@@ -232,6 +234,30 @@ function bind(s: State, b: Batch, o: Options) {
   if (r && !firstMissing) bindComponents(r, b, c, d, fix);
   else single(s, b, d, c, fix, (o.now ?? Date.now)());
 }
+function reachable(s: State, path: string, workspace: string) {
+  const { app } = environment(workspace);
+  const url = new URL(path, app.base_url).href;
+  ensure(allowed(app, url) && !signInUrl(app, url), "Use an application address in resume.path.");
+  const route = declaredPageRoute(path.split(/[?#]/)[0]?.replace(/\{[^/]*\}|\[[^/]*\]/g, ":id") ?? "");
+  const known = [normalizeRoute(path), route];
+  const opened = [...s.observed.values()].some(
+    (o) => o.began.ops[0] === "goto" && o.completed > 0 && known.includes(o.route ?? ""),
+  );
+  ensure(
+    opened || knownPage(workspace, path, route),
+    "Open this Page with goto once, or use one from the Source Map.",
+  );
+}
+function basis(s: State, e: Decision, workspace: string) {
+  validateResume(e);
+  if (e.resume) reachable(s, e.resume.path, workspace);
+  if (e.deployment)
+    confirm(
+      e.deployment,
+      s.start.versions,
+      !!s.start.versions.length || !!Object.keys(s.start.unrecorded).length,
+    );
+}
 export function supply(run: string, s: State, e: Entry, o: Options, continuing = false) {
   if (e.kind === "batch") {
     identifier(e.record);
@@ -245,12 +271,7 @@ export function supply(run: string, s: State, e: Entry, o: Options, continuing =
     ensure(s.start.ticket, "Refresh Jira only on a ticket run.");
     e.jira = o.ticket?.(s.start) ?? { site: "", claims: [], inferred: {} };
   }
-  if (e.kind === "decision" && e.deployment)
-    confirm(
-      e.deployment,
-      s.start.versions,
-      !!s.start.versions.length || !!Object.keys(s.start.unrecorded).length,
-    );
+  if (e.kind === "decision") basis(s, e, o.workspace);
   source(s, e, o.workspace);
   if (e.kind === "review")
     review(run, s, e, {
@@ -364,4 +385,4 @@ function localHandler(nav: NonNullable<Batch["navigation"]>) {
 }
 
 import { dependent, review } from "../core/report/index.ts";
-import { visit } from "./report-visit.ts";
+import { knownPage, visit } from "./report-visit.ts";
