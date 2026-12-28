@@ -46,11 +46,32 @@ export function recordId(route: string, path: string) {
   return pattern.join("/") === path ? id : "";
 }
 
-export function matches(template: string, path: string) {
-  const pattern = template.toLowerCase().split(" ", 1)[0] ?? "";
+const parameter = /\{\*{0,2}[^{}/]*\}|\$\{[^{}]*\}/g;
+function template(path: string) {
+  return path.replace(parameter, "{param}").replace(/\/:\w+\??(?=\/|$)/g, "/{param}");
+}
+
+export function restContract(verb: string, path: string) {
+  if (!/^[A-Z]+$/.test(verb) || !path.startsWith("/")) return [];
+  const clean = path.length > 1 ? path.replace(/\/+$/, "") : path;
+  const optional = /^(.*)\/\{\w+(?::[^{}/]*)?(?:\?|=[^{}]*)\}$/.exec(clean)?.[1];
+  const all = optional === undefined ? [clean] : [clean, optional || "/"];
+  return all.map((item) => `rest:${verb} ${template(item).toLowerCase()}`);
+}
+export function fieldContract(category: string, field: string) {
+  if (!/^(?:query|mutation|subscription)$/.test(category) || !/^[A-Za-z_]\w*$/.test(field)) return "";
+  const name = field.charAt(0).toLowerCase() + field.slice(1);
+  return `gql:${category.charAt(0).toUpperCase()}${category.slice(1)}.${name}`;
+}
+export function contractPath(name: string) {
+  return /^rest:[A-Z]+ (\/.*)$/.exec(name)?.[1] ?? "";
+}
+
+export function matches(declared: string, path: string) {
+  const pattern = template((contractPath(declared) || declared).split(" ", 1)[0] ?? "").toLowerCase();
   const target = path.toLowerCase();
-  if (pattern === target) return true;
-  if (!target.startsWith("/") || !pattern.includes("{")) return false;
+  if (pattern === target || pattern === template(target)) return true;
+  if (!target.startsWith("/") || !pattern.includes("{param}")) return false;
   const values = target.split("/");
   const parts = pattern.split("/");
   return (
@@ -59,8 +80,7 @@ export function matches(template: string, path: string) {
       const value = values[i];
       return (
         value === part ||
-        (!!value &&
-          (/^\{\w+\}$/.test(part) || (/^v\{\w+:apiversion\}$/.test(part) && /^v\d+(?:\.\d+)?$/.test(value))))
+        (!!value && (part === "{param}" || (part === "v{param}" && /^v\d+(?:\.\d+)?$/.test(value))))
       );
     })
   );

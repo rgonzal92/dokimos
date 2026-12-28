@@ -1,23 +1,32 @@
 import type { SgNode } from "@ast-grep/napi";
 import type { CodeSymbol } from "../../store/codemap/types.ts";
+import { dropInternal, inheritAttributes, linkRequests, linkServices } from "./_bind.ts";
+import { access } from "./_guards.ts";
 import { type Attributes, children, hasModifier, nameOf, symbol } from "./_syntax.ts";
+import { has, Types } from "./_types.ts";
 
 export function registrations(root: SgNode) {
   const found: CodeSymbol[] = [];
   for (const call of root.findAll({ rule: { kind: "invocation_expression" } })) {
     const fn = call.field("function");
     const name = fn?.field("name") ?? fn;
-    const key = /^AddType\s*<\s*([\w.]+)\s*>$/.exec(name?.text() ?? "")?.[1];
-    if (key) found.push(symbol(call, "registration", key.split(".").at(-1) ?? key, { owner: key }));
+    const [, root, key] =
+      /^Add(?:(Query|Mutation|Subscription)?Type|TypeExtension)\s*<\s*([\w.]+)\s*>$/.exec(
+        name?.text() ?? "",
+      ) ?? [];
+    const category = root?.toLowerCase() ?? "";
+    if (key) found.push(symbol(call, "registration", key.split(".").at(-1) ?? key, { owner: key, category }));
   }
   return found;
 }
 
 function markers(attrs: Attributes) {
   return attrs.flatMap((attr) => {
+    const root = /^(Query|Mutation|Subscription)Type$/.exec(attr.name);
+    if (root?.[1]) return [root[1].toLowerCase()];
     const text = attr.name + (attr.arguments === undefined ? "" : `(${attr.arguments})`);
     const match =
-      /^ExtendObjectType\s*(?:<\s*|\(\s*(?:OperationTypeNames\.|"|typeof\(\s*))(Query|Mutation|Subscription)\s*(?:>|"?\s*\)+)$/.exec(
+      /^ExtendObjectType\s*(?:<\s*|\(\s*(?:Name\s*=\s*)?(?:OperationTypeNames\.|"|typeof\(\s*))(Query|Mutation|Subscription)\s*(?:>|"?\s*\)+)$/.exec(
         text,
       );
     return match?.[1] ? [match[1].toLowerCase()] : [];
@@ -26,9 +35,11 @@ function markers(attrs: Attributes) {
 
 export function resolver(method: SgNode, attrs: Attributes, owner: string) {
   const action = nameOf(method).replace(/Async$/, "");
+  const root = attrs.find((a) => /^(?:Query|Mutation|Subscription)$/.test(a.name))?.name.toLowerCase();
   const alias = attrs.find((a) => a.name === "GraphQLName")?.literal ?? action.replace(/^Get/, "");
-  const category = attrs.some((a) => a.name === "Subscribe") ? "subscription" : "";
-  return symbol(method, "csharp-method", action, { owner, aliases: [alias], category });
+  const category = root ?? (attrs.some((a) => a.name === "Subscribe") ? "subscription" : "");
+  const kind = root ? "resolver" : "csharp-method";
+  return symbol(method, kind, action, { owner, aliases: [alias], category, method: nameOf(method) });
 }
 
 function typeName(node: SgNode) {
@@ -36,7 +47,25 @@ function typeName(node: SgNode) {
   return nameOf(node) + (params ? `#${children(params, "type_parameter").length}` : "");
 }
 
-export function typeHeader(cls: SgNode, prefix: string, attrs: Attributes) {
+export function usings(root: SgNode): CodeSymbol["refs"] {
+  return root.findAll({ rule: { kind: "using_directive" } }).map((node) => {
+    const text = node.text().replace(/^(?:global\s+)?using\s+(?:static\s+)?|\s*;$/g, "");
+    return text.includes("=") ? ["alias", text.replace(/\s+/g, "")] : ["using", text];
+  });
+}
+function traits(cls: SgNode, attrs: Attributes) {
+  const refs: CodeSymbol["refs"] = [];
+  if (cls.kind() === "interface_declaration") refs.push(["interface", ""]);
+  if (hasModifier(cls, "abstract")) refs.push(["abstract", ""]);
+  if (attrs.some((a) => a.name === "AllowAnonymous")) refs.push(["anonymous", ""]);
+  for (const list of children(cls, "base_list"))
+    for (const base of list.namedChildren()) refs.push(["base", base.text().replace(/\s*\(.*$/s, "")]);
+  for (const { name, literal } of attrs)
+    if (name === "Route" && literal !== undefined) refs.push(["route", literal]);
+  return refs;
+}
+
+export function typeHeader(cls: SgNode, prefix: string, attrs: Attributes, context: CodeSymbol["refs"]) {
   const parents = cls
     .ancestors()
     .filter((n) => /^(?:namespace|class|record|struct)_declaration$/.test(String(n.kind())));
@@ -44,6 +73,8 @@ export function typeHeader(cls: SgNode, prefix: string, attrs: Attributes) {
   return symbol(cls, "csharp-type", key, {
     aliases: markers(attrs),
     category: hasModifier(cls, "partial") ? "partial" : "",
+    refs: [...context, ...traits(cls, attrs)],
+    rules: access(attrs),
   });
 }
 
@@ -53,11 +84,12 @@ function short(key: string) {
 
 function roots(files: ReadonlyMap<string, CodeSymbol[]>) {
   const types: CodeSymbol[] = [];
-  const registered = new Set<string>();
+  const registered = new Map<string, string>();
   for (const items of files.values()) {
     for (const item of items) {
-      if (item.kind === "registration" && typeof item.owner === "string") registered.add(item.owner);
-      if (item.kind === "csharp-type") types.push(item);
+      if (item.kind === "registration" && typeof item.owner === "string")
+        registered.set(item.owner, item.category || "registered");
+      if (item.kind === "csharp-type" && !has(item, "interface")) types.push(item);
     }
   }
   const grouped = Map.groupBy(types, (t) => t.name);
@@ -68,10 +100,11 @@ function roots(files: ReadonlyMap<string, CodeSymbol[]>) {
     const bound =
       (key.includes(".") && registered.has(key)) || (owners.get(name)?.length === 1 && registered.has(name));
     const markers = new Set(parts.flatMap((part) => part.aliases));
+    const root = registered.get(key) ?? registered.get(name) ?? "registered";
     if (!markers.size && !bound) continue;
     const conflict =
       markers.size > 1 || (parts.length > 1 && parts.some((part) => part.category !== "partial"));
-    categories.set(key, conflict ? "conflict" : (markers.values().next().value ?? "registered"));
+    categories.set(key, conflict ? "conflict" : (markers.values().next().value ?? root));
   }
   return categories;
 }
@@ -80,6 +113,7 @@ function bindMethod(item: CodeSymbol, category: string, service: CodeSymbol | un
   if (
     category &&
     category !== "conflict" &&
+    item.category !== "private" &&
     (!item.category || category === "registered" || item.category === category)
   ) {
     item.kind = "resolver";
@@ -91,35 +125,50 @@ function bindMethod(item: CodeSymbol, category: string, service: CodeSymbol | un
   return false;
 }
 
-function bindFile(symbols: CodeSymbol[], categories: Map<string, string>) {
-  let category = "",
-    count = 0,
-    keepChecks = false;
+function bindMethods(symbols: CodeSymbol[], categories: Map<string, string>) {
+  let category = "";
   let service: CodeSymbol | undefined;
   for (const item of symbols) {
     if (item.kind === "csharp-type") {
       service = undefined;
       category = categories.get(item.name) ?? "";
       if (category !== "conflict") continue;
-      item.kind = "conflict";
-      item.name = short(item.name);
+      Object.assign(item, { kind: "conflict", name: short(item.name), refs: [], rules: [] });
       item.issues.push("limit: conflicting partial roots");
-    } else if (item.kind === "csharp-method") {
-      const resolved = bindMethod(item, category, service);
-      keepChecks = resolved || !!service;
-      if (!resolved) continue;
-    } else if (item.kind === "csharp-guard") {
+    } else if (item.kind === "csharp-method") bindMethod(item, category, service);
+    else if (services.has(item.kind)) service = item;
+  }
+}
+const services = new Set(["handler", "validator", "consumer", "worker"]);
+
+function keepLinked(symbols: CodeSymbol[]) {
+  let count = 0,
+    keepChecks = false,
+    service = false;
+  for (const item of symbols) {
+    if (item.kind === "injection") continue;
+    if (item.kind === "csharp-type" || item.kind === "csharp-method") {
+      service &&= item.kind === "csharp-method";
+      keepChecks = service;
+      continue;
+    }
+    if (item.kind === "csharp-guard") {
       if (!keepChecks) continue;
       item.kind = "guard";
-    } else if (["handler", "validator", "consumer", "worker"].includes(item.kind)) {
-      service = item;
-    }
+    } else if (item.method) keepChecks = true;
+    else if (services.has(item.kind)) service = true;
     symbols[count++] = item;
   }
   symbols.length = count;
+  dropInternal(symbols);
 }
 
 export function bindCsharp(files: ReadonlyMap<string, CodeSymbol[]>) {
+  const types = new Types(files);
   const categories = roots(files);
-  for (const items of files.values()) bindFile(items, categories);
+  inheritAttributes(types, files);
+  for (const items of files.values()) bindMethods(items, categories);
+  linkServices(types, files);
+  linkRequests(types, files);
+  for (const items of files.values()) keepLinked(items);
 }

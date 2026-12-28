@@ -1,10 +1,55 @@
-import { type DefinitionNode, Kind, parse, print, type TypeNode, visit } from "graphql";
+import {
+  type DefinitionNode,
+  Kind,
+  parse,
+  print,
+  type SelectionSetNode,
+  type TypeNode,
+  visit,
+} from "graphql";
 import ts from "typescript";
+import { fieldContract } from "../../core/endpoints.ts";
 import type { CodeSymbol } from "../../store/codemap/types.ts";
 import { relative } from "./compiler.ts";
 import { declaration, issue, line, reference, type Scope, symbol, unwrap } from "./syntax.ts";
 
 const nameOf = (node: TypeNode) => print(node).replace(/[[\]!]/g, "");
+type Roots = ReadonlyMap<string, string>;
+const defaults: Roots = new Map(["query", "mutation", "subscription"].map((op) => [upper(op), op]));
+function upper(text: string) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+function roots(nodes: readonly DefinitionNode[]) {
+  const found = nodes.flatMap((node) =>
+    node.kind === Kind.SCHEMA_DEFINITION || node.kind === Kind.SCHEMA_EXTENSION
+      ? (node.operationTypes ?? []).map((item) => [item.type.name.value, item.operation] as const)
+      : [],
+  );
+  return found.length ? new Map<string, string>(found) : defaults;
+}
+function selected(set: SelectionSetNode): string[] {
+  return set.selections.flatMap((item) => {
+    if (item.kind === Kind.INLINE_FRAGMENT) return selected(item.selectionSet);
+    return item.kind === Kind.FIELD && item.name.value !== "__typename" ? [item.name.value] : [];
+  });
+}
+function rootFields(node: DefinitionNode, types: Roots, offset: number) {
+  if (node.kind !== Kind.OBJECT_TYPE_DEFINITION && node.kind !== Kind.OBJECT_TYPE_EXTENSION) return [];
+  const category = types.get(node.name.value);
+  if (!category) return [];
+  return (node.fields ?? []).map((field) => {
+    const at = offset + (field.loc?.startToken.line ?? 1);
+    const item = symbol("contract", fieldContract(category, field.name.value), at);
+    Object.assign(item, { category, owner: "graphql", aliases: [field.name.value] });
+    for (const arg of field.arguments ?? []) {
+      const type = nameOf(arg.type);
+      const required = arg.type.kind === Kind.NON_NULL_TYPE && !arg.defaultValue;
+      item.rules.push([arg.name.value, required ? "required" : "optional", type]);
+      item.refs.push(["enum", type], ["input", type]);
+    }
+    return item;
+  });
+}
 function definition(node: DefinitionNode, offset: number) {
   const at = offset + (node.loc?.startToken.line ?? 1);
   if (node.kind === Kind.OPERATION_DEFINITION || node.kind === Kind.FRAGMENT_DEFINITION) {
@@ -18,9 +63,13 @@ function definition(node: DefinitionNode, offset: number) {
     if (op) {
       item.category = node.operation;
       item.aliases.push(`${item.name}Document`);
-      for (const field of node.selectionSet.selections)
-        if (field.kind === Kind.FIELD) item.refs.push(["resolver", field.name.value]);
+      for (const field of selected(node.selectionSet)) item.refs.push(["resolver", field]);
       for (const variable of node.variableDefinitions ?? []) item.refs.push(["input", nameOf(variable.type)]);
+    }
+    const root = !op && defaults.get(node.typeCondition.name.value);
+    if (root) {
+      item.category = root;
+      for (const field of selected(node.selectionSet)) item.refs.push(["resolver", field]);
     }
     for (const name of item.spreads) item.refs.push(["fragment", name]);
     return item;
@@ -51,7 +100,10 @@ function schema(node: DefinitionNode, at: number) {
 export function documents(text: string, offset = 0, inline = false): CodeSymbol[] {
   try {
     const items: CodeSymbol[] = [];
-    for (const node of parse(text, { maxTokens: 100000 }).definitions) {
+    const { definitions } = parse(text, { maxTokens: 100000 });
+    const types = roots(definitions);
+    for (const node of definitions) {
+      items.push(...rootFields(node, types, offset));
       const item = definition(node, offset);
       if (item) items.push(item);
     }

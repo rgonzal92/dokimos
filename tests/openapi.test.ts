@@ -24,13 +24,13 @@ paths:
   expect(notes).toEqual([]);
   expect(symbols).toMatchObject([
     {
-      name: "/orders/{id} GET",
-      kind: "api",
+      name: "rest:GET /orders/{param}",
+      kind: "contract",
       category: "GET",
       owner: "openapi",
       aliases: ["/orders/{id}", "orderDetails"],
     },
-    { name: "/orders/{id} DELETE", category: "DELETE" },
+    { name: "rest:DELETE /orders/{param}", category: "DELETE" },
   ]);
   expect(symbols[0]?.rules).toEqual(
     expect.arrayContaining([
@@ -102,7 +102,7 @@ test("Swagger 2 keeps basePath and boolean exclusive bounds, including body refe
   };
   const { symbols, notes } = openapi(JSON.stringify(spec));
   expect(notes).toEqual([]);
-  expect(symbols[0]?.name).toBe("/v2/orders POST");
+  expect(symbols[0]?.name).toBe("rest:POST /v2/orders");
   expect(symbols[0]?.rules).toEqual(
     expect.arrayContaining([
       ["count", "GreaterThan", "1"],
@@ -189,7 +189,7 @@ test("a byte order mark does not hide a JSON document", () => {
   const { symbols } = openapi(
     `\uFEFF${JSON.stringify({ openapi: "3.1.0", paths: { "/orders": { get: {} } } })}`,
   );
-  expect(symbols.map((s) => s.name)).toEqual(["/orders GET"]);
+  expect(symbols.map((s) => s.name)).toEqual(["rest:GET /orders"]);
 });
 test("large YAML exports can merge one shared response into hundreds of operations", () => {
   const operations = Array.from(
@@ -310,7 +310,7 @@ test("unsupported path placeholders are withheld instead of collapsing to anothe
     paths: { "/orders/{id}2": { get: {} }, "/orders/{id}{other}": { post: {} }, "/safe": { get: {} } },
   };
   const result = openapi(JSON.stringify(doc));
-  expect(result.symbols.map((s) => s.name)).toEqual(["/safe GET"]);
+  expect(result.symbols.map((s) => s.name)).toEqual(["rest:GET /safe"]);
   expect(result.notes).toContain("OpenAPI unsafe or unsupported path withheld");
 });
 
@@ -346,10 +346,10 @@ test("each operation uses its closest static server prefix without importing an 
     }),
   );
   expect(result.symbols.map((s) => s.name)).toEqual([
-    "/v1/rate GET",
-    "/api/v2/items GET",
-    "/v3/items POST",
-    "/v1/other GET",
+    "rest:GET /v1/rate",
+    "rest:GET /api/v2/items",
+    "rest:POST /v3/items",
+    "rest:GET /v1/other",
   ]);
   expect(JSON.stringify(result)).not.toContain("example.test");
   expect(result.notes).toEqual([]);
@@ -370,5 +370,7 @@ test("a rejected path reference leaves an issue on the local operation and a not
   const paths = { "/items": { ...blocked, get: {} }, "/orders": { $ref: "#/parts/missing" } };
   const { notes, symbols } = openapi(JSON.stringify({ openapi: "3.1.0", paths }));
   expect(notes).toEqual(["OpenAPI external reference refused", "OpenAPI reference unavailable"]);
-  expect(symbols).toMatchObject([{ name: "/items GET", issues: ["OpenAPI external reference refused"] }]);
+  expect(symbols).toMatchObject([
+    { name: "rest:GET /items", issues: ["OpenAPI external reference refused"] },
+  ]);
 });

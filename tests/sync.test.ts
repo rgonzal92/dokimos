@@ -327,34 +327,6 @@ test("only safe source files count and a previous Git repository cannot fall bac
   expect(() => syncMap(path, repos, { git: () => null })).toThrow(/Git could not list/);
 });
 
-test("a server link needs a single application pairing, even when only one backend has a match", () => {
-  const { root, repos, path, file } = sample();
-  const service = join(root, "../service"),
-    other = join(root, "../other");
-  mkdirSync(service);
-  mkdirSync(other);
-  file("edit.tsx", `export function Edit(){fetch('/api/orders');return null}`);
-  writeFileSync(
-    join(service, "Orders.cs"),
-    '[Route("api/orders")] public class OrdersController { [HttpGet] public object List(){return null;} }',
-  );
-  const pair = [...repos, { id: "api", role: "backend", root: service }];
-  const db = connectMap(path);
-  try {
-    const targets = () =>
-      db
-        .prepare("SELECT name FROM code_nodes JOIN code_edges ON node_id=dst WHERE code_edges.kind='api'")
-        .pluck()
-        .all();
-    syncMap(path, pair);
-    expect(targets()).toContain("/api/orders");
-    syncMap(path, [...pair, { id: "other", role: "backend", root: other }]);
-    expect(targets()).toEqual([]);
-  } finally {
-    db.close();
-  }
-});
-
 test.each([
   "let found = false; found &&= CHECK",
   "let found = true; found ||= CHECK",
@@ -515,9 +487,12 @@ test("a dynamic HTTP verb and a mutation sharing a query name never imply a veri
   syncMap(path, [...repos, { id: "service", role: "backend", root: service }]);
   const db = connectMap(path);
   try {
-    expect(db.prepare("SELECT count(*) FROM code_edges WHERE kind IN ('api','resolver')").pluck().get()).toBe(
-      0,
-    );
+    expect(
+      db
+        .prepare("SELECT count(*) FROM code_edges x JOIN code_edges y ON x.dst=y.src AND y.kind='handles'")
+        .pluck()
+        .get(),
+    ).toBe(0);
     expect(db.prepare("SELECT count(*) FROM code_nodes WHERE kind IN ('api','resolver')").pluck().get()).toBe(
       2,
     );

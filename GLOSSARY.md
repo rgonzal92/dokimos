@@ -56,6 +56,12 @@ blocker
 **UI Text**: A visible label or message indexed from source, used to match
 ticket words to Pages. _Avoid_: copy, string
 
+**API Contract**: One shared entry in the **Source Map** for a server
+address, such as `rest:PUT /api/orders/{param}` or `gql:Mutation.cancelOrder`.
+Every caller links to it and it links to the one server method that handles
+it. The name comes from source. It proves neither deployment nor a live call.
+_Avoid_: contract alone (that is an Evidence Declaration), endpoint
+
 **Evidence Declaration**: A Workspace-scoped local record anchored to a source
 file and digest in the Source Map. Its kind is a Setting, Contract, Requirement,
 Observation or Code Lead. _Avoid_: knowledge input, knowledge record (outside

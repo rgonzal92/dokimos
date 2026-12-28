@@ -337,6 +337,11 @@ and colons can hide a name. Unsafe paths or damaged records stop the lookup.
 | `export limit` | Following exports reached the lookup limit. |
 | `unsupported project config` | The project settings could not be resolved safely. |
 | `ambiguous project` | Multiple project configurations could apply. |
+| `API Contract has no mapped handler` | A request has no matching server method in the configured sources. |
+| `ambiguous API handler` | Several server methods answer the same address. |
+| `conflicting API schemas` | Copies of a schema describe the same operation differently. |
+| `ambiguous service implementation` | Several classes could stand behind an injected interface. |
+| `Gap: file changed during sync. Sync again` | The saved entry matches the text read before the edit. |
 
 ## Source coverage and route history
 
@@ -377,8 +382,9 @@ component in its `render` callback. Check any condition and possible redirect.
 Use `impact -- /api/Views` to list a controller's actions, including actions
 with absolute paths. Query an action's own path to narrow the list. A literal
 request can match a plain parameter such as
-`{id}` or a version such as `v{version:apiVersion}`. A unique action must
-match the HTTP method. A store instance's `baseUrl` field can supply a path
+`{id:guid}` or a version such as `v{version:apiVersion}`. A unique action must
+match the HTTP method. Callers and the action share one **API Contract**, such
+as `rest:PUT /api/views/{param}`, which is also a valid target. A store instance's `baseUrl` field can supply a path
 from a local constant. The actual server remains unverified. An endpoint
 lookup can show callers in standalone scripts even without a mapped page.
 `trace` prefers a declared page when a page and endpoint share a path.

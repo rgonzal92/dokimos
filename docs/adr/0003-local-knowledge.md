@@ -193,7 +193,8 @@ listing inside a repository cannot authorize a wider directory scan.
 Keep raw route declarations for source citations. Join them to normalized
 Pages, retain browser-owned controls and preserve Route Samples without
 their query strings. Resolve server references within the same repository
-first. A link across repositories needs a unique frontend and backend pair.
+first. API Contracts (0.2.12) replace the earlier need for a unique frontend
+and backend pair.
 
 Run saved lookups with a read-only connection and a process deadline. A
 Context Packet can cite approved evidence and open Findings from the separate
@@ -267,3 +268,35 @@ Save the text that was read and report a Gap on that file. The next sync
 reads it again because its digest differs. A replaced folder, failed listing,
 changed Git commit or newer completed sync still stops the refresh, because
 the result could mix two revisions.
+
+## API Contracts (0.2.12)
+
+Give each server address one entry that every caller shares. Use
+`rest:<METHOD> <path>` in lower case with `{param}` for any parameter, or
+`gql:<Root>.<field>`. Cite the schema or OpenAPI file when there is one, then
+the handler, then the request. Matching schema copies count as one. If copies
+disagree, keep the links, withhold the rules and record the conflict.
+
+This replaces the earlier rule that a link across repositories needs a unique
+frontend and backend pair. Any number of callers and front ends can share a
+contract. Only competing server handlers are ambiguous. A repository with its
+own handler uses it. Otherwise the only handler across every configured
+backend is used. Two unrelated applications in one Workspace can therefore
+link when an address matches and a single handler exists, so map them
+separately.
+
+A fixed path segment beats a parameter. Route constraints such as `{id:guid}`
+are dropped, so two actions that differ only by constraint are ambiguous.
+A request's unknown base address is ignored. A base that adds a path prefix
+leaves the request without a handler, which `map unresolved` reports.
+
+Follow a call on an injected interface to its one concrete class. Match type
+names by namespace, `using` lines and aliases. Leave out abstract classes and
+test projects. When several classes remain, use the one registered with
+`AddScoped`, `AddTransient`, `AddSingleton` or `AddHttpClient`, or record the
+call as ambiguous. Only methods reached from an endpoint, resolver or handler
+get an entry. An index.scip still refines request, handler and validator links.
+
+Read `[Route]` from the nearest controller class that has one and add every
+inherited `[Authorize]`. `[AllowAnonymous]` removes them. This matches the web
+framework and makes no claim about policies set in startup code.

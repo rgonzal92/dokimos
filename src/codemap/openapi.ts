@@ -1,5 +1,6 @@
 import * as v from "valibot";
 import { parse } from "yaml";
+import { restContract } from "../core/endpoints.ts";
 import { codeSymbol } from "../core/models.ts";
 import { choice, describeRule } from "../core/rules.ts";
 import { mask, shown, shownPattern } from "../core/sanitize.ts";
@@ -203,8 +204,8 @@ function endpoint(path: string, verb: string, item: ObjectMap, op: ObjectMap, is
   const aliases = [path];
   if (name(op.operationId)) aliases.push(op.operationId);
   return v.parse(codeSymbol, {
-    kind: "api",
-    name: `${path} ${verb}`,
+    kind: "contract",
+    name: restContract(verb, path)[0] ?? path,
     category: verb,
     owner: "openapi",
     line: 1,
