@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { connectLedger } from "../src/store/db.ts";
+import { flock } from "../src/core/linux.ts";
+import { connectLedger, runLedger } from "../src/store/db.ts";
 import { allowUnrecorded, readRun, startRun } from "../src/store/report.ts";
 
 const order = {
@@ -146,6 +147,58 @@ test("ticket PASS needs a decisive screenshot on the target Page, still availabl
   expect(completedCases(db, "trial", root)).toEqual([]);
   allowUnrecorded(db);
   await expect(append({ ...decision, attempt: 2 })).rejects.toThrow(/closed/);
+});
+
+test("failed publication keeps the run closed and allows regeneration without replay", async () => {
+  const { root, db } = workspace();
+  startRun(db, "trial", start, root);
+  const folder = join(root, ".dokimos/runs/trial");
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const fd = openSync(folder, "r");
+  try {
+    flock(fd, { nonblocking: true });
+    await expect(report(["trial", "--finish"], "", root)).rejects.toThrow(
+      /trial is already closed.*[.]dokimos\/runs\/trial\/report.md.*report trial.*Do not repeat browser steps/,
+    );
+  } finally {
+    closeSync(fd);
+  }
+  allowUnrecorded(db);
+  const events = readRun(db, "trial");
+  expect(events.map((e) => e.kind)).toEqual(["start", "finish"]);
+  const text = await report(["trial"], "", root);
+  expect(text).toContain("Run finished");
+  const current = runLedger(root);
+  try {
+    await expect(report(["trial"], "", root)).rejects.toThrow(/in progress/);
+  } finally {
+    current.close();
+  }
+  expect(await report(["trial"], "", root)).toBe(text);
+  expect(readFileSync(join(folder, "report.md"), "utf8")).toContain(text);
+  expect(readRun(db, "trial")).toEqual(events);
+});
+
+test("a deferred commit failure leaves the preview intact and the run open", async () => {
+  const { root, db } = workspace();
+  startRun(db, "trial", start, root);
+  await report(["trial"], "", root);
+  const path = join(root, ".dokimos/runs/trial/report.md");
+  const before = readFileSync(path, "utf8");
+  const fault = (workspace: string) => {
+    const ledger = runLedger(workspace);
+    ledger.db.exec(`
+      CREATE TEMP TABLE parent (id INTEGER PRIMARY KEY);
+      CREATE TEMP TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+      CREATE TEMP TRIGGER fail_commit AFTER INSERT ON main.run_events BEGIN
+        INSERT INTO child VALUES (1);
+      END;`);
+    return ledger;
+  };
+  await expect(report(["trial", "--finish"], "", root, fault)).rejects.toThrow(/FOREIGN KEY/);
+  expect(readFileSync(path, "utf8")).toBe(before);
+  expect(readRun(db, "trial").map((e) => e.kind)).toEqual(["start"]);
+  expect(() => allowUnrecorded(db)).toThrow(/active/);
 });
 
 import { evaluateRun, nextCheck, recordSession } from "../src/store/report.ts";
