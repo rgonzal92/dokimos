@@ -166,7 +166,7 @@ test("a blocked ticket still reports while linked and unlinked guesses remain ad
   expect(start.gaps.join("\n")).toContain("Maybe allowed");
   const result = evaluate(active([start]), () => false);
   expect(result.review.unresolved).toEqual([]);
-  expect(report("trial", result)).toContain("Ticket verdict BLOCKED");
+  expect(report("trial", result).text).toContain("Ticket verdict BLOCKED");
 });
 test("ticket scope keeps mixed links and requested checks needing a new answer", () => {
   const original = update(ticket(), {
