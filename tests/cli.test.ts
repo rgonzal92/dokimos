@@ -109,6 +109,32 @@ test("initialization refuses a linked destination without writing outside the wo
   expect(existsSync(join(cwd, "config.toml"))).toBe(false);
 });
 
+test("a refused ticket scope leaves the run ID available for standalone use", () => {
+  init();
+  writeFileSync(join(cwd, "ticket.txt"), "Catalog");
+  run("plans", "seed", "DEMO-7", "--paste", "@ticket.txt", "--name", "demo");
+  const data = {
+    obligations: [{ id: "risk", origin: "ai", text: "Filter" }],
+    cases: [
+      {
+        id: "C1",
+        obligation_ids: ["risk"],
+        intent: "CHECK BEHAVIOR",
+        priority: "P1",
+        status: "UNCONFIRMED",
+        source: "Suggestion",
+        expected: "Filter",
+        steps: "Inspect catalog",
+      },
+    ],
+    final: true,
+  };
+  run("plans", "save", "demo", "--record", JSON.stringify(data));
+  const start = ["plans", "start", "demo", "--run", "trial"];
+  expect(cli(...start, "--command", "test").error).toContain("Include at least one ticket claim.");
+  expect(run(...start)).toContain("C1");
+});
+
 test("a copied case digest cannot count a different ticket toward a saved plan", () => {
   init();
   run("plans", "seed", "/orders", "--name", "ticket");
