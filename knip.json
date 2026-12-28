@@ -5,6 +5,7 @@
     "tests/**/*.test.ts",
     "tests/mapper-benchmark.ts",
     "tests/ticket-benchmark.ts",
+    "tests/plan-benchmark.ts",
     "tests/ticket-meter.ts",
     "scripts/build-guard.mjs",
     "scripts/build-readers.mjs",
