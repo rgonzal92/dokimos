@@ -10,19 +10,26 @@ import type { Locator } from "../core/models.ts";
 import { evidenceText, shown } from "../core/sanitize.ts";
 import { write } from "./db.ts";
 
+function lookupPage(db: Database) {
+  return db.prepare<[string | null], number>("SELECT page_id FROM pages WHERE route_pattern=?").pluck();
+}
+
 export function pageId(db: Database, route: string | null) {
-  return (
-    db
-      .prepare<[string | null], number>("SELECT page_id FROM pages WHERE route_pattern=?")
-      .pluck()
-      .get(route) ?? 0
-  );
+  return lookupPage(db).get(route) ?? 0;
+}
+
+export function pageWriter(db: Database) {
+  const insert = db.prepare("INSERT INTO pages(route_pattern) VALUES (?) ON CONFLICT DO NOTHING");
+  const lookup = lookupPage(db);
+  return (pattern: string) => {
+    const route = declaredPageRoute(pattern);
+    insert.run(route);
+    return lookup.get(route) ?? 0;
+  };
 }
 
 export function ensurePage(db: Database, pattern: string) {
-  const route = declaredPageRoute(pattern);
-  db.prepare("INSERT INTO pages(route_pattern) VALUES (?) ON CONFLICT DO NOTHING").run(route);
-  return pageId(db, route);
+  return pageWriter(db)(pattern);
 }
 
 function learnRouteSample(db: Database, page: number, url: string, now = Date.now) {

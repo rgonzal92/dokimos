@@ -1,0 +1,153 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { closeSync, constants, mkdirSync, mkdtempSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import koffi from "koffi";
+import { expect, test } from "vitest";
+import { control, profileId } from "../src/browser/hosts/index.ts";
+import { loadConfig } from "../src/core/config.ts";
+import { personalStorage } from "../src/core/files.ts";
+import { connectMap } from "../src/store/db.ts";
+import { browserPath } from "./browser-path.ts";
+
+function project(shared: boolean, url: string) {
+  const root = mkdtempSync(join(tmpdir(), "mcp-host-"));
+  const dir = join(root, ".dokimos");
+  mkdirSync(dir, { mode: 0o700 });
+  const settings = join(dir, "config.toml");
+  writeFileSync(
+    settings,
+    `[app]\nbase_url="${url}"\n[browser]\nexecutable_path="${browserPath}"\nshared=${shared}\nheadless=${!shared}`,
+    { mode: 0o600 },
+  );
+  mkdirSync(join(personalStorage(true), "profiles", profileId(loadConfig(settings), root)), {
+    recursive: true,
+    mode: 0o700,
+  });
+  return root;
+}
+
+function connect(root: string) {
+  const script = `import { main } from ${JSON.stringify(import.meta.resolve("../src/surface/commands.ts"))}; await main(["mcp"])`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { cwd: root });
+  const exit = once(child, "exit");
+  const reader = createInterface({ input: child.stdout });
+  const lines = reader[Symbol.asyncIterator]();
+  let id = 0;
+  async function call(name: string, args: object = {}) {
+    const request = { jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } };
+    child.stdin.write(`${JSON.stringify(request)}\n`);
+    const line = await lines.next();
+    return line.done ? "" : (JSON.parse(line.value).result.content[0].text as string);
+  }
+  async function close() {
+    child.stdin.destroy();
+    reader.close();
+    child.stdout.destroy();
+    expect((await exit)[0]).toBe(0);
+  }
+  return { call, close };
+}
+
+async function info(root: string, client: ReturnType<typeof connect>) {
+  const libc = koffi.load("libc.so.6");
+  const init = libc.func("int inotify_init1(int flags)");
+  const watch = libc.func("int inotify_add_watch(int fd, const char *path, unsigned int mask)");
+  const fd = init(constants.O_NONBLOCK);
+  try {
+    // Include opens and reads, which ordinary file-change notifications miss.
+    const access = 1,
+      open = 32,
+      movedTo = 128,
+      create = 256;
+    expect(watch(fd, join(root, ".dokimos"), access | open | movedTo | create)).toBeGreaterThan(0);
+    const report = await client.call("browser_snapshot", { info_only: true });
+    const events = Buffer.alloc(65536);
+    const names = events.toString("latin1", 0, readSync(fd, events));
+    expect(names).toContain("config.toml");
+    expect(names).not.toMatch(/map\.db|\.lock/);
+    return report;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+test.each([false, true])(
+  "info-only avoids the map before and after opening Chrome, shared=%s",
+  async (shared) => {
+    const app = createServer((_, response) => response.end("<title>Example</title>"));
+    app.listen(0, "127.0.0.1");
+    await once(app, "listening");
+    const root = project(shared, `http://127.0.0.1:${(app.address() as AddressInfo).port}`);
+    const client = connect(root);
+    try {
+      expect(await info(root, client)).toContain(shared ? "mode=shared" : "page=none");
+      const writer = connectMap(join(root, ".dokimos/map.db"));
+      try {
+        expect(await info(root, client)).toContain("installed=match");
+        expect(await client.call("browser_reset", { reload_auth: true })).toContain("Verify sign-in");
+        expect(await info(root, client)).toContain(shared ? "mode=shared" : "profile=owned");
+        const visit = await client.call("browser_act", { steps: [{ op: "goto", target: "/" }] });
+        expect(JSON.parse(visit)).toMatchObject({ ok: true });
+        writer.exec("BEGIN IMMEDIATE");
+        expect(await info(root, client)).toContain(shared ? "page=unknown" : "page=open");
+      } finally {
+        writer.close();
+      }
+    } finally {
+      app.close();
+      await client.close();
+      if (shared) expect((await control("release", root)).ok).toBe(true);
+      rmSync(root, { recursive: true });
+    }
+  },
+  30000,
+);
+
+test("losing both MCP pipes during a shared action stops later steps and queued calls across reconnect", async () => {
+  const arrived = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  const app = createServer(async (req, res) => {
+    const path = req.url ?? "";
+    if (path !== "/favicon.ico") requests.push(path);
+    if (path === "/slow") {
+      arrived.resolve();
+      await resume.promise;
+    }
+    res.end("<title>Example</title>");
+  });
+  app.listen(0, "127.0.0.1");
+  await once(app, "listening");
+  const root = project(true, `http://127.0.0.1:${(app.address() as AddressInfo).port}`);
+  const first = connect(root);
+  try {
+    expect(await first.call("browser_reset", { reload_auth: true })).toContain("Shared Browser");
+    const go = (target: string) => ({ op: "goto", target });
+    const pending = first.call("browser_act", { steps: [go("/slow"), go("/next")] });
+    await Promise.race([arrived.promise, pending]);
+    expect(requests).toEqual(["/slow"]);
+    const queued = first.call("browser_act", { steps: [go("/queued")] });
+    await first.close();
+    expect(await Promise.all([pending, queued])).toEqual(["", ""]);
+    resume.resolve();
+    const second = connect(root);
+    try {
+      await expect.poll(() => second.call("browser_snapshot"), { timeout: 8000 }).toContain("browser_reset");
+      expect(await second.call("browser_reset", { reload_auth: true })).toContain("Replaced");
+      expect(requests).toEqual(["/slow"]);
+    } finally {
+      await second.close();
+    }
+  } finally {
+    resume.resolve();
+    await first.close();
+    app.close();
+    expect((await control("release", root)).ok).toBe(true);
+    rmSync(root, { recursive: true });
+  }
+}, 30000);

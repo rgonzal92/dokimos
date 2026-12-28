@@ -5,11 +5,11 @@ import { Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Outcome } from "../types.ts";
-import { type Notice, personal } from "./_chrome.ts";
+import { changed, deadline, type Notice, personal } from "./_chrome.ts";
+import { Login } from "./_login.ts";
 import { listen, peer, pin, proc, requireNative } from "./_native.ts";
 import {
   BLOCKED,
-  BUSY,
   type Config,
   config,
   exists,
@@ -18,7 +18,9 @@ import {
   LOST,
   MISMATCH,
   message,
+  OPERATION,
   type Profile,
+  STARTING,
   STOP,
   UNRESOLVED,
 } from "./_profile.ts";
@@ -27,32 +29,35 @@ import { Activity, fail, ok, TabGuard, Tabs } from "./_tabs.ts";
 import { type Hello, hello, type Request, request, startup, Wire } from "./_wire.ts";
 
 const workspace = process.cwd();
-async function verify(tabs: Tabs, cfg: Config, login: boolean, notice: Notice, active: () => boolean) {
+const inconclusive = "INCONCLUSIVE. Check sign-in and open tabs before continuing.";
+async function signIn(tabs: Tabs, cfg: Config, budget: Login, notice: Notice) {
+  budget.remaining();
+  const tab = await budget.wait(tabs.context.newPage());
+  notice("Sign in personally in the new tab, then close that tab. Leave Chrome open.");
+  await personal(tab, cfg, budget);
+  if (tabs.context.pages().length > 1) notice("Close extra tabs. Leave only the original page open.");
+  while (!tabs.gone && tabs.context.pages().length > 1) await changed(tabs.context, budget);
+  if (tabs.gone || tabs.context.pages().length !== 1) throw new HostError(STOP);
+}
+async function verify(tabs: Tabs, cfg: Config, budget: Login | undefined, notice: Notice) {
   const { verifyPage } = await import("../passive/index.ts");
   if (tabs.context.pages().length !== 1 || tabs.gone) throw new HostError(STOP);
   return tabs.live.withManagedTab(async () => {
-    if (login) {
-      const tab = await tabs.context.newPage();
-      try {
-        notice("Sign in personally in the new tab, then close that tab. Leave Chrome open.");
-        await personal(tab, cfg, active);
-        if (tabs.context.pages().length > 1) notice("Close extra tabs. Leave only the original page open.");
-        while (active() && !tabs.gone && tabs.context.pages().length > 1) await sleep(250);
-        if (!active() || tabs.gone || tabs.context.pages().length !== 1) throw new HostError(LOGIN);
-      } finally {
-        if (!tab.isClosed()) await tab.close();
-      }
-    }
+    if (budget) await signIn(tabs, cfg, budget, notice);
+    budget?.remaining();
     const guard = new TabGuard(tabs.context);
     try {
-      const tab = await tabs.context.newPage();
+      const opening = tabs.context.newPage();
+      const tab = await (budget ? budget.wait(opening) : opening);
       try {
         guard.check(tab, [tabs.page, tab], LOGIN);
-        const result = await verifyPage(tab, cfg);
+        budget?.remaining();
+        const check = verifyPage(tab, cfg);
+        const result = await (budget ? budget.wait(check) : check);
         guard.check(tab, [tabs.page, tab], LOGIN);
         return result;
       } finally {
-        await tab.close();
+        await deadline(tab.close(), 5000, inconclusive);
         guard.check(tab, [tabs.page], LOGIN);
       }
     } finally {
@@ -72,12 +77,12 @@ class Owner {
   #challenge: string;
   #tabs?: Tabs;
   #pinned?: Awaited<ReturnType<typeof pin>>;
-  #attempted = false;
+  #exitUnverified = false;
   #attached?: Wire;
   #releasing?: Wire;
   #operation?: Promise<Outcome>;
   #caller?: Wire;
-  #needsLogin = false;
+  #authStop = "";
   #reset = false;
   #verified = false;
   constructor(reg: Registry, init: Hello, starter: number) {
@@ -102,7 +107,7 @@ class Owner {
         !/^\w{64}$/.test(hi.challenge) ||
         !timingSafeEqual(Buffer.from(hi.challenge), Buffer.from(this.#challenge))
       )
-        throw new HostError(BUSY);
+        throw new HostError(STARTING);
       this.#challenge = "";
       return true;
     }
@@ -110,11 +115,15 @@ class Owner {
     return false;
   }
   #active = () => !this.#caller?.abandoned && !this.#stopping;
-  async #open(cfg: Config, login: Notice | undefined) {
-    this.#attempted = true;
+  async #open(cfg: Config, notice: Notice, budget?: Login) {
     return Tabs.open(workspace, cfg, this.#activity, false, {
-      login,
+      login: budget ? notice : undefined,
+      budget,
       active: this.#active,
+      launching: () => {
+        this.#exitUnverified = true;
+      },
+      verifyExit: this.#verifyExit,
       pin: async (context, path) => {
         this.#pinned = await pin(context, path);
         this.#record.chrome = this.#pinned.chrome;
@@ -123,26 +132,26 @@ class Owner {
       },
     });
   }
-  async #auth(tabs: Tabs, cfg: Config, login: boolean, notice: Notice) {
-    if (this.#needsLogin && !login) return fail(LOGIN);
-    this.#needsLogin = true;
+  async #auth(tabs: Tabs, cfg: Config, notice: Notice, budget?: Login) {
+    if (this.#authStop === LOGIN && !budget) return ok("EXPIRED");
+    this.#authStop = inconclusive;
     tabs.boundary();
     try {
       notice("Shared Browser. The current page stays open.");
-      const end = performance.now() + 600000;
-      const status = await verify(tabs, cfg, login, notice, () => this.#active() && performance.now() < end);
+      const status = await verify(tabs, cfg, budget, notice);
+      budget?.remaining();
       if (!this.#active()) throw new HostError(LOGIN);
-      this.#needsLogin = status !== "VALID";
-      if (!this.#needsLogin) this.#verified ||= login || tabs.live.expired;
+      this.#authStop = status === "VALID" ? "" : LOGIN;
+      if (!this.#authStop) this.#verified ||= !!budget || tabs.live.expired;
       return ok(status);
     } catch {
-      return fail(LOGIN);
+      return fail(message(budget?.signal.reason, inconclusive));
     } finally {
       tabs.boundary();
     }
   }
   async #tool(tabs: Tabs, cfg: Config, req: Request): Promise<Outcome> {
-    if (this.#needsLogin) return fail(LOGIN);
+    if (this.#authStop) return fail(this.#authStop);
     if (req.action === "reset") {
       if (tabs.live.expired && !this.#verified) return fail(LOGIN);
       this.#reset = true;
@@ -163,18 +172,19 @@ class Owner {
     return cfg;
   }
   async #perform(client: Wire, req: Request) {
+    const budget = req.action === "login" ? new Login(req.remaining) : undefined;
+    if (budget) client.socket.once("close", budget.cancel);
     const notice = (text: string) => {
       void client.send({ text, notice: true }).catch(() => client.close());
     };
     try {
       const cfg = this.#settings();
       if (client.abandoned) throw new HostError(LOST);
-      this.#tabs ??= await this.#open(cfg, req.action === "login" ? notice : undefined);
+      this.#tabs ??= await this.#open(cfg, notice, budget);
       const tabs = this.#tabs;
       if (!tabs.profile?.matches(cfg)) throw new HostError(BLOCKED);
       if (client.abandoned || this.#stopping) throw new HostError(LOST);
-      if (req.action === "status" || req.action === "login")
-        return await this.#auth(tabs, cfg, req.action === "login", notice);
+      if (req.action === "status" || budget) return await this.#auth(tabs, cfg, notice, budget);
       if (!this.#attached) {
         this.#attached = client;
         tabs.boundary();
@@ -185,12 +195,15 @@ class Owner {
     } catch (error) {
       this.#reset = true;
       return fail(message(error, STOP));
+    } finally {
+      budget?.close();
     }
   }
   async #dispatch(client: Wire, req: Request) {
     const tool = ["act", "snapshot", "reset"].includes(req.action);
-    if (this.#stopping || this.#operation || (tool && this.#attached && this.#attached !== client))
-      throw new HostError(BUSY);
+    if (this.#stopping || this.#operation) throw new HostError(OPERATION);
+    if (tool && this.#attached && this.#attached !== client)
+      throw new HostError("BUSY. ATTACHED. Another connection controls this Shared Browser.");
     if (req.action === "release") {
       this.#releasing = client;
       this.#stopWork();
@@ -224,7 +237,7 @@ class Owner {
       let next = await client.read(request, startup);
       while (!this.#stopping) {
         if ((next.action === "release") !== !hi.identity) throw new HostError(BLOCKED);
-        if (!this.#tabs && !first) throw new HostError(BUSY);
+        if (!this.#tabs && !first) throw new HostError(STARTING);
         client.begin();
         if (!(await this.#dispatch(client, next))) break;
         next = await client.read(request);
@@ -248,12 +261,13 @@ class Owner {
     if (!this.#pinned.exited() || !profile.matches(cfg) || exists(`${profile.path}/SingletonLock`))
       throw new HostError(UNRESOLVED);
     this.#pinned.close();
+    this.#exitUnverified = false;
   };
   async #shutdown() {
     if (this.#operation) await this.#operation;
     for (const client of this.#connections) if (client !== this.#releasing) client.close();
     await this.#tabs?.close(this.#verifyExit);
-    if (this.#attempted && !this.#tabs?.profile) throw new HostError(UNRESOLVED);
+    if (this.#exitUnverified) throw new HostError(UNRESOLVED);
     this.#reg.forget();
   }
   async run(portal: Wire) {

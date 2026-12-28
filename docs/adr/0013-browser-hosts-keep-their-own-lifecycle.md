@@ -71,3 +71,14 @@ its outcome as uncertain. Local shutdown drains and closes Chrome.
 The Shared Browser keeps its window, discards client evidence and
 requires a reset after an interrupted operation. Reject further work
 on an existing tab when its profile or settings no longer match.
+
+## Setup and cancellation (0.2.21)
+
+Keep personal login in the CLI. Its nine-minute budget includes startup
+and reserves twenty seconds for cleanup inside the ten-minute shell limit.
+Cancellation ends the request. A Shared Browser keeps its window and
+requires fresh verification after an uncertain result.
+
+Only the Info-only Check may overlap Source Map sync. It inspects the
+connection without opening managed tabs or their database. Wait for both
+results before accessing pages. Reject stale browser actions locally.

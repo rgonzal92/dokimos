@@ -1,6 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { hash } from "node:crypto";
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, expect, it } from "vitest";
+import { shippedFiles } from "../src/core/build.ts";
 import { decide } from "../src/hooks/decide.ts";
 
 const root = mkdtempSync(join(tmpdir(), "dokimos-guard-"));
@@ -173,13 +176,62 @@ it.each([
     });
   else expect(answer).toBe("");
 });
+put(join(plugin, "package-lock.json"), "{}");
+const fingerprint = hash("sha256", "{}");
+const variables = `"\${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "\${CLAUDE_PLUGIN_DATA}" "\${CLAUDE_PROJECT_DIR}"`;
+it("asks for the exact locked install on bare Node before setup", () => {
+  const command = `${variables} --request-install ${fingerprint}`;
+  const install = `${variables} --install ${fingerprint}`;
+  const event = { tool_name: "Bash", tool_input: { command, timeout: 600000 } };
+  expect(JSON.parse(run(event)).hookSpecificOutput).toEqual({
+    hookEventName: "PreToolUse",
+    permissionDecision: "ask",
+    permissionDecisionReason: expect.stringContaining(install),
+    updatedInput: { command: install, timeout: 600000 },
+  });
+});
+
+it("leaves private storage untouched when the launcher gets the request without a hook", () => {
+  const bare = join(root, "bare");
+  const data = join(root, "private data");
+  const project = join(root, "working folder");
+  mkdirSync(project);
+  for (const file of shippedFiles(process.cwd())) {
+    mkdirSync(dirname(join(bare, file)), { recursive: true });
+    copyFileSync(file, join(bare, file));
+  }
+  symlinkSync(process.execPath, join(bare, "node"));
+  for (const tool of ["npm", "git"]) symlinkSync("/bin/true", join(bare, tool));
+  const call = (...args: string[]) =>
+    spawnSync(join(bare, "scripts/dokimos"), [data, project, ...args], {
+      cwd: project,
+      env: { HOME: root, PATH: bare },
+      encoding: "utf8",
+    });
+  const digest = hash("sha256", readFileSync(join(bare, "package-lock.json")));
+  expect(call("--check").stdout).toBe(`APPROVAL_REQUIRED ${digest}\n`);
+  expect(call("--request-install", digest).status).toBe(1);
+  expect(existsSync(data)).toBe(false);
+});
+
+it("denies a request for a different lock even if the environment points to a matching file", () => {
+  put(join(root, "package-lock.json"), "old");
+  const command = `${variables} --request-install ${hash("sha256", "old")}`;
+  const answer = JSON.parse(run({ tool_name: "Bash", tool_input: { command } })).hookSpecificOutput;
+  expect(answer.permissionDecision).toBe("deny");
+  expect(answer.updatedInput).toBeUndefined();
+});
+
 it("denies Bash when either required grammar file is unavailable or damaged", () => {
   const folder = join(root, "broken/dist");
   mkdirSync(folder, { recursive: true });
   const hook = join(folder, "guard.mjs");
   copyFileSync(script, hook);
   function check() {
-    const event = { tool_name: "Bash", tool_input: { command: "git status" } };
+    const event = {
+      tool_name: "Bash",
+      tool_input: { command: `${variables} --request-install ${fingerprint}` },
+    };
     expect(JSON.parse(run(event, hook)).hookSpecificOutput.permissionDecision).toBe("deny");
   }
   check();
@@ -246,6 +298,7 @@ it("activates Guard only for intended PreToolUse calls and blocks failed starts"
       type: "command",
       command: `env -u NODE_OPTIONS -u NODE_PATH node "\${CLAUDE_PLUGIN_ROOT}/dist/guard.mjs" || exit 2`,
       timeout: 5,
+      onFailure: "block",
     },
   ]);
 });

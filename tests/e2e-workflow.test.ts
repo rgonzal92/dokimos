@@ -348,6 +348,9 @@ test("setup refreshes available sources once, reports missing folders in order a
     expect(r.status, r.stderr).toBe(0);
     return r.stdout;
   };
+  expect(
+    spawnSync("git", ["clone", "-q", "--no-checkout", "--shared", process.cwd(), "."], { cwd }).status,
+  ).toBe(0);
   run("init");
   for (const dir of ["web", "specs"]) mkdirSync(join(cwd, dir));
   writeFileSync(

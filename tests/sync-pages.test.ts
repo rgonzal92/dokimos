@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -34,7 +34,7 @@ function fixture() {
     db.close();
     rmSync(root, { recursive: true, force: true });
   });
-  return { db, run, file, controls };
+  return { path, db, run, file, controls };
 }
 const afterEachCleanup: (() => void)[] = [];
 afterEach(() => {
@@ -130,4 +130,21 @@ test("tabs keep independent destinations and only previously declared immutable 
     ]),
   );
   expect(controls()).toHaveLength(2);
+});
+test("a verified repeat writes less than a full rebuild and still renews the refresh stamp", () => {
+  const { path, file, run, db } = fixture();
+  for (let i = 0; i < 50; i++) file(`p${i}.tsx`, `export function Panel${i}(){return <div/>}`);
+  const first = run();
+  const measure = (full: boolean) => {
+    db.pragma("wal_checkpoint(TRUNCATE)");
+    expect(run(full).generation).toBe(first.generation);
+    return {
+      bytes: statSync(`${path}-wal`).size,
+      stamp: db.prepare("SELECT value FROM meta WHERE key='refresh'").pluck().get(),
+    };
+  };
+  const full = measure(true);
+  const repeat = measure(false);
+  expect(repeat.bytes).toBeLessThan(full.bytes);
+  expect(repeat.stamp).not.toBe(full.stamp);
 });

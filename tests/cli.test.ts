@@ -33,7 +33,17 @@ function run(...args: string[]) {
   expect(r, r.error).toMatchObject({ status: 0 });
   return r.text;
 }
+function repository() {
+  expect(
+    spawnSync("git", ["clone", "-q", "--no-checkout", "--shared", process.cwd(), "."], { cwd }).status,
+  ).toBe(0);
+}
+test("init requires Git before creating any private files", () => {
+  expect(cli("init")).toMatchObject({ status: 1, error: expect.stringContaining("git init") });
+  expect(existsSync(join(cwd, ".dokimos"))).toBe(false);
+});
 function init() {
+  repository();
   run("init");
   const path = join(cwd, ".dokimos/config.toml");
   expect(statSync(path).mode & 0o777).toBe(0o600);
@@ -89,6 +99,7 @@ test("a local plan round trips via the CLI, keeps written notes and links its st
   expect(run("report", "one")).toContain("BLOCKED");
 });
 test("initialization refuses a linked destination without writing outside the workspace", () => {
+  repository();
   symlinkSync(cwd, join(cwd, ".dokimos"));
   expect(cli("init").status).toBe(1);
   expect(existsSync(join(cwd, "config.toml"))).toBe(false);
@@ -127,9 +138,10 @@ test("a copied case digest cannot count a different ticket toward a saved plan",
 test("setup verifies the whole private folder and refuses tracked files even when settings are ignored", () => {
   const git = (...args: string[]) =>
     spawnSync("git", args, { cwd, encoding: "utf8", env: { HOME: cwd, PATH: process.env.PATH } });
-  expect(git("clone", "-q", "--no-checkout", "--shared", process.cwd(), ".").status).toBe(0);
+  repository();
   writeFileSync(join(cwd, ".gitignore"), ".dokimos/config.toml\n");
   expect(run("init")).toContain("Git ignores .dokimos");
+  expect(existsSync(join(cwd, ".dokimos/ledger.db"))).toBe(false);
   expect(git("check-ignore", "-v", ".dokimos/ledger.db").status).toBe(0);
   writeFileSync(join(cwd, ".dokimos", "synthetic"), "sample");
   expect(git("add", "-f", "--", ".dokimos/synthetic").status).toBe(0);
@@ -231,3 +243,10 @@ paths:
   expect(after?.id).toBe(before?.id);
   expect(after?.digest).not.toBe(before?.digest);
 }, 25000);
+
+test("a higher priority Git rule cannot expose the ledger", () => {
+  repository();
+  writeFileSync(join(cwd, ".gitignore"), "!.dokimos/\n");
+  expect(cli("init").status).toBe(1);
+  expect(existsSync(join(cwd, ".dokimos"))).toBe(false);
+});

@@ -44,6 +44,17 @@ export function readRun(db: Database, run: string): Record<string, unknown>[] {
     return JSON.parse(event);
   });
 }
+export function sealedRuns(db: Database) {
+  const runs = db
+    .prepare<[], string>(`SELECT r.run_id FROM runs r JOIN run_events e USING(run_id)
+    WHERE event_no=(SELECT max(event_no) FROM run_events WHERE run_id=r.run_id)
+    AND json_extract(event,'$.kind')='finish' AND json_extract(event,'$.imported')=1
+    AND json_extract(event,'$.active')=1 ORDER BY run_id LIMIT 21`)
+    .pluck()
+    .all();
+  for (const run of runs) identifier(run);
+  return runs;
+}
 export function allowUnrecorded(db: Database) {
   const active = db
     .prepare(

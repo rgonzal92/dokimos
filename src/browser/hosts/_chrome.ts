@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { allowed, signInUrl } from "../../core/config.ts";
 import { bounded } from "../_timeout.ts";
+import type { Login } from "./_login.ts";
 import { BLOCKED, type Config, executable, exists, HostError, type Profile } from "./_profile.ts";
 
 export type Notice = (text: string) => void;
@@ -14,43 +15,61 @@ export async function launch(
   profile?: Profile,
   headless = cfg.browser.headless,
   shared = false,
+  budget?: Login,
 ) {
   const { chromium } = await import("playwright-core");
   if (profile && (!profile.matches(cfg) || (shared && exists(`${profile.path}/SingletonLock`))))
     throw new HostError(BLOCKED);
   const executablePath = executable(cfg, workspace);
+  const timeout = Math.min(30000, budget?.remaining() ?? 30000);
   try {
     return await chromium.launchPersistentContext(profile?.path ?? "", {
+      timeout,
       executablePath,
       channel: executablePath ? undefined : cfg.browser.channel,
       headless,
       viewport: cfg.browser.viewport,
       chromiumSandbox: true,
       args: shared ? ["--enable-automation"] : [],
-      handleSIGINT: !shared,
-      handleSIGHUP: !shared,
-      handleSIGTERM: !shared,
+      handleSIGINT: !shared && !budget,
+      handleSIGHUP: !shared && !budget,
+      handleSIGTERM: !shared && !budget,
     });
   } catch (e) {
     if (e instanceof Error && /SingletonLock|Opening in existing browser session/.test(e.message))
-      throw new HostError("BUSY. Browser reported a launch conflict. Check /dokimos:setup.");
+      throw new HostError("BUSY. LAUNCH. Browser reported a launch conflict. Check /dokimos:setup.");
     throw new HostError("Browser unavailable or timed out.");
   }
 }
-export async function initial(context: BrowserContext, recover?: Notice, active?: () => boolean) {
-  if (!context.pages().length) return context.newPage();
+export async function changed(context: BrowserContext, budget: Login) {
+  const pages = context.pages();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const wake = () => resolve();
+  context.on("page", wake).on("close", wake);
+  for (const page of pages) page.on("close", wake).on("framenavigated", wake);
+  try {
+    await budget.wait(promise);
+  } finally {
+    context.off("page", wake).off("close", wake);
+    for (const page of pages) page.off("close", wake).off("framenavigated", wake);
+  }
+}
+export async function initial(context: BrowserContext, recover?: Notice, budget?: Login) {
+  budget?.remaining();
+  if (!context.pages().length) {
+    const page = context.newPage();
+    return budget ? budget.wait(page) : page;
+  }
   let prompted = false;
-  const end = performance.now() + 600000;
   while (true) {
     const pages = context.pages();
-    if (!pages.length || active?.() === false || performance.now() >= end)
-      throw new HostError("Login cancelled.");
     const page = pages[0];
-    if (pages.length === 1 && page && page.url() === "about:blank") return page;
-    if (!recover) throw new HostError("Unexpected restored tabs. Run auth login to recover.");
+    if (!page) throw new HostError("Login cancelled.");
+    if (pages.length === 1 && page.url() === "about:blank") return page;
+    if (!recover || !budget) throw new HostError("Unexpected restored tabs. Run auth login to recover.");
     if (!prompted) recover("Close restored tabs and confirm by leaving only one about:blank tab.");
     prompted = true;
-    await delay(250);
+    await changed(context, budget);
   }
 }
 async function quiet(context: BrowserContext, pages: Page[]) {
@@ -95,38 +114,43 @@ export async function flush(context: BrowserContext) {
 function eligible(cfg: Config, url: string) {
   return allowed(cfg.app, url, true) && !signInUrl(cfg.app, url);
 }
-export async function personal(page: Page, cfg: Config, active?: () => boolean) {
-  const reply = await page.goto(cfg.app.base_url, { waitUntil: "domcontentloaded" });
+export async function personal(page: Page, cfg: Config, budget: Login) {
+  const timeout = Math.min(30000, budget.remaining());
+  const reply = await budget.wait(page.goto(cfg.app.base_url, { waitUntil: "domcontentloaded", timeout }));
   if (!reply?.ok()) throw new HostError("Could not open the application.");
-  while (!page.isClosed()) {
-    if (active?.() === false) throw new HostError("Login cancelled.");
-    await delay(250);
-  }
+  while (!page.isClosed()) await changed(page.context(), budget);
   if (!eligible(cfg, page.url())) throw new HostError("Finish sign-in before closing the browser.");
 }
-export async function session(cfg: Config, workspace: string, profile: Profile, login?: Notice) {
-  const context = await launch(cfg, workspace, profile, !login);
+export async function session(
+  cfg: Config,
+  workspace: string,
+  profile: Profile,
+  budget?: Login,
+  login?: Notice,
+) {
+  const context = await launch(cfg, workspace, profile, !login, false, budget);
   try {
-    if (login) {
-      login("Sign in personally and close the browser when ready. You have 10 minutes.");
-      await deadline(
-        initial(context, login).then((tab) => personal(tab, cfg)),
-        600000,
-        "Login timed out.",
+    const tab = await initial(context, login, budget);
+    if (login && budget) {
+      login(
+        "Sign in personally and close the browser when ready. Save any drafts before the login time runs out.",
       );
+      await personal(tab, cfg, budget);
       return "UNCHECKED";
     }
-    const tab = await initial(context);
     const { verifyPage, HealthError } = await import("../passive/index.ts");
-    const result = await verifyPage(tab, cfg).catch((error) => {
-      if (error instanceof HealthError) throw new HostError(error.message);
+    budget?.remaining();
+    const check = verifyPage(tab, cfg);
+    const result = await (budget ? budget.wait(check) : check).catch((error) => {
+      if (error instanceof HealthError) throw new HostError(`INCONCLUSIVE. ${error.message}`);
       throw error;
     });
     if (tab.isClosed() || context.pages().length !== 1)
-      throw new HostError("Cannot verify sign-in. Check open tabs.");
+      throw new HostError("INCONCLUSIVE. Cannot verify sign-in. Check open tabs.");
     return result;
   } finally {
     await flush(context);
-    await context.close();
+    const closing = context.close();
+    await (budget ? deadline(closing, 5000, BLOCKED) : closing);
   }
 }

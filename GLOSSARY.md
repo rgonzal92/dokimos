@@ -8,9 +8,12 @@ Terms marked *planned* describe agreed behavior that is not yet available.
 
 ## Source Map and code evidence
 
-**Workspace**: The local project folder that holds Dokimos settings and private
+**Workspace**: The local Git working folder that holds Dokimos settings and private
 data under `.dokimos/`. _Avoid_: workspace for the area chosen inside the
 application (that is an Agency).
+
+**Target Agency** is the expected visible Agency during setup or login. Naming
+it grants no permission to switch, save, create or edit.
 
 **Page**: A screen identified by a route pattern. Several record URLs can share
 one page. Routes that differ only in the name given to a required, unrestricted

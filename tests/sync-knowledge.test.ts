@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { syncMap } from "../src/codemap/sync.ts";
+import { publishDeclarations } from "../src/store/codemap/lookup-grants.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
 
 test("a ledger citation indexes the Markdown digest without storing the document or indexing unrelated notes", ({
@@ -37,4 +38,31 @@ test("a ledger citation indexes the Markdown digest without storing the document
   } finally {
     db.close();
   }
+});
+
+test("identical Evidence Declarations leave the Ledger untouched and edits replace only the changed row", ({
+  onTestFinished,
+}) => {
+  const root = mkdtempSync(join(tmpdir(), "declarations-"));
+  const db = connectLedger(join(root, "ledger.db"));
+  onTestFinished(() => {
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const item = {
+    id: "A",
+    purpose: "requirement",
+    repo: "web",
+    path: "a.md",
+    digest: "a".repeat(64),
+    declaration: "{}",
+  };
+  const second = { ...item, id: "B" };
+  const changes = () => db.prepare("SELECT total_changes()").pluck().get();
+  publishDeclarations(db, [item, second]);
+  const before = changes();
+  publishDeclarations(db, [item, second]);
+  expect(changes()).toBe(before);
+  publishDeclarations(db, [item, { ...second, declaration: '{"line":3}' }]);
+  expect(changes()).toBe(Number(before) + 1);
 });

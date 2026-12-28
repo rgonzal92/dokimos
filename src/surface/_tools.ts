@@ -3,7 +3,7 @@ import * as v from "valibot";
 import type { Command, StepResult } from "../browser/types.ts";
 import { act, mapQuery, reset, snapshot } from "../core/models.ts";
 import type { BrowserPort, Options } from "./_protocol.ts";
-import { buildInfo, content, error, hint, object, type Payload } from "./_protocol.ts";
+import { content, error, hint, installedBuild, object, type Payload, stale } from "./_protocol.ts";
 import { lookupMap } from "./map-lookup.ts";
 
 const schemas = { browser_act: act, browser_snapshot: snapshot, browser_reset: reset, map_query: mapQuery };
@@ -43,8 +43,9 @@ export class Dispatch {
   #options: Options;
   #browser?: BrowserPort;
   #map: string;
-  #build = buildInfo();
-  constructor(workspace: string, options: Options) {
+  #build: string;
+  constructor(workspace: string, options: Options, build: string) {
+    this.#build = build;
     this.#workspace = workspace;
     this.#options = options;
     this.#map = join(workspace, ".dokimos/map.db");
@@ -57,14 +58,12 @@ export class Dispatch {
     }
     return this.#browser;
   }
+  #matches() {
+    return this.#build && installedBuild(this.#options.plugin) === this.#build;
+  }
   async #info(start: number) {
     const settings = await (await this.#host()).info();
-    let installed = "unknown";
-    try {
-      installed = buildInfo(this.#options.plugin) === this.#build ? "match" : "changed";
-    } catch {
-      installed = "changed";
-    }
+    const installed = this.#matches() ? "match" : "changed";
     const [mode, page] = settings.split("\n");
     const now = localTime(this.#options.clock?.() ?? new Date());
     return measured(
@@ -73,6 +72,7 @@ export class Dispatch {
     );
   }
   async #execute(cmd: Command, start: number) {
+    if (!this.#matches()) return stale();
     const result = await (await this.#host()).execute(cmd);
     if (result.error) return content(result.error, true);
     return result.result ? compact(result.result, start) : measured(start, result.text);

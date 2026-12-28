@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadConfig } from "../core/config.ts";
 import { openRegular, readRegular, safeFile } from "../core/files.ts";
@@ -12,12 +12,14 @@ import { buildInfo } from "./_protocol.ts";
 function git(...args: string[]) {
   return spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], {
     encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME },
     timeout: 3000,
     stdio: ["ignore", "pipe", "ignore"],
   });
 }
 function exclude() {
-  if (git("rev-parse", "--is-inside-work-tree").stdout?.trim() !== "true") return "Local workspace.";
+  if (git("rev-parse", "--is-inside-work-tree").stdout?.trim() !== "true")
+    throw new Error("Open a Git repository or run git init yourself before setup.");
   const tracked = git("ls-files", "--", ".dokimos");
   if (tracked.status !== 0 || tracked.stdout.trim())
     throw new Error("Check tracked workspace files before setup.");
@@ -38,10 +40,11 @@ function exclude() {
   }
   return "Git ignores .dokimos.";
 }
-export function init() {
+export function initializeWorkspace() {
   const dir = resolve(".dokimos");
-  privateFolder(dir, true);
+  if (lstatSync(dir, { throwIfNoEntry: false })) privateFolder(dir);
   const message = exclude();
+  privateFolder(dir, true);
   const path = join(dir, "config.toml");
   if (existsSync(path)) readRegular(path, { limit: 1048576, private: false });
   else {
@@ -54,8 +57,22 @@ export function init() {
     }
   }
   for (const name of ["plans", "runs"]) privateFolder(join(dir, name), true);
-  migrate(process.cwd());
-  return `${message} Review .dokimos/config.toml before connecting to the app.`;
+  const runs = migrate(process.cwd());
+  const sealedRuns = runs.slice(0, 20);
+  const moreSealedRuns = runs.length > sealedRuns.length;
+  const warnings = sealedRuns.map(
+    (run) =>
+      `Imported run ${run} is sealed. Review report ${run} and manually run report ${run} --finish before browser work. Never replay an action.`,
+  );
+  if (moreSealedRuns) warnings.push("More sealed runs remain. Rerun setup after reviewing this group.");
+  return {
+    moreSealedRuns,
+    message: [`${message} Review .dokimos/config.toml before connecting to the app.`, ...warnings].join("\n"),
+    sealedRuns,
+  };
+}
+export function init() {
+  return initializeWorkspace().message;
 }
 export function doctor(live: boolean) {
   const cfg = loadConfig(undefined, { safe: true, diagnose: true });

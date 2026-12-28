@@ -2,6 +2,7 @@ import type { Socket } from "node:net";
 import * as v from "valibot";
 import { act, outcome, snapshot } from "../../core/models.ts";
 import { deadline } from "./_chrome.ts";
+import { LOGIN_LIMIT } from "./_login.ts";
 import { HostError, LOST } from "./_profile.ts";
 import { identity } from "./_registry.ts";
 export const hello = v.strictObject({
@@ -12,7 +13,11 @@ export const hello = v.strictObject({
 });
 export type Hello = v.InferOutput<typeof hello>;
 export const request = v.union([
-  v.strictObject({ action: v.picklist(["release", "status", "login", "reset"]) }),
+  v.strictObject({ action: v.picklist(["release", "status", "reset"]) }),
+  v.strictObject({
+    action: v.literal("login"),
+    remaining: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(LOGIN_LIMIT)),
+  }),
   v.strictObject({ action: v.literal("snapshot"), command: snapshot }),
   v.strictObject({ action: v.literal("act"), command: act }),
 ]);

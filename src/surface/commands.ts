@@ -1,8 +1,9 @@
 import { mask } from "../core/sanitize.ts";
 import { buildInfo } from "./_protocol.ts";
+import { failure, isPreflight } from "./_setup.ts";
 
 const help =
-  "Dokimos · init | doctor [--jira] | auth login [--no-verify] | auth status [--live] | browser release | map sync|unresolved | find | trace | impact | context | knowledge record | ticket | plans | report | finding | export spec ID [--case ID] [--out PATH] [--overwrite] | pdf-check | debrief-check | mcp";
+  "Dokimos · setup preflight --json [--jira] | init | doctor [--jira] | auth login [--no-verify] | auth status [--live] | browser release | map sync|unresolved | find | trace | impact | context | knowledge record | ticket | plans | report | finding | export spec ID [--case ID] [--out PATH] [--overwrite] | pdf-check | debrief-check | mcp";
 function valid(ok: unknown): asserts ok {
   if (!ok) throw new Error(help);
 }
@@ -36,6 +37,10 @@ async function browser(cmd: string, args: string[]) {
   return result.text;
 }
 async function workspace(cmd: string, args: string[]) {
+  if (cmd === "setup") {
+    valid(isPreflight([cmd, ...args]));
+    return JSON.stringify((await import("./preflight.ts")).preflight(args[2] === "--jira"));
+  }
   if (cmd === "init") {
     valid(!args.length);
     return (await import("./workspace.ts")).init();
@@ -75,6 +80,11 @@ export async function main(args: string[]) {
     const text = await dispatch(args);
     if (text) console.log(text);
   } catch (e) {
+    if (args.length === 3 && args.join(" ") === "map sync --json") {
+      console.log(JSON.stringify({ status: "blocked" }));
+      process.exitCode = 1;
+      return;
+    }
     if (args[0] === "pdf-check") {
       console.log(
         e instanceof Error &&
@@ -94,12 +104,12 @@ export async function main(args: string[]) {
       process.exitCode = 1;
       return;
     }
-    console.error(
+    failure(
+      args,
       msg && !/[\n\r]|\/(?:home|tmp|root)\//.test(msg)
         ? mask(msg).slice(0, 500)
         : "Check the arguments, .dokimos settings, storage and setup. Preserve any earlier records.",
     );
-    process.exitCode = 1;
   }
 }
 

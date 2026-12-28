@@ -16,7 +16,12 @@ export async function decide(
     !/^(get|search|list)(?:_|[A-Z]|$)/.test(tool.split("__").at(-1) ?? "")
   )
     return jira;
-  if (tool === "Bash" && record(event.tool_input)) return shell(event.tool_input.command, pluginRoot, cwd);
+  if (tool === "Bash" && record(event.tool_input)) {
+    const { command, timeout } = event.tool_input;
+    const answer = await shell(command, pluginRoot, cwd);
+    if (answer?.[2] && typeof timeout === "number") answer[2].timeout = timeout;
+    return answer;
+  }
   if (dokimos.test(tool)) return ["allow", "Dokimos MCP tool."];
   if (record(event.tool_input)) return file(tool, event.tool_input, cwd, pluginRoot);
 }

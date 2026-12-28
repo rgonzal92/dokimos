@@ -7,7 +7,7 @@ import { weak } from "./weak-tests.ts";
 
 const COMMENT_LIMIT = 16;
 const PATCH_LIMIT = 4;
-const GUARD_LINE_LIMIT = 45;
+const GUARD_LINE_LIMIT = 43;
 const adrs = new Set(readdirSync("docs/adr").map((path) => path.slice(0, 4)));
 function issue(text: string) {
   console.error(text);
