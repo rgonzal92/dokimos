@@ -2,7 +2,7 @@
 name: debrief
 description: Trace this session's Dokimos issues through the plugin's source and prepare a redacted prompt for manual review and sharing.
 disable-model-invocation: true
-disallowed-tools: Bash PowerShell Write Edit NotebookEdit WebFetch WebSearch Agent Skill mcp__* Read(./.dokimos/auth/**) Read(./.dokimos/config.toml) Read(./.dokimos/state.db*) Read(./.dokimos/map.db*) Read(./.dokimos/map-v1.db) Read(./.dokimos/ledger.db*) Read(./.dokimos/plans/**) Read(./.dokimos/runs/**) Read(~/.local/share/dokimos/**) Read(~/.claude/projects/**)
+disallowed-tools: Bash PowerShell Write Edit NotebookEdit WebFetch WebSearch Agent Skill mcp__* Read(./.dokimos/auth/**) Read(./.dokimos/config.toml) Read(./.dokimos/state.db*) Read(./.dokimos/map.db*) Read(./.dokimos/map-v1.db) Read(./.dokimos/map-v2.db) Read(./.dokimos/ledger.db*) Read(./.dokimos/plans/**) Read(./.dokimos/runs/**) Read(~/.local/share/dokimos/**) Read(~/.claude/projects/**)
 ---
 
 # /dokimos:debrief

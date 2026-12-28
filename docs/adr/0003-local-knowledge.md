@@ -325,3 +325,20 @@ not proof that it is untested. List only the unresolved references that belong
 to entries on the path.
 
 Collect a Page's controls through 32 nested components, up from 6.
+
+## Keep an Intent Locator in its area (2026-12-28)
+
+Store the enclosing dialog ID or safe title, otherwise the landmark or page,
+on the Page link. Never move a saved identity between areas. An older link
+can learn the area from an exact match. Refuse repair without an area while
+a dialog is open. UI Checks still cannot promote or repair a locator.
+
+Capture the identity before dispatch. Save it only after the step succeeds,
+the browser settles and safety checks pass. A burst shares one final wait.
+Keep the regression flag on a verified name mismatch so a later repair
+cannot hide it.
+
+Format 3 rebuilds the version 2 Page links inside one transaction after
+saving a private `map-v2.db`. Version 1 upgrades directly with its own backup.
+Both start with unknown areas. To downgrade, follow the restore procedure
+above using the backup for the original version.

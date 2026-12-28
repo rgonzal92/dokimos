@@ -99,7 +99,9 @@ export class View {
   async step(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
     this.#guard.sent = false;
     try {
-      return await this.#perform(step, journey);
+      this.#controls.evidence = undefined;
+      const result = await this.#perform(step, journey);
+      return this.#controls.pending(result);
     } finally {
       if (this.#guard.sent) this.#options.gesture?.("end");
     }
@@ -159,7 +161,8 @@ export class View {
       if (this.#at === this.#proof) await this.#checkpoint.reveal(this.#refs, item.element, step);
       if (journey) await this.#controls.recordWait(journey, step, item.element, item.anchor);
     } else await this.#guard.dispatch(step, item, pin, journey);
-    return this.#controls.commit(item, this.#at, journey);
+    const index = this.#at;
+    return { commit: () => this.#controls.commit(item, index, journey) };
   }
   nonWriting(step: Step) {
     return this.#controls.nonWriting(step);

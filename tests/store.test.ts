@@ -142,7 +142,7 @@ test("an upgrade that fails leaves the version 1 map unchanged", () => {
     old.close();
   }
   const db = connectMap(mapPath);
-  expect(db.pragma("user_version", { simple: true })).toBe(2);
+  expect(db.pragma("user_version", { simple: true })).toBe(3);
   db.close();
 });
 
@@ -378,5 +378,30 @@ test("upgrading a version 3 ledger preserves every original observation byte", (
     expect(upgraded.prepare("SELECT event FROM run_events").pluck().all()).toEqual([event]);
   } finally {
     upgraded.close();
+  }
+});
+
+test("version 2 keeps locator history and saves a usable backup before upgrading", () => {
+  const old = new Database(mapPath, { nativeBinding: verifyRuntime() });
+  old.exec(readFileSync("tests/fixtures/map-v2.sql", "utf8"));
+  old.exec(`INSERT INTO pages(page_id,route_pattern) VALUES(7,'/orders');
+ INSERT INTO locator_cache(locator_id,intent,aria_name) VALUES(5,'save','Save');
+ INSERT INTO page_locators VALUES(7,'save',5,'iframe',1,'submit',2,3,1,99)`);
+  old.close();
+  chmodSync(mapPath, 0o600);
+  const db = connectMap(mapPath);
+  try {
+    expect(db.pragma("user_version", { simple: true })).toBe(3);
+    const backup = new Database(join(dir, "map-v2.db"), { readonly: true, nativeBinding: verifyRuntime() });
+    try {
+      expect(backup.pragma("user_version", { simple: true })).toBe(2);
+      const query =
+        "SELECT * FROM page_locators JOIN locator_cache USING(locator_id) JOIN pages USING(page_id)";
+      expect(db.prepare(query).get()).toEqual({ ...(backup.prepare(query).get() as object), area: null });
+    } finally {
+      backup.close();
+    }
+  } finally {
+    db.close();
   }
 });

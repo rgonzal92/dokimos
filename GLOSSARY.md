@@ -320,7 +320,7 @@ action or a new Snapshot cancels it. Steps that only `wait` or `check` keep it.
 
 **Intent Locator**: A name and identity for finding a control on a Page. A
 source seed comes from mapped code or tests. It becomes browser-verified after a
-successful live match. Neither proves a Live Effect or grants approval. _Avoid_:
+successful live match. Its area is the enclosing dialog or page landmark. Neither proves a Live Effect or grants approval. _Avoid_:
 saved control, cached control, cached locator, saved intent, anchor
 
 **Navigation Workflow** (planned): A verified sequence of read-only steps

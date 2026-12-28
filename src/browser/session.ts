@@ -34,10 +34,12 @@ function halt(result: StepResult, step: Step, sent: boolean, error: unknown) {
     result.error = `${known(error) ? error.message : "Control unavailable."} Step ${result.steps_completed + 1} was not sent.`;
   }
 }
-function record(result: StepResult, obs: StepObservation) {
-  if (obs.field_state) result.field_state = obs.field_state;
+function learned(result: StepResult, obs: StepObservation) {
   if (obs.healed) result.healed_locators.push(obs.healed);
   if (obs.cache) result.cache.push(obs.cache);
+}
+function record(result: StepResult, obs: StepObservation) {
+  if (obs.field_state) result.field_state = obs.field_state;
   if (obs.evaluation !== undefined) result.eval_results.push(obs.evaluation);
   if (obs.check_failed) result.check_failed = true;
   if (obs.error || obs.check_failed) result.error = obs.error || "UI check failed.";
@@ -273,7 +275,9 @@ export class LivePage {
     this.#monitor.advance(`step ${result.steps_completed + 1}, action may have run`, step.op);
     this.#monitor.expectDialog(step.dialog);
     try {
-      record(result, await this.#dispatch(step, cmd, journey));
+      const obs = await this.#dispatch(step, cmd, journey);
+      record(result, obs);
+      if (!result.error || obs.check_failed) return obs.commit;
     } finally {
       this.#monitor.expectDialog();
     }
@@ -288,9 +292,14 @@ export class LivePage {
     return observation;
   }
   async #run(cmd: Act, result: StepResult, journey?: JourneyStep[]) {
+    const pending: (() => StepObservation)[] = [];
     for (const step of cmd.steps) {
       try {
-        await this.#step(step, cmd, result, journey);
+        const commit = await this.#step(step, cmd, result, journey);
+        if (commit) {
+          if (cmd.burst) pending.push(commit);
+          else learned(result, commit());
+        }
       } catch (e) {
         if (e instanceof HealthError) throw e;
         halt(result, step, this.#view.sent, e);
@@ -299,6 +308,7 @@ export class LivePage {
     }
     if (cmd.burst) await this.#monitor.settle();
     await this.#check();
+    if (!result.error) for (const commit of pending) learned(result, commit());
   }
   async #shot(query: v.InferInput<typeof snapshot> = {}) {
     try {

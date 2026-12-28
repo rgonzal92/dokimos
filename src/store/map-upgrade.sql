@@ -37,7 +37,7 @@ SELECT page_id,intent,rowid,frame_chain,
     EXISTS(SELECT 1 FROM temp.v1_meta WHERE key='source:locator:'||page_id||':'||intent),
     (SELECT h.value FROM temp.v1_meta AS m, json_each(m.value) AS h
      WHERE m.key='source:handlers:'||page_id AND h.key=intent AND h.type='text'),
-    heal_count,hit_count,a11y_regressed,updated_ms
+    heal_count,hit_count,a11y_regressed,updated_ms,NULL
 FROM temp.v1_locator_cache;
 
 INSERT INTO unresolved_refs(repo_id,file_id,rel_path,line,target_symbol,reason)

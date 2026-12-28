@@ -11,7 +11,7 @@ import { personalStorage } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { readPng } from "../src/core/png.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
-import { ensurePage } from "../src/store/navigation.ts";
+import { ensurePage, getLocator } from "../src/store/navigation.ts";
 import { evaluateRun, finishRun, planBatch, readRun, record, startRun } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
 
@@ -265,7 +265,15 @@ test("a confirm box is accepted only by a matching step, and the recorded answer
 }, 30000);
 test("unexpected wording is dismissed and locks the record, and no answer is left for a later box", async () => {
   const { next } = await open();
-  const wrong = await send(next, erase("accept=archive"));
+  const wrong = await send(next, [
+    { op: "click", target: "role:button:Delete", save_as: "remove", dialog: "accept=archive" },
+  ]);
+  const map = connectMap(join(workspace, ".dokimos/map.db"));
+  try {
+    expect(getLocator(map, ensurePage(map, "/items"), "remove")).toBeUndefined();
+  } finally {
+    map.close();
+  }
   expect(wrong.error).toContain("did not contain the expected text");
   expect(readRun(db, "trial").at(-1)).toMatchObject({ error: "execution", counts: { dialog: 1 } });
   expect(deleted()).toBe(0);
