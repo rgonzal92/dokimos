@@ -46,9 +46,8 @@ Use `GLOSSARY.md` terms and consult `docs/adr/` before changing a decision.
      `core/remote.ts`.
 
 4. **Keep lookups read-only and startup light.**
-   - A Map Lookup never starts a browser and reads the Source Map through
-     the isolated worker in `store/read-process.ts`. Its only write is best-effort integer usage
-     counters in the private sidecar described by ADR-0003.
+   - A Map Lookup never starts a browser and writes nothing. It reads the
+     Source Map through the isolated worker in `store/read-process.ts`.
    - Import heavy modules inside the function that needs them.
    - Load Playwright only in the browser package when a browser call arrives.
    - The Guard must start fast under Node.js (ADR-0008).

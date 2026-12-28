@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -9,29 +9,23 @@ import { EXTRACTION_REVISION } from "../src/store/codemap/types.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
 import { addFinding } from "../src/store/findings.ts";
 import { replaceSourceSeeds } from "../src/store/navigation.ts";
-import { readUsage } from "../src/store/usage.ts";
 import { lookupMap } from "../src/surface/map-lookup.ts";
 
-let dir: string, map: string, ledger: string, usage: string;
+let dir: string, map: string, ledger: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "dokimos-lookup-"));
   const privateDir = join(dir, ".dokimos");
   mkdirSync(privateDir, { mode: 0o700 });
   map = join(privateDir, "map.db");
   ledger = join(privateDir, "ledger.db");
-  usage = join(privateDir, "usage.json");
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-test("invalid options give safe hints and a single workspace usage count without touching a map", () => {
+test("invalid options give safe hints and write nothing", () => {
   const result = lookupMap(map, ledger, { mode: "trace", setting: "private", target: "/private" });
   expect(result).toContain("Select one trace target");
   expect(result).not.toContain("private");
-  expect(readUsage(usage)?.workspace["cli/trace/invalid"]).toMatchObject({
-    count: 1,
-    total_bytes: Buffer.byteLength(result),
-  });
-  expect(readFileSync(usage, "utf8")).not.toContain("private");
+  expect(readdirSync(dirname(map))).toEqual([]);
 });
 
 test.each([
@@ -68,13 +62,13 @@ test("Trace reads a single committed generation and links record URLs to the sav
   const db = saved();
   try {
     db.exec("BEGIN IMMEDIATE; DELETE FROM code_nodes");
-    const answer = lookupMap(map, ledger, { mode: "trace", target: "/orders/234" }, { surface: "mcp" });
+    const answer = lookupMap(map, ledger, { mode: "trace", target: "/orders/234" });
     expect(answer).toContain("Saved /orders/:id (web:orders.tsx:1)");
     expect(answer).toContain("seats min 2");
     expect(answer).toMatch(
       /<\/untrusted_evidence>\nmap saved .*saved=2023-11-14T22:13:20.123.*version=\S+ build=[a-f0-9]{64}$/,
     );
-    expect(readUsage(usage)?.workspace["mcp/trace/ok"]?.count).toBe(1);
+    expect(existsSync(join(dirname(map), "usage.json"))).toBe(false);
   } finally {
     db.close();
   }
@@ -340,7 +334,7 @@ test("Gap continuations stay on the same trace and keep the byte cap with multib
   expect(inventory("/orders/:id").omitted.obligations.rule).toBe(20);
 });
 
-test("node and subprocess deadlines report unknown paths and retain separate usage outcomes", () => {
+test("node and subprocess deadlines report unknown paths", () => {
   const db = saved();
   for (let i = 3; i < 108; i++)
     db.exec(`INSERT INTO code_nodes VALUES(${i},'web','orders.tsx','component','Child${i}','',1,'{}');
@@ -354,7 +348,6 @@ test("node and subprocess deadlines report unknown paths and retain separate usa
     run: (command, _args, options) => spawnSync(command, ["-e", "setTimeout(()=>{},1000)"], options),
   });
   expect(stalled).toContain("250 ms deadline");
-  expect(readUsage(usage)?.workspace["cli/trace/timeout"]?.count).toBe(1);
 });
 
 test("personal approval is scoped to the complete reviewed rule and checked again after revocation", () => {

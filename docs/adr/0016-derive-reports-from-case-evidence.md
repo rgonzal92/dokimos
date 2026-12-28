@@ -384,7 +384,7 @@ correction). Tested Attempts, `Preparation`, verified visits,
 
 ## 2026-12-23 amendment — Opt-in private raw console log
 
-Journal events, rendered Run Reports, `audit`, `debrief`, and MCP replies keep
+Journal events, rendered Run Reports, `debrief`, and MCP replies keep
 only the redacted preview and digest. A Workspace may opt in with
 `[browser] keep_raw_console = true` in `.dokimos/config.toml` to record bounded
 raw console error text and script location from allowed, non-sign-in,

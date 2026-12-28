@@ -50,7 +50,6 @@ Type these in Claude Code:
 | `/dokimos:test <ticket>` | Plan and run regression checks for a Jira ticket in one step. Add `--goal "CHECK BEHAVIOR"`, `"REPRODUCE"` or `"VERIFY FIX"` to override the default. |
 | `/dokimos:bug-hunt <target>` | Hunt for defects on affected staging pages. |
 | `/dokimos:findings [query]` | List or search saved defects, filter with `--route <path>`, or inspect an ID. |
-| `/dokimos:audit` | Review Dokimos tool use and evidence from the current session. |
 | `/dokimos:debrief` | Trace session blockers through Dokimos source and draft a redacted report (verify locally with `debrief-check` before sharing). |
 
 `<target>` accepts a ticket key, `--diff <base>`, route or symbol (and a

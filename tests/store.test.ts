@@ -20,10 +20,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connectLedger, connectMap, snapshot, write } from "../src/store/db.ts";
 import { verifyRuntime } from "../src/store/runtime.ts";
 
-let dir: string, mapPath: string;
+let dir: string, mapPath: string, ledgerPath: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "dokimos-store-"));
   mapPath = join(dir, "map.db");
+  ledgerPath = join(dir, "ledger.db");
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -80,23 +81,24 @@ test("ledger stores append-only run history separately and refuses changed migra
 });
 
 test("snapshot sees committed WAL data only, refuses writes and interrupts expensive queries", () => {
-  const db = connectMap(mapPath);
+  const db = connectLedger(ledgerPath);
   try {
     db.exec(
-      "INSERT INTO meta VALUES('knowledge:generation','a'); BEGIN IMMEDIATE; UPDATE meta SET value='b'",
+      "INSERT INTO runs(run_id,started_ms) VALUES('a',1); BEGIN IMMEDIATE; UPDATE runs SET started_ms=2",
     );
     expect(
-      snapshot(mapPath, {
-        sql: `SELECT value,query_only,trusted_schema FROM meta,pragma_query_only,pragma_trusted_schema`,
-      }),
-    ).toEqual({ rows: [{ value: "a", query_only: 1, trusted_schema: 0 }] });
-    expect(snapshot(mapPath, { sql: "DELETE FROM meta RETURNING key" }).gap).toMatch(/read/);
+      snapshot(
+        ledgerPath,
+        "SELECT started_ms,query_only,trusted_schema FROM runs,pragma_query_only,pragma_trusted_schema",
+      ),
+    ).toEqual({ rows: [{ started_ms: 1, query_only: 1, trusted_schema: 0 }] });
+    expect(snapshot(ledgerPath, "DELETE FROM runs RETURNING run_id").gap).toMatch(/read/);
     const runaway = "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n) SELECT sum(i) FROM n";
     const started = performance.now();
-    expect(snapshot(mapPath, { sql: runaway }).gap).toMatch(/deadline/);
+    expect(snapshot(ledgerPath, runaway).gap).toMatch(/deadline/);
     expect(performance.now() - started).toBeLessThan(1500);
     db.exec("ROLLBACK");
-    expect(db.prepare("SELECT value FROM meta").get()).toEqual({ value: "a" });
+    expect(db.prepare("SELECT started_ms FROM runs").get()).toEqual({ started_ms: 1 });
   } finally {
     db.close();
   }
@@ -110,22 +112,21 @@ test.each(["", "-wal", "-shm", "-journal"])("refuse links on SQLite file %s befo
     ["hardlink", linkSync],
   ] as const) {
     const path = join(dir, `${kind}.db`);
-    if (suffix) connectMap(path).close();
+    if (suffix) connectLedger(path).close();
     link(target, path + suffix);
-    expect(snapshot(path, { sql: "SELECT 1", seconds: 1 }).gap).toMatch(/read/);
-    expect(() => connectMap(path)).toThrow(/unsafe/i);
+    expect(snapshot(path, "SELECT 1", 1).gap).toMatch(/read/);
+    expect(() => connectLedger(path)).toThrow(/unsafe/i);
     expect(statSync(target).size).toBe(0);
   }
 });
 
 test("snapshots leave missing files absent and ledger writes refuse unsafe modes", () => {
-  expect(snapshot(mapPath, { sql: "SELECT 1" }).gap).toMatch(/read/);
-  expect(existsSync(mapPath)).toBe(false);
-  const ledger = join(dir, "ledger.db");
-  connectLedger(ledger).close();
-  chmodSync(ledger, 0o644);
-  expect(() => connectLedger(ledger)).toThrow(/unsafe/i);
-  expect(snapshot(ledger, { kind: "ledger", sql: "SELECT 1" }).gap).toMatch(/read/);
+  expect(snapshot(ledgerPath, "SELECT 1").gap).toMatch(/read/);
+  expect(existsSync(ledgerPath)).toBe(false);
+  connectLedger(ledgerPath).close();
+  chmodSync(ledgerPath, 0o644);
+  expect(() => connectLedger(ledgerPath)).toThrow(/unsafe/i);
+  expect(snapshot(ledgerPath, "SELECT 1").gap).toMatch(/read/);
 });
 
 test("interrupted groups never leak partial run events to a concurrent reader", async () => {
