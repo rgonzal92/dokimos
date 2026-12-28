@@ -107,7 +107,7 @@ test("a temporary reset opens no browser or database until first use and checks 
     expect(existsSync(join(workspace, ".dokimos/map.db"))).toBe(false);
     setup();
     expect(client.info()).toContain("headless=true");
-    expect((await client.execute({ reload_auth: true })).error).toContain("MISSING");
+    expect((await client.execute({ reload_auth: true })).error).toMatch(/^MISSING\..*\/dokimos:login/);
     expect(client.info()).toContain("page=none");
   } finally {
     await client.close();
@@ -238,7 +238,7 @@ test("one detached visible Chrome stays pinned across connections and exits on v
     ).toMatch(/stale/i);
     const expired = await b.execute(v.parse(act, { steps: [{ op: "goto", target: "/reject" }] }));
     expect(expired.result?.auth_expired).toBe(true);
-    expect((await b.execute({ reload_auth: true })).error).toContain("sign-in");
+    expect((await b.execute({ reload_auth: true })).error).toMatch(/sign-in.*\/dokimos:login/);
     expect((await control("status", workspace, { live: true })).text).toEqual("VALID");
     expect((await b.execute({ reload_auth: true })).text).toContain("Replaced");
     expect(JSON.parse(readFileSync(`${marker}.json`, "utf8"))).toEqual(record);

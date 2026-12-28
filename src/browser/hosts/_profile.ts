@@ -13,7 +13,7 @@ export const BLOCKED =
 export const MISMATCH = "Shared Browser settings or build changed. Request release via /dokimos:setup.";
 export const BUSY = "BUSY. Shared Browser in use. Wait for the current client or operation to finish.";
 export const LOST = "Shared connection lost. Outcome unknown. Never replay. Check /dokimos:setup.";
-export const LOGIN = "Shared sign-in unverified. Request personal login or release via /dokimos:setup.";
+export const LOGIN = "Shared sign-in unverified. Request /dokimos:login, or release via /dokimos:setup.";
 export const STOP =
   "Shared page stopped. Ask before browser_reset closes all managed tabs and discards drafts.";
 export const UNRESOLVED = "Shared Browser cleanup unresolved. Do not remove locks. Use /dokimos:setup.";
@@ -107,9 +107,7 @@ export function hold(cfg: Config, workspace: string, create = false) {
     path = directory(cfg, workspace, create);
   } catch (error) {
     if (code(error) === "ENOENT")
-      throw new HostError(
-        "MISSING. Run /dokimos:setup for personal auth login, then call browser_reset(reload_auth=true).",
-      );
+      throw new HostError("MISSING. No Saved Profile yet. Request /dokimos:login to sign in personally.");
     throw error;
   }
   const fd = openDirectory(path);

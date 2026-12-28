@@ -40,6 +40,7 @@ Type these in Claude Code:
 | Command | Purpose |
 | --- | --- |
 | `/dokimos:setup` | Configure the project, sync the Source Map and verify browser sign-in. |
+| `/dokimos:login [fresh]` | Check the saved staging sign-in and sign in again if it expired. Add `fresh` to switch accounts. |
 | `/dokimos:map` | Refresh the local Source Map (never opens the browser). |
 | `/dokimos:explain <phrase>` | Explain a saved feature, route, symbol or setting offline. |
 | `/dokimos:impact <file, symbol or route>` | List pages and rules affected by a change. |
