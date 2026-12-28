@@ -22,12 +22,13 @@ Use `designation` of `user` or `rule`. List each distinct effect from
 `restore`, `manual` or `none`. Include the reason if no cleanup is needed.
 No decision, plan, expectation or designation grants permission. Only
 the matching Standing Approval can cover routine staging saves, creates
-or edits. Shared Browser has none. Request the protected batch for that
-record. If permission is missing, finish independent work and ask once for
+or edits. Shared Browser has none. Send the protected batch for that
+record. If permission is missing, the refusal names the digest and nothing
+runs. Then finish independent work and ask once for
 all missing decisions. Show the exact target, effects and cleanup with each
 digest. Only the user may add approved digests, one per line, to
 `~/.local/share/dokimos/effects.allow` (owner only, mode 0600). Recheck
-all conditions before requesting a fresh batch for unstarted work.
+all conditions before sending the batch again for unstarted work.
 
 Use one click alone on the exact `role:button:Save` or other named button
 with the full current row Ref as step scope. Omit burst. Dokimos checks

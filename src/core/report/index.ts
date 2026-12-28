@@ -9,6 +9,7 @@ export {
   type Attempt,
   active,
   exact,
+  isPassive,
   isRead,
   preparations,
   type State,

@@ -302,7 +302,8 @@ kept the entered value. The field value itself stays in the browser.
 page or frame. It prints its Snapshot ID once and lists each control with a Ref.
 
 **Snapshot ID**: The identifier on a Snapshot's first line, such as `s12`. A
-browser call that uses short Refs names it once.
+browser call that uses short Refs names it once. In a run it also authorizes one
+call that changes the page, so sending that call again is refused.
 
 **Ref**: A short token for one control or frame in a Snapshot, such as `e24`. It
 is valid only with its Snapshot ID, either passed once or written as `s12:e24`.

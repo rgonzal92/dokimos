@@ -640,6 +640,45 @@ test("every batch in a recovery attempt stays read-only even after its first cle
   );
   expect(fresh.claim(["click"])).toBe(true);
 });
+test.each([
+  ["unsent", "halted"],
+  ["cropped", "cropped"],
+] as const)("a final batch stopped as %s earns no verdict and leaves its record usable", (halted, error) => {
+  const { db, root } = workspace();
+  startRun(db, "trial", start, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const id = append([decision, batch]).batch,
+    stopped = prepareBatch(db, root, id);
+  stopped.claim(["click", "check"]);
+  stopped.observe(result(shot(root), { ok: false, halted }));
+  expect(readRun(db, "trial").at(-1)).toMatchObject({ error });
+  append(assess(id));
+  expect(completedCases(db, "trial", root)).toEqual([]);
+  expect(() =>
+    append([
+      { ...decision, attempt: 2 },
+      { ...batch, attempt: 2 },
+    ]),
+  ).not.toThrow();
+});
+test.each([
+  [1, true],
+  [2, false],
+])("a click stopped with %i steps completed counts as a write only if it ran", (steps_completed, allowed) => {
+  const { db, root } = workspace();
+  startRun(db, "trial", start, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const stopped = prepareBatch(db, root, append([decision, batch]).batch);
+  stopped.claim(["check", "click", "check"]);
+  stopped.observe(result(shot(root), { ok: false, halted: "unsent", steps_completed }));
+  const id = append([
+    { ...decision, attempt: 2 },
+    { ...batch, attempt: 2, revision: "def", revision_source: "user" },
+  ]).batch;
+  const claim = () => prepareBatch(db, root, id).claim(["click"]);
+  if (allowed) expect(claim()).toBe(true);
+  else expect(claim).toThrow(/deployment changed/);
+});
 test("never credit an attempt with missing observations, even after a successful second batch", () => {
   const { db, root } = workspace();
   startRun(db, "trial", start, root);

@@ -1,6 +1,7 @@
 import type { loadConfig } from "../../core/config.ts";
 import type { StepResult } from "../types.ts";
 export class UiError extends Error {}
+export class StaleError extends UiError {}
 export type Config = ReturnType<typeof loadConfig>;
 export type Options = {
   settle: () => Promise<void>;

@@ -2,7 +2,7 @@ import type { JourneyStep } from "../../core/journey.ts";
 import { interaction } from "../../core/operations.ts";
 import type { Step } from "../types.ts";
 import type { Control, Controls } from "./_control.ts";
-import { key, Records } from "./_records.ts";
+import { key, NotShown, Records } from "./_records.ts";
 import { type Refs, ref } from "./_snapshot.ts";
 import { UiError } from "./_types.ts";
 import { named } from "./_validate.ts";
@@ -27,6 +27,7 @@ function changes(step: Step) {
 const tabs = (step: Step) => step.op === "press" && step.value?.split("+").at(-1) === "Tab";
 const alone = (step: Step) => step.op === "press" && !step.target;
 type Plan = { name: string; raw: string; step: Step; node?: ElementHandle };
+const deferred = (step: Step) => ["click", "hover"].includes(step.op) && !!named(step.target ?? "");
 type Progress = { entered: boolean; held?: Plan; before?: Plan };
 function focused(step: Step, now: Plan, at: Progress) {
   if (["hover", "check", "wait"].includes(step.op) || (alone(step) && !tabs(step))) return at.held;
@@ -47,7 +48,13 @@ function advance(step: Step, found: string, at: Progress, records: Records, lock
       at.before?.name.startsWith("combobox:") &&
       plan.name.startsWith("option:") &&
       !records.refs.has(plan.name);
-    if (at.entered && !option) records.require(plan.name, !!step.target && plan.raw === at.held?.raw);
+    if (at.entered && !option) {
+      try {
+        records.require(plan.name, !!step.target && plan.raw === at.held?.raw);
+      } catch (error) {
+        if (!(error instanceof NotShown && deferred(step))) throw error;
+      }
+    }
     at.before = plan;
   }
   at.held = focused(step, plan, at);
@@ -72,6 +79,7 @@ export class Guard {
   #entered = false;
   #records = new Records();
   #plans: Plan[] = [];
+  sent = false;
   constructor(refs: Refs, controls: Controls, options: Options, limit: number) {
     this.#options = options;
     this.#limit = limit;
@@ -140,6 +148,7 @@ export class Guard {
     if (step.op === "fill" && plan.node)
       await plan.node.waitForElementState("editable", { timeout: this.#limit });
     await this.#refs.validate([plan.step]);
+    if (!plan.raw && deferred(step)) await this.#appear(step);
     const records = this.#records;
     records.note(await this.#refs.read());
     records.require(plan.name);
@@ -150,6 +159,10 @@ export class Guard {
     )
       throw new UiError(moved);
     if (alone(step)) await this.#ensureHeld();
+  }
+  async #appear(step: Step) {
+    const { element } = await this.#controls.resolve(step, true);
+    await element.waitFor({ state: "visible", timeout: this.#limit }).catch(() => {});
   }
   async admit(step: Step, remaining: Step[]) {
     const guarded = this.#entered && changes(step);
@@ -176,12 +189,16 @@ export class Guard {
       const confirm = await this.#refs.edit(step);
       await this.#options.check();
       const value = step.value ?? "";
+      this.sent = true;
       if (step.op === "fill") {
         await this.edits.fill(node, value, !!guarded, this.#limit);
         confirm?.(value);
       } else if (step.op === "press") await node.press(value);
       else if (step.op === "select") {
-        const selected = await choose(node, value, this.#limit);
+        const selected = await choose(node, value, this.#limit).catch((error) => {
+          this.sent = !(error instanceof UiError);
+          throw error;
+        });
         confirm?.(selected);
       } else if (step.op === "click") await node.click();
       else if (step.op === "hover") await node.hover();
@@ -206,6 +223,7 @@ export class Guard {
   }
   async press(step: Step) {
     if (tabs(step)) this.#hold();
+    this.sent = true;
     await this.#refs.page.keyboard.press(step.value ?? "");
   }
   async close() {

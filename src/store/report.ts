@@ -8,6 +8,13 @@ import { mask } from "../core/sanitize.ts";
 import { compareTransition, runImage } from "../core/visual.ts";
 import { write } from "./db.ts";
 
+function redacted(item: unknown) {
+  const data = JSON.stringify(item);
+  ensure(
+    Buffer.byteLength(data) <= 65536 && mask(data) === data,
+    "Use a redacted report entry of at most 64 KiB.",
+  );
+}
 function persist(db: Database, run: string, events: unknown[], legacy = false) {
   const used = db
     .prepare<[string], { count: number; size: number }>(
@@ -17,14 +24,10 @@ function persist(db: Database, run: string, events: unknown[], legacy = false) {
   ensure(used, "Could not check journal length.");
   const insert = db.prepare("INSERT INTO run_events(run_id,event_no,event) VALUES(?,?,?)");
   for (const item of events) {
-    const data = JSON.stringify(item),
-      bytes = Buffer.byteLength(data);
-    ensure(
-      legacy || (bytes <= 65536 && mask(data) === data),
-      "Use a redacted report entry of at most 64 KiB.",
-    );
-    used.size += bytes;
-    const reserve = events.length === 1 && (item as { kind: string }).kind === "began" ? 65536 + 1024 : 0;
+    const data = JSON.stringify(item);
+    if (!legacy) redacted(item);
+    used.size += Buffer.byteLength(data);
+    const reserve = item === events.at(-1) && (item as { kind: string }).kind === "began" ? 65536 + 1024 : 0;
     ensure(used.size + reserve <= MAX_RUN, "Report exceeds 4 MiB. Stop and preserve the journal.");
     insert.run(run, ++used.count, data);
   }
@@ -94,6 +97,7 @@ import {
   decode,
   type Entry,
   exact,
+  isPassive,
   isRead,
   type Observation,
   preparations,
@@ -161,14 +165,17 @@ export function record(db: Database, run: string, data: unknown, o: Options) {
     return { batch, entry: events.length };
   });
 }
+function halt({ halted, steps_completed }: Result, ops: string[]) {
+  if (halted === "read") return ops[steps_completed] === "wait" ? "wait_timeout" : "read_interrupted";
+  return halted === "unsent" ? "halted" : halted;
+}
 function failure(result: Result, b: Began) {
   if (result.ok) return null;
   const read = isRead(b.ops);
   if (read && result.auth_expired) return b.ops.includes("goto") ? "auth_navigation" : "auth_read";
   if (result.check_failed)
     return result.steps_completed + 1 === b.ops.length ? "check_failed" : "partial_check_failed";
-  if (read && b.ops[0] === "wait") return "wait_timeout";
-  return read ? "read_interrupted" : "execution";
+  return halt(result, b.ops) ?? (read ? "read_interrupted" : "execution");
 }
 function observation(began: Began, r: Result, extras: Record<string, unknown>, category?: string) {
   return decode({
@@ -215,7 +222,14 @@ function comparison(workspace: string, run: string, first: Observation | undefin
     return gap;
   }
 }
-function reservation(db: Database, run: string, s: ReturnType<typeof active>, workspace: string) {
+function reservation(
+  db: Database,
+  run: string,
+  s: ReturnType<typeof active>,
+  workspace: string,
+  planned: Entry[] = [],
+) {
+  const length = s.events.length - planned.length;
   const last = s.last;
   ensure(
     !s.closed && last?.kind === "batch",
@@ -225,14 +239,17 @@ function reservation(db: Database, run: string, s: ReturnType<typeof active>, wo
   const { decision, proof: prior } = exact(s, b);
   const { api, accessibility, pages, transition } = selected(s.start, b.case);
   let began: Began | undefined;
+  function check(ops: string[], cmd?: Act) {
+    verifyClaim(s, b, workspace, cmd);
+    actions(s, b, ops);
+  }
   function claim(ops: string[], cmd?: Act) {
     if (began) return false;
     return write(db, () => {
-      if (readRun(db, run).length !== s.events.length) return false;
-      verifyClaim(s, b, workspace, cmd);
-      actions(s, b, ops);
+      if (readRun(db, run).length !== length) return false;
+      check(ops, cmd);
       const item = { kind: "began" as const, binding: b, at: Date.now(), ops: [...ops] };
-      persist(db, run, [item]);
+      persist(db, run, [...planned, item]);
       began = item;
       return true;
     });
@@ -259,9 +276,9 @@ function reservation(db: Database, run: string, s: ReturnType<typeof active>, wo
   }
   function refusal(r: Result, category: "safety" | "preflight", ops: string[]) {
     write(db, () => {
-      ensure(readRun(db, run).length === s.events.length, "Batch no longer active. Never replay.");
+      ensure(readRun(db, run).length === length, "Batch no longer active. Never replay.");
       const e: Began = { kind: "began", binding: b, at: Date.now(), ops };
-      const entries: Entry[] = [e, observation(e, r, {}, category)];
+      const entries: Entry[] = [...planned, e, observation(e, r, {}, category)];
       if (category === "safety") entries.push(safetyFault(e));
       persist(db, run, entries);
     });
@@ -275,10 +292,28 @@ function reservation(db: Database, run: string, s: ReturnType<typeof active>, wo
     api: b.verify_api ? (api ?? undefined) : undefined,
     accessibility: b.scan ? (accessibility ?? undefined) : undefined,
     ...preparations(s, b, decision),
+    check,
     claim,
     observe,
     refusal,
   };
+}
+type Plan = Pick<Options, "authorize"> & { data: unknown; turn: string };
+export function planBatch(db: Database, workspace: string, run: string, { data, turn, ...o }: Plan) {
+  const events = saved(db, run),
+    group = inputs(data);
+  const used = events.findLast((e) => e.kind === "began" && e.binding.turn === turn && !isPassive(e.ops));
+  if (used?.kind === "began")
+    throw new Error(`This snapshot_id already ran ${used.binding.batch}. Check report ${run}. Never replay.`);
+  ensure(group.at(-1)?.kind === "batch", "Send one batch in plan, or a decision with its first batch.");
+  const planned = group.map((e) => {
+    const item = supply(run, active(events, run), e, { ...o, workspace });
+    if (item.kind === "batch") item.turn = turn;
+    redacted(item);
+    events.push(item);
+    return item;
+  });
+  return reservation(db, run, active(events, run), workspace, planned);
 }
 export function prepareBatch(db: Database, workspace: string, id: string) {
   const run = id.slice(15),

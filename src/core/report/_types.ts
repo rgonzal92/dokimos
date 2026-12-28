@@ -243,6 +243,7 @@ const batch = v.strictObject({
   checks: v.optional(v.array(boundCheck), () => []),
   environment: blank,
   snapshot_id: blank,
+  turn: blank,
   row: blank,
   frame: blank,
   grants: dict,

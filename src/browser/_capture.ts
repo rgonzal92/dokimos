@@ -84,6 +84,7 @@ export async function capture(
     result.error ||= "Screenshot unverified. Check the control is fully visible. Never replay an action.";
     delete result.check_failed;
     if (page.url() !== url) return;
+    result.halted ??= "cropped";
   }
   result.screenshot_path = save(workspace, run, bytes, !!result.error);
 }

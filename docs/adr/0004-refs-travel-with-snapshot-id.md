@@ -10,7 +10,7 @@ written with its ID, such as `s123:e24`, still works on its own.
 
 Playwright numbers refs per document. Replacing a document or removing a frame
 invalidates the Snapshot. History updates such as `pushState` and `replaceState`
-keep the document and its Refs.
+keep the document. See the amendment on Page addresses for its Refs.
 
 A bare `e24` copied from an earlier page could act on a different control
 without any error. Naming the ID keeps the "Stale reference" protection and
@@ -46,3 +46,26 @@ beforeinput event. Use a separate ordinary fill from a fresh Snapshot
 where Chrome reports an existing input validator. Honor cancellation by
 validators attached during focus. If the editing command is unavailable,
 stop without retrying. Recheck these assumptions when upgrading Chrome.
+
+## Amendment on single use and Page addresses (0.2.15)
+
+A `snapshot_id` also authorizes one page-changing call. Dokimos issues it, so
+a resent call always names a spent ID, while an agent could invent a new key
+for the same action. The first ID comes from the reset, before any page is
+open. Checks and waits leave an ID usable. A refusal before the first step
+spends nothing. Any page-changing call retires every ID issued before it, and
+so does a new client of a Shared Browser.
+
+A single-page application can show another record in the same button after a
+history update. Refs now go stale when the path or hash route changes. Framed
+Refs also depend on the paths of child frames. A changed query string keeps
+them, because filters and tabs often use it.
+
+Marking every Ref stale after any change was rejected. Typing changes the page
+too, so a form would need one call per field. The existing identity check
+already refuses a Ref when its own control or row changes.
+
+After an entry, a later click or hover may name a control that is not shown yet.
+Dokimos waits for it when its turn comes and applies the same record rules. It
+still refuses a known conflict, or an entry into a control not yet shown,
+before the first step.

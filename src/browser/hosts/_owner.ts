@@ -148,7 +148,7 @@ class Owner {
       this.#reset = true;
       await tabs.swap(cfg);
       this.#reset = this.#verified = false;
-      return ok("Shared Browser. Replaced managed tabs. Verify sign-in and Agency selection.");
+      return ok(`Shared Browser. Replaced managed tabs. Verify sign-in and Agency selection. ${tabs.first}`);
     }
     if (tabs.live.expired) return fail(LOGIN);
     if (this.#reset || this.#verified || tabs.gone || tabs.live.stopped || !("command" in req))

@@ -10,14 +10,24 @@ import { ApprovalError } from "./approval.ts";
 import { type Binding, DispatchGuard } from "./binding.ts";
 import { HealthError, Monitor } from "./passive/index.ts";
 import type { Act, MapDb, Outcome, Snapshot, Step, StepResult } from "./types.ts";
-import { type StepObservation, UiError, View } from "./ui/index.ts";
+import { StaleError, type StepObservation, UiError, View } from "./ui/index.ts";
 import { initial, refusal, validateAct } from "./validation.ts";
 
 type Config = ReturnType<typeof loadConfig>;
+function known(error: unknown): error is Error {
+  return error instanceof ApprovalError || error instanceof UiError || error instanceof HealthError;
+}
 function summary(error: unknown) {
-  if (error instanceof ApprovalError || error instanceof UiError || error instanceof HealthError)
-    return error.message;
+  if (known(error)) return error.message;
   return "Browser interrupted. Inspect the current state. Never replay an action.";
+}
+function halt(result: StepResult, step: Step, sent: boolean, error: unknown) {
+  result.error = summary(error);
+  if (["wait", "check"].includes(step.op)) result.halted = "read";
+  else if (!sent) {
+    result.halted = "unsent";
+    result.error = `${known(error) ? error.message : "Control unavailable."} Step ${result.steps_completed + 1} was not sent.`;
+  }
 }
 function record(result: StepResult, obs: StepObservation) {
   if (obs.field_state) result.field_state = obs.field_state;
@@ -81,6 +91,15 @@ export class LivePage {
   get unverified() {
     return this.#monitor.unverified;
   }
+  boot() {
+    return this.#view.boot();
+  }
+  get newest() {
+    return this.#view.newest;
+  }
+  accepts(snapshotId: string) {
+    return this.#view.accepts(snapshotId);
+  }
   withManagedTab<T>(operation: () => Promise<T>) {
     return this.#monitor.withManagedTab(operation);
   }
@@ -91,6 +110,7 @@ export class LivePage {
   }
   drain(reason?: string) {
     if (reason) this.#view.clear(reason);
+    if (reason) this.#view.forget();
     return this.#monitor.checkpoint();
   }
   async close() {
@@ -128,12 +148,18 @@ export class LivePage {
   async #attempt(cmd: Act, binding?: Binding): Promise<Outcome> {
     let result = initial();
     const journey: JourneyStep[] | undefined = binding?.recorded && [];
-    this.#monitor.begin(binding ? cmd.run_id.slice(15) : cmd.run_id, cmd.run_id);
+    if (!binding) this.#monitor.begin(cmd.run_id);
     try {
       await this.#check();
       await this.#view.begin(cmd);
+      if (!binding) this.#view.spend(cmd.steps);
       const scan = binding
-        ? await this.#guard.run(cmd, binding, () => this.#run(cmd, result, journey))
+        ? await this.#guard.run(
+            cmd,
+            binding,
+            () => this.#run(cmd, result, journey),
+            () => result.halted === "unsent",
+          )
         : await this.#run(cmd, result);
       if (cmd.steps[0]?.op !== "field_state") await this.#evidence(cmd, result);
       await this.#check();
@@ -142,11 +168,7 @@ export class LivePage {
         if (scan.gap) result.error ||= "Gap: accessibility evidence incomplete.";
       }
     } catch (e) {
-      if (e instanceof HealthError || this.expired || this.unverified || this.stopped) {
-        this.#view.clear();
-        result = { ...initial(), auth_expired: this.expired, steps_completed: result.steps_completed };
-      }
-      result.error = summary(e);
+      result = await this.#interrupted(e, result, cmd, !!binding && !binding.claimed);
     } finally {
       this.#finish(result, binding, journey, cmd.steps.length);
     }
@@ -155,6 +177,21 @@ export class LivePage {
     result.ok = !result.error;
     return { result, text: "", error: "" };
   }
+  get #unsafe() {
+    return this.expired || this.unverified || this.stopped;
+  }
+  async #interrupted(e: unknown, prior: StepResult, cmd: Act, refused: boolean) {
+    let result = prior;
+    if (e instanceof HealthError || this.#unsafe) {
+      this.#view.clear();
+      if (this.#unsafe) this.#view.forget();
+      result = { ...initial(), auth_expired: this.expired, steps_completed: prior.steps_completed };
+    }
+    result.error = refused && !known(e) ? "Control unavailable. Check the target and scope." : summary(e);
+    if (e instanceof StaleError && cmd.snapshot && !prior.steps_completed)
+      result.snapshot = await this.#shot().catch(() => undefined);
+    return result;
+  }
   #finish(
     result: StepResult,
     binding: Binding | undefined,
@@ -162,10 +199,11 @@ export class LivePage {
     count: number,
   ) {
     this.#view.end();
+    if (binding && !binding.claimed && !this.#unsafe) return;
     const data = this.#monitor.take();
     result.errors_observed = data.errors;
     result.evidence = data.counts;
-    if (!this.expired && !this.stopped && !this.unverified) {
+    if (!this.#unsafe) {
       const { details, dropped, raw } = data;
       binding?.diagnostics?.({ details, dropped, raw });
       if (journey?.length === count && (!result.error || result.check_failed)) binding?.recorded?.(journey);
@@ -185,21 +223,27 @@ export class LivePage {
         await this.#step(step, cmd, result, journey);
       } catch (e) {
         if (e instanceof HealthError) throw e;
-        result.error = summary(e);
+        halt(result, step, this.#view.sent, e);
       }
       if (result.error) break;
     }
     if (cmd.burst) await this.#monitor.settle();
     await this.#check();
   }
+  async #shot(query: v.InferInput<typeof snapshot> = {}) {
+    try {
+      return await this.#view.snapshot(v.parse(snapshot, query));
+    } catch (e) {
+      await this.#check();
+      return `Snapshot unavailable. ${summary(e)}`;
+    }
+  }
   async #evidence(cmd: Act, result: StepResult) {
     this.#monitor.advance(`evidence after ${result.steps_completed} completed steps`);
     location(this.#cfg, this.#map, this.#page, result);
-    if (cmd.snapshot || cmd.steps[0]?.op === "scroll") {
-      result.snapshot = await this.#view.snapshot(
-        v.parse(snapshot, { scope: cmd.scope, find: cmd.find, snapshot_id: cmd.snapshot_id }),
-      );
-    }
+    if (result.halted === "unsent") result.snapshot = await this.#shot();
+    else if (cmd.snapshot || cmd.steps[0]?.op === "scroll")
+      result.snapshot = await this.#shot({ scope: cmd.scope, find: cmd.find, snapshot_id: cmd.snapshot_id });
     if (result.current_url && (cmd.screenshot || result.error)) {
       await this.#check();
       await capture(

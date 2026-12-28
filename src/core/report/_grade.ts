@@ -16,7 +16,7 @@ export function hasCounts(o: Observation) {
     Object.hasOwn(o.counts ?? {}, k),
   );
 }
-function complete(o: Observation, a: Assessment) {
+function complete(o: Observation, a: Assessment, final: boolean) {
   const kinds = activity(o);
   if (!hasCounts(o) || kinds.some(incomplete)) return false;
   if (
@@ -26,6 +26,7 @@ function complete(o: Observation, a: Assessment) {
     return false;
   if (o.error === "check_failed" && a.conclusion === "contradiction")
     return o.completed + 1 === o.began.ops.length && o.began.ops.at(-1) === "check";
+  if (o.error === "halted") return !final;
   return !o.error && o.completed === o.began.ops.length;
 }
 function repeated(proof: Observation[]) {
@@ -118,7 +119,7 @@ function passive(c: Case, proof: Observation[]): Verdict {
   let gap = false;
   const inside = (o: Observation) => c.pages.map(pageRoute).includes(pageRoute(o.route ?? ""));
   if (c.api) {
-    const results = proof.filter((o) => o.began.binding.verify_api);
+    const results = proof.filter((o) => o.began.binding.verify_api && o.error !== "halted");
     const r = results[0];
     if (results.length !== 1 || !r?.api?.status || r.api.gap || !inside(r)) gap = true;
     else if (c.api.status !== r.api.status) return "FAIL";
@@ -163,7 +164,7 @@ function consistent(s: State, c: Case, attempt: Attempt, a: Assessment, last: Ba
   for (const o of proof) {
     const b = o.began.binding;
     if (
-      !complete(o, a) ||
+      !complete(o, a, o === proof.at(-1)) ||
       b.record !== last.record ||
       b.build !== last.build ||
       b.revision !== last.revision ||
