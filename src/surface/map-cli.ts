@@ -4,6 +4,7 @@ import { loadConfig } from "../core/config.ts";
 import { fence, isPrivate, shown } from "../core/sanitize.ts";
 import { readMap } from "../store/codemap/lookup.ts";
 import { declarations, publishDeclarations } from "../store/codemap/lookup-grants.ts";
+import { RefreshConflict, verifiedGeneration } from "../store/codemap/publish.ts";
 import { connectLedger } from "../store/db.ts";
 import { lookupMap } from "./map-lookup.ts";
 
@@ -60,7 +61,7 @@ function warningReport({ sources, warnings }: Sync) {
   if (notes.size > 20) heading.push("Gap: Additional warning groups omitted. Use map unresolved --source.");
   return heading;
 }
-export async function refresh(full = false, detailed = false) {
+export async function refresh({ full = false, detailed = false, json = false } = {}) {
   const { map, ledger } = paths();
   const cfg = loadConfig(undefined, { safe: true });
   const { entries, gaps } = declarations(process.cwd(), cfg);
@@ -73,14 +74,24 @@ export async function refresh(full = false, detailed = false) {
   } finally {
     db.close();
   }
-  const { syncMap } = await import("../codemap/sync.ts");
-  const result = syncMap(map, cfg.repos, { full });
+  const { syncMap, IndexFailure } = await import("../codemap/sync.ts");
+  let result: Sync;
+  try {
+    result = syncMap(map, cfg.repos, { full, setup: json });
+  } catch (error) {
+    const conflict = error instanceof RefreshConflict;
+    if (!json || (!conflict && !(error instanceof IndexFailure))) throw error;
+    const generation = verifiedGeneration(map, ledger);
+    if (conflict && !generation) throw error;
+    return JSON.stringify({ status: conflict ? "conflict" : "historical", generation });
+  }
   const { pages, parsed, reused, warnings } = result;
-  return [
+  const report = [
     `map synced pages=${pages} parsed=${parsed} reused=${reused} warnings=${warnings.length}`,
     ...sourceReport(result, detailed),
     ...gaps,
   ].join("\n");
+  return json ? JSON.stringify({ status: "synced", generation: result.generation, report }) : report;
 }
 const str = { type: "string" } as const,
   flag = { type: "boolean" } as const;
@@ -127,8 +138,9 @@ export async function mapping(cmd: string, args: string[]) {
     return proposal(file);
   }
   if (cmd === "map" && args[0] === "sync") {
+    if (args.length === 2 && args[1] === "--json") return refresh({ detailed: true, json: true });
     requireOption(args.length === 1 || (args.length === 2 && args[1] === "--full"));
-    return refresh(args.length === 2, true);
+    return refresh({ full: args.length === 2, detailed: true });
   }
   const mode = cmd === "map" ? args.shift() : cmd;
   requireOption(

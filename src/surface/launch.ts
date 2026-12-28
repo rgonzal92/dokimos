@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setup } from "../store/runtime.ts";
+import { failure, isPreflight } from "./_setup.ts";
 import { Server, serve } from "./mcp.ts";
 
 function checked(argv: string[]) {
@@ -30,34 +31,30 @@ async function launch(argv: string[]) {
   const verify = args[0] === "--check",
     install = args[0] === "--install";
   if ((verify && args.length !== 1) || (install && args.length !== 2)) throw new Error();
-  if (verify || install)
-    for (const tool of ["git", "npm"])
+  const status = setup([data, project, ...(install ? args : ["--check"])]);
+  const approval = isPreflight(args) && status.startsWith("APPROVAL_REQUIRED ");
+  if (verify || install || approval) {
+    for (const tool of status.startsWith("READY ") ? ["git"] : ["git", "npm"])
       execFileSync(tool, ["--version"], {
         cwd: join(import.meta.dirname, "../.."),
         timeout: 5000,
         stdio: "ignore",
       });
-  const status = setup([data, project, ...(install ? args : ["--check"])]);
-  if (!verify && status.startsWith("READY ")) {
-    const src = join(data, status.slice(6), "src");
-    const load = (name: string) => import(pathToFileURL(join(src, `${name}.ts`)).href);
-    if (install) {
-      const { migrate } = await load("store/migrate");
-      migrate(project);
-    } else {
-      const { main }: typeof import("./commands.ts") = await load("surface/commands");
-      await main(args);
-      return;
-    }
+    console.log(
+      approval ? JSON.stringify({ status: "approval_required", lock: status.split(" ")[1] }) : status,
+    );
+    return;
   }
-  if (!verify && !install) throw new Error();
-  console.log(status);
+  if (!status.startsWith("READY ")) throw new Error();
+  const entry = join(data, status.slice(6), "src/surface/commands.ts");
+  const { main }: typeof import("./commands.ts") = await import(pathToFileURL(entry).href);
+  await main(args);
 }
 try {
   await launch(process.argv.slice(2));
 } catch {
-  console.error(
+  failure(
+    process.argv.slice(4),
     "Check Node.js 24, Git, npm, plugin storage and the approved lock. Run /dokimos:setup. Preserve any earlier workspace files.",
   );
-  process.exitCode = 1;
 }

@@ -3,18 +3,32 @@ import { evidenceText } from "../../core/sanitize.ts";
 import type { Act, Command, Outcome, Reset, Snapshot } from "../types.ts";
 import { deadline, type Notice, session } from "./_chrome.ts";
 import { Client, shared } from "./_client.ts";
-import { type Config, config, hold, message, type Profile, SETUP } from "./_profile.ts";
+import { LOGIN_LIMIT, Login } from "./_login.ts";
+import { type Config, config, hold, message, OPERATION, type Profile, SETUP } from "./_profile.ts";
 import { Activity, fail, ok, Tabs } from "./_tabs.ts";
 
+export { browsers } from "./_diagnostics.ts";
 export { profileId } from "./_profile.ts";
 
-type Options = { live?: boolean; verify?: boolean; notice?: Notice };
-async function status(cfg: Config, workspace: string, profile: Profile, login: boolean, options: Options) {
+type Options = {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  live?: boolean;
+  verify?: boolean;
+  notice?: Notice;
+};
+async function status(
+  cfg: Config,
+  workspace: string,
+  profile: Profile,
+  login: Login | undefined,
+  options: Options,
+) {
   if (login) {
-    const result = await session(cfg, workspace, profile, options.notice ?? (() => {}));
+    const result = await session(cfg, workspace, profile, login, options.notice ?? (() => {}));
     if (options.verify === false) return result;
   }
-  if (login || options.live) return session(cfg, workspace, profile);
+  if (login || options.live) return session(cfg, workspace, profile, login);
   return profile.stale
     ? "UNCHECKED. A closed browser left a stale lock. Chrome replaces it on the next start."
     : "UNCHECKED";
@@ -24,21 +38,30 @@ export async function control(
   workspace = process.cwd(),
   options: Options = {},
 ) {
+  const budget =
+    action === "login"
+      ? new Login(options.timeoutMs ?? LOGIN_LIMIT - process.uptime() * 1000 - 20000, options.signal)
+      : undefined;
   try {
+    budget?.remaining();
     workspace = realpathSync(workspace);
     if (action === "release") return shared(workspace, action);
     const cfg = config(workspace);
     const login = action === "login";
-    if (cfg.browser.shared && (login || options.live)) return shared(workspace, action, cfg, options.notice);
+    if (cfg.browser.shared && (login || options.live))
+      return await shared(workspace, action, cfg, options.notice, budget);
     const profile = hold(cfg, workspace, login);
     try {
-      const text = await status(cfg, workspace, profile, login, options);
+      const text = await status(cfg, workspace, profile, budget, options);
+      budget?.remaining();
       return { text, ok: text === "VALID" || (login && text === "UNCHECKED") };
     } finally {
       profile.close();
     }
   } catch (error) {
-    return { text: message(error), ok: false };
+    return { text: message(budget?.signal.reason ?? error), ok: false };
+  } finally {
+    budget?.close();
   }
 }
 
@@ -129,12 +152,10 @@ export class Browser {
       await this.#retire();
       this.#cfg = cfg;
       if (this.#temporary) {
-        mode =
-          "Temporary browser without saved sign-in" +
-          (cfg.browser.shared ? " opened" : " opens on first use");
+        mode = "Temporary browser without saved sign-in opens on first use";
         if (cfg.browser.shared) head = "Detached from shared mode.";
       }
-      if (!this.#temporary || cfg.browser.shared) await this.#open(cfg);
+      if (!this.#temporary) await this.#open(cfg);
     }
     this.#blocked = "";
     return ok(
@@ -218,7 +239,7 @@ export class Browser {
   }
   async execute(cmd: Command): Promise<Outcome> {
     if (this.#closed) return fail("Connection closed.");
-    if (this.#active) return fail("BUSY. A browser call is already in progress.");
+    if (this.#active) return fail(OPERATION);
     this.#active = this.#run(cmd);
     try {
       return await this.#active;

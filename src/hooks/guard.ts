@@ -36,10 +36,8 @@ async function check(): Promise<Decision | undefined> {
 
 const answer = await check();
 if (answer) {
-  const [permissionDecision, permissionDecisionReason] = answer;
-  console.log(
-    JSON.stringify({
-      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision, permissionDecisionReason },
-    }),
-  );
+  const [permissionDecision, permissionDecisionReason, updatedInput] = answer;
+  const hookEventName = "PreToolUse";
+  const hookSpecificOutput = { hookEventName, permissionDecision, permissionDecisionReason, updatedInput };
+  console.log(JSON.stringify({ hookSpecificOutput }));
 }

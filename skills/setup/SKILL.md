@@ -12,37 +12,40 @@ If variables are missing, reopen the project and type /dokimos:setup.
 For a Shared Browser release, skip setup and follow `skills/setup/shared.md`.
 PDF checks are user-only. Follow `skills/setup/pdf-check.md` and never run pdf-check yourself.
 
-## 1. Check before installing
+## 1. Prepare the Workspace
 
-Run `--check` alone to verify Node.js 24, npm, Git and the private install receipt. Never install system tools or browsers.
-On `APPROVAL_REQUIRED <hash>`, explain that npm installs locked packages without running their
-install scripts. Packages stay in private plugin storage. Wait for explicit approval for
-this install. Stop if declined or unanswered.
-Only then run `--install <hash>` with that exact hash. Recheck and ask again if the lock changes.
-On error stop and explain the fix. Never bypass certificate checks or install globally.
-On `READY` from either command continue immediately in this conversation.
+Run `setup preflight --json`. On `approval_required` explain the private, locked npm
+installation with package scripts disabled. Run only `--request-install <hash>` with
+the exact fingerprint. The Guard must show the real `--install` command and fingerprint
+for approval. If missing, declined, unanswered or changed, stop. Never substitute a direct
+install, bypass certificate checks or install system tools. On READY rerun preflight.
 
-## 2. Prepare the application
+Require `status=ready` before collecting private details. This confirms Git exclusion.
+Never initialize Git. A ready preflight alone proves no browser access.
+On storage or import errors stop and preserve originals. For each sealed run in
+`sealedRuns` tell the user to review `report ID` and finish manually with `report ID --finish`. Stop before browser work until the user resolves them. Rerun preflight to see any remaining runs.
 
-Install and `init` import earlier workspace records into the private ledger. Preserve all old files.
-If migration fails, stop and report the problem. Never delete or reset the earlier workspace.
-Run `init`. Unless it reports `Git ignores .dokimos`, stop and explain privacy risks before
-collecting private details. Follow `skills/setup/workspace.md` to look up and summarize the
-local facts, then ask its questions.
-Skip unavailable or configured options unless requested. Apply confirmed changes in one Edit to
-`.dokimos/config.toml`. The Guard's diff confirms exact `[standing_approval]` text
-and any Jira site, project and criteria sources verified per `skills/setup/jira.md`. Skip duplicate
-chat confirmation. Stop if the edit prompt is missing or declined.
-Run `doctor --jira` for requested Jira, otherwise `doctor`. Resolve failures before running
-`map sync` once for all configured sources. It reports offline sources as Gaps. Report
-Generation and indexed files by source. Use available results, retain Gaps and offline sources
-and separate informational Notes.
-On failure label saved results historical. Suggest /dokimos:map when folders return.
+## 2. Confirm settings
+
+Use the local facts and diagnostics per `skills/setup/workspace.md`. Skip questions for
+unchanged valid settings. Apply confirmed changes in one Edit to `.dokimos/config.toml`.
+Require the Guard diff to confirm any Standing Approval and verified Jira criteria per
+`skills/setup/jira.md`. Stop on missing or declined review. After edits rerun preflight,
+discarding earlier profile evidence even for a browser path or URL change. Include
+`--jira` for requested Jira validation. Require `settings=configured`, at least one
+source and `browsers.configured=true`. Shared mode requires `browsers.sharedAvailable`.
+Resolve missing display support for visible windows before launching.
+
+Run `map sync --json` once alongside only the Info-only Check from `skills/setup/sign-in.md`.
+Wait for both before any reset, login or page access. Report Generation and indexed files
+by source, offline Gaps and separate Notes. On competing publication report the winning
+Generation. For a historical result warn that coverage is out of date and suggest
+/dokimos:map. Stop on blocked storage, missing results or unclassified errors.
 
 ## 3. Verify sign-in and Agency
 
-Report browser readiness separately. Follow `skills/setup/sign-in.md` from the Info-only Check
-through visible verification, including permission checks before closing tabs.
+Follow `skills/setup/sign-in.md` using the current Info-only Check and preflight results.
+Report browser readiness separately from coverage. Keep any historical warning visible.
 Only after verifying sign-in and the active Agency, finish with this message. Run neither command.
 
 Dokimos is ready. You can now use `/dokimos:test <ticket>` to test a ticket or

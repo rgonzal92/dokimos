@@ -46,6 +46,14 @@ function profileDir() {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   return path;
 }
+test("an exhausted login budget never creates a profile", async () => {
+  expect(await control("login", workspace, { timeoutMs: 0 })).toEqual({
+    ok: false,
+    text: "Login timed out.",
+  });
+  expect((await control("status", workspace)).text).toMatch(/^MISSING/);
+});
+
 test("offline status isolates each project and origin, and never removes a Chrome lock", async () => {
   const status = async () => (await control("status", workspace)).text;
   expect(await status()).toMatch(/^MISSING/);
@@ -71,6 +79,7 @@ async function serve(intercept?: (path: string) => Promise<void>) {
     await intercept?.(req.url ?? "");
     if (req.url === "/bounce") res.writeHead(302, { Location: "/login" });
     else if (req.url === "/login") res.writeHead(302, { Location: "/" });
+    else if (req.url === "/offline") res.writeHead(503);
     else if (req.url === "/reject") res.writeHead(401);
     else res.setHeader("Content-Type", "text/html");
     res.end("<title>Example</title><label>Note<input></label><button>Go</button>");
@@ -79,6 +88,22 @@ async function serve(intercept?: (path: string) => Promise<void>) {
   await once(server, "listening");
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => server.close() };
 }
+test("local cancellation during navigation drains Chrome and releases the profile", async ({
+  onTestFinished,
+}) => {
+  const abort = new AbortController();
+  const app = await serve(async () => abort.abort());
+  onTestFinished(() => {
+    app.close();
+  });
+  setup("", app.url);
+  expect(await control("login", workspace, { signal: abort.signal })).toEqual({
+    ok: false,
+    text: "Login cancelled.",
+  });
+  expect((await control("status", workspace)).text).toBe("UNCHECKED");
+}, 15000);
+
 test("live status checks a browser landing and its entire redirect chain under the profile lock", async ({
   onTestFinished,
 }) => {
@@ -96,11 +121,11 @@ test("live status checks a browser landing and its entire redirect chain under t
   expect(await check()).toEqual({ text: "EXPIRED", ok: false });
   expect((await control("status", workspace)).text).toEqual("UNCHECKED");
 }, 20000);
-test("a temporary reset opens no browser or database until first use and checks fresh settings", async () => {
-  setup("headless=false");
+test.each(["", "shared=true"])("a temporary reset defers launch with %s", async (mode) => {
+  setup(`headless=false\n${mode}`);
   const client = new Browser(workspace);
   try {
-    expect(client.info()).toEqual("mode=default approval=none headless=false\npage=none");
+    if (!mode) expect(client.info()).toEqual("mode=default approval=none headless=false\npage=none");
     const reset = await client.execute({ reload_auth: false });
     expect(reset.error).toBe("");
     expect(reset.text).toContain("opens on first use");
@@ -135,7 +160,7 @@ test("a saved reset swaps a single tab, keeps the same lock and drops old Refs",
     expect(id).toBeTruthy();
     expect((await client.execute({ reload_auth: true })).text).toContain("Replaced managed tabs.");
     expect(readlinkSync(join(folder, "SingletonLock"))).toBe(marker);
-    expect((await control("status", workspace)).text).toContain("BUSY");
+    expect((await control("status", workspace)).text).toContain("BUSY. PROFILE");
     expect((await client.execute(goto)).result?.ok).toBe(true);
     const stale = await client.execute(
       v.parse(act, { snapshot_id: id, steps: [{ op: "wait", target: "e1" }] }),
@@ -184,11 +209,65 @@ test("shared startup rejects WSL, headless mode, and stale Chrome locks without 
     const marker = join(folder, "SingletonLock");
     symlinkSync(`${hostname()}-99999999`, marker);
     expect((await control("status", workspace)).text).toContain("LOCK_PRESENT");
+    expect((await control("login", workspace)).text).toContain("LOCK_PRESENT");
+    await expect
+      .poll(async () => (await control("release", workspace)).text, { timeout: 3000 })
+      .toContain("No registered shared owner");
     expect(lstatSync(marker).isSymbolicLink()).toBe(true);
   } finally {
     await browser.close();
   }
 });
+test("a failed shared verification blocks actions without guessing expiry", async ({ onTestFinished }) => {
+  const app = await serve();
+  onTestFinished(() => {
+    app.close();
+  });
+  setup("shared=true\nheadless=false", `${app.url}/offline`);
+  profileDir();
+  const browser = new Browser(workspace);
+  try {
+    const status = await control("status", workspace, { live: true });
+    expect(status.text).toMatch(/^INCONCLUSIVE/);
+    expect((await browser.execute({ reload_auth: true })).error).toMatch(/^INCONCLUSIVE/);
+  } finally {
+    await browser.close();
+    await control("release", workspace);
+  }
+}, 20000);
+
+test.each(["cancelled", "timed out"])(
+  "shared login %s preserves the owner until verified release",
+  async (reason) => {
+    const abort = new AbortController();
+    const app = await serve(async () => {
+      if (reason === "cancelled") abort.abort();
+    });
+
+    setup("shared=true\nheadless=false", app.url);
+    profileDir();
+    const browser = new Browser(workspace);
+    try {
+      expect((await browser.execute({ reload_auth: true })).error).toBe("");
+      const marker = `${registry()}.json`;
+      const record = readFileSync(marker, "utf8");
+      const result = await control("login", workspace, { signal: abort.signal, timeoutMs: 1500 });
+      expect(result).toEqual({ ok: false, text: `Login ${reason}.` });
+      expect(readFileSync(marker, "utf8")).toBe(record);
+      expect((await control("status", workspace)).text).toContain("BUSY. PROFILE");
+      await expect
+        .poll(async () => (await control("release", workspace)).text, { timeout: 8000 })
+        .toBe("Shared Browser closed.");
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      app.close();
+      await browser.close();
+      await control("release", workspace);
+    }
+  },
+  20000,
+);
+
 test("one detached visible Chrome stays pinned across connections and exits on verified release", async ({
   onTestFinished,
 }) => {
@@ -227,7 +306,7 @@ test("one detached visible Chrome stays pinned across connections and exits on v
     } finally {
       chmodSync(socket, 0o700);
     }
-    expect((await b.execute(snap)).error).toContain("BUSY");
+    expect((await b.execute(snap)).error).toContain("BUSY. ATTACHED");
     await a.close();
     const fresh = await b.execute(snap);
     expect(fresh.error).toBe("");
@@ -292,7 +371,7 @@ test("disconnects stop subsequent steps, leave Chrome running and require an exp
       }),
     );
     await Promise.race([arrived.promise, pending]);
-    expect((await control("release", workspace)).text).toContain("BUSY");
+    expect((await control("release", workspace)).text).toContain("BUSY. OPERATION");
     const closing = a.close();
     complete.resolve();
     await closing;

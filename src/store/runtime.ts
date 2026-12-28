@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -77,8 +78,7 @@ function verifyPackages(root: string) {
   verifiedBinding(root);
 }
 
-function install(data: string, folder: string, lock: string, run: typeof execFileSync) {
-  const draft = mkdtempSync(join(data, ".node-"));
+function stage(draft: string, lock: string, run: typeof execFileSync) {
   for (const name of shippedFiles(source)) {
     const path = join(draft, name);
     if (!path.startsWith(`${draft}/`)) throw new Error("Unsafe plugin inventory");
@@ -106,7 +106,26 @@ function install(data: string, folder: string, lock: string, run: typeof execFil
     { cwd: draft, timeout: 5000, stdio: "pipe", env: {} },
   );
   writeFileSync(join(draft, ".ready"), fingerprint(draft), { flag: "wx", mode: 0o600 });
-  renameSync(draft, folder);
+}
+
+function install(data: string, folder: string, lock: string, run: typeof execFileSync) {
+  const draft = mkdtempSync(join(data, ".node-"));
+  const { dev: device, ino: inode } = lstatSync(draft);
+  const owned = () => {
+    const { dev, ino } = lstatSync(draft, { throwIfNoEntry: false }) ?? {};
+    return ino === inode && dev === device && realpathSync(draft) === draft;
+  };
+  try {
+    stage(draft, lock, run);
+    if (!owned()) throw new Error("Installation draft changed");
+    try {
+      renameSync(draft, folder);
+    } catch (error) {
+      if (!["ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+  } finally {
+    if (owned()) rmSync(draft, { recursive: true });
+  }
 }
 
 function verifyInstall(folder: string) {
@@ -147,7 +166,11 @@ export function setup(args: string[], run = execFileSync) {
   if (!lstatSync(data, { throwIfNoEntry: false })) {
     if (realpathSync(dirname(data)) !== dirname(data)) throw new Error("Linked data directory");
     if (mode === "--check") return `APPROVAL_REQUIRED ${lock}`;
-    mkdirSync(data, { mode: 0o700 });
+    try {
+      mkdirSync(data, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
   }
   checkDirectory(data);
   if (!lstatSync(folder, { throwIfNoEntry: false })) {

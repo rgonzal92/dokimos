@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { hash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, expect, it } from "vitest";
@@ -265,7 +266,7 @@ it.each([
 });
 it.each([
   ["{prefix}--check", ""],
-  ["{prefix}--install deadbeef", ""],
+  ["{prefix}--install deadbeef", "ask"],
   ["{prefix}init", ""],
   ["{prefix}auth login", ""],
   ["{prefix}auth login --no-verify", ""],
@@ -428,4 +429,33 @@ it.each([
 });
 it("keeps raw console logs private through the launcher too", async () => {
   expect((await bash(`${prefix}context .dokimos/runs/trial/console-raw.jsonl`))?.[0]).toBe("deny");
+});
+
+const digest = hash("sha256", readFileSync("package-lock.json"));
+const request = `${prefix}--request-install ${digest}`;
+const install = `${prefix}--install ${digest}`;
+it("asks before changing a verified absolute launcher request into an install", async () => {
+  expect(await bash(request)).toEqual(["ask", expect.stringContaining(install), { command: install }]);
+});
+it.each([
+  request.replace(data, cwd),
+  request.replace(launcher, "/tmp/dokimos"),
+  request.slice(0, -1),
+  `${request} extra`,
+  `echo ok && ${request}`,
+  `${request} > output`,
+])("leaves unverified requests inert for %s", async (command) => {
+  expect(await bash(command)).toBeUndefined();
+});
+it.each([
+  install,
+  `env ${install}`,
+  `bash ${install}`,
+  `${install} && echo ok`,
+  `node scripts/node-runtime.mjs data project --install ${digest}`,
+])("reviews direct installs without rewriting %s", async (command) => {
+  expect(await bash(command)).toEqual(["ask", expect.stringContaining(command)]);
+});
+it.each([request, install])("keeps denials ahead of install approval for %s", async (command) => {
+  expect(await bash(`${command} && acli jira workitem edit PROJ-1`)).toEqual(["deny", jira]);
 });

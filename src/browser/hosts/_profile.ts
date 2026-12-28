@@ -7,11 +7,19 @@ import { openDirectory, personalStorage } from "../../core/files.ts";
 import { createDirectoryAt, flock } from "../../core/linux.ts";
 
 export class HostError extends Error {}
+export class ProfileError extends HostError {
+  readonly state: "missing" | "busy" | "locked" | "foreign" | "uncertain";
+  constructor(state: ProfileError["state"], reason: string) {
+    super(reason);
+    this.state = state;
+  }
+}
 export const SETUP = "Run /dokimos:setup and check .dokimos/config.toml.";
 export const BLOCKED =
   "LOCK_PRESENT. Shared owner or exit uncertain. Do not remove locks. Use /dokimos:setup.";
 export const MISMATCH = "Shared Browser settings or build changed. Request release via /dokimos:setup.";
-export const BUSY = "BUSY. Shared Browser in use. Wait for the current client or operation to finish.";
+export const STARTING = "BUSY. STARTING. Wait for the Shared Browser to start.";
+export const OPERATION = "BUSY. OPERATION. Wait for the current browser operation to finish.";
 export const LOST = "Shared connection lost. Outcome unknown. Never replay. Check /dokimos:setup.";
 export const LOGIN = "Shared sign-in unverified. Request /dokimos:login, or release via /dokimos:setup.";
 export const STOP =
@@ -24,8 +32,8 @@ export const code = (e: unknown) => (e as NodeJS.ErrnoException).code;
 export function config(workspace: string) {
   return loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
 }
-export function storage(workspace: string) {
-  const folder = personalStorage(true);
+export function storage(workspace: string, create = true) {
+  const folder = personalStorage(create);
   if (!relative(workspace, folder).startsWith("../")) throw new HostError(SETUP);
   return folder;
 }
@@ -65,7 +73,7 @@ export function exists(path: string) {
 function checkMarker(path: string, shared: boolean) {
   const marker = join(path, "SingletonLock");
   if (!exists(marker)) return false;
-  const unknown = new HostError("LOCK_PRESENT. Owner unknown. Stop and use /dokimos:setup.");
+  const unknown = new ProfileError("uncertain", "LOCK_PRESENT. Owner unknown. Stop and use /dokimos:setup.");
   if (shared) throw unknown;
   let target: string;
   try {
@@ -74,18 +82,21 @@ function checkMarker(path: string, shared: boolean) {
     throw unknown;
   }
   const host = `${hostname()}-`;
-  if (!target.startsWith(host) || !/^[1-9]\d{0,8}$/.test(target.slice(host.length))) throw unknown;
+  if (!/^[\w][\w.-]*-[1-9]\d{0,8}$/.test(target)) throw unknown;
+  if (target.slice(0, target.lastIndexOf("-") + 1) !== host)
+    throw new ProfileError("foreign", unknown.message);
   try {
     process.kill(Number(target.slice(host.length)), 0);
   } catch (e) {
     if (code(e) === "ESRCH") return true;
   }
-  throw new HostError(
+  throw new ProfileError(
+    "locked",
     "LOCK_PRESENT. A process with the lock's number is running. Stop and use /dokimos:setup.",
   );
 }
 function directory(cfg: Config, workspace: string, create: boolean) {
-  let path = storage(workspace);
+  let path = storage(workspace, create);
   for (const part of ["profiles", profileId(cfg, workspace)]) {
     if (create) {
       const parent = openDirectory(path);
@@ -107,7 +118,10 @@ export function hold(cfg: Config, workspace: string, create = false) {
     path = directory(cfg, workspace, create);
   } catch (error) {
     if (code(error) === "ENOENT")
-      throw new HostError("MISSING. No Saved Profile yet. Request /dokimos:login to sign in personally.");
+      throw new ProfileError(
+        "missing",
+        "MISSING. No Saved Profile yet. Request /dokimos:login to sign in personally.",
+      );
     throw error;
   }
   const fd = openDirectory(path);
@@ -118,8 +132,9 @@ export function hold(cfg: Config, workspace: string, create = false) {
       flock(fd, { nonblocking: true });
     } catch (error) {
       if (code(error) !== "EAGAIN") throw error;
-      throw new HostError(
-        "BUSY. Dokimos profile is in use. If this session's Info-only Check shows profile=owned, this session holds it. Otherwise ask its owner to release it.",
+      throw new ProfileError(
+        "busy",
+        "BUSY. PROFILE. Dokimos profile is in use. If this session's Info-only Check shows profile=owned, this session holds it. Otherwise ask its owner to release it.",
       );
     }
     const stale = checkMarker(path, cfg.browser.shared);

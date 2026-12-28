@@ -7,10 +7,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Command, Outcome } from "../types.ts";
 import { deadline, type Notice } from "./_chrome.ts";
+import type { Login } from "./_login.ts";
 import { peer, proc, requireNative } from "./_native.ts";
 import {
   BLOCKED,
-  BUSY,
   type Config,
   code,
   HostError,
@@ -18,6 +18,7 @@ import {
   LOST,
   MISMATCH,
   message,
+  STARTING,
   same,
 } from "./_profile.ts";
 import { current, Registry } from "./_registry.ts";
@@ -95,7 +96,7 @@ async function open(reg: Registry, workspace: string, cfg: Config | undefined, a
     }
     return await dial(reg, hello);
   } catch (e) {
-    if (code(e) === "ENOENT") throw new HostError(BUSY);
+    if (code(e) === "ENOENT") throw new HostError(STARTING);
     throw e;
   } finally {
     if (lock !== undefined) closeSync(lock);
@@ -113,7 +114,8 @@ async function released(reg: Registry) {
   }
   throw new HostError(BLOCKED);
 }
-function tool(cmd: Command): Request {
+function tool(cmd: Command | "status" | "login" | "release"): { action: string } | Request {
+  if (typeof cmd === "string") return { action: cmd };
   if ("reload_auth" in cmd) return { action: "reset" };
   if ("steps" in cmd) return { action: "act", command: cmd };
   return { action: "snapshot", command: cmd };
@@ -136,25 +138,29 @@ export class Client {
     this.#wire?.close();
     this.#wire = undefined;
   }
-  async #answer(wire: Wire, notice?: Notice) {
+  async #answer(wire: Wire, notice?: Notice, budget?: Login) {
     const end = performance.now() + 645000;
     while (true) {
-      const answer = await wire.read(reply, Math.max(1, end - performance.now()));
+      const answer = await wire.read(reply, budget ? 0 : Math.max(1, end - performance.now()));
       if (!answer.notice) return answer;
       notice?.(answer.text);
     }
   }
-  async call(command: Command | "status" | "login" | "release", notice?: Notice): Promise<Outcome> {
+  async call(
+    command: Command | "status" | "login" | "release",
+    notice?: Notice,
+    budget?: Login,
+  ): Promise<Outcome> {
     if (this.lost) return fail(LOST);
     try {
       if (this.#cfg) requireNative(this.#cfg);
       const reg = new Registry(this.#workspace);
-      const request = typeof command === "string" ? { action: command } : tool(command);
+      const request = tool(command);
       this.#wire ??= await open(reg, this.#workspace, this.#cfg, request.action);
       if (!this.#wire) return ok("No registered shared owner. Profile safety unchecked.");
       if (this.#closed) throw new HostError(LOST);
-      await this.#wire.send(request);
-      const answer = await this.#answer(this.#wire, notice);
+      await this.#wire.send(budget ? { action: "login", remaining: budget.remaining() } : request);
+      const answer = await this.#answer(this.#wire, notice, budget);
       if (answer.detach || typeof command === "string") this.#detach();
       if (command === "release" && !answer.error) await released(reg);
       return { text: answer.text, result: answer.result, error: answer.error };
@@ -171,8 +177,12 @@ export async function shared(
   action: "status" | "login" | "release",
   cfg?: Config,
   notice?: Notice,
+  budget?: Login,
 ) {
-  const reply = await new Client(workspace, cfg).call(action, notice);
+  const client = new Client(workspace, cfg);
+  budget?.signal.addEventListener("abort", () => client.close(), { once: true });
+  const reply = await client.call(action, notice, budget);
+  budget?.remaining();
   return {
     text: reply.error || reply.text,
     ok: !reply.error && (action === "release" || reply.text === "VALID"),

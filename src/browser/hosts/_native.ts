@@ -12,6 +12,9 @@ const display = "Shared Browser requires a display and headless=false. Check /do
 const unavailable = "Cannot verify native Linux. Use default mode.";
 export function requireNative(cfg: Config) {
   if (!cfg.browser.shared || cfg.browser.headless) throw new HostError(display);
+  requireDisplay();
+}
+export function requireDisplay() {
   if (["WSL_INTEROP", "WSL_DISTRO_NAME", "WSLENV"].some((k) => k in process.env)) throw new HostError(wsl);
   if (process.platform !== "linux") throw new HostError(unavailable);
   try {

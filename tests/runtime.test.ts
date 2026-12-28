@@ -6,7 +6,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -71,6 +73,7 @@ cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
   const hash = pending.trim().split(" ")[1] ?? "";
   expect(call("--install", hash).status).toBe(1);
   expect(call("--check").stdout).toEqual(pending);
+  expect(readdirSync(data)).toEqual([]);
   writeFileSync(join(root, "finish"), "");
   expect(call("--install", hash).status).toBe(1);
   expect(call("--check").stdout).toBe(pending);
@@ -89,9 +92,21 @@ cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
     cpSync(path, join(root, path), { recursive: true });
   }
   writeFileSync(npm, '#!/bin/sh\ncp -r "$(dirname "$0")/node_modules" .\n');
-  const ready = call("--install", hash);
+  const launch = (...args: string[]) =>
+    spawnSync(process.execPath, ["src/surface/launch.ts", data, project, ...args], {
+      encoding: "utf8",
+      timeout: 20000,
+      env: { PATH: `${root}:/usr/bin`, HOME: root },
+    });
+  const workspace = join(project, ".dokimos");
+  mkdirSync(workspace, { mode: 0o700 });
+  writeFileSync(join(workspace, "state.db"), "synthetic", { mode: 0o600 });
+  const ready = launch("--install", hash);
+  expect(existsSync(join(workspace, "ledger.db"))).toBe(false);
   expect(ready.stdout).toMatch(/^READY /);
   expect(call("--check").stdout).toBe(ready.stdout);
+  writeFileSync(npm, "#!/bin/sh\nexit 1\n");
+  expect(launch("--check").stdout).toBe(ready.stdout);
   const installed = join(data, ready.stdout.trim().slice(6), "src/version.ts");
   expect(readFileSync(installed, "utf8")).toContain("VERSION");
   const identify = (cwd: string) =>
@@ -105,7 +120,24 @@ cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
       { cwd, encoding: "utf8" },
     );
   expect(identify(join(data, ready.stdout.trim().slice(6)))).toBe(identify(process.cwd()));
+  const published = join(data, ready.stdout.trim().slice(6));
+  const winner = join(root, "winner");
+  const race = () => {
+    renameSync(published, winner);
+    writeFileSync(
+      npm,
+      `#!/bin/sh
+cp -r "$(dirname "$0")/node_modules" .
+mv "${winner}" "${published}"
+`,
+    );
+    return call("--install", hash);
+  };
+  expect(race().stdout).toBe(ready.stdout);
+  expect(readdirSync(data)).toEqual([ready.stdout.trim().slice(6)]);
   writeFileSync(installed, "modified");
+  expect(race().status).toBe(1);
+  expect(readFileSync(installed, "utf8")).toBe("modified");
   expect(call("--check").status).toBe(1);
 }, 60000);
 

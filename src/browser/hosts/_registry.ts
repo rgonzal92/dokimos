@@ -48,15 +48,15 @@ export class Registry {
   readonly record: string;
   readonly socket: string;
   #ours?: Stats;
-  constructor(workspace: string) {
-    this.#root = storage(workspace);
+  constructor(workspace: string, create = true) {
+    this.#root = storage(workspace, create);
     const path = join(this.#root, `shared-${hash("sha256", workspace).slice(0, 16)}`);
     this.lock = `${path}.lock`;
     this.record = `${path}.json`;
     this.socket = `${path}.sock`;
   }
-  gate() {
-    const fd = openRegular(this.lock, constants.O_RDWR | constants.O_CREAT);
+  gate(create = true) {
+    const fd = openRegular(this.lock, constants.O_RDWR | (create ? constants.O_CREAT : 0));
     try {
       this.authorize(fd);
       return fd;

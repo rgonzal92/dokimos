@@ -6,6 +6,7 @@ import { execute } from "../recorded.ts";
 import type { LivePage } from "../session.ts";
 import type { Command, Outcome } from "../types.ts";
 import { flush, initial, launch, type Notice } from "./_chrome.ts";
+import type { Login } from "./_login.ts";
 import { type Config, HostError, hold, type Profile, STOP } from "./_profile.ts";
 
 export const ok = (text: string): Outcome => ({ text, error: "", result: null });
@@ -124,6 +125,9 @@ export class Tabs {
     temporary: boolean,
     shared?: {
       login?: Notice;
+      budget?: Login;
+      launching: () => void;
+      verifyExit: (profile: Profile, cfg: Config) => Promise<void>;
       pin: (context: BrowserContext, path: string) => Promise<void>;
       active: () => boolean;
     },
@@ -133,16 +137,22 @@ export class Tabs {
     let context: BrowserContext | undefined;
     let tabs: Tabs | undefined;
     try {
-      context = await launch(cfg, workspace, profile, cfg.browser.headless, !!shared);
+      shared?.budget?.remaining();
+      shared?.launching();
+      context = await launch(cfg, workspace, profile, cfg.browser.headless, !!shared, shared?.budget);
       if (shared && profile) await shared.pin(context, profile.path);
       tabs = new Tabs(context, workspace, cfg, activity, profile, active);
-      const page = await initial(context, shared?.login, active);
+      const page = await initial(context, shared?.login, shared?.budget);
       await tabs.#install(page);
       return tabs;
     } catch (error) {
       if (tabs) tabs.#map.close();
-      await context?.close().catch(() => {});
-      profile?.close();
+      try {
+        await context?.close();
+        if (context && profile) await shared?.verifyExit(profile, cfg);
+      } finally {
+        profile?.close();
+      }
       throw error;
     }
   }

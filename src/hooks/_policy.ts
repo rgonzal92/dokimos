@@ -1,4 +1,4 @@
-export type Decision = ["deny" | "ask" | "allow", string];
+export type Decision = ["deny" | "ask" | "allow", string, { command: string; timeout?: number }?];
 export const jira: Decision = ["deny", "Dokimos only reads Jira. Changes are blocked."];
 
 export function record(value: unknown): value is Record<string, unknown> {

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +17,7 @@ const put = (path: string, data: unknown) =>
 const plan = { schema_version: 1, plan_id: "demo", ticket: "", target: "/a", dokimos_build: "old" };
 beforeEach(() => {
   work = mkdtempSync(join(tmpdir(), "import-"));
+  expect(spawnSync("git", ["clone", "-q", "--no-checkout", "--shared", process.cwd(), work]).status).toBe(0);
   dir = join(work, ".dokimos");
   for (const folder of ["plans", "runs/previous"])
     mkdirSync(join(dir, folder), { mode: 0o700, recursive: true });
@@ -39,9 +41,19 @@ test("resuming after interruption imports the original plan, finding and learned
   put("plans/demo.plan.json", plan);
   expect(() =>
     migrate(work, () => {
+      expect(() => migrate(work)).toThrow(/in progress/);
       throw new Error("interrupted");
     }),
   ).toThrow(/interrupted/);
+  expect(() => requireUpgrade(work)).toThrow(/import/);
+  const interrupted = connectLedger(join(dir, "ledger.db"));
+  try {
+    expect(
+      interrupted.prepare("SELECT entries FROM legacy_imports WHERE source='ledger_imported'").pluck().get(),
+    ).toBe(1);
+  } finally {
+    interrupted.close();
+  }
   migrate(work);
   migrate(work);
   expect(original()).toBe(digest);
@@ -70,7 +82,7 @@ test("an unfinished journal, swapped plan ID and linked input never receive a co
   expect(() => migrate(work)).toThrow();
 });
 
-test("an open legacy run stays sealed and prevents unrecorded actions until closed", () => {
+function openRun(run: string) {
   const c = { id: "C1", intent: "CHECK BEHAVIOR", criteria: ["Shown"], pages: ["/a"], prerequisites: [] };
   const item = {
     kind: "start",
@@ -81,11 +93,37 @@ test("an open legacy run stays sealed and prevents unrecorded actions until clos
     cases: [c],
     selected: [c.id],
   };
-  put("runs/previous/report.jsonl", ["previous", item]);
-  put("runs/.active-previous", "previous");
+  mkdirSync(join(dir, "runs", run), { mode: 0o700, recursive: true });
+  put(`runs/${run}/report.jsonl`, [run, item]);
+  put(`runs/.active-${run}`, run);
+  return item;
+}
+test("setup reports a bounded group of sealed runs without hiding outstanding work", () => {
+  for (let i = 0; i < 21; i++) openRun(`previous${i}`);
+  const result = spawnSync(
+    process.execPath,
+    [join(process.cwd(), "src/surface/cli.ts"), "setup", "preflight", "--json"],
+    {
+      cwd: work,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: work },
+    },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const data = JSON.parse(result.stdout);
+  expect(data.moreSealedRuns).toBe(true);
+  expect(data.sealedRuns).toHaveLength(20);
+});
+test("an open legacy run stays sealed and prevents unrecorded actions until closed", () => {
+  const item = openRun("previous");
   expect(() => requireUpgrade(work)).toThrow(/import/);
-  migrate(work);
-  migrate(work);
+  expect(migrate(work)).toEqual(["previous"]);
+  const init = spawnSync(process.execPath, [join(process.cwd(), "src/surface/cli.ts"), "init"], {
+    cwd: work,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: work },
+  });
+  expect(init.stdout).toContain("report previous --finish");
   requireUpgrade(work);
   const db = connectLedger(join(dir, "ledger.db"));
   try {
@@ -96,6 +134,7 @@ test("an open legacy run stays sealed and prevents unrecorded actions until clos
   } finally {
     db.close();
   }
+  expect(migrate(work)).toEqual([]);
 });
 
 import { requireUpgrade } from "../src/store/migrate.ts";
@@ -123,4 +162,37 @@ test("pre-link history remains readable and cannot authenticate an earlier run",
   } finally {
     db.close();
   }
+});
+
+test("an older receipt waits for navigation and a rebuilt map recovers saved controls", () => {
+  legacy();
+  migrate(work);
+  const ledger = connectLedger(join(dir, "ledger.db"));
+  try {
+    ledger.exec("DELETE FROM legacy_imports WHERE source='ledger_imported'");
+  } finally {
+    ledger.close();
+  }
+  const mapPath = join(dir, "map.db");
+  rmSync(join(dir, "state.db"));
+  rmSync(mapPath);
+  expect(() => requireUpgrade(work)).toThrow(/import/);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    connectMap(mapPath).close();
+    expect(() => requireUpgrade(work)).toThrow(/import/);
+    migrate(work);
+    requireUpgrade(work);
+    const map = connectMap(mapPath);
+    try {
+      expect(map.prepare("SELECT hit_count FROM page_locators").pluck().all()).toEqual([5]);
+    } finally {
+      map.close();
+    }
+    rmSync(mapPath);
+  }
+});
+
+test("a linked run directory cannot conceal legacy history during initialization", () => {
+  symlinkSync(join(dir, "runs/previous"), join(dir, "runs/alias"));
+  expect(() => migrate(work)).toThrow(/History unverified/);
 });

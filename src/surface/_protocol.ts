@@ -21,6 +21,15 @@ import { VERSION } from "../version.ts";
 export function buildInfo(root?: string) {
   return `Dokimos ${VERSION} build=${buildHash(root)} act=plan,dialog,field_state,check,scroll,snapshot,snapshot_id,scope,find,hover,back,reload,burst map=query snapshot=scope,cursor,max_lines,find,info_only,snapshot_id`;
 }
+export function installedBuild(root?: string) {
+  try {
+    return buildInfo(root);
+  } catch {
+    return "";
+  }
+}
+export const stale = () =>
+  content("STALE_MCP_BUILD. Reconnect once and verify setup. Never replay actions.", true);
 export function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }

@@ -10,7 +10,12 @@ Requires native Linux or Ubuntu on WSL2 with Node.js 24 LTS,
 npm, Git, Claude Code and Linux Chrome or Edge. WSL2 needs WSLg for sign-in and supports only
 the default per-connection browser.
 
-In your application folder, install Dokimos for your local project:
+Open an application folder in a Git working tree. Both setup and `init`
+require Git so they can verify that private files stay out of version control.
+If you want to create a repository in an ordinary folder, run `git init`
+yourself first. Source folders can still be outside Git.
+
+In that folder, install Dokimos for your local project:
 
 ```sh
 claude plugin marketplace add --scope local rgonzal92/dokimos
@@ -21,6 +26,10 @@ Start Claude Code there and run `/dokimos:setup`. Review and approve the locked 
 when prompted, enter your staging settings, review the proposed edit to
 `.dokimos/config.toml` and sign in personally when asked. For Jira tickets,
 sign in to `acli` first (see [Jira setup](skills/setup/jira.md)).
+
+Review the real `--install` command and lock fingerprint before approving.
+An optional `target_agency` remembers the expected visible Agency without
+granting permission to switch or make changes.
 
 For an existing Workspace, run setup again. Dokimos checks the earlier
 records, imports them once into `.dokimos/ledger.db` and preserves the

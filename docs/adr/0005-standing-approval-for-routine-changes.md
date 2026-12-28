@@ -145,3 +145,10 @@ Accepting a browser dialog carries out the effect that its message describes.
 It needs the approval that covers that effect, and an Approved Goal for the
 action includes its confirm box. A Standing Approval never covers accepting a
 delete, a message or a command.
+
+## Target Agency (0.2.21)
+
+A root-level `target_agency` names the expected visible selection for
+setup and login in either browser mode. It conveys no authority to switch
+or make changes. A conflict blocks verification. Keep the Start Check
+independent and verify the screen again after an approved switch.

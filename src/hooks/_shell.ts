@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { commands, type Operation } from "./_bash.ts";
 import { gitlab } from "./_gitlab.ts";
-import { launcher } from "./_launcher.ts";
+import { installRequest, launcher } from "./_launcher.ts";
 import { PathLimit, Paths, protectedRoot, tooLong } from "./_paths.ts";
 import { type Decision, humanOnly, jira } from "./_policy.ts";
 import { allowedHosts } from "./_settings.ts";
@@ -32,10 +32,17 @@ function external(rest: string, hosts: Set<string>) {
   );
 }
 
-function check(words: string[], hosts: () => Set<string>): Decision | undefined {
+function check(words: string[], hosts: () => Set<string>, input: string): Decision | undefined {
   const [name, ...args] = words;
   const cmd = basename(name ?? "");
   const rest = args.join(" ");
+  if (
+    (cmd === "dokimos" ||
+      (["node", "bash", "sh"].includes(cmd) &&
+        args.some((arg) => ["dokimos", "launch.ts", "node-runtime.mjs"].includes(basename(arg))))) &&
+    args.includes("--install")
+  )
+    return ["ask", `Confirm this direct Dokimos install. Review the lock fingerprint and command.\n${input}`];
   if (cmd === "glab") return gitlab(args);
   if (cmd === "acli" && jiraWrite(args)) return jira;
   if (
@@ -61,7 +68,7 @@ function check(words: string[], hosts: () => Set<string>): Decision | undefined 
     return ["ask", "Confirm this HTTP write to an unlisted or unclear host."];
 }
 
-function commandPolicy(ops: Operation[], cwd: string) {
+function commandPolicy(ops: Operation[], cwd: string, input: string) {
   let question: Decision | undefined;
   let hosts: Set<string> | undefined;
   function configured() {
@@ -70,7 +77,7 @@ function commandPolicy(ops: Operation[], cwd: string) {
   }
   for (const op of ops) {
     if (op.kind !== "call") continue;
-    const result = check(op.words, configured);
+    const result = check(op.words, configured, input);
     if (result?.[0] === "deny") return result;
     question ??= result;
   }
@@ -102,7 +109,7 @@ export async function shell(input: unknown, root: string, cwd: string): Promise<
   const parsed = input.length <= 131_072 ? await commands(input, root, cwd) : undefined;
   if (!parsed) return ["deny", "The command exceeded the Guard limit. Split it into smaller commands."];
   const { ops, unclear, argv } = parsed;
-  const risk = commandPolicy(ops, cwd);
+  const risk = commandPolicy(ops, cwd, input);
   if (risk?.[0] === "deny") return risk;
   const safe = launcher(argv, root, cwd);
   const reportRecord = safe && argv?.[3] === "report" && argv.includes("--record");
@@ -110,5 +117,7 @@ export async function shell(input: unknown, root: string, cwd: string): Promise<
   const decision = pathPolicy(ops, reportRecord) ?? risk;
   if (decision) return decision;
   if (unclear) return ["ask", "Bash syntax was unclear. Review the command."];
+  const request = installRequest(input, argv, root, cwd);
+  if (request) return request;
   if (safe) return ["allow", "Safe Dokimos launcher command."];
 }

@@ -1,11 +1,13 @@
 # Verify the Saved Profile
 
-Await one browser call at a time. Doctor checks local readiness only. Check browser_act,
+Await one browser call at a time. Use the latest setup preflight as the local build
+check during setup, or doctor for standalone login. Check browser_act,
 browser_snapshot and browser_reset. When available, run the Info-only Check (`browser_snapshot`
 with info_only=true alone) once per connection before page access or reset. It proves no
-sign-in. Trust matching build hashes from doctor and this check with `installed=match` for tool
+sign-in. Trust matching build hashes from the local check and this check with `installed=match` for tool
 definitions. Require `act=field_state` for field checks.
 
+Use `skills/setup/recovery.md` to interpret preflight profile and owner states.
 For absent tools, stale connections, settings changes, build or tool errors, LOCK_PRESENT, BUSY
 or restored tabs, follow `skills/setup/recovery.md` before proceeding. Stop on unsafe
 permissions, symlinks (including a linked home) or unexpected errors. Never read credentials,
@@ -22,7 +24,7 @@ the live check and verify visibly unless a fresh login was requested. Reuse the 
 `settings=changed` requires a saved reload first.
 
 In default mode without `profile=owned`, run `auth status` for the offline Saved Profile status
-unless a live check already gave it. For MISSING skip the live check. Before any approval
+unless current preflight or a live check already gave it. For MISSING skip the live check. Before any approval
 covering login explain the private profile under ~/.local/share/dokimos/profiles. It can retain
 history and site data. Cookies may lack OS keyring protection. Existing encrypted sign-ins
 remain untouched.
@@ -40,7 +42,7 @@ For MISSING, EXPIRED or a requested fresh login, get one explicit approval for p
 creation if needed, personal login and reload unless already covered above. Typing
 `/dokimos:login` gives this approval. Still explain a new profile before creating it. Typing
 the command never covers closing tabs that can hold drafts. Never ask twice.
-Have the user sign in personally within ten minutes. Run each `auth login` with a 600000 ms
+Have the user sign in personally promptly. The nine-minute limit includes startup and cleanup. Run each `auth login` with a 600000 ms
 shell timeout. The shorter default closes the window early.
 
 After any required approval, use `browser_reset` with `reload_auth=false` to free the profile
@@ -62,8 +64,7 @@ a snapshot. Verify visible sign-in and Agency below. On `auth_expired` follow Af
 
 ## Shared Browser
 
-Unless login is already needed, run `auth status --live` once while idle. Treat `Shared
-sign-in unverified` from this check as EXPIRED and from login as BLOCKED.
+Unless login is already needed, run `auth status --live` once while idle. Only a confirmed expiry counts as EXPIRED. Stop on INCONCLUSIVE or an unverified sign-in.
 For MISSING, EXPIRED or a requested fresh login run `auth login` only after approval. Have the
 user close only the sign-in tab and any provider tabs, keeping Chrome open.
 Login verifies sign-in itself. Require VALID from the check or login before reloading once
@@ -78,7 +79,7 @@ for the configured mode. Stop as BLOCKED on repeat expiry or inconclusive verifi
 
 ## After every reset
 
-After any reset compare the build with doctor. A saved reset opens one blank tab in default mode.
+Stop on any build mismatch or stale connection. A saved reset opens one blank tab in default mode.
 A temporary reset leaves `page=none` until first use in default mode. Stop on
 failure or mismatch. Record prior counts outside cases. For anything beyond background
 `unassigned_graphql` pause and ask before page access.
@@ -89,13 +90,18 @@ On a blank saved tab open the approved application page. Verify visible sign-in.
 disagreement. Keep details local.
 
 On every path, including after reset, reconnect, login, expiry or a switch, check the visible
-active selection in the correct tab first. In default mode with Standing Approval, verify
-`[standing_approval].agency` against the Info-only Check's approval. If another Agency is
-active, switch to the approved Agency by exact unique visible name without asking.
+active selection in the correct tab first. Check the root `target_agency` in
+`.dokimos/config.toml` for standalone login or if preflight masked the value.
+If configured, compare the exact visible Agency with it. Stop on conflicting
+expectations. A unique visible match needs no Agency question in either browser mode.
 
-Without Standing Approval (`approval=none`, including Shared Browser), ask for the intended
-Agency. On mismatch stop for personal correction or ask the user to authorize one exact unique
-visible choice.
+In default mode with Standing Approval verify `[standing_approval].agency` against the
+Info-only Check. Only this approval permits switching to its unique visible Agency without
+another question. Shared Browser ignores Standing Approval.
+
+Otherwise ask for the intended Agency only if no target was supplied. On mismatch stop
+for personal correction or ask for one exact visible switch. The target alone never
+authorizes switching or any Live Effect.
 
 Re-read independently after any switch and confirm the Agency. Stop as BLOCKED for a missing,
 duplicated or uncertain choice or conflicting approval. Never replay or count-match selection.

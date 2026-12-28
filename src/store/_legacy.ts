@@ -10,7 +10,7 @@ import { openDatabase } from "./_open.ts";
 import { legacySchema } from "./_schema.ts";
 import { addLocator, linkedLocator } from "./_seeds.ts";
 import { write } from "./db.ts";
-import { ensurePage } from "./navigation.ts";
+import { pageWriter } from "./navigation.ts";
 
 export function requireValid(valid: unknown): asserts valid {
   if (!valid)
@@ -185,6 +185,10 @@ function importLocator(map: Database, control: Row & v.InferOutput<typeof locato
 export function restoreNavigation(ledger: Database, map: Database) {
   if (map.prepare("SELECT 1 FROM meta WHERE key='imported_navigation'").get()) return;
   write(map, () => {
+    const ensure = pageWriter(map);
+    const update = map.prepare(
+      "UPDATE pages SET frame_chain=?,last_tested_ms=? WHERE page_id=? AND frame_chain='' AND last_tested_ms IS NULL",
+    );
     const sample = map.prepare(
       "INSERT OR IGNORE INTO route_samples VALUES(@page,@sample_path,@source,@updated_ms)",
     );
@@ -192,12 +196,8 @@ export function restoreNavigation(ledger: Database, map: Database) {
       .prepare<[], { route: string; data: string }>("SELECT * FROM legacy_navigation")
       .iterate()) {
       const item = JSON.parse(data);
-      const page = ensurePage(map, route);
-      map
-        .prepare(
-          "UPDATE pages SET frame_chain=?,last_tested_ms=? WHERE page_id=? AND frame_chain='' AND last_tested_ms IS NULL",
-        )
-        .run(item.frame, item.last, page);
+      const page = ensure(route);
+      update.run(item.frame, item.last, page);
       for (const c of item.controls) importLocator(map, { ...c, page_id: page });
       for (const s of item.samples) sample.run({ ...s, page });
     }

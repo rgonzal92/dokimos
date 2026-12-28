@@ -4,11 +4,11 @@ import type { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 
 import { setup } from "../store/runtime.ts";
-import { buildInfo, content, type Options, object, type Payload, reply } from "./_protocol.ts";
+import { content, installedBuild, type Options, object, type Payload, reply, stale } from "./_protocol.ts";
 import type { Dispatch } from "./_tools.ts";
 
 type Params = Record<string, unknown>;
-function standby(params: Params) {
+function standby(params: Params, build: string) {
   const args = params.arguments;
   if (
     params.name === "browser_snapshot" &&
@@ -16,11 +16,13 @@ function standby(params: Params) {
     args.info_only === true &&
     Object.keys(args).length === 1
   )
-    return content(`${buildInfo()}\nruntime=not_installed`);
+    return content(`${build}\nruntime=not_installed`);
+  if (params.name !== "map_query" && (!build || build !== installedBuild())) return stale();
   return content("Run /dokimos:setup to prepare the plugin.", true);
 }
 
 export class Server {
+  #build = installedBuild();
   #workspace: string;
   #options: Options;
   #data?: string;
@@ -36,7 +38,7 @@ export class Server {
     if (this.#closed) return;
     if (this.#data === undefined) {
       const { Dispatch } = await import("./_tools.ts");
-      this.#current = new Dispatch(this.#workspace, this.#options);
+      this.#current = new Dispatch(this.#workspace, this.#options, this.#build);
       return this.#current;
     }
     let receipt: string;
@@ -46,18 +48,24 @@ export class Server {
       return;
     }
     if (!receipt.startsWith("READY ")) return;
-    const source = join(this.#data, receipt.slice(6), "src/surface/_tools.ts");
+    const runtime = join(this.#data, receipt.slice(6));
+    if (!this.#build || installedBuild(runtime) !== this.#build) return;
+    const source = join(runtime, "src/surface/_tools.ts");
     const installed: typeof import("./_tools.ts") = await import(pathToFileURL(source).href);
-    this.#current = new installed.Dispatch(this.#workspace, {
-      ...this.#options,
-      plugin: join(import.meta.dirname, "../.."),
-    });
+    this.#current = new installed.Dispatch(
+      this.#workspace,
+      {
+        ...this.#options,
+        plugin: join(import.meta.dirname, "../.."),
+      },
+      this.#build,
+    );
     return this.#current;
   }
   async #call(params: Params): Promise<Payload> {
     const current = await this.#ready();
     if (this.#closed) return { result: content("Connection closed.", true) };
-    if (!current) return { result: standby(params) };
+    if (!current) return { result: standby(params, this.#build) };
     return current.call(params);
   }
   reply(line: string | null) {

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -11,6 +11,40 @@ import { VERSION } from "../src/version.ts";
 const request = (method: string, params: unknown = {}, id: unknown = 1) =>
   JSON.stringify({ method, id, jsonrpc: "2.0", params });
 const call = (name: string, args: unknown = {}) => request("tools/call", { name, arguments: args });
+function copyPlugin(plugin: string) {
+  for (const file of shippedFiles(process.cwd())) {
+    const target = join(plugin, file);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(file, target);
+  }
+}
+test("a changed plugin blocks browser actions until reconnect but keeps live diagnostics", async ({
+  onTestFinished,
+}) => {
+  const plugin = mkdtempSync(join(tmpdir(), "mcp-plugin-"));
+  onTestFinished(() => rmSync(plugin, { recursive: true, force: true }));
+  copyPlugin(plugin);
+  const execute = vi.fn(async () => ({ text: "Reset", result: null, error: "" }));
+  const server = new Server(plugin, {
+    plugin,
+    browser: { execute, info: () => "mode=default settings=changed\npage=open", close: async () => {} },
+  });
+  const info = call("browser_snapshot", { info_only: true });
+  expect(JSON.stringify(await server.reply(info))).toContain("installed=match");
+  writeFileSync(join(plugin, "src/version.ts"), "changed");
+  for (const action of [
+    call("browser_reset"),
+    call("browser_snapshot"),
+    call("browser_act", { steps: [{ op: "goto", target: "/" }] }),
+  ]) {
+    expect((await server.reply(action))?.result).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining("STALE_MCP_BUILD") }],
+    });
+  }
+  expect(execute).not.toHaveBeenCalled();
+  expect(JSON.stringify(await server.reply(info))).toContain("settings=changed installed=changed");
+});
 test("bare Node discovery survives broken and oversized requests without dependencies or a receipt", ({
   onTestFinished,
 }) => {
@@ -19,11 +53,7 @@ test("bare Node discovery survives broken and oversized requests without depende
   const plugin = join(root, "plugin"),
     app = join(root, "app");
   mkdirSync(app);
-  for (const file of shippedFiles(process.cwd())) {
-    const target = join(plugin, file);
-    mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(file, target);
-  }
+  copyPlugin(plugin);
   const lines = [
     request("initialize"),
     '{"jsonrpc":"2.0","method":"notifications/initialized"}',

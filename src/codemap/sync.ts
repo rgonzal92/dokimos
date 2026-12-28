@@ -14,7 +14,7 @@ import * as cs from "./csharp/index.ts";
 import { openapi } from "./openapi.ts";
 import { bindInputs, project } from "./ts/index.ts";
 
-type Options = { full?: boolean; git?: Git; now?: () => number };
+type Options = { setup?: boolean; full?: boolean; git?: Git; now?: () => number };
 type Inputs = ReturnType<typeof capture>;
 type Previous = ReturnType<typeof previous>;
 type Analysis = ReturnType<typeof project>;
@@ -96,20 +96,35 @@ function scan(input: Inputs, cache: Previous): Scan {
   return { repo, tracked, head, generation, warnings, missing, ...analyze(input, cache) };
 }
 
+export class IndexFailure extends Error {}
+
+function indexing<T>(options: Options, run: () => T): T {
+  try {
+    return run();
+  } catch (cause) {
+    if (!options.setup) throw cause;
+    throw new IndexFailure("Source indexing failed.", { cause });
+  }
+}
+
 export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Options = {}) {
   if (!repos.length || new Set(repos.map((r) => r.id)).size !== repos.length)
     throw new Error("Configure distinct source repositories.");
   const cache = previous(mapDbPath, !!options.full);
   const cited = citations(mapDbPath);
-  const inputs = repos.map((repo) =>
-    capture(repo, cache.tracked.has(repo.id), options.git, cited.get(repo.id)),
-  );
-  const scans = inputs.map((input) => scan(input, cache));
+  const { inputs, scans, graph } = indexing(options, () => {
+    const inputs = repos.map((repo) =>
+      capture(repo, cache.tracked.has(repo.id), options.git, cited.get(repo.id)),
+    );
+    const scans = inputs.map((input) => scan(input, cache));
+    return { inputs, scans, graph: link(scans) };
+  });
   const generation = digest(JSON.stringify([EXTRACTION_REVISION, scans.map((scan) => scan.generation)]));
-  const graph = link(scans);
   const now = (options.now ?? Date.now)();
-  const { seeded, changed } = publish(mapDbPath, { scans, graph, now, generation, stamp: cache.stamp }, () =>
-    inputs.flatMap((input) => input.validate()),
+  const { seeded, changed } = publish(
+    mapDbPath,
+    { setup: !!options.setup, full: !!options.full, scans, graph, now, generation, stamp: cache.stamp },
+    () => indexing(options, () => inputs.flatMap((input) => input.validate())),
   );
   const totals = new Map<string, number>();
   for (const { repo } of graph.nodes) totals.set(repo, (totals.get(repo) ?? 0) + 1);

@@ -6,7 +6,7 @@ import { unfilled } from "./endpoints.ts";
 import { openRegular, readBounded, readRegular, safeFile } from "./files.ts";
 import { evidenceText, isPrivate, mask, printable } from "./sanitize.ts";
 
-class SettingsError extends Error {}
+export class SettingsError extends Error {}
 export class InvalidApplicationRevision extends SettingsError {}
 const revisionHint = "Set app.revision to a known, non-sensitive application revision ID";
 const hostsHint = "Keep auth_hosts separate from base_url and allowed_hosts";
@@ -216,6 +216,7 @@ const startCheck = v.pipe(
   }),
 );
 const settings = v.strictObject({
+  target_agency: v.optional(v.pipe(text, v.check(pageLabel))),
   knowledge: v.optional(
     v.pipe(
       v.array(knowledge),

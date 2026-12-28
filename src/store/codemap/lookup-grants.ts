@@ -278,8 +278,12 @@ export function declarations(workspace: string, config: Config, file?: string) {
   return { entries, gaps: [...map.gaps] };
 }
 export function publishDeclarations(db: Database, rows: RecordRow[]) {
-  const put = db.prepare("INSERT OR REPLACE INTO evidence_declarations VALUES (?,?,?,?,?,?)");
+  if (!rows.length) return;
+  const put = db.prepare(`INSERT OR REPLACE INTO evidence_declarations
+    SELECT @id,@purpose,@repo,@path,@digest,@declaration WHERE NOT EXISTS (
+      SELECT 1 FROM evidence_declarations WHERE declaration_id=@id AND purpose=@purpose
+      AND repo_id=@repo AND rel_path=@path AND digest=@digest AND declaration=@declaration)`);
   db.transaction(() => {
-    for (const row of rows) put.run(row.id, row.purpose, row.repo, row.path, row.digest, row.declaration);
+    for (const row of rows) put.run(row);
   }).immediate();
 }
