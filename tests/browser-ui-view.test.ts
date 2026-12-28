@@ -94,6 +94,14 @@ test("only listed Refs are accepted, document changes cancel them while history 
   const { page, shot, run } = await live(
     `<button>Next</button><iframe id="frame" srcdoc="<button>Apply</button>"></iframe>${"<button>Tail</button>".repeat(4)}`,
   );
+  for (const f of page.frames())
+    await f.evaluate(`{
+      const p = window.__p = { url: location.href.slice(0, 40), raf: [], timer: [], seen: [[Date.now(), document.visibilityState, document.hasFocus(), innerWidth, innerHeight]] };
+      const tick = () => { p.raf.push(Date.now()); requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+      setInterval(() => p.timer.push(Date.now()), 50);
+      document.addEventListener("visibilitychange", () => p.seen.push([Date.now(), document.visibilityState]));
+    }`);
   const first = await shot({ max_lines: 5 });
   const cursor = first.match(/next=(s1:\d+)/)?.[1];
   expect(cursor).toBeTruthy();
@@ -104,7 +112,17 @@ test("only listed Refs are accepted, document changes cancel them while history 
   const next = await shot({ cursor });
   expect(next).toContain("Tail");
   const sub = token(first, "button Apply");
-  await run([{ op: "click", target: sub }], { snapshot_id: "s1" });
+  // [DEBUG-stall] temporary probe
+  const clicked = Date.now();
+  let failed: unknown;
+  await run([{ op: "click", target: sub }], { snapshot_id: "s1" }).catch((e) => {
+    failed = e;
+  });
+  const tookMs = Date.now() - clicked;
+  if (tookMs > 700) await new Promise((r) => setTimeout(r, 2500));
+  const seen = await Promise.all(page.frames().map((f) => f.evaluate("window.__p")));
+  console.log(`[DEBUG-stall] ${JSON.stringify({ clicked, tookMs, failed: !!failed, seen })}`);
+  if (failed) throw failed;
   await expect(shot({ cursor })).rejects.toThrow(/cancelled by action/);
   await page.locator("#frame").evaluate((e) => e.remove());
   await expect(run([step])).rejects.toThrow(/Stale reference/);

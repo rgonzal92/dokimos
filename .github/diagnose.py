@@ -1,34 +1,20 @@
-"""Temporary: repeat the first browser tests and show what a stuck click waited for."""
-import datetime, os, re, subprocess, sys, time
-mode, seconds = sys.argv[1], int(sys.argv[2])
-files = ["tests/browser-ui-view.test.ts"] + (["tests/browser-passive-monitor.test.ts"] if mode == "pair" else [])
-names = "only listed Refs" if mode == "single" else "a Snapshot lists frame|only listed Refs|a quiet batch counts"
-env = {**os.environ, "DOKIMOS_TEST_GROUP": "browser", "DEBUG": "pw:api,pw:protocol"}
-ansi = re.compile(r"\x1b\[[0-9;]*m")
-stamp = re.compile(r"\s*(\d{4}-\S+?Z)\s+(pw:\S+)\s+(.*)")
-end, shown, i = time.time() + seconds, 0, 0
-while time.time() < end:
-    i += 1
-    if os.environ.get("COLD"):
-        subprocess.run("sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null", shell=True)
-    run = subprocess.run(["node_modules/.bin/vitest", "run", *files, "-t", names, "--reporter=verbose", "--disable-console-intercept"], env=env, capture_output=True, text=True, errors="replace")
-    out = ansi.sub("", run.stdout)
-    took = dict(re.findall(r"[✓×].*?(Snapshot lists|only listed|quiet batch).*?\s(\d+)ms", out))
-    print(f"{mode} #{i} {took}", flush=True)
-    rows = []
-    for line in ansi.sub("", run.stderr).splitlines():
-        if m := stamp.match(line):
-            rows.append((datetime.datetime.fromisoformat(m[1].replace("Z", "+00:00")).timestamp() * 1000, m[2][3:6], m[3]))
-    api = [r for r in rows if r[1] == "api"]
-    at = next((n for n, r in enumerate(api) if "elementHandle.click started" in r[2]), None)
-    if at is None:
+"""Temporary: run the first browser tests on a fresh machine and show where redraws stop."""
+import json, os, re, subprocess, sys
+files = ["tests/browser-ui-view.test.ts"] + (["tests/browser-passive-monitor.test.ts"] if sys.argv[1] == "pair" else [])
+env = {**os.environ, "DOKIMOS_TEST_GROUP": "browser"}
+def gaps(times, start, end):
+    points = [t for t in times if start - 600 <= t <= end]
+    return [(b - a, a - start) for a, b in zip(points, points[1:]) if b - a > 150] or f"none of {len(points)}"
+for i in range(1, 5):
+    run = subprocess.run(["node_modules/.bin/vitest", "run", *files, "-t", "a Snapshot lists frame|only listed Refs|a quiet batch counts", "--reporter=verbose", "--disable-console-intercept"], env=env, capture_output=True, text=True, errors="replace")
+    out = re.sub(r"\x1b\[[0-9;]*m", "", run.stdout)
+    print(f"{sys.argv[1]} #{i} {dict(re.findall(r'[✓×].*?(Snapshot lists|only listed|quiet batch).*?\s(\d+)ms', out))}", flush=True)
+    m = re.search(r"\[DEBUG-stall\] (\{.*\})", out)
+    if not m:
+        print("   no probe", " | ".join(l.strip() for l in out.splitlines() if "Error" in l)[:400])
         continue
-    origin = api[at][0]
-    waits = [(api[n + 1][0] - api[n][0], api[n]) for n in range(len(api) - 1) if api[n + 1][0] - api[n][0] >= 250]
-    for gap, (t, _, text) in waits:
-        print(f"    api gap {gap:.0f} at {t - origin:.0f} after {text[:90]}")
-    stuck = [t for gap, (t, _, text) in waits if "visible, enabled and stable" in text and gap >= 500]
-    if stuck and shown < 3:
-        shown += 1
-        for t, kind, text in [r for r in rows if stuck[0] - 400 < r[0] < stuck[0] + 1700 and "Network." not in r[2]][:220]:
-            print(f"  {t - origin:7.0f} {kind} {text[:230]}")
+    d = json.loads(m[1])
+    c = d["clicked"]
+    print(f"   click took {d['tookMs']} failed={d['failed']}")
+    for f in d["seen"]:
+        if f: print(f"   {f['url']:<32} redraw gaps {gaps(f['raf'], c, c + d['tookMs'] + 2600)} first {f['raf'][0] - c if f['raf'] else None} count {len(f['raf'])} | timer gaps {gaps(f['timer'], c, c + d['tookMs'] + 2600)} | {[[s[0] - c, *s[1:]] for s in f['seen']]}")
