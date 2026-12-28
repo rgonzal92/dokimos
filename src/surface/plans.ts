@@ -22,11 +22,12 @@ import { privateFolder, publishText, runLock } from "../core/private.ts";
 import { validateStart } from "../core/report/index.ts";
 import { fence, fenceJson, shown } from "../core/sanitize.ts";
 import { connectLedger, write } from "../store/db.ts";
-import { citations, linkPlan, listPlans, readPlan, savePlan } from "../store/plans.ts";
+import { citations, hasPlan, linkPlan, listPlans, readPlan, savePlan } from "../store/plans.ts";
 import { readRun } from "../store/report.ts";
 import { requireOption as check, paths } from "./map-cli.ts";
 import { gather, intent } from "./plan-input.ts";
 import { completedCases, startPlan } from "./report/index.ts";
+import { inventoryReply, seedBrief } from "./seed-brief.ts";
 
 const dir = () => resolve(".dokimos/plans");
 const word = { type: "string" } as const,
@@ -36,12 +37,15 @@ function nameOf(given: string) {
   check(knownId(name) && shown(name) === name, "Use a short, non-sensitive plan name.");
   return name;
 }
-function show(plan: Plan) {
+function publish(plan: Plan) {
   privateFolder(dir(), true);
   const name = `${plan.plan_id}.md`;
   const kept = publishText(join(dir(), name), render(plan));
+  return `.dokimos/plans/${name}${kept ? ` · Preserved prior text in ${kept}` : ""}`;
+}
+function show(plan: Plan) {
   const goal = plan.default_goal ? `\nCase Intent: ${plan.default_goal.join(" · ")}` : "";
-  return `.dokimos/plans/${name}${kept ? ` · Preserved prior text in ${kept}` : ""}${goal}\n${describe(plan)}`;
+  return `${publish(plan)}${goal}\n${describe(plan)}`;
 }
 function fresh(target: string) {
   const slug = target
@@ -50,11 +54,30 @@ function fresh(target: string) {
     .replace(/^-+|-+$/g, "");
   return `${slug && shown(slug) === slug ? slug : "plan"}-${randomBytes(4).toString("hex")}`;
 }
-function save(plan: Plan, previous?: Plan) {
+function saved(id: string) {
+  return new Error(`Plan ${id} already saved. Verify with plans ${id} before continuing. Do not reseed.`);
+}
+function checkNew(id: string) {
+  const { ledger } = paths();
+  if (existsSync(ledger)) {
+    const db = connectLedger(ledger);
+    try {
+      if (hasPlan(db, id)) throw saved(id);
+    } finally {
+      db.close();
+    }
+  }
+  check(!existsSync(join(dir(), `${id}.md`)), "This plan already exists.");
+}
+function save(plan: Plan, context?: Awaited<ReturnType<typeof gather>>) {
   const db = connectLedger(paths().ledger);
   try {
-    savePlan(db, plan, previous);
-    return show(plan);
+    savePlan(db, plan);
+    try {
+      return context ? seedBrief(plan, context, publish(plan)) : show(plan);
+    } catch {
+      throw saved(plan.plan_id);
+    }
   } finally {
     db.close();
   }
@@ -84,7 +107,7 @@ async function create(args: string[], context: boolean) {
   check(!v.goal || !plain);
   check(!v.details || target.startsWith("/"));
   const id = plain ? "" : nameOf(given ?? fresh(target || v.diff || ""));
-  if (!plain) check(!existsSync(join(dir(), `${id}.md`)), "This plan already exists.");
+  if (!plain) checkNew(id);
   const found = await gather({ ...v, target, base: v.diff }, plain);
   if (plain) return found.display();
   const plan = seed(id, target, found.data, {
@@ -96,7 +119,7 @@ async function create(args: string[], context: boolean) {
     now: Date.now(),
     build: buildHash(),
   });
-  return save(plan);
+  return save(plan, context ? found : undefined);
 }
 async function compare(plan: Plan, args: string[]) {
   const { values: v } = parseArgs({ args, options: { paste: word, "no-sync": flag } });
@@ -215,6 +238,7 @@ function existing(db: Database, [op, ...args]: string[]) {
   const action = ["save", "confirm", "check", "start"].includes(op);
   const name = nameOf(action ? (args.shift() ?? "") : op);
   const plan = readPlan(db, name);
+  if (!action && args.length === 1 && args[0] === "--inventory") return inventoryReply(plan);
   if (!action) {
     check(!args.length);
     return show(plan);

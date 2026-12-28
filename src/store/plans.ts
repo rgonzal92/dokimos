@@ -10,6 +10,9 @@ import { openDatabase } from "./_open.ts";
 import { write } from "./db.ts";
 import { existingTests } from "./navigation.ts";
 
+export function hasPlan(db: Database, id: string) {
+  return !!db.prepare("SELECT 1 FROM plans WHERE plan_id=?").get(id);
+}
 export function listPlans(db: Database) {
   return db
     .prepare<[], string>("SELECT plan_id FROM plans ORDER BY seeded_ms DESC,plan_id LIMIT 5")
