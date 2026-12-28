@@ -185,6 +185,34 @@ test.each(["openapi: [invalid", "{}", '{"openapi":"4.0.0","paths":{"/orders":{"g
     expect(result).toEqual({ symbols: [], notes: ["OpenAPI document invalid or unsupported"] });
   },
 );
+test("a byte order mark does not hide a JSON document", () => {
+  const { symbols } = openapi(
+    `\uFEFF${JSON.stringify({ openapi: "3.1.0", paths: { "/orders": { get: {} } } })}`,
+  );
+  expect(symbols.map((s) => s.name)).toEqual(["/orders GET"]);
+});
+test("large YAML exports can merge one shared response into hundreds of operations", () => {
+  const operations = Array.from(
+    { length: 300 },
+    (_, i) =>
+      `  /items${i}:\n    get:\n      responses:\n        <<: *shared\n        '404': {description: Absent}\n`,
+  );
+  const { symbols, notes } = openapi(
+    `openapi: 3.0.3\nx-shared: &shared\n  '200': {description: Found}\npaths:\n${operations.join("")}`,
+  );
+  expect(notes).toEqual([]);
+  expect(symbols).toHaveLength(300);
+  expect(symbols[299]?.rules).toEqual(symbols[0]?.rules);
+  expect(JSON.stringify(symbols[299])).toMatch(/200.*404/);
+});
+test("nested YAML aliases cannot expand without a limit", () => {
+  const levels = Array.from(
+    { length: 9 },
+    (_, i) => `x-${i + 1}: &a${i + 1} [${Array(10).fill(`*a${i}`).join(", ")}]\n`,
+  );
+  const result = openapi(`openapi: 3.0.3\nx-0: &a0 [1]\n${levels.join("")}paths:\n  /orders:\n    get: {}\n`);
+  expect(result).toEqual({ symbols: [], notes: ["OpenAPI document invalid or unsupported"] });
+});
 test("repeated references cannot expand a compact schema without a limit", () => {
   const parts: Record<string, unknown> = { "0": { minimum: 1 } };
   for (let i = 1; i <= 24; i++) {

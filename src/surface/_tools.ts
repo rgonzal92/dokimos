@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import * as v from "valibot";
 import type { Command, StepResult } from "../browser/types.ts";
 import { act, mapQuery, reset, snapshot } from "../core/models.ts";
@@ -9,6 +8,17 @@ import { buildInfo, content, error, hint, object, type Payload } from "./_protoc
 import { lookupMap } from "./map-lookup.ts";
 
 const schemas = { browser_act: act, browser_snapshot: snapshot, browser_reset: reset, map_query: mapQuery };
+const optional = <T extends v.ObjectEntries>(entries: T) =>
+  v.optional(v.pipe(v.custom<Record<string, unknown>>(object), v.looseObject(entries)));
+const envelope = v.object({
+  name: v.string(),
+  arguments: optional({}),
+  task: optional({ ttl: v.optional(v.number()) }),
+  _meta: optional({
+    progressToken: v.optional(v.union([v.string(), v.pipe(v.number(), v.safeInteger())])),
+    "io.modelcontextprotocol/related-task": optional({ taskId: v.string() }),
+  }),
+});
 const elapsed = (start: number) => Math.floor(performance.now() - start);
 function measured(start: number, text: string, failed = false) {
   return content(`${text}\nusage bytes=${Buffer.byteLength(text)} ms=${elapsed(start)}`, failed);
@@ -78,9 +88,9 @@ export class Dispatch {
   }
   async call(params: Record<string, unknown>): Promise<Payload> {
     const start = performance.now();
-    const request = CallToolRequestSchema.safeParse({ method: "tools/call", params });
+    const request = v.safeParse(envelope, params);
     if (!request.success) return error(-32602, "Expected tool name and arguments in an object.");
-    const name = request.data.params.name;
+    const { name } = request.output;
     if (!Object.hasOwn(schemas, name)) return error(-32602, "Unknown tool");
     const args = params.arguments ?? {};
     if (name === "browser_snapshot" && object(args) && "info_only" in args) {

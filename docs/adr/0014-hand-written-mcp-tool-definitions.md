@@ -31,6 +31,14 @@ the combination without adding another tool or schema field.
 Use the same four hand-written definitions with a combined limit of
 1,890 UTF-8 bytes. Discovery, ping and the pre-setup Info-only Check
 use Node built-ins. Once setup is verified, validate the call envelope
-with the MCP SDK and the arguments with the tool's own schema. Return
-only field names from the schema when describing validation errors.
+and then the arguments with Valibot schemas. Return only field names
+from the schema when describing validation errors.
 Pass the Source Map lookup to the server at startup.
+
+## Call envelope without the MCP SDK (0.2.8)
+
+The server used one schema from the MCP SDK, which brought in 88 of the
+180 production packages. Keep an equivalent Valibot schema beside the
+dispatcher. It checks the tool name, the arguments object and the
+optional `_meta` and `task` fields. Reconsider the SDK if Dokimos starts
+to use its transport, tasks or progress notifications.

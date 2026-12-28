@@ -122,6 +122,42 @@ test("invalid fields never reach the browser or leak their values", async ({ onT
   }
   expect(execute).not.toHaveBeenCalled();
 });
+test("malformed call envelopes never reach the browser while optional protocol fields are accepted", async ({
+  onTestFinished,
+}) => {
+  const execute = vi.fn(async () => ({ text: "Reset", result: null, error: "" }));
+  const root = mkdtempSync(join(tmpdir(), "mcp-envelope-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const server = new Server(root, {
+    browser: { execute, info: () => "page=none", close: async () => {} },
+  });
+  const related = "io.modelcontextprotocol/related-task";
+  const reset = (extra: object) => server.reply(request("tools/call", { name: "browser_reset", ...extra }));
+  for (const extra of [
+    { name: 7 },
+    { arguments: [] },
+    { arguments: null },
+    { _meta: [] },
+    { _meta: { progressToken: {} } },
+    { _meta: { progressToken: 1.5 } },
+    { _meta: { [related]: { taskId: 7 } } },
+    { task: [] },
+    { task: { ttl: "5" } },
+  ]) {
+    const result = await reset(extra);
+    expect(result?.error, JSON.stringify(extra)).toEqual({
+      code: -32602,
+      message: "Expected tool name and arguments in an object.",
+    });
+  }
+  expect(execute).not.toHaveBeenCalled();
+  for (const extra of [
+    {},
+    { _meta: { progressToken: 5, "example.test/id": "x" }, extra: true },
+    { _meta: { progressToken: "t", [related]: { taskId: "7" } }, task: { ttl: 5 } },
+  ])
+    expect((await reset(extra))?.error, JSON.stringify(extra)).toBeUndefined();
+});
 test("map and info-only calls use no browser action and use a live clock", async () => {
   const execute = vi.fn(),
     lookup = vi.fn(() => "Saved 日本");
