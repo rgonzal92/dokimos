@@ -3,6 +3,7 @@
     "src/hooks/guard.ts",
     "src/browser/hosts/_owner.ts",
     "tests/**/*.test.ts",
+    "tests/mapper-benchmark.ts",
     "scripts/build-guard.mjs",
     "scripts/build-readers.mjs",
     "scripts/check-source.ts",
