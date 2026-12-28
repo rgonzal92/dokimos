@@ -37,7 +37,7 @@ test("marketplace, runtime, tools and version agree about the installed plugin",
     `node "${plugin}/dist/guard.mjs"`,
   );
   expect(skills.sort()).toEqual(
-    "audit bug-hunt debrief explain findings generate-regression generate-smoke impact map run setup test".split(
+    "audit bug-hunt debrief explain findings generate-regression generate-smoke impact login map run setup test".split(
       " ",
     ),
   );
@@ -68,6 +68,7 @@ const required: Record<string, string[]> = {
     "run/recovery",
   ],
   "run/SKILL": ["run/saved-plan", "run/report"],
+  "login/SKILL": ["setup/sign-in"],
   "bug-hunt/SKILL": ["run/report"],
   "test/SKILL": ["generate-regression/SKILL", "run/SKILL"],
   "test/verification": ["test/exports", "test/recording", "test/attachments", "test/number"],
@@ -259,6 +260,30 @@ test("setup describes the supported verification modes and the same CLI responds
     expect(proc.status, proc.stderr).toBe(0);
     expect(proc.stdout).toMatch(args[0] === "auth" ? /--no-verify/ : /doctor/);
   }
+});
+
+test("login checks before opening a window and continues when no Saved Profile exists", () => {
+  const guide = body("login/SKILL");
+  const commands = guide
+    .split(`\x60${launcher} `)
+    .slice(1)
+    .map((tail) => tail.split("\x60")[0] ?? "");
+  expect(commands).toEqual(["doctor", "auth status --live"]);
+  const cwd = workspace();
+  mkdirSync(join(cwd, ".dokimos"), { mode: 0o700 });
+  writeFileSync(join(cwd, ".dokimos/config.toml"), '[app]\nbase_url = "https://app.example.test"\n', {
+    mode: 0o600,
+  });
+  const [, checked] = commands.map((command) =>
+    spawnSync(process.execPath, [resolve("src/surface/cli.ts"), ...command.split(" ")], {
+      cwd,
+      encoding: "utf8",
+      timeout: 5000,
+    }),
+  );
+  const state = checked?.stdout.split(".")[0];
+  expect(state, checked?.stderr).toBe("MISSING");
+  expect(guide).toContain(state);
 });
 
 test("the documented preview runs unchanged through the CLI", () => {

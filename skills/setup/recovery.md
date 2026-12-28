@@ -2,7 +2,7 @@
 
 ## Saved Profile locks
 
-Use doctor's offline Saved Profile status. Stop on unsafe permissions, symlinks including a
+Use the offline Saved Profile status from `auth status`. Stop on unsafe permissions, symlinks including a
 linked home or unexpected errors. On LOCK_PRESENT stop. A browser may still use the profile.
 Ask for normal closure only if recognized. Never remove a lock (including SingletonLock), kill
 Chrome or stop a process tree. Never suggest these actions. UNCHECKED with a stale lock is safe to

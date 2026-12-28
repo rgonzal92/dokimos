@@ -21,7 +21,8 @@ On `page=none` or `page=blank` skip the close prompt. On blank with `profile=own
 the live check and verify visibly unless a fresh login was requested. Reuse the tab unless
 `settings=changed` requires a saved reload first.
 
-Use doctor’s offline Saved Profile status. For MISSING skip the live check. Before any approval
+In default mode without `profile=owned`, run `auth status` for the offline Saved Profile status
+unless a live check already gave it. For MISSING skip the live check. Before any approval
 covering login explain the private profile under ~/.local/share/dokimos/profiles. It can retain
 history and site data. Cookies may lack OS keyring protection. Existing encrypted sign-ins
 remain untouched.
@@ -36,8 +37,11 @@ if needed and reload for verification. For all approvals stop if declined or una
 client prompts.
 
 For MISSING, EXPIRED or a requested fresh login, get one explicit approval for profile
-creation if needed, personal login and reload unless already covered above. Never ask twice.
-Have the user sign in personally within ten minutes.
+creation if needed, personal login and reload unless already covered above. Typing
+`/dokimos:login` gives this approval. Still explain a new profile before creating it. Typing
+the command never covers closing tabs that can hold drafts. Never ask twice.
+Have the user sign in personally within ten minutes. Run each `auth login` with a 600000 ms
+shell timeout. The shorter default closes the window early.
 
 After any required approval, use `browser_reset` with `reload_auth=false` to free the profile
 on open or unknown, or for a requested fresh login on an owned blank tab. Otherwise skip
@@ -58,9 +62,10 @@ a snapshot. Verify visible sign-in and Agency below. On `auth_expired` follow Af
 
 ## Shared Browser
 
-Unless login is already needed, run `auth status --live` once while idle for UNCHECKED or
-after detaching. For MISSING, EXPIRED or a requested fresh login run `auth login` only after
-approval. Have the user close only the sign-in tab and any provider tabs, keeping Chrome open.
+Unless login is already needed, run `auth status --live` once while idle. Treat `Shared
+sign-in unverified` from this check as EXPIRED and from login as BLOCKED.
+For MISSING, EXPIRED or a requested fresh login run `auth login` only after approval. Have the
+user close only the sign-in tab and any provider tabs, keeping Chrome open.
 Login verifies sign-in itself. Require VALID from the check or login before reloading once
 with `reload_auth=true`.
 
