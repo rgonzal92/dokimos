@@ -171,7 +171,8 @@ async function exercise(kind: Journey, { cli, tool }: ReturnType<typeof instrume
     }
   }
 }
-async function journey(kind: Journey, single: boolean) {
+async function journey(kind: Journey, mode: string) {
+  const single = mode !== "preview";
   const hits: string[] = [];
   const body = `<!doctype html><title>Catalog</title><link rel=icon href="data:,"><h1>${kind === "defect" ? "Empty" : "Catalog"}</h1>
  ${fields.map((name) => `<input aria-label="${name}">`).join("")}
@@ -204,14 +205,30 @@ async function journey(kind: Journey, single: boolean) {
     if (kind !== "interrupted") {
       if (!single) cli("preview", "report", "trial");
       if (kind !== "blocked") await tool("browser_reset", { reload_auth: true });
-      const final = cli("finish", "report", "trial", "--finish");
+      const final = cli(
+        "finish",
+        "report",
+        "trial",
+        "--finish",
+        ...(mode === "summary" ? ["--summary-only"] : []),
+      );
       const verdict = kind === "defect" ? "FAIL" : kind === "blocked" ? "BLOCKED" : "PASS";
+      if (mode === "summary") {
+        const output = JSON.parse(final);
+        assert.equal(output.verdict, verdict);
+        assert.equal(output.published, true);
+        assert.equal(output.path, ".dokimos/runs/trial/report.md");
+      }
       assert(final.includes(`Ticket verdict ${verdict}`), final);
     }
     const ms = performance.now() - start;
     checkHistory(root, kind);
     assert.deepEqual(hits, kind === "form" || kind === "interrupted" ? ["/submit"] : []);
-    return await driver.complete(ms);
+    const stats: Record<string, number> = await driver.complete(ms);
+    const reports = kind === "interrupted" ? 0 : single ? 1 : 2;
+    assert.equal(stats.reportRenames, reports);
+    assert.equal(stats.reportImageReads, kind === "blocked" ? 0 : reports);
+    return stats;
   } finally {
     app.closeAllConnections();
     app.close();
@@ -227,11 +244,11 @@ async function journey(kind: Journey, single: boolean) {
 assert.equal(process.versions.node.split(".")[0], "24");
 const rounds = Number(process.argv[2] ?? 5);
 assert(Number.isSafeInteger(rounds) && rounds >= 5);
-assert(["preview", "single"].includes(process.argv[3] ?? "preview"));
+assert(["preview", "single", "summary"].includes(process.argv[3] ?? "preview"));
 assert(!process.argv[4] || journeys.some((k) => k === process.argv[4]));
 for (const kind of journeys) {
   if (process.argv[4] && kind !== process.argv[4]) continue;
   const results = [];
-  for (let i = 0; i < rounds; i++) results.push(await journey(kind, process.argv[3] === "single"));
+  for (let i = 0; i < rounds; i++) results.push(await journey(kind, process.argv[3] ?? "preview"));
   console.log(JSON.stringify({ kind, rounds, mode: process.argv[3] ?? "preview", ...summarize(results) }));
 }

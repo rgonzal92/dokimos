@@ -161,7 +161,7 @@ test("errors on the start page reach the reply and stay open in the report", asy
   const opened = await send(await reset(), goto, [decision(), batch()]);
   expect(opened).toMatchObject({ ok: true, evidence: { console: 0, http: 0 } });
   expect(opened.start_check).toMatch(/^matches\. Start page activity: .*console.*http/);
-  const text = () => render("trial", evaluateRun(db, "trial", workspace));
+  const text = () => render("trial", evaluateRun(db, "trial", workspace)).text;
   expect(text()).toContain('"activity":["console","http"]');
   expect(text()).toContain('"Unresolved activity":["console in start-check.2","http in start-check.2"]');
   const review = (key: string, source: string) =>
@@ -241,7 +241,7 @@ test("a 401 on the start page leaves nothing open once a later check matches", a
   const id = idOf((await client.execute({ reload_auth: true })).text);
   const opened = await send(id, goto, [decision(), batch()]);
   expect(opened, opened.error ?? "").toMatchObject({ ok: true, start_check: "matches" });
-  const text = render("trial", evaluateRun(db, "trial", workspace));
+  const text = render("trial", evaluateRun(db, "trial", workspace)).text;
   expect(text).toContain('"Unresolved activity":[]');
   expect(text).toContain("http in start-check.2");
 }, 30000);

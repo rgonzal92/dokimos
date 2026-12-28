@@ -7,10 +7,15 @@ candidate, with the same browser, machine and system load.
 ```sh
 node tests/ticket-benchmark.ts 5 preview
 node tests/ticket-benchmark.ts 5 single
+node tests/ticket-benchmark.ts 5 summary
 ```
 
 The first mode requests a preview before closing. The second goes straight
-to finish after cleanup. The interrupted run stays open in both modes.
+to finish after cleanup. The third also requests a concise JSON reply
+on builds supporting `--summary-only`. The interrupted run stays open.
+The driver counts report file renames and PNG reads in preview and finish
+processes. Each graded browser journey has one image, so one PNG read and
+one rename are expected per render. The blocked journey has no images.
 For a focused repeat add a final argument of `read`, `form`, `defect`,
 `blocked` or `interrupted`. Keep the same benchmark files on both checkouts
 and record the revision alongside the JSON lines. Each line reports one
