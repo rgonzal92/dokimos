@@ -13,8 +13,9 @@ import { personalStorage } from "../src/core/files.ts";
 import { browserPath } from "./browser-path.ts";
 import { stress } from "./mapper-refresh.ts";
 
-import { task, tasks } from "./mapper-tasks.ts";
+import { checkout, checkoutPage, task, tasks } from "./mapper-tasks.ts";
 
+const compare = process.argv[3] === "checkout";
 const workflows = process.argv[3] === "tasks";
 const concurrent = process.argv[3] === "stress";
 const steps = (target: string, save_as?: string) => [{ op: "click", target, save_as }];
@@ -118,12 +119,16 @@ async function sample(host: ReturnType<typeof client>, kind: string, snapshot: b
 async function run(shared: boolean, path: string, rounds: number) {
   let hits = 0;
   const key = path.slice(1) as keyof typeof tasks;
-  const html = workflows
-    ? `<!doctype html><title>Tasks</title><link rel=icon href="data:,">${tasks[key]}`
-    : fixture(path);
+  const html = compare
+    ? checkoutPage
+    : workflows
+      ? `<!doctype html><title>Tasks</title><link rel=icon href="data:,">${tasks[key]}`
+      : fixture(path);
   const outcomes: string[] = [];
   const app = createServer((req, res) => {
-    if (req.url?.startsWith("/hit/")) {
+    if (compare && req.url === "/suggest") {
+      setTimeout(() => res.end("Northville"), 120);
+    } else if (req.url?.startsWith("/hit/")) {
       outcomes.push(req.url.slice(5));
       res.end("ok");
     } else if (req.url === "/hit") {
@@ -140,6 +145,34 @@ async function run(shared: boolean, path: string, rounds: number) {
   const root = project(base, `http://127.0.0.1:${(app.address() as AddressInfo).port}`, shared);
   const host = client(root);
   try {
+    if (compare) {
+      const start = performance.now();
+      const info = await host.call("browser_snapshot", { info_only: true });
+      assert.match(info, /installed=match/);
+      const infoMs = performance.now() - start;
+      await host.call("browser_reset", { reload_auth: true });
+      const readyMs = performance.now() - start;
+      const batch = path === "/batch";
+      const result = await checkout(host.call, batch, outcomes);
+      const cleanup = performance.now();
+      await host.call("browser_reset", { reload_auth: true });
+      const end = performance.now();
+      console.log(
+        JSON.stringify({
+          shared,
+          batch,
+          compact: process.env.DOKIMOS_COMPACT === "1",
+          infoMs,
+          readyMs,
+          cleanupMs: end - cleanup,
+          ms: end - start,
+          ...result,
+          calls: host.counts().id,
+          bytes: host.counts().bytes,
+        }),
+      );
+      return;
+    }
     await host.call("browser_reset", { reload_auth: true });
     if (workflows) {
       const start = host.counts();
@@ -209,10 +242,14 @@ async function run(shared: boolean, path: string, rounds: number) {
 }
 const rounds = Number(process.argv[2] ?? 30);
 assert(Number.isSafeInteger(rounds) && rounds > 0);
-for (const shared of concurrent ? [false] : [false, true])
-  for (const path of workflows
-    ? Object.keys(tasks).map((key) => `/${key}`)
-    : concurrent
-      ? ["/small"]
-      : ["/small", "/large", "/slow"])
-    await run(shared, path, rounds);
+if (compare) {
+  for (let round = 0; round < rounds; round++)
+    for (const path of round % 2 ? ["/batch", "/refs"] : ["/refs", "/batch"]) await run(false, path, 1);
+} else
+  for (const shared of concurrent ? [false] : [false, true])
+    for (const path of workflows
+      ? Object.keys(tasks).map((key) => `/${key}`)
+      : concurrent
+        ? ["/small"]
+        : ["/small", "/large", "/slow"])
+      await run(shared, path, rounds);
