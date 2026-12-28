@@ -139,9 +139,10 @@ Choose a batch and record its start in one command.
 - `--cases C1 C3` runs exactly those IDs.
 - `--command test` verifies the full Ticket Scope at every priority, even
   when all cases are BLOCKED. Omit `--cases` and `--next-batch`.
-  The Run Report lists unconfirmed cases linked only to Candidate Rules as
-  Advisory leads. They stay in the Test Plan and earn no verdict.
-  A plan containing only leads needs a ticket claim before verification.
+  Link at least one case to an in-scope Jira claim before starting. If none
+  exists, stop without opening a run. Keep requested checks mandatory.
+  Extra unconfirmed AI risks and mapped suggestions stay in the plan as
+  Advisory leads and earn no verdict.
 - `--emit-only` in place of `--run` prints the start for changes such as
   `observations`. Record it with the report command, and name that run in
   `--prior-runs` when you continue the plan.

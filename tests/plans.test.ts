@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { checkPlan, confirm, render, seed, select, update } from "../src/core/plan/index.ts";
+import { active, evaluate, render as report, validateStart } from "../src/core/report/index.ts";
 
 const example = (value = "3", measure = "characters", unit = "days", choices = ["A", "B"]) => ({
   generation: `cycle${value}`,
@@ -97,7 +98,8 @@ test("ticket scope retains uncovered criteria while map guesses are advisory", (
   const p = final();
   p.ticket = "ABC-4";
   const saved = update(p, {
-    obligations: [{ id: "AC1", text: "Additional behavior", page: "/details", origin: "jira" }],
+    cases: [{ ...entry, obligation_ids: ["limit:below", "AC"] }],
+    obligations: [claim, { id: "AC1", text: "Additional behavior", page: "/details", origin: "jira" }],
     dispositions: [{ ids: ["AC1"], disposition: "uncovered", reason: "Needs review" }],
     final: true,
   });
@@ -105,4 +107,71 @@ test("ticket scope retains uncovered criteria while map guesses are advisory", (
   expect(start.criteria).toContain("Additional behavior");
   expect(start.pages).toContain("/details");
   expect(Object.values(start.advisories)).toContain("lead");
+});
+
+const ticket = () => seed("orders", "ABC-4", example(), { build: "release", now: 42, ticket: "ABC-4" });
+const risk = { id: "R1", origin: "ai", text: "Unexpected quantity" };
+const claim = { id: "AC", origin: "jira", text: "Order limit" };
+const rest = [{ disposition: "uncovered", reason: "Later" }];
+
+test.each(["UNCONFIRMED", "PLANNED", "BLOCKED"])(
+  "ticket scope rejects %s AI cases without a linked Jira claim",
+  (status) => {
+    const p = update(ticket(), {
+      obligations: [risk],
+      cases: [{ ...entry, status, reason: "Waiting", obligation_ids: ["R1"] }],
+      rest,
+      final: true,
+    });
+    expect(() => select(p, { command: "test" })).toThrow("Include at least one ticket claim.");
+    if (status !== "BLOCKED") expect(select(p).selected).toEqual(["C1"]);
+  },
+);
+test("an unrelated unlinked Jira claim cannot qualify a map-only plan", () => {
+  const saved = update(ticket(), { cases: [entry], rest, final: true });
+  expect(() => select(saved, { command: "test" })).toThrow("Include at least one ticket claim.");
+  const p = update(saved, {
+    obligations: [claim],
+    dispositions: [{ ids: ["AC"], disposition: "uncovered", reason: "Waiting" }],
+    final: true,
+  });
+  expect(() => select(p, { command: "test" })).toThrow("Include at least one ticket claim.");
+});
+test("a blocked ticket still reports while linked and unlinked guesses remain advisory", () => {
+  const p = update(ticket(), {
+    obligations: [risk, claim, { ...risk, id: "R2", text: "Unlinked risk" }],
+    dispositions: [{ ids: ["R2"], disposition: "needs_confirmation", reason: "Uncertain" }],
+    cases: [
+      { ...entry, status: "BLOCKED", reason: "Missing role", obligation_ids: ["AC", "limit:below"] },
+      { ...entry, id: "C2", status: "UNCONFIRMED", expected: "Check quantity", obligation_ids: ["R1"] },
+      { ...entry, id: "C3", status: "UNCONFIRMED", expected: "Maybe allowed" },
+    ],
+    rest,
+    final: true,
+  });
+  const start = validateStart(select(p, { command: "test" }));
+  expect(start.selected).toEqual(["C1"]);
+  expect(start.cases[0]?.blocked).toBe(true);
+  expect(start.gaps.join("\n")).toContain("Unlinked risk");
+  expect(start.gaps.join("\n")).toContain("Check quantity");
+  expect(start.gaps.join("\n")).toContain("Maybe allowed");
+  const result = evaluate(active([start]), () => false);
+  expect(result.review.unresolved).toEqual([]);
+  expect(report("trial", result)).toContain("Ticket verdict BLOCKED");
+});
+test("ticket scope keeps mixed links and requested checks needing a new answer", () => {
+  const original = update(ticket(), {
+    obligations: [risk, claim],
+    cases: [
+      { ...entry, id: "C1", status: "UNCONFIRMED", obligation_ids: ["AC", "R1"] },
+      { ...entry, id: "C2", obligation_ids: ["R1"], expected: "Requested" },
+    ],
+    rest,
+    final: true,
+  });
+  const p = update(original, {
+    cases: [{ ...entry, id: "C2", status: "UNCONFIRMED", obligation_ids: ["R1"], expected: "Revised" }],
+    final: true,
+  });
+  expect(select(p, { command: "test" }).selected).toEqual(["C1", "C2"]);
 });

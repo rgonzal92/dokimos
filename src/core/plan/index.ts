@@ -1,5 +1,5 @@
 import { fence, mask } from "../sanitize.ts";
-import { digest, insist, type Plan, type Planned } from "./_model.ts";
+import { digest, type Item, insist, type Plan, type Planned } from "./_model.ts";
 import { blocked } from "./_save.ts";
 
 export { checkPlan, seed } from "./_inventory.ts";
@@ -72,18 +72,16 @@ function choose(plan: Plan, { mode = "regression", size = 0, named, done, comman
   insist(all.length, "No eligible case remains in this mode.");
   return all.slice(0, limit).map((c) => c.id);
 }
+function ticketClaim(o: Item) {
+  return o.origin === "jira" && !["excluded", "outside_browser"].includes(o.disposition);
+}
 export function select(plan: Plan, opts: Choice = {}) {
   insist(plan.final, "Finalize this plan before starting a run.");
   const selected = choose(plan, opts);
   const cases = plan.cases
     .filter((c) => opts.command !== "test" || selected.includes(c.id))
     .map((c) => forRun(plan, c));
-  const claims =
-    opts.command === "test"
-      ? plan.obligations.filter(
-          (o) => o.origin === "jira" && !["excluded", "outside_browser"].includes(o.disposition),
-        )
-      : [];
+  const claims = opts.command === "test" ? plan.obligations.filter(ticketClaim) : [];
   return {
     kind: "start",
     command: opts.command ?? "run",
@@ -149,12 +147,12 @@ export function describe(plan: Plan) {
 
 function scope(plan: Plan, named?: string[], done?: Set<string>) {
   insist(!named && !done && plan.ticket, "Use the full ticket scope.");
-  const claims = new Set(plan.obligations.filter((o) => o.origin !== "map").map((o) => o.id));
-  const ids = plan.cases
-    .filter((c) => c.status !== "UNCONFIRMED" || c.obligation_ids.some((id) => claims.has(id)))
+  const claims = new Set(plan.obligations.filter(ticketClaim).map((o) => o.id));
+  const linked = (c: Planned) => c.obligation_ids.some((id) => claims.has(id));
+  insist(plan.cases.some(linked), "Include at least one ticket claim.");
+  return plan.cases
+    .filter((c) => c.status !== "UNCONFIRMED" || c.requested || c.rule_confirmed || linked(c))
     .map((c) => c.id);
-  insist(ids.length, "Include at least one ticket claim.");
-  return ids;
 }
 
 function notices(plan: Plan, selected: string[], opts: Choice) {
@@ -177,6 +175,7 @@ function notices(plan: Plan, selected: string[], opts: Choice) {
     else if (o.disposition === "partial") gaps.push(note);
     else if (!linked.has(o.id) && !["covered", "automated"].includes(o.disposition)) {
       if (o.origin === "map") pending++;
+      else if (opts.command === "test" && o.origin === "ai" && o.disposition !== "blocked") lead(note);
       else gaps.push(note);
     }
   }
