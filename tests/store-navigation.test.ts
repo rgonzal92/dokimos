@@ -160,3 +160,18 @@ test("refresh keeps a flagged source identity even before the first successful a
 test("a negative sample limit cannot disable the lookup bound", () => {
   expect(() => nav.listRouteSamples(db, "/orders", -1)).toThrow(/page size/);
 });
+
+test("a second connection cannot move an Intent Locator during the wait", () => {
+  const page_id = nav.ensurePage(db, "/items");
+  const saved = v.parse(locator, { page_id, intent: "save", area: "main", test_id: "submit" });
+  const other = connectMap(path);
+  try {
+    nav.commitLocator(other, saved, null);
+    const moved = { ...saved, area: "dialog" };
+    expect(nav.commitLocator(db, moved, null)).toEqual(["unknown", "save"]);
+    expect(nav.commitLocator(db, moved, saved)).toEqual(["unknown", "save"]);
+    expect(nav.getLocator(db, page_id, "save")).toEqual(saved);
+  } finally {
+    other.close();
+  }
+});

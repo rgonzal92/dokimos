@@ -127,6 +127,7 @@ CREATE TABLE page_locators (
     hit_count INTEGER NOT NULL DEFAULT 0,
     a11y_regressed INTEGER NOT NULL DEFAULT 0,
     updated_ms INTEGER NOT NULL,
+    area TEXT,
     PRIMARY KEY(page_id, intent)
 ) STRICT, WITHOUT ROWID;
 
@@ -168,4 +169,4 @@ CREATE TRIGGER code_nodes_update AFTER UPDATE OF name, terms ON code_nodes BEGIN
     INSERT INTO code_fts(rowid, name, terms) VALUES (new.node_id, new.name, new.terms);
 END;
 
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;

@@ -5,6 +5,7 @@ const text = v.string();
 const optionalText = v.nullish(text, null);
 const int = v.pipe(v.number(), v.integer());
 export const locator = v.object({
+  area: v.optional(text),
   page_id: int,
   intent: text,
   frame_chain: v.optional(text, ""),

@@ -120,13 +120,18 @@ export function mappedRoute(db: Database, url: string, { ignoreCase = false, lit
   return saved;
 }
 
-const selectLocator = `SELECT page_id,p.intent,frame_chain,test_id,aria_role,aria_name,stable_selector
+const selectLocator = `SELECT page_id,p.intent,area,frame_chain,test_id,aria_role,aria_name,stable_selector
   FROM page_locators p JOIN locator_cache USING(locator_id)`;
 
+function normalized(row: Locator) {
+  if (row.area === null) delete row.area;
+  return row;
+}
 export function getLocator(db: Database, page: number, intent: string) {
-  return db
+  const row = db
     .prepare<[number, string], Locator>(`${selectLocator} WHERE page_id=? AND p.intent=?`)
     .get(page, intent);
+  return row && normalized(row);
 }
 
 export function listLocators(db: Database, page: number) {
@@ -135,7 +140,7 @@ export function listLocators(db: Database, page: number) {
       `${selectLocator} WHERE page_id=? AND p.${reusableIntent} ORDER BY hit_count DESC,p.intent LIMIT ${rowLimit + 1}`,
     )
     .all(page);
-  return complete(rows);
+  return complete(rows.map(normalized));
 }
 
 export function pageFrame(db: Database, page: number) {
@@ -168,14 +173,15 @@ function saveLocator(
   const same = isDeepStrictEqual(getLocator(db, control.page_id, control.intent), control);
   const { locator_id = 0, owner_node_id = null } = linkedLocator(db, control) ?? {};
   db.prepare(`INSERT INTO page_locators
-     (page_id,intent,locator_id,frame_chain,updated_ms,hit_count,heal_count,a11y_regressed)
-     VALUES (@page_id,@intent,@locator,@frame_chain,@time,@hits,@healed,@regressed)
+     (page_id,intent,locator_id,area,frame_chain,updated_ms,hit_count,heal_count,a11y_regressed)
+     VALUES (@page_id,@intent,@locator,@area,@frame_chain,@time,@hits,@healed,@regressed)
      ON CONFLICT(page_id,intent) DO UPDATE SET
-       locator_id=excluded.locator_id,frame_chain=excluded.frame_chain,
+       locator_id=excluded.locator_id,area=excluded.area,frame_chain=excluded.frame_chain,
        handler=CASE WHEN @same THEN handler END,updated_ms=excluded.updated_ms,
        hit_count=hit_count+excluded.hit_count,heal_count=heal_count+excluded.heal_count,
        a11y_regressed=max(a11y_regressed,excluded.a11y_regressed)`).run({
     ...control,
+    area: control.area ?? null,
     locator: same ? locator_id : addLocator(db, control, owner_node_id),
     time,
     hits,
@@ -209,10 +215,16 @@ export function commitLocator(
     () => {
       if (cached && !isDeepStrictEqual(getLocator(db, cached.page_id, cached.intent), cached))
         return ["unknown", cached.intent] as const;
+      if (anchor) {
+        const old = cached ?? getLocator(db, anchor.page_id, anchor.intent);
+        if (old?.area && old.area !== anchor.area) return ["unknown", anchor.intent] as const;
+      }
       if (frame) learnFrame(db, ...frame);
       if (!anchor) return [null, null] as const;
       const reused = cached && !isSource(db, cached);
-      const healed = !!reused && !isDeepStrictEqual(cached, anchor);
+      const healed =
+        !!reused &&
+        !isDeepStrictEqual({ ...cached, area: cached.area ?? anchor.area }, { ...anchor, area: anchor.area });
       saveLocator(db, anchor, now(), reused ? 1 : 0, healed);
       adopt(db, anchor);
       return [healed ? "healed" : reused ? "reused" : "stored", anchor.intent] as const;

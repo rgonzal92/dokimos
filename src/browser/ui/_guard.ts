@@ -2,6 +2,7 @@ import type { JourneyStep } from "../../core/journey.ts";
 import { interaction } from "../../core/operations.ts";
 import { type Point, placed } from "../_frames.ts";
 import type { Step } from "../types.ts";
+import { verifyArea } from "./_area.ts";
 import type { Control, Controls } from "./_control.ts";
 import { key, NotShown, Records } from "./_records.ts";
 import { type Refs, ref } from "./_snapshot.ts";
@@ -251,6 +252,7 @@ export class Guard {
       await this.#options.check();
       const value = step.value ?? "";
       await this.#ready(step, node, !!guarded);
+      await verifyArea(node, item.anchor?.area);
       if (step.op !== "select" && step.op !== "click") this.send();
       if (step.op === "fill") {
         await this.edits.fill(node, value, !!guarded, this.#limit);

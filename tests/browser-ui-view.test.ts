@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,7 +38,8 @@ afterAll(async () => {
 });
 async function live(html: string, extra = "", settle = async () => {}) {
   const root = mkdtempSync(join(tmpdir(), "ui-view-"));
-  const path = join(root, "config.toml");
+  mkdirSync(join(root, ".dokimos"), { mode: 0o700 });
+  const path = join(root, ".dokimos", "config.toml");
   writeFileSync(path, `[app]\nbase_url="${base}"\n${extra}`, { mode: 0o600 });
   const config = () => loadConfig(path);
   const db = connectMap(join(root, "map.db"));
@@ -64,13 +65,16 @@ async function live(html: string, extra = "", settle = async () => {}) {
     try {
       await view.begin(cmd);
       view.spend(cmd.steps);
-      for (const step of cmd.steps) out.push(await view.step(step));
+      for (const step of cmd.steps) {
+        const obs = await view.step(step);
+        out.push({ ...obs, ...obs.commit?.() });
+      }
       return out;
     } finally {
       view.end();
     }
   };
-  return { page, view, db, shot, run };
+  return { page, view, db, shot, run, config, root };
 }
 function token(text: string, label: string) {
   const row = text.split("\n").find((row) => row.includes(label)) ?? "";
@@ -504,4 +508,123 @@ test("taking a snapshot never teaches the map sensitive route values", async () 
   await page.goto(`${base}${path}?query=private`);
   await shot();
   expect(listRouteSamples(db, path)).toEqual([]);
+});
+
+test.each([
+  ["<main>", '<dialog open id="edit">'],
+  ['<dialog open aria-label="Edit">', '<dialog open aria-label="New">'],
+  ['<dialog open id="edit">', "<main>"],
+  ["<main>", "<nav>"],
+])("Save stays inside %s when replaced by %s", async (before, after) => {
+  const button = '<button onclick="document.title=1">Save</button>';
+  const { run, page } = await live(before + button);
+  await run([{ op: "wait", target: "role:button:Save", save_as: "save" }]);
+  await page.setContent(after + button);
+  await expect(run([{ op: "click", target: "save" }])).rejects.toThrow(/area/);
+  expect(await page.title()).toBe("");
+});
+
+import { LivePage } from "../src/browser/session.ts";
+import { commitLocator } from "../src/store/navigation.ts";
+
+test.each([false, true])("a disconnect after the click leaves no saved button (burst %s)", async (burst) => {
+  const { page, db, config, root } = await live('<button onclick="console.log(42)">Save</button>');
+  let active = true;
+  page.on("console", () => {
+    active = false;
+  });
+  const session = new LivePage(page, config(), db, () => 1, root, { active: () => active });
+  try {
+    const { result } = await session.execute(
+      v.parse(act, { burst, steps: [{ op: "click", target: "role:button:Save", save_as: "save" }] }),
+    );
+    expect(result?.error).toContain("disconnected");
+    expect(getLocator(db, locate(db, page.url())[1], "save")).toBeUndefined();
+  } finally {
+    await session.close();
+  }
+});
+test("old buttons learn an area on exact reuse and cannot heal under a dialog", async () => {
+  const { page, db, run } = await live(
+    '<dialog open id="orders"><button id="new" data-testid="save">Save</button>',
+  );
+  const page_id = locate(db, page.url())[1];
+  commitLocator(
+    db,
+    {
+      page_id,
+      intent: "save",
+      frame_chain: "",
+      aria_role: "button",
+      aria_name: "Save",
+      test_id: "save",
+      stable_selector: "#old",
+    },
+    null,
+  );
+  const click = () => run([{ op: "click", target: "save" }]);
+  await expect(click()).rejects.toThrow(/area/);
+  await page.locator("button").evaluate((e) => {
+    e.id = "old";
+  });
+  expect((await click())[0]?.cache).toEqual([1, "reused", "save"]);
+  await page.setContent('<button id="old" data-testid="save">Save</button>');
+  await expect(click()).rejects.toThrow(/area/);
+});
+test("a private dialog title cannot become a saved area", async () => {
+  const { run } = await live('<dialog open aria-label="a@example.com"><button>Save</button>');
+  await expect(run([{ op: "wait", target: "role:button:Save", save_as: "save" }])).rejects.toThrow(/area/);
+});
+
+test("a changed ID cannot repair Save in a different area or flag the original", async () => {
+  const { run, page, db } = await live('<main><button id="old" data-testid="save">Save</button>');
+  await run([{ op: "wait", target: "role:button:Save", save_as: "save" }]);
+  for (const name of ["Save", "Delete"]) {
+    await page.setContent(`<dialog open id="edit"><button id="new" data-testid="save">${name}</button>`);
+    await expect(run([{ op: "click", target: "save" }])).rejects.toThrow(/area/);
+  }
+  await page.setContent('<main><button id="new" data-testid="save">Save</button>');
+  expect((await run([{ op: "click", target: "save" }]))[0]?.healed).toBe("save");
+  expect(getLocator(db, locate(db, page.url())[1], "save")?.stable_selector).toBe("#new");
+});
+
+test.each([true, false])("a grouped repair waits for the shared result (success %s)", async (success) => {
+  const { page, db, config, root, run } = await live(
+    '<main><button id="old" data-testid="save">Save</button>',
+  );
+  await run([{ op: "wait", target: "role:button:Save", save_as: "save" }]);
+  await page.setContent('<main><button id="new" data-testid="save">Save</button>');
+  const session = new LivePage(page, config(), db, () => 1, root);
+  try {
+    const { result } = await session.execute(
+      v.parse(act, {
+        burst: true,
+        steps: [
+          { op: "click", target: "save" },
+          { op: "check", target: "role:button:Save", value: success ? "enabled" : "disabled" },
+        ],
+      }),
+    );
+    expect(result?.steps_completed).toBe(success ? 2 : 1);
+    expect(result?.ok).toBe(success);
+    expect(getLocator(db, locate(db, page.url())[1], "save")?.stable_selector).toBe(
+      success ? "#new" : "#old",
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test.each(["frame", "shadow"])("Save inside a %s still belongs to the outer dialog", async (mode) => {
+  const inside =
+    mode === "frame"
+      ? '<iframe srcdoc="<button>Save</button>"></iframe>'
+      : '<div id="host"></div><script>host.attachShadow({mode:"open"}).innerHTML="<button>Save</button>"</script>';
+  const { page, run, shot } = await live(`<dialog open id="edit">${inside}</dialog>`);
+  const target = `s1:${token(await shot(), "button Save")}`;
+  await run([{ op: "click", target, save_as: "save" }]);
+  await page.locator("dialog").evaluate((el) => {
+    el.id = "create";
+  });
+  await expect(run([{ op: "click", target: "save" }])).rejects.toThrow(/area/);
 });

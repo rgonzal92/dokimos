@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Database } from "better-sqlite3";
 
-const MAP_VERSION = 2;
-const mapHash = "f8f864d2ccfbf1662bf41cff2a853096e93ea256682a6953284c67bdce8d02ed";
-const upgradeHash = "5724f45f8c883875ffffa82fed01656a0db81087925e107a4635e4e150077956";
+const MAP_VERSION = 3;
+const mapHash = "840cc2ec3b3feb9af76ea415ed68d08a3378d201162f77cd23335562b2b93f04";
+const upgradeHash = "ab08ea2be9dc47c6779bf51f29efac869074b3fac8c3904a0978b0a3dd005354";
 const migrations = [
   ["001-ledger.sql", "a59ad7bc0f47c51487119d0733feac720489e4f82a1634717b41f9cc80e85fe3"],
   ["002-findings.sql", "d42d628735e977b13e0950f0fdeab6d2815120cc71eeb66871e244a9d77166d9"],
@@ -57,6 +57,7 @@ export function mapSchema(db: Database) {
   const current = version(db);
   if (current === 0 && !db.readonly) db.exec(sql);
   else if (current === 1 && !db.readonly) upgradeMap(db, sql);
+  else if (current === 2 && !db.readonly) upgradeAreas(db, sql);
   else if (current !== MAP_VERSION) throw new Error("Unsupported Source Map version.");
   verify(db, sql);
 }
@@ -124,4 +125,14 @@ export function legacySchema(db: Database) {
     (db.pragma("foreign_key_check") as unknown[]).length
   )
     throw new Error("Invalid legacy database.");
+}
+
+function upgradeAreas(db: Database, sql: string) {
+  verify(db, sql.replace("    area TEXT,\n", ""));
+  db.exec("CREATE TEMP TABLE v2_links AS SELECT * FROM page_locators; DROP TABLE page_locators");
+  db.exec(
+    sql.slice(sql.indexOf("CREATE TABLE page_locators"), sql.indexOf("CREATE TABLE schema_constraints")),
+  );
+  db.exec(`INSERT INTO page_locators SELECT *,NULL FROM temp.v2_links;
+ DROP TABLE temp.v2_links; PRAGMA user_version=${MAP_VERSION}`);
 }

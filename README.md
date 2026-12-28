@@ -27,8 +27,10 @@ records, imports them once into `.dokimos/ledger.db` and preserves the
 original files. Keep those files if setup stops. After correcting the
 reported problem, run setup again. Finish any open earlier runs before
 starting new browser work. Refresh the Source Map in `.dokimos/map.db`
-with `/dokimos:map`. Updating from 0.2.10 or earlier upgrades that file and
-keeps the original as `.dokimos/map-v1.db`.
+with `/dokimos:map`. The first write upgrades the map to format 3 and
+keeps the original as `.dokimos/map-v2.db` (or `map-v1.db` for format 1).
+To go back, close all clients and restore the matching backup as `map.db`
+without the newer WAL and SHM files. Later map changes will be lost.
 
 Optional Jira and GitLab access uses the sign-in saved by `acli` and
 `glab`. These commands need Bubblewrap. User-run PDF checks also need

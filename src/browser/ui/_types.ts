@@ -12,6 +12,7 @@ export type Options = {
   expire?: (reason: string) => void;
 };
 export type StepObservation = {
+  commit?: () => StepObservation;
   healed?: string;
   cache?: [number, string, string];
   field_state?: StepResult["field_state"];
