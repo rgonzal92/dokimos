@@ -9,6 +9,7 @@ for i in range(1, 5):
     run = subprocess.run(["node_modules/.bin/vitest", "run", *files, "-t", "a Snapshot lists frame|only listed Refs|a quiet batch counts", "--reporter=verbose", "--disable-console-intercept"], env=env, capture_output=True, text=True, errors="replace")
     out = re.sub(r"\x1b\[[0-9;]*m", "", run.stdout)
     print(f"{sys.argv[1]} #{i} {dict(re.findall(r'[✓×].*?(Snapshot lists|only listed|quiet batch).*?\s(\d+)ms', out))}", flush=True)
+    print("   first frame", re.findall(r"\[DEBUG-warm\] (\d+)", out))
     m = re.search(r"\[DEBUG-stall\] (\{.*\})", out)
     if not m:
         print("   no probe", " | ".join(l.strip() for l in out.splitlines() if "Error" in l)[:400])
