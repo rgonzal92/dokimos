@@ -1,6 +1,6 @@
 # Run Report
 
-Read each applicable guide once per unchanged run. If unavailable, stop dependent work.
+Read each applicable guide once per unchanged run. If unavailable, stop dependent work. After context loss verify this exact run and reload all guides triggered by its recorded scope, evidence and session state before resuming. Never retry an uncertain action.
 
 After the Info-only Check, plan the full scope and start the record before browser access.
 Use one fresh RUN (1–64 ASCII letters, digits, dot, dash or underscore, starting with a letter or digit).
@@ -20,30 +20,24 @@ write failure. Never edit the record directly.
 For protected cases, designated numeric record visits or independent checks on one row, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/protected.md` before start. Require live markers. Shortcuts also require a visible deployment revision.
 For a Trusted Jira Criterion or General QA Requirement, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/authority.md` before start, decision or assessment. Never repeat the save.
 For VERIFY FIX, multiple components, possible resume or a deployment change, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/deployment.md` before start or continuing. Pause on any change. Use the start’s configured revision when the deployment guide allows it. Otherwise require current linked proof.
+For GraphQL evidence, API checks or accessibility scans read `${CLAUDE_PLUGIN_ROOT}/skills/run/optional-evidence.md` before start and review on resume. Never issue independent requests.
+For changes across states, unchanged values across intervals or field retention, read `${CLAUDE_PLUGIN_ROOT}/skills/run/transition.md` before start and before resuming. Plan both screenshots in the same Attempt.
 
 1. Start once. Use command `test` for ticket verification, `run` for a supplied
    plan, or `bug-hunt` for exploration. Include every case, even blocked or
-   unselected rows. Select every case for ticket verification. Keep all original
+   unselected rows. For ticket verification select all required cases. Keep extra unconfirmed AI and map leads as Advisories. Keep all original
    criteria and Pages independent of plan edits. Use an empty ticket for ticketless work.
    Include all ticket claims and affected Pages at top level, even uncovered ones.
    Preserve declared pages and saved gaps. Include a new Page only for a requested
    check or a verified consumer of the behavior. Shared controls or keyword hits alone
    are leads. Keep disputed required paths blocking.
-   Ask once per decision across case IDs. Avoid duplicate questions and gaps.
-   Give the smallest permitted follow-up in actions for every distinct open decision.
-   Use strings, e.g. `"exclusions":["/summary — outside the user’s explicit list-filter check"]`.
-   For each `exclusions` entry name the candidate, cite the source and explain
-   why it falls outside scope. Exclusions grant no coverage. The report lists
-   selected case IDs per criterion and Page. Keep every unselected case intact.
+   For a manual start, read `${CLAUDE_PLUGIN_ROOT}/skills/run/manual-start.md` first. For a Coverage Ledger start, use the recorded selection, gaps and questions in their original order. Bind every follow-up to the original ID. Put the plan ID, build and approval in the first decision note.
+
    **Every open question, unclassified Gap or required Gap prevents an overall PASS.** Grade each case on its evidence.
    Advisory Gaps, `Note:` lines and `Notice:` lines stay visible without blocking.
    Put `Note:` and `Notice:` lines in notes, never in `gaps`. If one could affect a requested check,
    trace it and record what stays unproven as a separate Gap.
-   Preserve all plan and packet gaps in `gaps`. At start mark informational items by
-   their 1-based gap ID. Example for unknown automated coverage, unrelated map
-   warnings and a shared header on another page, in that order:
-   `"advisories":{"g1":"automation","g2":"mapping","g3":"lead"}`.
-   Use only the applicable keys. Keep these visible in the final report.
+
    Never classify a missing rule, permission, prerequisite or required check as advisory.
    Mixed or uncertain relevance stays blocking. Advisory labels grant no coverage.
    Put verified facts, dates, setup and recovered lookup proof in the first decision note.
@@ -68,16 +62,8 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Observations cannot set requirements. A rule silent about access does not
    by itself request a permission check. With sign-in verified, ask only about the missing required
    role or Agency at the end.
-   Opening gaps g1, g2 and questions q1, q2 use their original 1-based positions.
-   Bind each open, directly observable fact to its verifying case at start in
-   `"observations":{"g1":"C1"}` or one required rule in `"requirements":{"q1":"C2"}`.
-   Never bind a requirement or mixed item as an observation. Untyped entries
-   need explicit user answers. Keep normal session observations in notes.
-   Use only documented keys for `start` and its cases. Omit `note` and
-   `plan`. Every entry in a case's `criteria` or `pages` list must match a
-   string in the corresponding top-level list exactly. Use unique entries
-   and exact case IDs in `selected`. Put the plan ID, build, approval and other context in the
-   first decision's `note`. Set `"transition":true` on each case that compares
+
+   Set `"transition":true` on each case that compares
    before and after. Check the user's full rule before writing start.
    Include persistence across navigation (“same filters remain on return”)
    and a count that always uses the same snapshot (“unchanged across
@@ -87,8 +73,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Set `"visual":true` only on a case about layout, appearance or anything that
    UI Checks and the Snapshot cannot show, including General QA `Render`. That
    case needs its picture opened. Every other case is graded from text.
-   If `start_check=on` and this run needs another role or Agency, name it once at
-   the top level, such as `"start_check":{"role":"Dispatcher"}`. Never name an account.
+   With `start_check=on`, follow `${CLAUDE_PLUGIN_ROOT}/skills/run/start-check.md` before recording start or resuming. Stop on identity mismatch. Never disable the check.
 
    Before recording start, check what the rule requires. Verify sign-in, account, Agency,
    role, frame and readiness in every case. Never require the result as setup.
@@ -112,35 +97,12 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    shared setting in each dependent case's `shared` array. Prefer
    existing suitable data. Never infer permission to change or restore it.
 
-   Carry each Case Intent into `cases[].intent`. Include unresolved goals
-   and rules by ID in `questions`. In the Test Plan example the user gave
-   both for Submit, only a goal for Delete and neither for Cancel.
-
-```json
-{"kind":"start","command":"test","ticket":"ABC-1","criteria":["Submit visible"],"pages":["/items"],"cases":[{"id":"C1","intent":"CHECK BEHAVIOR","criteria":["Submit visible"],"pages":["/items"],"prerequisites":["Viewer"],"transition":false},{"id":"C2","intent":"REPRODUCE","criteria":[],"pages":["/items"],"prerequisites":["Viewer"]},{"id":"C3","intent":"UNCONFIRMED","criteria":[],"pages":["/items"],"prerequisites":["Viewer"]}],"selected":["C1","C2","C3"],"gaps":[],"exclusions":[],"questions":["Should Viewers see Delete in C2?","What is the goal for C3?","What should Cancel do in C3?"],"actions":[]}
-```
-
 2. Record each Attempt before acting. Increase attempt on a new Attempt.
    A held decision uses a number too.
    Include redacted reproduction steps, approvals, conditions, checkpoint and
    prior observations in note. Set authorized only for permitted actions and
    verified only after checking every prerequisite. Omit unknown fields.
-   **Start Check.** With `start_check=on` in the Info-only Check, the first call on
-   the blank page opens the application, verifies account, role and Agency on
-   screen and records them. A match adds nothing to your work, so begin with
-   the actual test and set `verified:true` once its other prerequisites hold.
-   `start_check` in the reply names what differs. No test step ran and the
-   plan was not saved. Stop on a wrong account. Correct a role or Agency only under
-   the rules in **Browser safety and evidence**. If the user corrects it, send the
-   call again and Dokimos compares again. To correct it yourself, close this run with
-   `report RUN --finish`, choose the exact visible label with `browser_act` without
-   `run_id` or `plan`, confirm it on screen and start a new run. A run that is
-   stopped here may be finished for this. Until the check matches, only
-   `Prerequisite` Attempts also run. A call that begins with `goto` compares on the
-   start page. Never remove `[start_check]` to get past it.
-   Activity on the start page is listed in the same field and stays open as
-   `console in start-check.2` until reviewed.
-   Verify flags, data and readiness yourself in both cases.
+   Always verify flags, data and readiness independently.
 
    Without a Start Check, verify identity and readiness first in a separate `Prerequisite` Attempt
    on the first selected case. Use `authorized:true` only
@@ -174,24 +136,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    `confirmed_intent` on each new decision for that case. Record the answer
    in `note` and resolve only answered questions in step 4.
 
-   **Held cases.** Hold a case that needs approval as a whole, before its first
-   step. Other cases share the page, so a half-filled form will be gone. If the
-   need appears midway, stop before that action. Record a new decision with
-   `authorized:false` and `resume`, the way back to the start of the case:
-
-```json
-{"kind":"decision","case":"C1","attempt":3,"rule":"Current","note":"Deleting needs approval","expected":"Order removed","source":"User this run","resume":{"path":"/orders","steps":[{"op":"click","target":"role:link:Open first"}]}}
-```
-
-   Give `path` as an address that opens directly. When it would contain a private
-   record ID, use the list page with a step that opens the record by a safe label.
-   Only without such a list use its pattern, such as `/orders/:id`, with
-   `"needs_record":true`, and take the record from the plan or the user later.
-   Name lasting targets in `steps`, never Refs. Leave typed values out and take
-   them from the plan. Leave out any step that already saved or sent something.
-   After approval the next Attempt must begin with `goto` to that same address,
-   written from its first slash. Then
-   repeat the setup steps on the live page.
+   Before a case needing approval, or if the need arises midway, stop before acting and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/held.md`. Record the return path. Never repeat a save.
 
    For a confirmed expectation use `Current` with its reviewed source.
 
@@ -204,42 +149,11 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Assess it normally without a confirmation. A Jira refresh withdraws the
    inference. Recheck both sources in a new run before relying on it again.
 
-   For a safe read-only suggestion use a separate decision. Supply the
-   basis in `source` and proposed rule in `expected`. Set `conditions`,
-   `checkpoint` and `decision.revision` as separate nonempty strings. The
-   revision uses 1–64 ASCII letters, digits, dots, underscores or hyphens,
-   starting with a letter or digit. Use `-` or `_` between parts of a manual
-   label. Omit spaces and `|`. Each batch must use that exact revision.
-   Hold its assessment until the end question. If the user confirms this
-   exact rule in this run, reverify the context and include it in assessment,
-   e.g. `"confirmation":{"expected":"No accessible Delete button","revision":"abc","checkpoint":"Item form","conditions":"Viewer"}`.
-   Otherwise block or collect fresh safe proof in a new Attempt. Confirmation
-   grants neither Intent nor permission for Live Effects.
-
-```json
-{"kind":"decision","case":"C2","attempt":1,"rule":"Suggestion","note":"User requested reproduction. Viewer verified. Read-only access allowed.","expected":"No accessible Delete button","source":"Similar form","authorized":true,"verified":true,"conditions":"Viewer","checkpoint":"Item form","revision":"abc"}
-```
+   Before a Suggestion or a non-writing navigation action under Ticket + Code, read `${CLAUDE_PLUGIN_ROOT}/skills/run/suggestions.md`. Hold suggestions for the end question. Never infer permission from the proposed rule.
 
 3. Check every proposed step before sending a batch. `Prerequisite`,
    `Suggestion` and `Ticket + Code` allow safe `goto`, `wait`, `check`,
    `scroll` and `field_state`. Never switch to `Current` to bypass these limits.
-
-   Outside recovery and protected Attempts, `Suggestion` and `Ticket + Code`
-   also permit one verified non-writing action in its own batch. Inspect the
-   handler and indirect effects first. For a Live Effect or any doubt, stop
-   that action and follow the approval guide. Never infer safety from a label.
-   Bind the exact path, named role, operation and frontend line on the batch.
-   Example for opening a tab on the configured application
-
-   `"navigation":{"path":"/items","op":"click","target":"role:tab:History","code":{"file":"web:Panel.tsx","line":8,"text":"<button type='button' role='tab' onClick={() => setTab('History')}>History</button>"}}`
-
-   Send the same target and operation alone, without scope, saved intent or
-   burst. Use explicit non-submit tab buttons or dialog openers, `fill` on a
-   searchbox, `select` on a native combobox in a search region, or targeted
-   `press` of ArrowLeft, ArrowRight or Escape on a tab or searchbox. Keep
-   controls outside forms. Only simple inline handlers setting local tab,
-   filter, search, query, region, modal, dialog or details state qualify.
-   Leave unsupported actions blocked. Continue independent reads.
 
    Prefer batched UI Checks for routine assertions, e.g.
    `{"op":"check","target":"testid:save","value":"disabled"}`. Use lowercase
@@ -284,34 +198,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    The alias names the record across panels and rows. Separate setup navigation into a Prerequisite.
    Finish the active Attempt before the next decision. Capture the decisive
    checkpoint with screenshot=true on the final test batch.
-   When a batch needs GraphQL evidence, include
-   `"graphql_required":true` in that batch. Missing or incomplete
-   checks block that Attempt even if later traffic succeeds. Verify the
-   intended operation independently. A count alone cannot identify it.
-   In that batch only a listed `background_operations` entry or a subscription
-   stays out of the count. Other polls block it too.
-   The subset `graphql_during_load` cannot prove the required operation.
-   Keep `frame_load_incomplete` blocked even if a later read succeeds.
-   For a case with `api` or `accessibility`, keep the plan fields in start.
-   Confirm required checks for this run separately from any Live Effect.
-   For required checks use a Current decision from User or User this run.
-   Include the UI expectation and each confirmed label on its own line
-   in `expected`, e.g. `API PATCH /orders/:id 200`. Record the user's
-   answers to opening questions. Only the browser supplies results.
-   Use one case per batch. For the API action add `"verify_api":true` and
-   the current `snapshot_id` to the batch. Send one top-level Ref click. For a scan use a separate UI Check batch within
-   that Attempt. Follow `${CLAUDE_PLUGIN_ROOT}/skills/test/accessibility.md`.
-   Report UI, HTTP status and accessibility separately. Keep a failed UI
-   check visible even if the status matches. Apply normal Finding review.
-   A passive API check verifies HTTP status only. HTTP 200 cannot establish
-   JSON values, GraphQL success or persistence. For a required body check
-   record the Gap with `cases[].api.requires` set to `json` or `graphql`.
-   For a required independent read after a save, set it to `readback` on
-   the save expectation. Independent API reads are disabled even with
-   approval. Never supply a read URL or send a request on the user's behalf.
-   Each Gap blocks the case before dispatch. Keep the separate check outside
-   the browser. Never supply payloads, field values or scripts, refetch the
-   response or repeat the action to fill this Gap.
+   For required GraphQL, API or accessibility evidence follow the optional evidence guide before dispatch. Missing proof blocks the case.
 
    As `plan`, a later batch of the same Attempt and then a new Attempt look like
    these examples.
@@ -360,15 +247,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Locator there. Reserve `save_as` for safe clicks, fills or selects on
    stable controls elsewhere.
 
-   Omit top-level `scope` and `find` on every `browser_act`. Omit step scope for main-page
-   selectors. Before choosing a frame after `find` or `scope`, get a fresh
-   unfiltered Snapshot. Use only its Snapshot ID and listed tokens. Page
-   through with the Cursor if needed. Verify each frame level.
-   Copy only the frame token printed beside the iframe in that unfiltered
-   Snapshot into each selector's `steps[i].scope`. Never infer it from a Ref.
-   For an authorized framed selection, copy SNAPSHOT_ID and FRAME together
-   before adding the selector and option. Use the actual verified values.
-   `{"run_id":"RUN","snapshot_id":"SNAPSHOT_ID","plan":"PLAN","steps":[{"op":"select","scope":"FRAME","target":"css:#time","value":"B"}]}`
+   Before using a frame, checking a row, table or repeated text, or testing absence, read `${CLAUDE_PLUGIN_ROOT}/skills/run/target-checks.md`. Use fresh unfiltered scopes. Incomplete evidence cannot prove absence.
 
    Dokimos checks each target when its step comes. A `role:` target may name a
    control that an earlier click in the call reveals, such as an item of an
@@ -379,43 +258,10 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 
    After an action changes the view, confirm its effect in the returned Snapshot
    before using a dependent Ref. Keep uncertain waits and checks out of the
-   action batch. When a list and its details panel
-   repeat text, avoid `text:`. Check each unique cell such as `role:cell:Open`
-   in a new read-only batch for the same case and Attempt. Never replay the action.
-   A row button can cover individual cells. **End the screenshot batch on
-   the whole row** using its fresh Ref. With multiple tables in one frame,
-   use the fresh row Ref from the intended table for the final visible check.
-   A frame scope cannot select a table. Never add a speculative row selector
-   after the required checks. Verify required row totals in the complete
-   Snapshot under the intended table heading. Only when the rule requires
-   exactly one result and the table has a verified unique ID, use e.g.
-   `{"op":"check","target":"css:#results tbody tr","value":"count=1"}`
-   with that ID in its verified frame. Confirm each value is legible in
-   the image. Keep obscured or unreadable claims BLOCKED.
+   action batch.
+
    Resolve activity only with evidence explaining that event, such as an
    independent source matched to the observed state.
-
-   In another call, wait for the unique ready marker there and
-   check the intended control. Replace FRAME, SNAPSHOT_ID and the example
-   selectors with the verified live values. Never change the assertion to pass.
-
-```json
-{"run_id":"RUN","snapshot_id":"SNAPSHOT_ID","plan":"PLAN","steps":[{"op":"wait","scope":"FRAME","target":"role:textbox:Amount"},{"op":"check","scope":"FRAME","target":"role:button:Submit","value":"visible"}],"screenshot":true}
-```
-
-   Before a negative check, verify readiness and the exact scope. Use
-   `hidden` for hidden or absent and `count=0` for zero matches. A Ref can
-   check absence only in the Snapshot that listed it. After a new Snapshot
-   drops the control, use a stable `role:`, `testid:`, `text:`, or simple
-   `css:` selector in the verified scope. Use
-   `unchecked` only for checkable controls. `pressed` and `expanded` have
-   no negative forms. If the exact claim lacks safe proof, leave it BLOCKED.
-   For example, check C2 separately for no accessible Delete button in
-   the ready form. Hold its verdict and continue independent cases.
-
-```json
-{"run_id":"RUN","snapshot_id":"SNAPSHOT_ID","plan":"PLAN","steps":[{"op":"wait","scope":"FRAME","target":"role:textbox:Amount"},{"op":"check","scope":"FRAME","target":"role:button:Delete","value":"count=0"}],"screenshot":true}
-```
 
    For safe visual proof end the batch with a unique `wait` or UI Check and
    `screenshot=true`. Dokimos can center that target within the scroll limit
@@ -430,30 +276,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    end a separate read-only batch on each missing table, region or row with
    `screenshot=true`. Keep case, Attempt and record. Scroll safely.
 
-   For a transition, capture both states in the same case and Attempt.
-   Follow prescribed order. Otherwise start at the named default and end
-   at the requested comparison state. Never borrow another case's proof.
-   Before any trigger, use only `check` or `wait` in the first batch with
-   `screenshot=true`. Start from the current state without reloading.
-   Finish any necessary authorized setup in an earlier Attempt. Even a
-   selection before the first image invalidates transition proof.
-   Recheck the start even if another case established it. Then make the planned change,
-   e.g. choose a different interval or navigate away and back. Check and
-   capture the final state.
-   Check both states with a UI Check in the first and the final batch. The report
-   includes a changed pixel count, bounding box and highlighted diff. Verify the
-   intended change yourself. Open both images only for a `visual` case.
-   An unchanged image cannot support PASS. A dimension mismatch or missing
-   comparison leaves a Gap. If either original is missing, mark the case BLOCKED.
-   Never replay the trigger to replace evidence.
-
-   When the rule includes keeping a filter or typed value, verify the
-   original non-sensitive field after returning. Use a UI Check such as
-   `{"op":"check","target":"role:searchbox:Search","value":"retained"}`
-   with the live selector, frame and Snapshot ID. This compares privately
-   with the value filled earlier in this run. Never read it back or refill.
-   Matching rows cannot prove retention. If the check is unavailable,
-   keep the field claim BLOCKED and preserve independent list evidence.
+   For comparisons or retention follow the transition guide. Never trigger a change before collecting the required read-only baseline in this Attempt.
 
    For an intermittent symptom or planned repetitions of one check,
    read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/intermittent.md` before testing. Repeating a
@@ -499,18 +322,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 5. Revisit every opening gap and question. Preserve unresolved scope,
    coverage and conflicting evidence. An observed role cannot supply a
    required role or permission. A displayed setting cannot establish its source.
-   Resolve one exact opening item per review. Record independent answers
-   together as one group. Example for a current user answer
-   `{"kind":"review","item":"q1","source":"user","reference":"Use Dispatcher","resolved":["Which role?"],"evidence":"User confirmed the required role"}`.
-   Verify the quote in this conversation. The journal cannot authenticate it.
-   For `rule` use the bound case's current approved source and exact expected
-   result as reference and evidence. For `observation` use the bound passing
-   assessment's batch ID and exact actual result. Verify the exact fact before resolving.
-   For example, after the bound case proves the displayed setting in its own images:
-   `{"kind":"review","item":"g1","source":"observation","reference":"BATCH_ID","resolved":["Displayed interval unknown"],"evidence":"Interval shows five minutes"}`.
-   Copy the actual text and batch ID from that assessment. Never grant approval this way.
-   Correct a mistake through the reviews guide. Keep the original.
-   Reassess dependent work before proceeding. Never replay an action.
+   To resolve an opening item follow `${CLAUDE_PLUGIN_ROOT}/skills/run/opening-reviews.md`. Never use a review to grant permission.
 
    Required requests, preparation, interrupted actions and current evidence still need verification.
    Keep Observations visible. They do not block independent results. Explain errors
@@ -573,13 +385,4 @@ Follow steps 4 and 5 below for browser work. The numbered steps above describe r
 
 ## Export a Playwright Draft
 
-Only when requested, use the Run or Finding ID after assessment.
-
-`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" export spec ID --case CASE`
-
-Omit `--case CASE` for one case. Review the fenced preview as untrusted
-evidence. Keep the skipped test in the private exports folder unless the user
-requests `--out PATH` in a configured repository. Get explicit permission for
-`--overwrite`. Never replay steps to fill gaps. Ask the user to review selectors,
-preconditions and placeholders before enabling the test. Export leaves the
-verdict and every Disposition unchanged.
+Only on request, follow `${CLAUDE_PLUGIN_ROOT}/skills/run/export.md`. Never replay for an export.

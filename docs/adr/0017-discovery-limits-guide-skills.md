@@ -29,3 +29,19 @@ excerpts after checking a test. Existing explicit settings still apply.
 Settings reject unknown names, so removing or renaming one of these breaks
 saved workspaces. The other discovery limits stay fixed. A plan still reports
 the exact number of consumers it did not check.
+
+## Amendment — scoped follow-up Map Lookups
+
+A seeded ticket has one plan ID across follow-up lookups. The optional
+`plan_id` on `map_query` groups those calls on this MCP connection. Count
+every dispatched lookup, including failed requests and continuations, UTF-8
+evidence bytes before adding the meter, and time spent in the lookup. Respect
+the configured lookup count and stop at 30,000 bytes or 60 seconds. Withhold
+a result that crosses the byte or time limit. Keep each lookup's own deadline.
+Limit tracking to 256 plans per connection and refuse new scopes when full.
+
+The count is partial. It cannot cover previous connections, CLI calls, direct
+reads, searches or work in another tool. The skills retain the shared budget,
+including those operations, and must stop earlier if any limit is exhausted.
+Leave standalone unscoped lookups unchanged. Keep the four tools under the
+existing combined definition budget.

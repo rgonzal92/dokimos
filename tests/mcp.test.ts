@@ -144,6 +144,7 @@ test("invalid fields never reach the browser or leak their values", async ({ onT
     ["browser_reset", { sensitive: true }, "listed tool fields"],
     ["browser_reset", { reload_auth: "sensitive" }, "reload_auth (boolean)"],
     ["map_query", { mode: "sensitive" }, "Expected mode"],
+    ["map_query", { mode: "find", plan_id: ["sensitive"] }, "plan_id (string)"],
   ] as const) {
     const result = await server.reply(call(name, args));
     expect(result?.error?.code).toBe(-32602);
@@ -310,4 +311,45 @@ test("overflow rejects only excess calls while a browser step finishes once", as
     await running;
   }
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+test("discovery charges scoped retries, isolates plans and leaves ordinary lookups alone", async ({
+  onTestFinished,
+}) => {
+  const root = mkdtempSync(join(tmpdir(), "discovery-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".dokimos"));
+  writeFileSync(
+    join(root, ".dokimos/config.toml"),
+    '[app]\nbase_url="https://app.test"\n[map]\ndiscovery_lookups=2\n',
+  );
+  const lookup = vi.fn(() => ({ text: "日本", failed: true }));
+  const server = new Server(root, { lookup });
+  const query = async (plan?: string) =>
+    (await server.reply(call("map_query", { mode: "find", target: "Save", plan_id: plan })))?.result;
+  try {
+    expect(await query("first")).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining("MCP only: 1/2 lookups, 6/30000 bytes") }],
+    });
+    expect(JSON.stringify(await query("first"))).toContain("2/2 lookups");
+    expect(JSON.stringify(await query("first"))).toContain("Discovery limit");
+    expect(JSON.stringify(await query("other"))).toContain("1/2 lookups");
+    expect(await query()).toMatchObject({ content: [{ text: "日本" }] });
+    expect(lookup).toHaveBeenCalledTimes(4);
+    lookup.mockReturnValueOnce({ text: "字".repeat(10001), failed: false });
+    expect(JSON.stringify(await query("bytes"))).toContain("Result withheld");
+    expect(JSON.stringify(await query("bytes"))).toContain("Discovery limit reached");
+    vi.useFakeTimers({ toFake: ["performance"] });
+    lookup.mockImplementationOnce(() => {
+      vi.advanceTimersByTime(60001);
+      return { text: "Late", failed: false };
+    });
+    expect(JSON.stringify(await query("time"))).toContain("Result withheld");
+    expect(JSON.stringify(await query("time"))).toContain("Discovery limit reached");
+    expect(lookup).toHaveBeenCalledTimes(6);
+  } finally {
+    vi.useRealTimers();
+    await server.close();
+  }
 });

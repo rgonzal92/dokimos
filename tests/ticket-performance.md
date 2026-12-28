@@ -59,3 +59,20 @@ Instrumentation is opt-in and confined to test subprocesses. Measurements
 overlap, so adding them double-counts work. Keep outputs private. Scripted
 runs do not use a model. Only separately authorized sessions with actual usage
 records can establish tokens, guide readership or cost per resolved risk.
+
+## Routine reading and follow-up calls
+
+The three changed routine guides (test skill, test verification and run
+report) measured 71,841 UTF-8 bytes together before the split at 0e498507.
+After the split they total 59,025 bytes. This includes the new guidance
+on scoped discovery. The report alone fell from 49,162 to 35,730 bytes.
+Recheck with `wc -c skills/test/{SKILL,verification}.md skills/run/report.md`.
+Include any conditional guides a task triggers in a real reading comparison.
+For example, transition evidence adds 1,667 bytes.
+
+The scripted five-journey suite does not read guides or request additional
+Map Lookups. In read, form, defect, blocked and interrupted order, five
+repetitions each gave median CLI counts of 6/6/8/5/3 for baseline preview
+and 5/5/7/4/3 for single finish. MCP counts stayed at 4/4/4/0/4. The removed
+preview explains the difference. These fixtures cannot establish any change
+in model-initiated follow-ups or billed tokens.

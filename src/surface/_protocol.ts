@@ -53,7 +53,7 @@ const fields: Record<string, object> = {
 const ask = "Per user /dokimos:test or /dokimos:bug-hunt.";
 function tool(name: string, keys: string, required?: string) {
   const plan = name === "browser_act" ? " Send plan with steps." : " Record prerequisites.";
-  const description = name === "browser_reset" ? ask : ask + plan;
+  const description = name === "browser_reset" || name === "map_query" ? ask : ask + plan;
   const properties = Object.fromEntries(
     keys.split(" ").map((key) => [key, fields[key] ?? { type: "string" }]),
   );
@@ -69,7 +69,7 @@ const tools = [
   tool("browser_reset", "reload_auth"),
   tool(
     "map_query",
-    "mode target focus gaps setting criterion cite page top source files details reason after timeout max_nodes",
+    "mode target focus gaps setting criterion cite page top source files details reason after timeout max_nodes plan_id",
     "mode",
   ),
 ];
