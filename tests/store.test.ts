@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
+import { hash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   linkSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -16,6 +18,7 @@ import Database from "better-sqlite3";
 import * as fc from "fast-check";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connectLedger, connectMap, snapshot, write } from "../src/store/db.ts";
+import { verifyRuntime } from "../src/store/runtime.ts";
 
 let dir: string, mapPath: string;
 beforeEach(() => {
@@ -64,6 +67,11 @@ test("ledger stores append-only run history separately and refuses changed migra
     expect(() => connectMap(path)).toThrow(/Source Map/);
     db = connectLedger(path);
     expect(db.prepare("SELECT event FROM run_events").pluck().all()).toEqual(['{"kind":"start"}']);
+    expect(() =>
+      db
+        .prepare("INSERT INTO run_events VALUES('check',2,?)")
+        .run(JSON.stringify({ kind: "observation", changed_pixels: 4, total_pixels: 3 })),
+    ).toThrow(/visual comparison/);
     db.exec("UPDATE schema_migrations SET sha256=lower(hex(zeroblob(32))) WHERE version=1");
     expect(() => connectLedger(path)).toThrow(/migration/);
   } finally {
@@ -245,5 +253,32 @@ test("a second opener waits for WAL recovery after an interrupted writer", () =>
     expect(db.pragma("busy_timeout", { simple: true })).toBe(5000);
   } finally {
     db.close();
+  }
+});
+
+test("upgrading a version 3 ledger preserves every original observation byte", () => {
+  const path = join(dir, "ledger.db");
+  const old = new Database(path, { nativeBinding: verifyRuntime() });
+  chmodSync(path, 0o600);
+  const event = '{"kind":"observation", "screenshot":null}';
+  try {
+    const files = ["001-ledger.sql", "002-findings.sql", "003-import.sql"];
+    for (const [i, name] of files.entries()) {
+      const sql = readFileSync(join("src/store/migrations", name), "utf8");
+      old.exec(sql);
+      old.prepare("INSERT INTO schema_migrations VALUES(?,?)").run(i + 1, hash("sha256", sql));
+    }
+    old.pragma("user_version=3");
+    old.exec("INSERT INTO runs(run_id,started_ms) VALUES('prior',1)");
+    old.prepare("INSERT INTO run_events VALUES('prior',1,?)").run(event);
+  } finally {
+    old.close();
+  }
+  const upgraded = connectLedger(path);
+  try {
+    expect(upgraded.pragma("user_version", { simple: true })).toBeGreaterThanOrEqual(4);
+    expect(upgraded.prepare("SELECT event FROM run_events").pluck().all()).toEqual([event]);
+  } finally {
+    upgraded.close();
   }
 });

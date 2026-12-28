@@ -1,6 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PNG } from "pngjs";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { connectLedger } from "../src/store/db.ts";
 import { allowUnrecorded, readRun, startRun } from "../src/store/report.ts";
@@ -520,6 +521,13 @@ test("reject unsafe passive scopes and invalid snapshot IDs before admission", (
   expect(() => begin({ api: { method: "POST", path: "/login", status: 200 } })).toThrow();
   expect(() => begin({ accessibility: { region: "iframe[id]" } })).toThrow();
 });
+function white(root: string, run: string, width = 1) {
+  const image = new PNG({ width, height: 1 });
+  image.data.fill(255);
+  const path = shot(root, run, "next");
+  writeFileSync(join(root, path), PNG.sync.write(image));
+  return path;
+}
 test("an assessment from the wrong Page stays BLOCKED, and transitions require two separate images", () => {
   const { db, root } = workspace();
   for (const [run, route, separate] of [
@@ -536,7 +544,7 @@ test("an assessment from the wrong Page stays BLOCKED, and transitions require t
     const second = append(batch).batch,
       after = prepareBatch(db, root, second);
     after.claim(["click"]);
-    after.observe(result(shot(root, run, separate ? "next" : "proof"), { matched_route: route }));
+    after.observe(result(separate ? white(root, run) : shot(root, run), { matched_route: route }));
     append(assess(second));
     expect(evaluateRun(db, run, root).results[0]?.verdict).toBe(run === "proper" ? "PASS" : "BLOCKED");
   }
@@ -814,4 +822,123 @@ test.each([
   const { review } = evaluateRun(db, "history", root);
   expect(review.unresolved).toEqual([["q1", "Required?"]]);
   expect([...review.pending]).toContain("Invalid saved review at entry 2");
+});
+
+function transition(kind: string) {
+  const { db, root } = workspace(),
+    run = "trial";
+  startRun(db, run, { ...start, cases: [{ ...order, transition: true }] }, root);
+  const append = (data: unknown) => record(db, run, data, { workspace: root }).batch;
+  const first = prepareBatch(db, root, append([decision, batch]));
+  first.claim(["check"]);
+  const before = shot(root);
+  first.observe(result(before));
+  const second = append(batch);
+  const next = prepareBatch(db, root, second);
+  next.claim(["click"]);
+  const after = kind === "unchanged" ? shot(root, run, "next") : white(root, run, kind === "resize" ? 2 : 1);
+  if (kind === "swapped") writeFileSync(join(root, before), readFileSync(join(root, after)));
+  if (kind === "safety") writeFileSync(join(root, before), "invalid");
+  if (kind === "damaged") writeFileSync(join(root, before), "not an image");
+  next.observe(
+    result(after),
+    kind === "safety"
+      ? { safety: true }
+      : kind === "large"
+        ? { safety: true, diagnostics: [{ text: "x".repeat(64300) }] }
+        : {},
+  );
+  return {
+    root,
+    db,
+    before,
+    after,
+    assess: (conclusion = "match") => append({ ...assess(second), conclusion }),
+    last: () =>
+      readRun(db, run)
+        .filter((e) => e.kind === "observation")
+        .at(-1),
+    render: () => report([run], "", root),
+  };
+}
+test("only reviewed changed transition evidence passes, and replacement of any image blocks the case", async () => {
+  const { root, db, before, after, assess, last, render } = transition("changed");
+  const current = last();
+  expect(current).toMatchObject({
+    changed_pixels: 1,
+    total_pixels: 1,
+    changed_bbox: { x: 0, y: 0, width: 1, height: 1 },
+  });
+  const diff = String(current?.diff_path);
+  expect(diff).toMatch(/^\.dokimos\/runs\/trial\/diff-\d+-[0-9a-f]+\.png$/);
+  expect(await render()).toContain("Ticket verdict BLOCKED");
+  assess();
+  const saved = await render();
+  expect(saved).toContain("Ticket verdict PASS");
+  for (const path of [before, after, diff]) expect(saved).toContain(path);
+  expect(saved).toContain("changed_bbox");
+  expect(saved).toContain("1 of 1 pixels");
+  for (const path of [after, diff, before]) {
+    const absolute = join(root, path);
+    const original = readFileSync(absolute);
+    writeFileSync(absolute, path === before ? readFileSync(join(root, after)) : png);
+    expect(completedCases(db, "trial", root)).toEqual([]);
+    writeFileSync(absolute, original);
+    expect(completedCases(db, "trial", root)).toEqual(["C1"]);
+  }
+});
+test.each(["unchanged", "resize", "damaged", "swapped"])(
+  "%s visual evidence stays blocked without losing either checkpoint",
+  async (kind) => {
+    const trial = transition(kind);
+    trial.assess();
+    const report = await trial.render();
+    expect(report).toContain("Ticket verdict BLOCKED");
+    expect(report).toContain(trial.before);
+    expect(report).toContain(trial.after);
+    if (kind === "unchanged") {
+      expect(trial.last()).toMatchObject({ changed_pixels: 0, total_pixels: 1, changed_bbox: null });
+      expect(report).toContain("no visual change observed between transition checkpoints");
+    } else {
+      expect(trial.last()?.diff_path).toBeUndefined();
+      expect(report).toContain("Gap");
+      if (kind === "resize") expect(trial.last()?.dimension_mismatch).toBe(true);
+    }
+  },
+);
+
+test("an unavailable transition contradiction cannot be cleared by a later match", () => {
+  const { db, root, assess: review } = transition("damaged");
+  review("contradiction");
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root }).batch;
+  const retry = { ...batch, attempt: 2 };
+  const first = prepareBatch(db, root, append([{ ...decision, attempt: 2 }, retry]));
+  first.claim(["check"]);
+  first.observe(result(shot(root, "trial", "retry-before")));
+  const end = append(retry);
+  const after = prepareBatch(db, root, end);
+  after.claim(["click"]);
+  after.observe(result(white(root, "trial")));
+  append({ ...assess(end), attempt: 2 });
+  expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe("BLOCKED");
+});
+test("an existing non-transition run named pending keeps its valid screenshots", () => {
+  const { db, root } = workspace(),
+    run = "pending";
+  startRun(db, run, start, root);
+  const append = (data: unknown) => record(db, run, data, { workspace: root }).batch;
+  const id = append([decision, batch]);
+  const attempt = prepareBatch(db, root, id);
+  attempt.claim(["check"]);
+  attempt.observe(result(shot(root, run)));
+  append(assess(id));
+  expect(completedCases(db, run, root)).toEqual(["C1"]);
+});
+
+test.each(["safety", "large"])("a %s interruption still saves the safety stop and forbids replay", (kind) => {
+  const { db, root, last } = transition(kind);
+  const history = readRun(db, "trial");
+  expect(last()).toMatchObject({ kind: "observation", visual_gap: true });
+  expect(history.at(-1)).toMatchObject({ kind: "fault", category: "safety" });
+  expect(() => record(db, "trial", { ...decision, attempt: 2 }, { workspace: root })).toThrow(/safety/i);
 });

@@ -1,9 +1,11 @@
+import { hash } from "node:crypto";
 import { join } from "node:path";
 import type { Database } from "better-sqlite3";
 import { InvalidApplicationRevision, loadConfig } from "../core/config.ts";
 import { MAX_RUN } from "../core/files.ts";
 import { ensure, identifier, validateStart } from "../core/report/index.ts";
 import { mask } from "../core/sanitize.ts";
+import { compareTransition, runImage } from "../core/visual.ts";
 import { write } from "./db.ts";
 
 function persist(db: Database, run: string, events: unknown[], legacy = false) {
@@ -22,7 +24,7 @@ function persist(db: Database, run: string, events: unknown[], legacy = false) {
       "Use a redacted report entry of at most 64 KiB.",
     );
     used.size += bytes;
-    const reserve = events.length === 1 && (item as { kind: string }).kind === "began" ? 65536 : 0;
+    const reserve = events.length === 1 && (item as { kind: string }).kind === "began" ? 65536 + 1024 : 0;
     ensure(used.size + reserve <= MAX_RUN, "Report exceeds 4 MiB. Stop and preserve the journal.");
     insert.run(run, ++used.count, data);
   }
@@ -86,6 +88,7 @@ import {
   type Entry,
   exact,
   isRead,
+  type Observation,
   preparations,
   selected,
   validateSaved,
@@ -184,6 +187,27 @@ function safetyFault({ binding: b }: Began) {
     basis: "Safety stop.",
   });
 }
+function comparison(workspace: string, run: string, first: Observation | undefined, item: Entry) {
+  if (item.kind !== "observation" || !item.screenshot) return item;
+  const after = item.screenshot;
+  try {
+    if (!runImage(run, after) || Buffer.byteLength(JSON.stringify(item)) > 65536 - 1024) throw new Error();
+    if (!first) {
+      const bytes = readPng(join(workspace, after), { private: true });
+      return { ...item, before_sha256: hash("sha256", bytes) };
+    }
+    if (!first.screenshot || !first.before_sha256) throw new Error();
+    const visual = compareTransition(workspace, run, first.screenshot, after, Date.now, first.before_sha256);
+    return { ...item, ...visual };
+  } catch {
+    const gap = { ...item, visual_gap: true as const };
+    if (Buffer.byteLength(JSON.stringify(gap)) > 65536) {
+      gap.dropped += gap.diagnostics.length;
+      gap.diagnostics = [];
+    }
+    return gap;
+  }
+}
 function reservation(db: Database, run: string, s: ReturnType<typeof active>, workspace: string) {
   const last = s.last;
   ensure(
@@ -191,7 +215,7 @@ function reservation(db: Database, run: string, s: ReturnType<typeof active>, wo
     "Use only the latest unclaimed batch of an active run. Never replay.",
   );
   const b = last;
-  const decision = exact(s, b).decision;
+  const { decision, proof: prior } = exact(s, b);
   const { api, accessibility, pages, transition } = selected(s.start, b.case);
   let began: Began | undefined;
   function claim(ops: string[], cmd?: Act) {
@@ -213,7 +237,8 @@ function reservation(db: Database, run: string, s: ReturnType<typeof active>, wo
       const base = decision.general?.application.replace(/\/+$/, "");
       const mismatch = base && !`${result.current_url}/`.startsWith(`${base}/`);
       const reason = safety ? "safety" : mismatch ? "application mismatch" : undefined;
-      const entries = [observation(began, result, proof, reason)];
+      const item = observation(began, result, proof, reason);
+      const entries: Entry[] = [transition ? comparison(workspace, run, prior[0], item) : item];
       if (safety) entries.push(safetyFault(began));
       persist(db, run, entries);
     });
@@ -230,7 +255,7 @@ function reservation(db: Database, run: string, s: ReturnType<typeof active>, wo
   return {
     pages,
     transition,
-    initial: exact(s, b).proof.length === 0,
+    initial: prior.length === 0,
     batch: b,
     decision,
     api: b.verify_api ? (api ?? undefined) : undefined,
@@ -251,22 +276,18 @@ export function prepareBatch(db: Database, workspace: string, id: string) {
 import { readPng } from "../core/png.ts";
 import { evaluate } from "../core/report/index.ts";
 export function proofReader(workspace: string, run: string) {
-  const answers = new Map<string, boolean>();
-  return (path: string) => {
-    if (
-      !path.startsWith(`.dokimos/runs/${run}/`) ||
-      !/^[-a-zA-Z0-9_][\w.-]*\.png$/.test(path.slice(run.length + 15))
-    )
-      return false;
+  const answers = new Map<string, string>();
+  return (path: string, expected?: string) => {
+    if (!runImage(run, path)) return false;
     if (!answers.has(path)) {
       try {
-        readPng(join(workspace, path), { private: true });
-        answers.set(path, true);
+        const data = readPng(join(workspace, path), { private: true });
+        answers.set(path, hash("sha256", data));
       } catch {
-        answers.set(path, false);
+        answers.set(path, "");
       }
     }
-    return answers.get(path) === true;
+    return !!answers.get(path) && (!expected || answers.get(path) === expected);
   };
 }
 export function evaluateRun(db: Database, run: string, workspace = process.cwd()) {
