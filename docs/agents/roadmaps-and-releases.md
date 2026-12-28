@@ -40,9 +40,14 @@ Update `LINE_LIMIT` in `scripts/check-release.ts`, its boundary tests in
 
 ## CI checks
 
-Pull requests and pushes to main run release and quality checks alongside
-four Vitest groups. A ready-for-review event repeats the version check.
-`vitest.config.ts` assigns each test file to one group. Run the same group
-with `DOKIMOS_TEST_GROUP=browser npm test`, substituting `mcp`, `remaining`
-or `extra` when needed. Review the first failed attempt and the numeric
+Pull requests run release and quality checks alongside the `mcp`,
+`remaining` and `extra` Vitest groups. A ready-for-review event repeats
+the version check. Pushes to `main` also run the `browser` group.
+
+Before merging, run `npm run check` and `npm test` locally on the final
+revision with `DOKIMOS_TEST_GROUP` unset so all four groups run.
+
+`vitest.config.ts` assigns each test file to one group. To run one group,
+use `DOKIMOS_TEST_GROUP=browser npm test`, substituting `mcp`, `remaining`
+or `extra` as needed. Review the first failed attempt and the numeric
 timings in the job summary or its test metrics artifact before retrying.
