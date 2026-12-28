@@ -43,6 +43,10 @@ replay lock and requires exactly one submission and a final began entry.
   The launcher's installation check is outside this experiment. Startup measures
   process time through static imports of the test meter. Load measures the
   command entry import. Later lazy imports contribute to their enclosing stage.
+  Each child opens a separate ledger in the temporary home to instrument
+  statements before loading the command. Its setup adds to wall time and
+  falls outside the measured command SQL counts. Use the same meter revision
+  on both checkouts to compare timings.
 - Prepared statement counts and durations cover instrumented CLI and MCP
   processes. The begin-immediate duration includes lock acquisition. It cannot
   isolate pure contention. Iterator timing covers creation only. Separate

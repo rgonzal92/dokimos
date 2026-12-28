@@ -247,17 +247,25 @@ async function start(db: Database, plan: Plan, args: string[], services: StartSe
   const { plan_link, ...content } = opened;
   const linked = { ...plan, run_ids: [...plan.run_ids, run], run_links: [...plan.run_links, link] };
   const commit = startPlan(opened, context, inferred, snapshot);
+  commitStart(db, inferred, () => {
+    linkPlan(db, plan, run, link, opened.selected);
+    commit(db, run);
+    savePlan(db, linked, plan);
+  });
+  return `${show(linked)}\n${fenceJson({ run, ...content, inferred })}`;
+}
+function commitStart(db: Database, inferred: Ticket["inferred"], persist: () => void) {
+  const immediate = Object.keys(inferred).length > 0;
   const release = runLock(process.cwd());
   try {
-    write(db, () => {
-      linkPlan(db, plan, run, link, opened.selected);
-      commit(db, run);
-      savePlan(db, linked, plan);
-    });
+    write(db, persist, immediate ? 0 : undefined);
+  } catch (error) {
+    if (immediate && (error as NodeJS.ErrnoException)?.code === "SQLITE_BUSY")
+      throw new Error("The ledger is busy. Retry plans start to recheck the source before testing.");
+    throw error;
   } finally {
     release();
   }
-  return `${show(linked)}\n${fenceJson({ run, ...content, inferred })}`;
 }
 function existing(db: Database, [op, ...args]: string[], services: StartServices) {
   if (!op || op === "--init") {
