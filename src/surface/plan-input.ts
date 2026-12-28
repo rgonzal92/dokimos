@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { changedFiles } from "../codemap/changes.ts";
+import { changedFiles, currentGeneration } from "../codemap/changes.ts";
 import { loadConfig } from "../core/config.ts";
 import { inventory, type Plan } from "../core/plan/index.ts";
 import { evidenceText, fence, fenceJson, printable } from "../core/sanitize.ts";
@@ -85,6 +85,24 @@ export async function gather(o: Scope, plain = false) {
   const ticket = key ? readTicket(key, cfg.jira, o.paste) : undefined;
   const { items, gaps } = targets(o, cfg, ticket);
   if (!o["no-sync"] && cfg.repos.length) gaps.push(...(await refresh()).split("\n").slice(1));
+  return lookup(o, plain, { cfg, key, ticket, items, gaps });
+}
+
+export function savedTicket(cfg: Config, ticket: Ticket) {
+  const o = { target: ticket.key };
+  try {
+    const found = lookup(o, false, { cfg, key: ticket.key, ticket, ...targets(o, cfg, ticket) });
+    if (currentGeneration(paths().map, cfg.repos, found.data.generation)) return found;
+  } catch {
+    return;
+  }
+}
+function lookup(
+  o: Scope,
+  plain: boolean,
+  input: ReturnType<typeof targets> & { cfg: Config; key: string; ticket?: Ticket },
+) {
+  const { cfg, key, ticket, items, gaps } = input;
   const result = v.parse(inventory, { gaps });
   const { map, ledger } = paths(),
     brief: string[] = [];

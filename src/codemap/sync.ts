@@ -1,15 +1,10 @@
 import { extname } from "node:path";
 import { citations, previous, publish } from "../store/codemap/publish.ts";
-import {
-  EXTRACTION_REVISION,
-  type Indexed,
-  type Repo,
-  type Scan,
-  type Summary,
-} from "../store/codemap/types.ts";
+import type { Indexed, Repo, Scan, Summary } from "../store/codemap/types.ts";
 import { capture, digest, type Git } from "./_files.ts";
 import { link } from "./_graph.ts";
 import { discover } from "./_specs.ts";
+import { sourceGeneration } from "./changes.ts";
 import * as cs from "./csharp/index.ts";
 import { openapi } from "./openapi.ts";
 import { bindInputs, project } from "./ts/index.ts";
@@ -119,7 +114,7 @@ export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Opti
     const scans = inputs.map((input) => scan(input, cache));
     return { inputs, scans, graph: link(scans) };
   });
-  const generation = digest(JSON.stringify([EXTRACTION_REVISION, scans.map((scan) => scan.generation)]));
+  const generation = sourceGeneration(scans);
   const now = (options.now ?? Date.now)();
   const { seeded, changed } = publish(
     mapDbPath,
