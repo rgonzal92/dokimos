@@ -57,6 +57,12 @@ const required: Record<string, string[]> = {
   "generate-smoke/SKILL": ["run/ledger", "run/plan-format"],
   "run/plan-format": ["run/authoring", "run/preview"],
   "run/report": [
+    "run/start-check",
+    "run/target-checks",
+    "run/optional-evidence",
+    "run/transition",
+    "run/manual-start",
+    "run/held",
     "run/protected",
     "run/authority",
     "run/deployment",

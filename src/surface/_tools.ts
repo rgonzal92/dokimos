@@ -1,12 +1,19 @@
 import { join } from "node:path";
 import * as v from "valibot";
 import type { Command, StepResult } from "../browser/types.ts";
+import { knownId, loadConfig } from "../core/config.ts";
 import { act, mapQuery, reset, snapshot } from "../core/models.ts";
 import type { BrowserPort, Options } from "./_protocol.ts";
 import { content, error, hint, installedBuild, object, type Payload, stale } from "./_protocol.ts";
 import { lookupMap } from "./map-lookup.ts";
 
-const schemas = { browser_act: act, browser_snapshot: snapshot, browser_reset: reset, map_query: mapQuery };
+const discovery = v.strictObject({
+  ...mapQuery.entries,
+  plan_id: v.optional(v.pipe(v.string(), v.check(knownId))),
+});
+const schemas = { browser_act: act, browser_snapshot: snapshot, browser_reset: reset, map_query: discovery };
+type Usage = { calls: number; bytes: number; ms: number };
+
 const optional = <T extends v.ObjectEntries>(entries: T) =>
   v.optional(v.pipe(v.custom<Record<string, unknown>>(object), v.looseObject(entries)));
 const envelope = v.object({
@@ -39,6 +46,7 @@ export class Dispatch {
   #options: Options;
   #browser?: BrowserPort;
   #map: string;
+  #usage = new Map<string, Usage>();
   #build: string;
   constructor(workspace: string, options: Options, build: string) {
     this.#build = build;
@@ -70,10 +78,43 @@ export class Dispatch {
     if (result.error) return content(result.error, true);
     return result.result ? compact(result.result) : content(result.text);
   }
-  #lookup(query: v.InferOutput<typeof mapQuery>) {
-    const lookup = this.#options.lookup ?? lookupMap;
-    const answer = lookup(this.#map, join(this.#workspace, ".dokimos/ledger.db"), query);
-    return typeof answer === "string" ? content(answer) : content(answer.text, answer.failed);
+  #lookup({ plan_id: plan, ...query }: v.InferOutput<typeof discovery>) {
+    const read = () => {
+      const lookup = this.#options.lookup ?? lookupMap;
+      const answer = lookup(this.#map, join(this.#workspace, ".dokimos/ledger.db"), query);
+      return typeof answer === "string" ? { text: answer, failed: false } : answer;
+    };
+    if (!plan) {
+      const { text, failed } = read();
+      return content(text, failed);
+    }
+    const limit = loadConfig(join(this.#workspace, ".dokimos/config.toml"), { safe: true }).map
+      .discovery_lookups;
+    const used = this.#usage.get(plan) ?? { calls: 0, bytes: 0, ms: 0 };
+    if (!used.calls && this.#usage.size >= 256)
+      return content("Gap: Too many active plans. Stop discovery.", true);
+    if (used.calls >= limit || used.bytes >= 30000 || used.ms >= 60000)
+      return content("Gap: Discovery limit reached. Stop and record unresolved work.", true);
+    this.#usage.set(plan, used);
+    used.calls++;
+    const start = performance.now();
+    let result: ReturnType<typeof read>;
+    try {
+      result = read();
+    } finally {
+      used.ms += performance.now() - start;
+    }
+    const size = Buffer.byteLength(result.text);
+    if (used.bytes + size > 30000 || used.ms > 60000) {
+      used.bytes = 30000;
+      return content(
+        "Gap: Discovery limit exceeded. Result withheld. Stop and record unresolved work.",
+        true,
+      );
+    }
+    used.bytes += size;
+    const meter = `MCP only: ${used.calls}/${limit} lookups, ${used.bytes}/30000 bytes, ${Math.ceil(used.ms)}/60000 ms`;
+    return content(`${result.text}\n${meter}`, result.failed);
   }
   async call(params: Record<string, unknown>): Promise<Payload> {
     const request = v.safeParse(envelope, params);

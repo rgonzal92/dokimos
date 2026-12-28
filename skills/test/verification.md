@@ -71,6 +71,13 @@ Count every failure, retry, continuation, manual search and ticket or proof page
 Bound the next read by what remains. Keep each tool's tighter limits.
 A required freshness check before grading remains separate.
 
+**Which limits are measured?** During /dokimos:test supply the seeded plan ID
+in `plan_id` on every follow-up `map_query`. The MCP only line counts lookup
+attempts, returned evidence bytes and wait time for that plan on this connection.
+Keep the shared total across reconnects, errors, other tools, searches and
+direct reads. Stop at the first limit, even if the partial counter has room.
+Record a Gap on exhaustion. Never switch IDs or omit the field to continue.
+
 **Which lookup?** Use the saved map and never refresh it during discovery.
 Before file reads, get the affected Page dossier with `map_query`,
 `mode="context"`, `target="<route>"` and `details=true`, or
