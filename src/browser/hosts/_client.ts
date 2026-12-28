@@ -26,7 +26,7 @@ import { fail, ok } from "./_tabs.ts";
 import { type Hello, type Request, reply, startup, Wire } from "./_wire.ts";
 
 const environment =
-  "HOME PATH LANG LC_ALL LC_CTYPE DISPLAY XAUTHORITY WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS TMPDIR".split(
+  "DOKIMOS_COMPACT HOME PATH LANG LC_ALL LC_CTYPE DISPLAY XAUTHORITY WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS TMPDIR".split(
     " ",
   );
 async function start(lock: number, hello: Hello) {

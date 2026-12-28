@@ -10,6 +10,7 @@ import { pageAddress } from "../_capture.ts";
 import type { MapDb as Database, Step } from "../types.ts";
 import { area, dialogOpen, verifyArea } from "./_area.ts";
 import { framePath, ownerChain } from "./_frame-path.ts";
+import { attributes, learn, rows } from "./_learn.ts";
 import type { Refs } from "./_snapshot.ts";
 import type { Tree } from "./_tree.ts";
 import { type Config, type Options, type StepObservation, UiError } from "./_types.ts";
@@ -18,7 +19,7 @@ import { absent, identity, named } from "./_validate.ts";
 type Root = Page | FrameLocator | Locator;
 type Role = Parameters<Locator["getByRole"]>[0];
 export const fields = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]";
-const rows = "tr,li,[role=row],[role=listitem]";
+const key = (route: string | null, target: string) => JSON.stringify([route, target]);
 const numbered = /^[0-9]+\s+/;
 const owner =
   "xpath=ancestor-or-self::*[self::button or self::a or self::input or self::select or self::textarea or @role][1]";
@@ -36,6 +37,8 @@ export type Control = {
   anchor: Saved | null;
   cached: Saved | null;
   frame?: [number, string];
+  save?: ReturnType<typeof nav.rememberControl>;
+  key?: string;
 };
 
 function inFrame(page: Page, chain: string) {
@@ -143,16 +146,6 @@ async function describe(page: Page, element: Locator, timeout = 500) {
 function safeDetail(data: Detail) {
   return { role: data.role, name: identity(data.name) ? data.name : "" };
 }
-function attributes(el: Element, selector: string) {
-  return {
-    row: !!el.closest(selector),
-    testid: el.getAttribute("data-testid") ?? "",
-    selector: /^[a-zA-Z_][\w-]*$/.test(el.id) ? `#${el.id}` : "",
-    counted:
-      !!el.closest("button,[role=button]") &&
-      /^\d+\s+/.test((el.closest("button,[role=button]") as HTMLElement).textContent?.trim()),
-  };
-}
 async function verifies(page: Page, node: ElementHandle, saved: Saved, value?: string) {
   const root = inFrame(page, saved.frame_chain);
   const { test_id, aria_role, aria_name, stable_selector } = saved;
@@ -193,11 +186,10 @@ export class Controls {
     this.#page = refs.page;
   }
   location() {
-    const url = pageAddress(this.#cfg, this.#page);
-    return url ? nav.locate(this.#db, url) : ([null, 0] as const);
+    return nav.visit(this.#db, pageAddress(this.#cfg, this.#page));
   }
   intents() {
-    return nav.listLocators(this.#db, this.location()[1]).map((item) => item.intent);
+    return nav.intentNames(this.#db, this.location()[1]);
   }
   async #chain(id: number, step: Step, cached: Saved | null) {
     if (cached && (cached.frame_chain || !nav.isSource(this.#db, cached))) return cached.frame_chain;
@@ -219,7 +211,7 @@ export class Controls {
       throw new UiError("UI check frame unavailable. Verify readiness.");
     return main ? "" : chain;
   }
-  async resolve(step: Step, planning = false): Promise<Located> {
+  async resolve(step: Step, planning = false, location?: ReturnType<Controls["location"]>): Promise<Located> {
     const target = step.target ?? "";
     const item = this.#refs.resolve(target, absent(step));
     if (item) {
@@ -227,10 +219,10 @@ export class Controls {
       const chain = token.raw.startsWith("f") && step.op !== "check" ? await ownerChain(element) : "";
       return { element, info: token, cached: null, chain };
     }
-    const id = this.location()[1];
+    const [route, id] = location ?? this.location();
     const cached =
-      !target.includes(":") && !step.scope && id
-        ? (this.#pending.get(`${id}:${target}`) ?? nav.getLocator(this.#db, id, target))
+      !target.includes(":") && !step.scope && route
+        ? (this.#pending.get(key(route, target)) ?? nav.getLocator(this.#db, id, target))
         : null;
     if (!target.includes(":") && !cached)
       throw new UiError("Unknown intent. Take a snapshot or use a selector.");
@@ -273,36 +265,52 @@ export class Controls {
     return describe(this.#page, element.locator(owner), limit);
   }
   async control(step: Step): Promise<Control> {
-    const item = await this.#prepare(step);
-    if (!item.anchor) return item;
+    const location = this.location();
+    const item = await this.#prepare(step, location);
+    await this.#area(step, item, location[0]);
+    if (item.anchor || item.frame)
+      item.save = nav.rememberControl(
+        this.#db,
+        location,
+        item,
+        item.key ? this.#pending.get(item.key) : undefined,
+      );
+    return item;
+  }
+  async #area(step: Step, item: Control, route: string | null) {
+    if (!item.anchor) return;
     const found = await area(item.element);
-    if (!found && item.cached && !item.cached.area && item.exact)
-      return { ...item, anchor: null, frame: undefined };
+    if (!found && item.cached && !item.cached.area && item.exact) {
+      item.anchor = null;
+      item.frame = undefined;
+      return;
+    }
     if (!found || (item.cached?.area && item.cached.area !== found)) {
       if (item.cached || step.save_as)
         throw new UiError("Cannot verify this area. Use a fresh Snapshot Ref.");
       item.anchor = null;
     } else {
       item.anchor.area = found;
-      if (!this.#allowed(item.anchor, item.cached)) {
+      item.key = key(route, item.anchor.intent);
+      if (!nav.canSave(this.#db, item.anchor, item.cached, this.#pending.get(item.key))) {
         if (step.save_as || item.cached)
           throw new UiError("Saved control conflicts with this area or identity. Use another name.");
         item.anchor = null;
       }
     }
-    return item;
   }
-  async #prepare(step: Step): Promise<Control> {
-    const { element, chain, cached, info, exact } = await this.resolve(step);
-    const [route, id] = this.location();
-    const frame: [number, string] | undefined = chain && id && identity(chain) ? [id, chain] : undefined;
+  async #prepare(step: Step, location: ReturnType<Controls["location"]>): Promise<Control> {
+    const { element, chain, cached, info, exact } = await this.resolve(step, false, location);
+    const [route, id, url] = location;
+    if (url !== pageAddress(this.#cfg, this.#page)) throw new UiError("Page changed. Take a fresh Snapshot.");
+    const frame: [number, string] | undefined = chain && route && identity(chain) ? [id, chain] : undefined;
     const missing = () => {
       if (cached || step.save_as)
         throw new UiError("Cannot save or reuse this control. Use a fresh Snapshot Ref.");
       return { element, cached, anchor: null, frame };
     };
     const learning = info && ["click", "fill", "select"].includes(step.op);
-    if (chain == null || !id || !(cached || step.save_as || learning)) return missing();
+    if (chain == null || !route || !(cached || step.save_as || learning)) return missing();
     const actual = await element.evaluate(attributes, rows);
     if (actual.row) return missing();
     const chosen = cached?.intent ?? step.save_as;
@@ -405,12 +413,13 @@ export class Controls {
     location?: ReturnType<Controls["location"]>,
   ) {
     try {
-      const [route, page] = location ?? this.location();
-      if (!page || new URL(this.#page.url()).origin !== new URL(this.#cfg.app.base_url).origin) return;
+      const visit = location ?? this.location();
+      const [route, page] = visit;
+      if (!route || new URL(this.#page.url()).origin !== new URL(this.#cfg.app.base_url).origin) return;
       if (
         saved &&
         step.op === "check" &&
-        !this.#pending.has(`${saved.page_id}:${saved.intent}`) &&
+        !this.#pending.has(key(route, saved.intent)) &&
         (nav.isSource(this.#db, saved) || !nav.canRepair(this.#db, saved))
       )
         return;
@@ -420,7 +429,7 @@ export class Controls {
       if (!entry || !(await verifies(this.#page, node, anchor, entry.value))) return;
       if (!saved) {
         this.#evidence = () => {
-          if (!nav.saveEvidence(this.#db, anchor)) journey.length = 0;
+          if (!nav.rememberEvidence(this.#db, visit, anchor)) journey.length = 0;
         };
       }
       journey.push(entry);
@@ -433,12 +442,9 @@ export class Controls {
     this.#evidence = undefined;
     this.#pending.clear();
   }
-  #allowed(item: Saved, cached: Saved | null) {
-    return nav.canSave(this.#db, item, cached, this.#pending.get(`${item.page_id}:${item.intent}`));
-  }
   stage(control: Control, index: number, journey?: JourneyStep[]) {
-    const item = control.anchor;
-    if (item) this.#pending.set(`${item.page_id}:${item.intent}`, item);
+    if (!control.save) return {};
+    if (control.anchor && control.key) this.#pending.set(control.key, control.anchor);
     return { commit: () => this.#commit(control, index, journey) };
   }
   pending(result: StepObservation): StepObservation {
@@ -454,37 +460,10 @@ export class Controls {
     };
   }
   #commit(control: Control, index: number, journey?: JourneyStep[]): StepObservation {
-    if (control.anchor) this.#pending.delete(`${control.anchor.page_id}:${control.anchor.intent}`);
-    const [outcome, name] = nav.commitLocator(this.#db, control.anchor, control.cached, control.frame);
+    if (control.key) this.#pending.delete(control.key);
+    const [outcome, name] = control.save?.() ?? [];
     if (journey && control.anchor && (!outcome || outcome === "unknown")) journey.length = 0;
     if (!outcome || !name) return {};
     return { cache: [index, outcome, mask(name)], ...(outcome === "healed" ? { healed: mask(name) } : {}) };
   }
-}
-
-function learn(
-  id: number,
-  chain: string,
-  actual: ReturnType<typeof attributes>,
-  role: string,
-  name: string,
-  chosen?: string | null,
-): Saved | undefined {
-  const { testid, selector } = actual;
-  const intent = chosen ?? sourceLocator(name ? "" : testid, role, name, "")?.intent;
-  if (
-    !intent ||
-    !(selector || testid || (role && name)) ||
-    ![intent, name, testid, selector, chain].every(identity)
-  )
-    return;
-  return {
-    page_id: id,
-    intent,
-    frame_chain: chain,
-    test_id: testid || null,
-    aria_role: role || null,
-    aria_name: name || null,
-    stable_selector: selector || null,
-  };
 }

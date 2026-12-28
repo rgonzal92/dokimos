@@ -42,7 +42,7 @@ export const act = v.strictObject({
   run_id: v.optional(text, "local"),
   plan: v.optional(v.unknown()),
   screenshot: off,
-  snapshot: v.optional(v.boolean(), true),
+  snapshot: v.optional(v.boolean()),
   snapshot_id: optionalText,
   scope: optionalText,
   find: optionalText,

@@ -11,7 +11,12 @@ export class Documents {
     page.on("framenavigated", this.#navigate);
     page.on("framedetached", this.#drop);
   }
+  #navigation = 0;
+  get navigation() {
+    return this.#navigation;
+  }
   #navigate = (frame: Frame) => {
+    this.#navigation++;
     this.#pending.add(frame);
   };
   #drop = (frame: Frame) => {

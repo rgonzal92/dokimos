@@ -18,7 +18,7 @@ export type Item = {
 export const fields = new Set(["spinbutton", "textbox", "searchbox", "combobox"]);
 const flags = ["checked", "selected", "disabled", "expanded", "pressed", "required", "invalid"] as const;
 export type Token = { raw: string; frame: string; role: string; name: string };
-type Row = { text: string; token?: Token };
+export type Row = { hint?: boolean; text: string; role?: string; token?: Token };
 function clean(text: string) {
   return capLines(evidenceText(text.replace(/\s+/gu, " ").trim()), { maxChars: 160 });
 }
@@ -63,7 +63,7 @@ export function render(tree: Tree, query: string) {
     const prefix = token ? [token.raw, token.frame].filter(Boolean).join(" ") : "";
     const text = `${indent + prefix} ${node.role} ${label}${state(node)}`.trimEnd();
     const at = rows.length;
-    rows.push({ text, token });
+    rows.push({ text, token, role: node.role });
     for (const child of node.children ?? []) {
       if (!field || (node.role === "combobox" && typeof child !== "string" && child.role === "option"))
         walk(child, depth + 1);

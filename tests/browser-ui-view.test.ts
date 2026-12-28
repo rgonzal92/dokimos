@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -645,12 +645,22 @@ test("counts stay in one area and simultaneous Save buttons stop an action", asy
   await expect(run([{ op: "click", target: "save" }])).rejects.toThrow(/Ambiguous/);
   await expect(run([{ op: "check", target: "save", value: "count=2" }])).rejects.toThrow(/area/);
 });
+function commits(root: string, db: ReturnType<typeof connectMap>) {
+  const log = readFileSync(join(root, "map.db-wal"));
+  const page = Number(db.pragma("page_size", { simple: true }));
+  let count = 0;
+  // The second word of a SQLite WAL frame is nonzero on the last frame of each commit.
+  for (let offset = 32; offset < log.length; offset += page + 24) if (log.readUInt32BE(offset + 4)) count++;
+  return count;
+}
+
 test("a burst reuses a provisional name and ignores changing generated dialog IDs", async () => {
   const { page, db, config, root, run } = await live(
     '<dialog open id="radix-:r1:" aria-label="Edit"><button>Save</button></dialog>',
   );
   const session = new LivePage(page, config(), db, () => 1, root);
   try {
+    db.pragma("wal_checkpoint(TRUNCATE)");
     const { result } = await session.execute(
       v.parse(act, {
         burst: true,
@@ -660,6 +670,7 @@ test("a burst reuses a provisional name and ignores changing generated dialog ID
         ],
       }),
     );
+    expect(commits(root, db)).toBe(1);
     expect(result?.cache).toEqual([
       [1, "stored", "edit"],
       [2, "reused", "edit"],
@@ -810,4 +821,99 @@ test("an iframe under an anonymous component cannot rely on a local dialog ID", 
   await page.frameLocator("iframe").locator("button").waitFor();
   const target = `s1:${token(await shot(), "button Save")}`;
   await expect(run([{ op: "click", target, save_as: "save" }])).rejects.toThrow(/area/);
+});
+
+test("a second matching control after readiness prevents dispatch", async () => {
+  const { page, view } = await live(
+    '<button data-testid="approve" onclick="document.title=1">Approve</button>',
+  );
+  const step = { op: "click", target: "testid:approve" } as const;
+  const cmd = qualify(v.parse(act, { steps: [step] }));
+  await view.begin(cmd);
+  view.spend(cmd.steps);
+  await page.locator("button").evaluate((button) => button.after(button.cloneNode(true)));
+  await expect(view.step(step)).rejects.toThrow(/strict mode|Several|Ambiguous/);
+  expect(view.sent).toBe(false);
+  expect(await page.title()).toBe("");
+  view.end();
+});
+
+test("a large page lists only the first 25 reusable intents by hits then name, including seeds", async () => {
+  const { page, shot, db } = await live("<button>Save</button>");
+  const id = locate(db, page.url())[1];
+  db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<15001)
+    INSERT INTO locator_cache(intent, test_id)
+    SELECT CASE WHEN i = 15001 THEN ':observed:private' ELSE printf('item%05d',i) END, 'save' FROM n;`);
+  db.prepare(`INSERT INTO page_locators(page_id,intent,locator_id,hit_count,seeded,updated_ms)
+    SELECT ?,intent,locator_id,locator_id/2,locator_id=15000,0 FROM locator_cache`).run(id);
+  const text = await shot();
+  expect(text.match(/item\d+/g)).toHaveLength(25);
+  expect(text).toContain("item15000, item14998, item14999");
+  expect(text).not.toContain("observed");
+});
+
+test("a late failure rolls back all burst learning without replaying clicks", async () => {
+  const { page, db, config, root } = await live(
+    '<button id="save" onclick="document.title+=1">Save</button>',
+  );
+  db.exec(`CREATE TEMP TRIGGER stop_learning BEFORE INSERT ON page_locators
+    WHEN NEW.intent='second' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+  const session = new LivePage(page, config(), db, () => 1, root);
+  try {
+    const { result } = await session.execute(
+      v.parse(act, {
+        burst: true,
+        steps: ["first", "second"].map((save_as) => ({ op: "click", target: "role:button:Save", save_as })),
+      }),
+    );
+    expect(await page.title()).toBe("11");
+    expect(db.prepare("SELECT intent FROM page_locators").all()).toEqual([]);
+    expect(result?.cache).toEqual([]);
+    expect(db.pragma("busy_timeout", { simple: true })).toBe(5000);
+  } finally {
+    await session.close();
+  }
+});
+
+test("an unseen route reports masked evidence without writing until the first eligible save", async () => {
+  const { page, db, config, root, shot, run } = await live('<button id="save">Save</button>');
+  await page.evaluate(() => history.pushState({}, "", "/orders/42?secret=ignored#fragment"));
+  const text = await shot();
+  expect(text).toContain("button Save");
+  expect(text).not.toContain("Cached");
+  await expect(run([{ op: "wait", target: "save" }])).rejects.toThrow(/Unknown intent/);
+  const session = new LivePage(page, config(), db, () => 1, root);
+  try {
+    const { result } = await session.execute(
+      v.parse(act, { steps: [{ op: "check", target: "role:button:Save", value: "enabled" }] }),
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      current_url: `${base}/orders/42`,
+      matched_route: "/orders/:id",
+    });
+    expect(result?.evidence).toBeDefined();
+    expect(db.prepare("SELECT * FROM pages").all()).toEqual([]);
+    expect(listRouteSamples(db, "/orders/:id")).toEqual([]);
+    await run([{ op: "wait", target: "role:button:Save", save_as: "save" }]);
+    expect(await shot()).toContain("Cached (effects unknown): save");
+    expect(db.prepare("SELECT route_pattern FROM pages").pluck().all()).toEqual(["/orders/:id"]);
+    expect(listRouteSamples(db, "/orders/:id")).toEqual(["/orders/42"]);
+  } finally {
+    await session.close();
+  }
+});
+
+test("a successful navigation keeps a query-free Route Sample without a locator", async () => {
+  const { page, db, config, root } = await live("<p>Start</p>");
+  const session = new LivePage(page, config(), db, () => 1, root);
+  try {
+    const { result } = await session.execute(
+      v.parse(act, { steps: [{ op: "goto", target: "/orders/42?secret=ignored" }], snapshot: false }),
+    );
+    expect(result?.ok).toBe(true);
+    expect(listRouteSamples(db, "/orders/:id")).toEqual(["/orders/42"]);
+  } finally {
+    await session.close();
+  }
 });

@@ -18,25 +18,21 @@ const envelope = v.object({
     "io.modelcontextprotocol/related-task": optional({ taskId: v.string() }),
   }),
 });
-const elapsed = (start: number) => Math.floor(performance.now() - start);
-function measured(start: number, text: string, failed = false) {
-  return content(`${text}\nusage bytes=${Buffer.byteLength(text)} ms=${elapsed(start)}`, failed);
-}
 function localTime(date: Date) {
   const minutes = -date.getTimezoneOffset();
   const local = new Date(date.valueOf() + minutes * 60000).toISOString().slice(0, -1);
   const two = (n: number) => String(Math.abs(n)).padStart(2, "0");
   return `${local + (minutes >= 0 ? "+" : "-") + two(Math.trunc(minutes / 60))}:${two(minutes % 60)}`;
 }
-function compact(result: StepResult, start: number) {
-  const keep = new Set(["ok", "steps_completed", "current_url", "errors_observed", "evidence", "cache"]);
+function compact(result: StepResult) {
+  const keep = new Set(["ok", "steps_completed", "current_url", "errors_observed", "evidence"]);
+  const cache = result.cache.filter(([, outcome]) => outcome !== "reused");
   const body = Object.fromEntries(
-    Object.entries(result).filter(
+    Object.entries({ ...result, cache }).filter(
       ([k, v]) => keep.has(k) || (v != null && v !== false && (!Array.isArray(v) || v.length)),
     ),
   );
-  const usage = [Buffer.byteLength(JSON.stringify(body)), elapsed(start)];
-  return content(JSON.stringify({ ...body, usage }), !result.ok || !!result.unattempted?.length);
+  return content(JSON.stringify(body), !result.ok || !!result.unattempted?.length);
 }
 export class Dispatch {
   #workspace: string;
@@ -61,29 +57,25 @@ export class Dispatch {
   #matches() {
     return this.#build && installedBuild(this.#options.plugin) === this.#build;
   }
-  async #info(start: number) {
+  async #info() {
     const settings = await (await this.#host()).info();
     const installed = this.#matches() ? "match" : "changed";
     const [mode, page] = settings.split("\n");
     const now = localTime(this.#options.clock?.() ?? new Date());
-    return measured(
-      start,
-      `${this.#build}\n${mode} installed=${installed}\nnow=${now}\n${page ?? "page=none"}`,
-    );
+    return content(`${this.#build}\n${mode} installed=${installed}\nnow=${now}\n${page ?? "page=none"}`);
   }
-  async #execute(cmd: Command, start: number) {
+  async #execute(cmd: Command) {
     if (!this.#matches()) return stale();
     const result = await (await this.#host()).execute(cmd);
     if (result.error) return content(result.error, true);
-    return result.result ? compact(result.result, start) : measured(start, result.text);
+    return result.result ? compact(result.result) : content(result.text);
   }
-  #lookup(query: v.InferOutput<typeof mapQuery>, start: number) {
+  #lookup(query: v.InferOutput<typeof mapQuery>) {
     const lookup = this.#options.lookup ?? lookupMap;
     const answer = lookup(this.#map, join(this.#workspace, ".dokimos/ledger.db"), query);
-    return typeof answer === "string" ? measured(start, answer) : measured(start, answer.text, answer.failed);
+    return typeof answer === "string" ? content(answer) : content(answer.text, answer.failed);
   }
   async call(params: Record<string, unknown>): Promise<Payload> {
-    const start = performance.now();
     const request = v.safeParse(envelope, params);
     if (!request.success) return error(-32602, "Expected tool name and arguments in an object.");
     const { name } = request.output;
@@ -92,14 +84,14 @@ export class Dispatch {
     if (name === "browser_snapshot" && object(args) && "info_only" in args) {
       if (Object.keys(args).length !== 1 || args.info_only !== true)
         return error(-32602, "Use info_only=true alone.");
-      return { result: await this.#info(start) };
+      return { result: await this.#info() };
     }
     const parsed = v.safeParse(schemas[name as keyof typeof schemas], args);
     if (!parsed.success) {
       return error(-32602, hint(name, parsed.issues[0]?.path?.map((p) => p.key) ?? []));
     }
     const cmd = parsed.output;
-    return { result: "mode" in cmd ? this.#lookup(cmd, start) : await this.#execute(cmd, start) };
+    return { result: "mode" in cmd ? this.#lookup(cmd) : await this.#execute(cmd) };
   }
   async close() {
     await this.#browser?.close();

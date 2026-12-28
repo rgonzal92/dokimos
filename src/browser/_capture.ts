@@ -7,7 +7,7 @@ import { openDirectory } from "../core/files.ts";
 import { createDirectoryAt, openAt } from "../core/linux.ts";
 import { readPng } from "../core/png.ts";
 import { isPrivate, mask } from "../core/sanitize.ts";
-import { locate } from "../store/navigation.ts";
+import { mappedRoute } from "../store/navigation.ts";
 import { type Box, shoot } from "./_mask.ts";
 import { bounded } from "./_timeout.ts";
 import type { MapDb, StepResult } from "./types.ts";
@@ -70,7 +70,7 @@ export function location(cfg: ReturnType<typeof loadConfig>, map: MapDb, page: P
     }
   if (keys.size) result.query_keys = [...keys].sort();
   result.current_url = address;
-  [result.matched_route] = locate(map, result.current_url);
+  result.matched_route = mappedRoute(map, result.current_url);
 }
 type Target = { page: Page; workspace: string; run: string; selectors: readonly string[] };
 type Proof = { verify: () => Promise<boolean>; hides: (boxes: Box[]) => Promise<boolean> };

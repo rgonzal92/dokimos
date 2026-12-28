@@ -2,8 +2,9 @@ import type { ElementHandle, Frame, Locator, Page } from "playwright-core";
 import { SHORT_REF } from "../../core/models.ts";
 import { capLines, evidenceText, fence } from "../../core/sanitize.ts";
 import type { Act, Snapshot, Step } from "../types.ts";
+import { changes } from "./_compact.ts";
 import { Documents } from "./_documents.ts";
-import { entered, identities, render, type Token, type Tree } from "./_tree.ts";
+import { entered, identities, type Row, render, type Token, type Tree } from "./_tree.ts";
 import { StaleError, UiError } from "./_types.ts";
 export const ref = /^s\d+:(?:f\d+(?:e\d+)?|e\d+)$/;
 const passive = (step: Step) => ["wait", "check", "field_state"].includes(step.op);
@@ -40,6 +41,8 @@ export class Refs {
   #scrolls = 0;
   #dirty = false;
   #full = false;
+  #navigation = -1;
+  #preview?: { text: string; limit: number };
   constructor(page: Page, next: () => number, forget: () => Promise<void>) {
     this.page = page;
     this.#nextId = next;
@@ -72,9 +75,11 @@ export class Refs {
     this.#generation = "";
     this.#pending = undefined;
     this.#rows = [];
+    this.#navigation = -1;
     this.#refs.clear();
     this.#ids.clear();
     this.#frames.clear();
+    this.#preview = undefined;
     this.#cursors.clear();
     this.#cancelled.clear();
   }
@@ -245,12 +250,14 @@ export class Refs {
   }
   spend(steps: Step[]) {
     if (steps.every(passive)) return;
+    if (this.#dirty) this.#navigation = -1;
     this.#dirty = true;
     this.#issued.clear();
     for (const key of this.#cursors.keys()) this.#cancelled.add(key);
+    this.#preview = undefined;
     this.#cursors.clear();
   }
-  async snapshot(cmd: Snapshot, intents: string[], reset: (tree: Tree) => void) {
+  async snapshot(cmd: Snapshot, intents: () => string[], reset: (tree: Tree) => void, compact: boolean) {
     await this.documents.check();
     if (cmd.max_lines < 1 || cmd.max_lines > 200) throw new UiError("Use 1 to 200 snapshot lines.");
     if (cmd.cursor !== null) {
@@ -262,39 +269,52 @@ export class Refs {
     }
     if (cmd.find !== null && (!cmd.find.trim() || cmd.find.trim().length > 80))
       throw new UiError("Use 1 to 80 nonblank characters for find.");
-    return this.#fresh(cmd, intents, reset);
+    return this.#fresh(cmd, intents, reset, compact);
   }
-  async #fresh(cmd: Snapshot, intents: string[], reset: (tree: Tree) => void) {
+  async #fresh(cmd: Snapshot, intents: () => string[], reset: (tree: Tree) => void, compact: boolean) {
     const scope = qualifyScope(cmd);
     if (scope) await this.validate([{ op: "eval", scope, target: null }]);
     const root = scope ? await this.search(scope, true) : this.page;
     const broadened = !!(!scope && cmd.find && this.#dirty);
     await this.documents.watch();
+    const navigation = this.documents.navigation;
     const paths = new Map(this.page.frames().map((frame) => [frame, address(frame)]));
     const tree = (await root.ariaSnapshotJSON({ mode: "ai" })) as Tree;
     const whole = root === this.page ? tree : ((await this.page.ariaSnapshotJSON({ mode: "ai" })) as Tree);
+    const previous = compact && this.#navigation === this.documents.navigation ? this.#rows : undefined;
     this.clear("tree replaced");
     this.#ids = identities(whole);
     this.#paths = paths;
     this.#generation = this.mint();
     const query = broadened ? "" : (cmd.find?.trim().toLowerCase() ?? "");
     this.#rows = render(tree, query);
-    if (!query && intents.length)
-      this.#rows.splice(1, 0, {
-        text: capLines(
-          evidenceText(`Cached (effects unknown): ${intents.slice(0, 25).join(", ").replace(/\s+/g, " ")}`),
-          { maxChars: 500 },
-        ),
-      });
+    if (!query) this.#addHints(intents());
     if (broadened) this.#rows.unshift({ text: "Unfiltered after view change. Recheck the target." });
     this.#full = !query && !scope;
     if (this.#full) this.#dirty = false;
     await this.documents.check();
     if (!this.#generation) throw new UiError("Snapshot interrupted. Take a fresh snapshot.");
     reset(whole);
-    return this.#slice(0, cmd.max_lines);
+    const delta = this.#compare(previous, navigation, broadened);
+    return this.#slice(0, cmd.max_lines, delta);
   }
-  #slice(start: number, limit: number) {
+  #compare(previous: Row[] | undefined, navigation: number, broadened: boolean) {
+    if (!this.#full || broadened || this.#paths.size !== 1 || navigation !== this.documents.navigation)
+      return;
+    this.#navigation = navigation;
+    if (previous) return changes(previous, this.#rows);
+  }
+  #addHints(hints: string[]) {
+    if (hints.length)
+      this.#rows.splice(1, 0, {
+        hint: true,
+        text: capLines(
+          evidenceText(`Sample of names. Cached (effects unknown): ${hints.join(", ").replace(/\s+/g, " ")}`),
+          { maxChars: 500 },
+        ),
+      });
+  }
+  #slice(start: number, limit: number, delta?: Row[]) {
     const head = `snapshot=${this.#generation}\n`;
     const room = 5900 - Buffer.byteLength(head + fence(""));
     const lines: string[] = [];
@@ -305,14 +325,17 @@ export class Refs {
       if (!row) break;
       const more = i + 1 < this.#rows.length;
       if (more && limit > 1 && lines.length === limit - 1) break;
-      size += Buffer.byteLength(row.text) + Number(lines.length > 0);
+      const next = size + Buffer.byteLength(row.text) + Number(lines.length > 0);
       const foot = more ? `${sep}next=${this.#generation}:${i + 1}` : "";
-      if (size + Buffer.byteLength(foot) > room) break;
+      if (next + Buffer.byteLength(foot) > room) break;
+      size = next;
       lines.push(row.text);
-      if (row.token) this.#issue(row.token);
     }
+    const partial = delta && this.#partial(delta, head, size + Buffer.byteLength(head + fence("")), limit);
+    if (partial) return partial;
     let result = lines.join("\n");
     const end = start + lines.length;
+    this.#issue(this.#rows.slice(start, end));
     if (end < this.#rows.length) {
       const cursor = `${this.#generation}:${end}`;
       this.#cursors.set(cursor, end);
@@ -321,9 +344,37 @@ export class Refs {
       result += "\nScan complete for mounted accessible rows. Check footers, portals and deferred content.";
     return head + fence(result, { maxLines: limit });
   }
-  #issue(token: Token) {
-    const { raw, frame } = token;
-    this.#refs.set(`${this.#generation}:${raw}`, token);
-    if (frame) this.#frames.set(`${this.#generation}:${frame}`, raw);
+  expandPartial(text: string) {
+    if (this.#preview?.text !== text) return text;
+    const { limit } = this.#preview;
+    this.#preview = undefined;
+    this.#cursors.clear();
+    this.#refs.clear();
+    this.#frames.clear();
+    return this.#slice(0, limit);
+  }
+  #partial(delta: Row[], head: string, bytes: number, limit: number) {
+    if (delta.length + 2 <= limit) {
+      const cursor = `${this.#generation}:0`;
+      const partial =
+        head +
+        fence(["Partial changes", ...delta.map((row) => row.text), `next=${cursor}`].join("\n"), {
+          maxLines: limit,
+        });
+      if (Buffer.byteLength(partial) * 2 <= bytes) {
+        this.#preview = { text: partial, limit };
+        this.#cursors.set(cursor, 0);
+        this.#issue(delta);
+        return partial;
+      }
+    }
+  }
+  #issue(rows: Row[]) {
+    for (const { token } of rows) {
+      if (!token) continue;
+      const { raw, frame } = token;
+      this.#refs.set(`${this.#generation}:${raw}`, token);
+      if (frame) this.#frames.set(`${this.#generation}:${frame}`, raw);
+    }
   }
 }

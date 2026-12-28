@@ -39,12 +39,21 @@ export class View {
     this.#controls = new Controls(this.#refs, map, cfg, options, () => this.#steps);
     this.#guard = new Guard(this.#refs, this.#controls, options, cfg.browser.wait_timeout_seconds * 1000);
   }
-  async snapshot(cmd: Snapshot) {
+  async snapshot(cmd: Snapshot, compact = false) {
     return this.#field.snapshot(
       this.#refs.page,
-      () => this.#refs.snapshot(cmd, this.#controls.intents(), (tree) => this.#guard.reset(tree)),
+      () =>
+        this.#refs.snapshot(
+          cmd,
+          () => this.#controls.intents(),
+          (tree) => this.#guard.reset(tree),
+          compact,
+        ),
       !cmd.cursor,
     );
+  }
+  expandPartial(text: string) {
+    return this.#refs.expandPartial(text);
   }
   boot() {
     return this.#refs.mint();
@@ -88,6 +97,7 @@ export class View {
     if (step?.op === "goto") destination(this.#refs.page, step, this.#cfg);
     if (!step?.target || !interaction(step.op)) return;
     const { element } = await this.#controls.resolve(step);
+    if ((await element.count().catch(() => 0)) === 1) return;
     const timeout = this.#cfg.browser.wait_timeout_seconds * 1000;
     await element
       .first()

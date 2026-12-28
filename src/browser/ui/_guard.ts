@@ -1,6 +1,6 @@
 import type { JourneyStep } from "../../core/journey.ts";
 import { interaction } from "../../core/operations.ts";
-import { type Point, placed } from "../_frames.ts";
+import { placed } from "../_frames.ts";
 import type { Step } from "../types.ts";
 import { verifyArea } from "./_area.ts";
 import type { Control, Controls } from "./_control.ts";
@@ -29,11 +29,11 @@ function changes(step: Step) {
 const tabs = (step: Step) => step.op === "press" && step.value?.split("+").at(-1) === "Tab";
 const alone = (step: Step) => step.op === "press" && !step.target;
 async function uncovered(node: ElementHandle) {
-  let point = await read<Partial<Point> | null>(node, reachable);
+  let point = await node.evaluate(reachable, null);
   for (let frame = await node.ownerFrame(); point && frame?.parentFrame(); frame = frame.parentFrame()) {
     if (point.x === undefined || point.y === undefined) return true;
     const { owner, map } = await placed(frame);
-    point = await read<Partial<Point> | null>(owner, reachable, map({ x: point.x, y: point.y }));
+    point = await owner.evaluate(reachable, map({ x: point.x, y: point.y }));
   }
   return !!point;
 }

@@ -62,10 +62,10 @@ beforeAll(async () => {
   };
 });
 
-async function run(steps: unknown[], snapshot_id?: string) {
+async function run(steps: unknown[], snapshot_id?: string, burst = false) {
   const id = "b.aabbccddeeff.demo";
   let evidence: JourneyStep[] = [];
-  const out = await live.executeRecorded(v.parse(act, { steps, snapshot_id, run_id: id }), {
+  const out = await live.executeRecorded(v.parse(act, { steps, snapshot_id, run_id: id, burst }), {
     id,
     pages: ["/orders", "/result"],
     claim: () => true,
@@ -190,18 +190,25 @@ test("a passing check does not promote a source-only intent to browser evidence"
   expect(evidence).toEqual([]);
 });
 
-test("a busy map keeps the live action successful and omits its unsaved locator", async () => {
-  await live.execute(v.parse(act, { steps: [{ op: "goto", target: "/orders" }], snapshot: true }));
-  const writer = connectMap(join(root, ".dokimos/map.db"));
-  try {
-    writer.exec("BEGIN IMMEDIATE");
-    const { result, evidence } = await run([{ op: "hover", target: "css:#menu", save_as: "busy" }]);
-    expect(result?.ok, JSON.stringify(result)).toBe(true);
-    expect(evidence).toEqual([]);
-  } finally {
-    writer.close();
-  }
-});
+test.each([false, true])(
+  "a busy map keeps the live action successful and omits its unsaved locator (burst %s)",
+  async (burst) => {
+    await live.execute(v.parse(act, { steps: [{ op: "goto", target: "/orders" }], snapshot: true }));
+    const writer = connectMap(join(root, ".dokimos/map.db"));
+    try {
+      writer.exec("BEGIN IMMEDIATE");
+      const { result, evidence } = await run(
+        [{ op: "hover", target: "css:#menu", save_as: "busy" }],
+        undefined,
+        burst,
+      );
+      expect(result?.ok, JSON.stringify(result)).toBe(true);
+      expect(evidence).toEqual([]);
+    } finally {
+      writer.close();
+    }
+  },
+);
 
 test("a text check keeps its result without attributing it to a replacement element", async () => {
   await live.execute(v.parse(act, { steps: [{ op: "goto", target: "/orders" }] }));

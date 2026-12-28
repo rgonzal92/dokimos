@@ -95,7 +95,7 @@ export function validateAct(cmd: Act) {
   if (!/^[a-zA-Z0-9][\w.-]{0,79}$/.test(run) || !steps.length || steps.length > 20)
     throw new UiError("Use 1 to 20 steps and a simple run ID.");
   const filtered = cmd.scope !== null || find !== null;
-  if (filtered && !cmd.snapshot) throw new UiError("Use snapshot=true for find or scope.");
+  if (filtered && cmd.snapshot === false) throw new UiError("Use snapshot=true for find or scope.");
   if (find != null && (!find.trim() || find.trim().length > 80))
     throw new UiError("Use 1 to 80 nonblank characters for find.");
   if (cmd.burst && steps.some((s) => s.op === "eval" || (s.op === "press" && !s.target?.trim())))
