@@ -399,7 +399,7 @@ export class Monitor {
     await this.check();
     return result;
   }
-  async settle() {
+  async settle(wait: (ms: number) => Promise<void> = sleep) {
     const start = this.#now(),
       deadline = start + this.#cfg.browser.settle_timeout_seconds * 1000;
     while (!this.#closed && this.#now() < deadline) {
@@ -414,13 +414,15 @@ export class Monitor {
         this.#last = this.#now();
         continue;
       }
-      const quiet = 50 - (this.#now() - Math.max(start, this.#last));
-      if (!this.#busy && quiet <= 0) {
+      const now = this.#now();
+      const quiet = 50 - (now - Math.max(start, this.#last));
+      const busy = this.#busy;
+      if (!busy && quiet <= 0) {
         this.#opening = this.#loading = false;
         await this.#notices.finish(deadline - this.#now());
         return;
       }
-      await sleep(Math.min(20, deadline - this.#now()));
+      await wait(Math.min(20, busy ? 20 : quiet, deadline - now));
     }
     for (const request of [...this.#pending().keys(), ...this.#documents]) this.#overdue.add(request);
   }

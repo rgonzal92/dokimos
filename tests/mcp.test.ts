@@ -207,7 +207,7 @@ test("map and info-only calls use no browser action and use a live clock", async
     expect.objectContaining({ target: "/projects", mode: "trace" }),
   );
   expect(result?.result).toMatchObject({
-    content: [{ type: "text", text: expect.stringMatching(/^Saved 日本\nusage bytes=12 ms=\d+$/) }],
+    content: [{ type: "text", text: "Saved 日本" }],
   });
   expect(
     JSON.stringify((await server.reply(call("browser_snapshot", { info_only: true })))?.result),
@@ -235,4 +235,25 @@ test.each([2, 16, 17])("a departing client cancels the host with %i requests out
   expect(execute).toHaveBeenCalledTimes(1);
   const closed = await server.reply(call("browser_reset"));
   expect(closed?.result).toMatchObject({ isError: true, content: [{ text: "Connection closed." }] });
+});
+
+test("action replies preserve evidence and actionable cache outcomes without routine telemetry", async () => {
+  const result = {
+    ok: true,
+    steps_completed: 3,
+    current_url: "/orders",
+    errors_observed: [],
+    evidence: { console: 0, request: 0 },
+    cache: [
+      [1, "reused", "name"],
+      [2, "stored", "title"],
+      [3, "unknown", "apply"],
+    ],
+  };
+  const execute = vi.fn().mockResolvedValue({ result, text: "", error: "" });
+  const server = new Server("/work", { browser: { execute, info: () => "", close: async () => {} } });
+  const response = await server.reply(call("browser_act", { steps: [{ op: "click", target: "apply" }] }));
+  expect(response?.result).toMatchObject({
+    content: [{ text: JSON.stringify({ ...result, cache: result.cache.slice(1) }) }],
+  });
 });

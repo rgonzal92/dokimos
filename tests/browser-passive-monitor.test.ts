@@ -903,3 +903,36 @@ test("an oversized GraphQL result stays incomplete", async () => {
     graphql_checked: 0,
   });
 });
+
+test("settling ends after 50 quiet milliseconds, including a request just before the cutoff", async () => {
+  await monitor.close();
+  await page.goto(base);
+  serve("/slow", "offline", 500);
+  let now = 0;
+  const fail = () =>
+    Promise.all([
+      page.waitForEvent("requestfinished", (request) => request.url().endsWith("/slow")),
+      page.evaluate(async () => {
+        await fetch("/slow");
+      }),
+    ]);
+  const sleep = async (ms: number) => {
+    const until = now + ms;
+    if (now < 49 && until >= 49) {
+      now = 49;
+      await fail();
+    }
+    now = until;
+  };
+  monitor = new Monitor(page, config(), root, () => now);
+  monitor.begin("orders");
+  await monitor.settle(sleep);
+  expect(now).toBe(99);
+  expect(monitor.take().counts.http).toBe(1);
+  now = 125;
+  await fail();
+  monitor.begin("next");
+  await monitor.settle(sleep);
+  expect(now).toBe(175);
+  expect(monitor.take().counts).toMatchObject({ http: 0, unassigned_http: 1 });
+});

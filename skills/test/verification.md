@@ -207,6 +207,13 @@ A conflict blocks that expectation. An observed pass cannot settle it.
 
 ## Evidence
 
+- `Partial changes` proves neither absence nor a Live Effect. Only printed
+  Refs are usable. After a changing call, discard earlier IDs and Refs even
+  for untouched fields. Batch verified fields and submission when safe and
+  authorized, or use independently verified Intent Locators. Use the returned
+  Cursor to see the captured view from the start. Take a fresh Snapshot on
+  uncertainty. Never repeat a step to retrieve the view.
+
 For relevant media, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/attachments.md` before requesting attachment metadata or relying on media. Require approved read-only access. Never fetch links.
 
 - A fresh attributable toast may prove rejection. It cannot prove the value

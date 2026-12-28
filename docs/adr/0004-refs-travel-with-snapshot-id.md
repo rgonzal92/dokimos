@@ -69,3 +69,22 @@ After an entry, a later click or hover may name a control that is not shown yet.
 Dokimos waits for it when its turn comes and applies the same record rules. It
 still refuses a known conflict, or an entry into a control not yet shown,
 before the first step.
+
+## Amendment on partial replies (0.2.22)
+
+Keep full bounded Snapshots as the default. A test host can select compact
+replies for actions that omit `snapshot`. This changes no tool parameters.
+Explicit true still requests a full view and false still suppresses routine
+output. Safety and recovery reads apply in either case.
+
+A partial reply uses the same fresh, validated view as a full reply. It can
+issue Refs only for controls it prints. Its Cursor lets the caller read
+the whole captured view from the beginning without another action. Keep
+one view per tab. When a failure or dialog is reported after capture, use
+the ordinary view and withdraw any unprinted Refs.
+
+Changing calls still spend earlier IDs. A form filled one field at a time
+can therefore require several additional Cursor calls. Prefer a permitted
+batch or verified Intent Locators. Never carry an old Ref forward. Measure
+complete conversations, including recovery and rediscovery, before
+changing the default. Reply bytes alone cannot establish a token saving.

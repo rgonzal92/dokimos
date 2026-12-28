@@ -202,3 +202,32 @@ test("automatic learning cannot replace a different old button before its first 
   ]);
   expect(nav.getLocator(db, old.page_id, old.intent)).toEqual(old);
 });
+
+test("first learning never overwrites a conflicting seed published while an action was running", () => {
+  const visit = nav.visit(db, "/orders/42");
+  expect(visit[1]).toBe(0);
+  const anchor = v.parse(locator, { page_id: visit[1], intent: "save", test_id: "live" });
+  const save = nav.rememberControl(db, visit, { anchor, cached: null });
+  const other = connectMap(path);
+  try {
+    const page_id = nav.ensurePage(other, "/orders/:id");
+    const seed = { ...anchor, page_id, test_id: "updated" };
+    nav.replaceSourceSeeds(other, { controls: [seed] }, 1);
+    expect(save()).toEqual(["unknown", "save"]);
+    expect(nav.getLocator(db, page_id, "save")).toEqual(seed);
+    expect(nav.isSource(db, seed)).toBe(true);
+    expect(nav.listRouteSamples(db, "/orders/:id")).toEqual([]);
+  } finally {
+    other.close();
+  }
+});
+
+test("a new fixed declaration cannot redirect pending learning to another Page", () => {
+  const visit = nav.visit(db, "/orders/42");
+  const anchor = v.parse(locator, { page_id: visit[1], intent: "save", test_id: "live" });
+  const save = nav.rememberControl(db, visit, { anchor, cached: null });
+  declare("/orders/42");
+  expect(save()).toEqual(["unknown", "save"]);
+  expect(nav.pageId(db, "/orders/:id")).toBe(0);
+  expect(nav.listLocators(db, nav.pageId(db, "/orders/42"))).toEqual([]);
+});

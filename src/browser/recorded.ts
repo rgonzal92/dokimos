@@ -145,7 +145,7 @@ async function series(db: Ledger, workspace: string, live: LivePage, cmd: Act, o
       break;
     p = nextCheck(db, workspace, single.run_id);
   } while (p);
-  if (many && cmd.snapshot && out.result && !out.result.snapshot)
+  if (many && cmd.snapshot !== false && out.result && !out.result.snapshot)
     out.result.snapshot = (await live.execute(v.parse(snapshot, {}))).text || undefined;
   if (i > 1) out.text += `\nRecorded ${i} checks. Review the run before continuing.`;
   return out;

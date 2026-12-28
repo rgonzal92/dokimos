@@ -4,7 +4,8 @@ import * as v from "valibot";
 import { allowed, loadConfig } from "../core/config.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import { snapshot } from "../core/models.ts";
-import { mappedRoute } from "../store/navigation.ts";
+import { interaction } from "../core/operations.ts";
+import { commitBurst, locate, mappedRoute } from "../store/navigation.ts";
 import { capture, location, pageAddress, stopPicture, tabPicture } from "./_capture.ts";
 import { differing, type StartCheck } from "./_start.ts";
 import { ApprovalError } from "./approval.ts";
@@ -23,6 +24,18 @@ function summary(error: unknown) {
   return "Browser interrupted. Inspect the current state. Never replay an action.";
 }
 const runOf = (cmd: Act) => cmd.run_id.replace(/^b\.[a-f0-9]{12}\./, "");
+function summarize(cmd: Act, result: StepResult) {
+  if (
+    process.env.DOKIMOS_COMPACT !== "1" ||
+    cmd.snapshot !== undefined ||
+    cmd.find ||
+    cmd.scope ||
+    cmd.screenshot
+  )
+    return false;
+  if (result.error) return false;
+  return cmd.steps.every((step) => interaction(step.op) && !step.dialog);
+}
 function journal(cmd: Act, binding?: Binding): JourneyStep[] | undefined {
   return binding?.recorded && !cmd.steps.some((step) => step.dialog) ? [] : undefined;
 }
@@ -240,7 +253,7 @@ export class LivePage {
       if (stop_screenshot) result.stop_screenshot = stop_screenshot;
     }
     result.error = refused && !known(e) ? "Control unavailable. Check the target and scope." : summary(e);
-    if (e instanceof StaleError && cmd.snapshot && !prior.steps_completed)
+    if (e instanceof StaleError && cmd.snapshot !== false && !prior.steps_completed)
       result.snapshot = await this.#shot().catch(() => undefined);
     return result;
   }
@@ -264,6 +277,8 @@ export class LivePage {
     result.evidence = data.counts;
     if (data.dialogs.length) result.dialogs = data.dialogs;
     if (data.tabs.length) result.tabs = data.tabs;
+    if (result.snapshot && (result.error || data.errors.length || data.dialogs.length || data.tabs.length))
+      result.snapshot = this.#view.expandPartial(result.snapshot);
     if (!this.#unsafe) {
       const { details, dropped, raw } = data;
       binding?.diagnostics?.({ details, dropped, raw });
@@ -277,6 +292,13 @@ export class LivePage {
     try {
       const obs = await this.#dispatch(step, cmd, journey);
       record(result, obs);
+      if (!result.error && ["goto", "back", "reload"].includes(step.op)) {
+        const address = pageAddress(this.#cfg, this.#page);
+        return () => {
+          if (address) locate(this.#map, address);
+          return {};
+        };
+      }
       if (!result.error || obs.check_failed) return obs.commit;
     } finally {
       this.#monitor.expectDialog();
@@ -308,11 +330,11 @@ export class LivePage {
     }
     if (cmd.burst) await this.#monitor.settle();
     await this.#check();
-    if (cmd.burst) finishBurst(pending, result, journey);
+    if (cmd.burst) finishBurst(this.#map, pending, result, journey);
   }
-  async #shot(query: v.InferInput<typeof snapshot> = {}) {
+  async #shot(query: v.InferInput<typeof snapshot> = {}, compact = false) {
     try {
-      return await this.#view.snapshot(v.parse(snapshot, query));
+      return await this.#view.snapshot(v.parse(snapshot, query), compact);
     } catch (e) {
       await this.#check();
       return `Snapshot unavailable. ${summary(e)}`;
@@ -322,8 +344,11 @@ export class LivePage {
     this.#monitor.advance(`evidence after ${result.steps_completed} completed steps`);
     location(this.#cfg, this.#map, this.#page, result);
     if (result.halted === "unsent") result.snapshot = await this.#shot();
-    else if (cmd.snapshot || cmd.steps[0]?.op === "scroll")
-      result.snapshot = await this.#shot({ scope: cmd.scope, find: cmd.find, snapshot_id: cmd.snapshot_id });
+    else if (cmd.snapshot !== false || cmd.steps[0]?.op === "scroll")
+      result.snapshot = await this.#shot(
+        { scope: cmd.scope, find: cmd.find, snapshot_id: cmd.snapshot_id },
+        summarize(cmd, result),
+      );
     if (result.current_url && (cmd.screenshot || result.error)) {
       await this.#check();
       await capture(this.#target(this.#page, runOf(cmd)), result, {
@@ -337,8 +362,14 @@ export class LivePage {
   }
 }
 
-function finishBurst(pending: (() => StepObservation)[], result: StepResult, journey?: JourneyStep[]) {
-  if (!result.error) {
-    for (const commit of pending) learned(result, commit());
+function finishBurst(
+  db: MapDb,
+  pending: (() => StepObservation)[],
+  result: StepResult,
+  journey?: JourneyStep[],
+) {
+  const saved = !result.error && commitBurst(db, pending);
+  if (saved) {
+    for (const item of saved) learned(result, item);
   } else journey?.splice(0);
 }

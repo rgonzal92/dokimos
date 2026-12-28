@@ -53,6 +53,27 @@ export function listRouteSamples(db: Database, route: string, limit = 2) {
     .all(route, limit);
 }
 
+export function visit(db: Database, url: string) {
+  const route = url ? mappedRoute(db, url) : null;
+  return [route, route ? pageId(db, route) : 0, url] as const;
+}
+
+type Visit = ReturnType<typeof visit>;
+
+function learnAt<T>(db: Database, [route, id, url]: Visit, save: (page: number) => T | null) {
+  return browserWrite(
+    db,
+    () => {
+      if (!route || mappedRoute(db, url) !== route || (id && id !== pageId(db, route))) return null;
+      const page = id || ensurePage(db, route);
+      const result = save(page);
+      if (result !== null) learnRouteSample(db, page, url);
+      return result;
+    },
+    () => undefined,
+  );
+}
+
 export function locate(db: Database, url: string, now = Date.now) {
   return browserWrite(
     db,
@@ -127,18 +148,31 @@ export function mappedRoute(db: Database, url: string, { ignoreCase = false, lit
   return saved;
 }
 
-const selectLocator = `SELECT page_id,p.intent,area,frame_chain,test_id,aria_role,aria_name,stable_selector
-  FROM page_locators p JOIN locator_cache USING(locator_id)`;
+const fields = "page_id,p.intent,area,frame_chain,test_id,aria_role,aria_name,stable_selector";
+const links = "FROM page_locators p JOIN locator_cache USING(locator_id)";
+const selectLocator = `SELECT ${fields} ${links}`;
 
 function normalized(row: Locator) {
   if (row.area === null) delete row.area;
   return row;
 }
 export function getLocator(db: Database, page: number, intent: string) {
+  if (!page) return;
   const row = db
     .prepare<[number, string], Locator>(`${selectLocator} WHERE page_id=? AND p.intent=?`)
     .get(page, intent);
   return row && normalized(row);
+}
+
+export function intentNames(db: Database, page: number) {
+  if (!page) return [];
+  return db
+    .prepare<[number], string>(
+      `SELECT intent FROM page_locators WHERE page_id=? AND ${reusableIntent}
+       ORDER BY hit_count DESC,intent LIMIT 25`,
+    )
+    .pluck()
+    .all(page);
 }
 
 export function listLocators(db: Database, page: number) {
@@ -151,6 +185,7 @@ export function listLocators(db: Database, page: number) {
 }
 
 export function pageFrame(db: Database, page: number) {
+  if (!page) return "";
   return (
     db.prepare<[number], string>("SELECT frame_chain FROM pages WHERE page_id=?").pluck().get(page) ?? ""
   );
@@ -244,6 +279,51 @@ export function commitLocator(
   );
 }
 
+function association(db: Database, page: number, intent: string) {
+  if (!page) return;
+  type Row = Locator & { seeded: number; a11y_regressed: number; owner_node_id: number | null };
+  const row = db
+    .prepare<[number, string], Row>(
+      `SELECT ${fields},seeded,a11y_regressed,owner_node_id ${links} WHERE page_id=? AND p.intent=?`,
+    )
+    .get(page, intent);
+  if (!row) return;
+  const { seeded, a11y_regressed, owner_node_id, ...locator } = row;
+  return { locator: normalized(locator), seeded, a11y_regressed, owner_node_id };
+}
+
+export function rememberControl(
+  db: Database,
+  location: Visit,
+  { anchor, cached, frame }: { anchor: Locator | null; cached: Locator | null; frame?: [number, string] },
+  pending?: Locator,
+) {
+  const old = anchor ? association(db, location[1], anchor.intent) : undefined;
+  return () => {
+    const outcome = learnAt(db, location, (page) => {
+      const bind = (item: Locator) => ({ ...item, page_id: page });
+      if (anchor) {
+        const current = association(db, page, anchor.intent);
+        if (pending) {
+          if (current?.seeded || !isDeepStrictEqual(current?.locator, bind(pending))) return null;
+        } else if (!isDeepStrictEqual(current, old)) return null;
+      }
+      const result = commitLocator(
+        db,
+        anchor && bind(anchor),
+        cached && bind(cached),
+        frame && [page, frame[1]],
+      );
+      return result[0] === "unknown" ? null : result;
+    });
+    return outcome === null && anchor ? (["unknown", anchor.intent] as const) : outcome;
+  };
+}
+
+export function rememberEvidence(db: Database, location: Visit, anchor: Locator) {
+  return learnAt(db, location, (page) => saveEvidence(db, { ...anchor, page_id: page }) || null);
+}
+
 export function saveEvidence(db: Database, anchor: Locator, now = Date.now): boolean {
   return browserWrite(
     db,
@@ -262,7 +342,17 @@ export function saveEvidence(db: Database, anchor: Locator, now = Date.now): boo
   );
 }
 
+export function commitBurst<T>(db: Database, pending: (() => T)[]) {
+  if (!pending.length) return [];
+  return browserWrite(
+    db,
+    () => pending.map((commit) => commit()),
+    () => undefined,
+  );
+}
+
 function browserWrite<T, U>(db: Database, save: () => T, onBusy: () => U) {
+  if (db.inTransaction) return save();
   try {
     return write(db, save, 100);
   } catch (error) {

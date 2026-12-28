@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as v from "valibot";
-import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { Browser, profileId } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
@@ -15,6 +15,8 @@ import { ensurePage, getLocator } from "../src/store/navigation.ts";
 import { evaluateRun, finishRun, planBatch, readRun, record, startRun } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
 
+const fields = ["Town", "Colour", "Street", "House", "Item"];
+const form = fields.map((name) => `<input data-testid="${name}" aria-label="${name}">`).join("");
 const html = `<!doctype html><title>Items</title><link rel=icon href="data:,"><h1>Items</h1>
 <button onclick="fetch('/add',{method:'POST'})">Add</button>
 <button onclick="panel.hidden=false;old.remove()">Open</button><button id=old>Old</button>
@@ -30,7 +32,13 @@ const html = `<!doctype html><title>Items</title><link rel=icon href="data:,"><h
 <button onclick="setInterval(()=>{if(confirm('Erase?'))fetch('/erase',{method:'POST'})},90)">Storm</button>
 <button onmousedown="for(const t=Date.now();Date.now()-t<6000;);">Freeze</button>
 <button onclick="setTimeout(()=>{if(confirm('Erase?'))fetch('/erase',{method:'POST'})},1500)">Later</button><div style="position:relative"><button>Covered</button>
-<div style="position:absolute;inset:0;background:#fff"></div></div>`;
+<div style="position:absolute;inset:0;background:#fff"></div></div>${form}
+<button onclick="done.textContent='Review'; message.hidden=false; document.querySelector('[data-testid=Town]').setAttribute('aria-invalid','true');this.disabled=true">Validate</button>
+<button onclick="history.pushState(null,'','?item=private')">Next</button>
+<button onclick="records.hidden=false">Show</button><ul id=records hidden><li><button onclick="this.textContent='Second'">First</button></li></ul>
+<div role=alert id=message hidden>Required</div>
+<button onclick="console.error('failed')">Fail</button>
+<button onclick="modal.showModal()">Inspect</button><dialog id=modal>Inspect item</dialog>`;
 let hits: string[] = [];
 const app = createServer((req, res) => {
   hits.push(req.url ?? "");
@@ -467,3 +475,116 @@ test("a halted round counts toward PASS only when a later round completes the ca
   assess(saved.batch);
   expect(evaluateRun(db, "trial", workspace).results[0]?.verdict).toBe("PASS");
 }, 40000);
+
+describe("compact candidate", () => {
+  beforeAll(() => {
+    const previous = process.env.DOKIMOS_COMPACT;
+    process.env.DOKIMOS_COMPACT = "1";
+    return () => {
+      if (previous === undefined) delete process.env.DOKIMOS_COMPACT;
+      else process.env.DOKIMOS_COMPACT = previous;
+    };
+  });
+  test("recorded replies retire old IDs and list only changed controls before Cursor retrieval", async () => {
+    const { next, goto } = await open();
+    const target = goto.snapshot?.match(/(e\d+) button Add/)?.[1];
+    expect(target).toBeTruthy();
+    const clicked = await send(next, [{ op: "click", target: "role:button:Open" }]);
+    const text = clicked.snapshot ?? "";
+    expect(text, clicked.error ?? "").toContain("Partial");
+    expect(text).toContain("Removed: button Old");
+    expect(text).toContain("button Save");
+    expect(text).not.toContain("button Add");
+    const id = idOf(text);
+    expect(id).not.toBe(next);
+    expect((await send(next, add)).error).toContain("already ran");
+    expect((await send(id, [{ op: "click", target }])).error).toContain("Unlisted");
+    const cursor = text.match(/next=(s\d+:0)/)?.[1];
+    expect(cursor).toBeTruthy();
+    const full = await client.execute(v.parse(snapshot, { cursor }));
+    expect(idOf(full.text)).toBe(id);
+    expect(full.text).toContain("button Add");
+    const clickedAgain = await send(id, [{ op: "click", target }], { snapshot: true });
+    expect(clickedAgain.snapshot).toContain("button Add");
+    expect((await client.execute(v.parse(snapshot, { cursor }))).error).toContain("Invalid cursor");
+    expect(added()).toBe(1);
+  }, 30000);
+
+  test.each(["batch", "refs", "names"])(
+    "recorded form entry with %s",
+    async (mode) => {
+      let {
+        goto: { snapshot: text },
+      } = await open();
+      if (mode === "names") {
+        const saved = await send(
+          idOf(text),
+          fields.map((name) => ({ op: "wait", target: `testid:${name}`, save_as: name })),
+        );
+        expect(saved.ok, saved.error ?? "").toBe(true);
+        text = saved.snapshot;
+      }
+      const pending: Act["steps"] = [];
+      let calls = 0;
+      for (const name of fields) {
+        const target = mode === "names" ? name : text?.match(new RegExp(`(e\\d+) textbox ${name}`))?.[1];
+        expect(target, text).toBeTruthy();
+        pending.push({ op: "fill", target, value: "Synthetic" });
+        if (mode === "batch" && pending.length < 5) continue;
+        const result = await send(idOf(text), pending.splice(0));
+        expect(result.ok, result.error ?? "").toBe(true);
+        text = result.snapshot;
+        expect(text).toContain("Partial");
+        expect(text).not.toMatch(/Synthetic|textbox Item/);
+        if (mode === "refs" && name !== fields.at(-1)) {
+          const cursor = text?.match(/next=(s\d+:0)/)?.[1];
+          expect(cursor).toBeTruthy();
+          text = (await client.execute(v.parse(snapshot, { cursor }))).text;
+          expect(text).not.toContain("Synthetic");
+          calls++;
+        }
+      }
+      expect(calls).toBe(mode === "refs" ? 4 : 0);
+    },
+    30000,
+  );
+
+  test.each(["Fail", "Delete"])(
+    "an unexpected browser signal from %s returns the full view",
+    async (name) => {
+      const { next } = await open();
+      const result = await send(next, [{ op: "click", target: `role:button:${name}` }]);
+      if (name === "Fail") expect(result.errors_observed.length).toBeGreaterThan(0);
+      else expect(result.dialogs).toHaveLength(1);
+      expect(result.snapshot).toContain("button Add");
+      expect(result.snapshot).not.toContain("Partial changes");
+    },
+    30000,
+  );
+
+  test("same-document navigation and changed record controls require a full view", async () => {
+    const { next } = await open();
+    const moved = await send(next, [{ op: "click", target: "role:button:Next" }]);
+    expect(moved.snapshot).toContain("button Add");
+    expect(moved.current_url).not.toContain("private");
+    const shown = await send(idOf(moved.snapshot), [{ op: "click", target: "role:button:Show" }]);
+    const target = shown.snapshot?.match(/(e\d+) button First/)?.[1];
+    expect(target).toBeTruthy();
+    const changed = await send(idOf(shown.snapshot), [{ op: "click", target }]);
+    expect(changed.snapshot).toContain("button Second");
+    expect(changed.snapshot).toContain("button Add");
+  }, 30000);
+
+  test("replies carry visible feedback and fall back to the full view when a dialog opens", async () => {
+    const { next } = await open();
+    const updated = await send(next, [{ op: "click", target: "role:button:Validate" }]);
+    expect(updated.snapshot).toContain("Partial");
+    expect(updated.snapshot).toContain("Required");
+    expect(updated.snapshot).toContain("Review");
+    expect(updated.snapshot).toContain("textbox Town [invalid=True]");
+    expect(updated.snapshot).toContain("button Validate [disabled=True]");
+    const modal = await send(idOf(updated.snapshot), [{ op: "click", target: "role:button:Inspect" }]);
+    expect(modal.snapshot).toContain("Inspect item");
+    expect(modal.snapshot).toContain("button Add");
+  }, 30000);
+});

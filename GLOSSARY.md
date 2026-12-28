@@ -309,6 +309,10 @@ kept the entered value. The field value itself stays in the browser.
 **Snapshot**: A bounded view of the controls and text currently exposed on a
 page or frame. It prints its Snapshot ID once and lists each control with a Ref.
 
+**Partial changes**: A shorter Snapshot showing changes since a comparable
+view. Only the controls it lists have usable Refs. Its Cursor starts at the
+beginning of the captured view. Omitted content may still be present.
+
 **Snapshot ID**: The identifier on a Snapshot's first line, such as `s12`. A
 browser call that uses short Refs names it once. In a run it also authorizes one
 call that changes the page, so sending that call again is refused.
