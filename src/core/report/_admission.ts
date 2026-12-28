@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { knownId } from "../config.ts";
+import { interaction, snapshotId } from "../operations.ts";
 import { isPrivate, printable } from "../sanitize.ts";
 import { exact, isRead, recovery, type State, same, selected, stops } from "./_state.ts";
 import {
@@ -178,6 +179,23 @@ function single(d: Decision, b: Batch, label: string) {
     "Confirm this exact expectation with the user.",
   );
 }
+function stability(d: Decision, b: Batch) {
+  ensure(
+    d.rule === "Current" && d.general && ["Render", "Interact"].includes(d.expected),
+    "Stability requires a reviewed General QA Render or Interact expectation.",
+  );
+  ensure(
+    !b.visit &&
+      !b.navigation &&
+      !d.intermittent &&
+      !b.scan &&
+      !b.verify_api &&
+      !b.checks.length &&
+      (!b.snapshot_id || snapshotId.test(b.snapshot_id)),
+    "Request stability alone on the current Page.",
+  );
+}
+
 function special(c: Case, d: Decision, b: Batch) {
   const { api, accessibility: scan } = c;
   if (api)
@@ -188,7 +206,7 @@ function special(c: Case, d: Decision, b: Batch) {
   if (b.scan || b.verify_api)
     ensure(
       b.scan !== b.verify_api &&
-        /^s\d{1,13}$/.test(b.snapshot_id) &&
+        snapshotId.test(b.snapshot_id) &&
         !b.checks.length &&
         !b.visit &&
         !d.intermittent &&
@@ -217,7 +235,7 @@ function liveBinding(c: Case, d: Decision, b: Batch) {
     ensure(
       !b.row &&
         !b.frame &&
-        (!b.snapshot_id || b.scan || b.verify_api) &&
+        (!b.snapshot_id || b.scan || b.verify_api || b.stability) &&
         (!c.protected || d.rule === "Prerequisite"),
       "Verify live prerequisites for this case.",
     );
@@ -225,7 +243,7 @@ function liveBinding(c: Case, d: Decision, b: Batch) {
   }
   const id = b.snapshot_id;
   ensure(
-    /^s\d{1,13}$/.test(id) &&
+    snapshotId.test(id) &&
       !!d.live.identity === !!b.row &&
       !!d.live.frame_origin === !!b.frame &&
       (!b.frame || new RegExp(`^${id}:f[0-9]+$`).test(b.frame)) &&
@@ -264,6 +282,7 @@ function issue(s: State, c: Case, b: Batch) {
   for (const e of s.events)
     if (e.kind === "batch" && same(e, b)) ensure(e.record === b.record, "Keep one record per attempt.");
   recovery(s, b);
+  if (b.stability) stability(d, b);
   special(c, d, b);
   if (b.visit) prerequisites(b.visit.live);
   liveBinding(c, d, b);
@@ -320,11 +339,21 @@ export function admit(s: State, e: Entry) {
   if (e.kind === "batch") issue(s, c, e);
   if (e.kind === "assessment") assess(s, c, e);
 }
+function oneMeasurement(d: Decision, ops: string[]) {
+  const [op] = ops;
+  const interact = d.expected === "Interact" && interaction(op ?? "");
+  ensure(
+    ops.length === 1 && (op === "check" || op === "wait" || interact),
+    "Use one stability check or wait, or one Interact action.",
+  );
+}
+
 export function actions(s: State, b: Batch, ops: string[]) {
   const d = exact(s, b).decision;
   ensure(ops.length > 0 && ops.length <= 20, "Supply 1 to 20 operations.");
   if (b.verify_api || d.rule === "Preparation")
     ensure(ops.length === 1 && ops[0] === "click", "Use one approved click.");
+  if (b.stability) oneMeasurement(d, ops);
   if (b.scan || d.intermittent) ensure(ops.length === 1 && ops[0] === "check", "Use one UI Check.");
   if (d.live)
     ensure(

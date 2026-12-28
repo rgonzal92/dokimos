@@ -59,3 +59,49 @@ for the script, notice and licenses. Run the four accepted rules in
 the isolated world with messaging disabled. A failed page check, changed
 document or incomplete frame inventory leaves a Gap. Save only verified
 results linked to the triggering case.
+
+## Stability Checks in 0.2.7
+
+Request stability on an individual batch under a personally reviewed General
+QA Render or Interact expectation. The flag grants no action permission and
+adds no MCP tool or argument. Keep navigation, API checks, grouped checks
+and accessibility scans separate.
+
+Use Chromium's PerformanceObserver in isolated worlds for the current
+document and its same-origin descendants. Compare the DevTools inventory
+with Playwright's live frames. Record omitted opaque or cross-origin frames
+as a Gap. Reject changed documents and incomplete measurements. Disconnect
+after the action and two animation frames. A separate timeout bounds cleanup.
+
+Sum layout-shift scores only where Chromium reports no recent input. This
+action window differs from a whole visit's web performance score. Keep up
+to three distinct hints drawn from a closed list of standard roles and
+tags. Count long tasks of at least 200 ms from the main frame once, including
+work attributed to same-origin children. Keep only totals, the longest
+duration and bounded Gap reasons. Never return node IDs, attributes, page
+content, form values or a raw timeline. Apply the grading rules in ADR 0016.
+
+### Visible browser benchmark
+
+On Linux with Node 24.19.0 and Chromium 159.0.8154.112, run
+`DOKIMOS_BENCHMARK=1 node_modules/.bin/vitest run tests/browser-stability-hosts.test.ts --reporter=verbose --silent=false`.
+Each host ran 12 alternating pairs of baseline and measured checks against
+the same Snapshot Ref. The Shared Browser used its detached owner. A separate
+warm-up first verified a real layout shift and a 640 ms blocking task and
+checked that the same Ref still worked.
+
+| Host | Mode | Action ms p50 / p95 | Reply bytes p50 / p95 | Stability field bytes p50 / p95 |
+| --- | --- | --- | --- | --- |
+| Local | Baseline | 88.42 / 96.57 | 366 / 366 | 0 / 0 |
+| Local | Measured | 92.00 / 106.21 | 366 / 366 | 101 / 101 |
+| Shared Browser | Baseline | 91.23 / 97.84 | 366 / 366 | 0 / 0 |
+| Shared Browser | Measured | 91.08 / 93.48 | 366 / 366 | 101 / 101 |
+
+Timings cover browser execution and journal writes. Issuing the batch and
+reading the saved result fall outside the timer. Bytes count the serialized
+browser reply and the contribution of the stability field to the observation.
+Use nearest rank. With 12 observations p95 is the maximum. These numbers
+describe this fixture only. Measured batches skip Playwright Draft capture,
+so the comparison includes both changes. Both hosts preserved browser state
+and issued zero requests after page setup. Discovery still returns four
+tool definitions totaling 1,887 UTF-8 bytes.

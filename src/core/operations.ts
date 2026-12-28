@@ -15,3 +15,6 @@ export const operations = [
 ] as const;
 export const modes = ["find", "trace", "impact", "unresolved", "context"] as const;
 export const observedPrefix = ":observed:";
+
+export const snapshotId = /^s\d{1,13}$/;
+export const interaction = (op: string) => ["click", "fill", "select", "press", "hover"].includes(op);

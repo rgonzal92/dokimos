@@ -129,7 +129,8 @@ function linked(r: Rollout, c: Case, fix: string) {
     r.components.some((p) => p.component === name && (p.correction === fix || p.links.includes(fix))),
   );
 }
-export function scope(c: Case, d: Decision) {
+export function scope(c: Case, { decision: d, proof }: Attempt) {
+  const measured = proof.filter((o) => o.began.binding.stability).map((o) => o.began.ops);
   const { general: g, live: l } = d;
   return [
     c.transition,
@@ -138,6 +139,7 @@ export function scope(c: Case, d: Decision) {
     c.prerequisites.toSorted(),
     g && [g.application, g.role, g.prerequisites],
     l && [l.account, l.agency, l.role, l.identity, l.state, l.flags, l.settings, l.comparison],
+    ...(measured.length ? [{ stability: measured }] : []),
   ];
 }
 function fixed(s: State, c: Case, old: Attempt, now: Attempt) {
@@ -154,14 +156,14 @@ function fixed(s: State, c: Case, old: Attempt, now: Attempt) {
     before.revision_source === "unknown"
   )
     return false;
-  const identity = (rule: Decision) => [
-    rule.expected,
-    rule.source,
-    rule.conditions,
-    rule.checkpoint,
-    scope(c, rule),
+  const identity = (attempt: Attempt) => [
+    attempt.decision.expected,
+    attempt.decision.source,
+    attempt.decision.conditions,
+    attempt.decision.checkpoint,
+    scope(c, attempt),
   ];
-  if (!isDeepStrictEqual(identity(old.decision), identity(d))) return false;
+  if (!isDeepStrictEqual(identity(old), identity(now))) return false;
   const release = s.deployments[now.epoch - 1];
   if (release)
     return (

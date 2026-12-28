@@ -31,6 +31,15 @@
    Never copy conditions from the plan as observations. If a check stops
    applying, record a Gap, preserve earlier evidence and continue independent cases.
 
+   For a Stability Check add `"stability":true` to one General QA Render
+   or Interact batch. Use one check or wait on the ready Page. To measure
+   an independently approved Interact action, use the flag on that action's
+   own batch, then finish with a separate read and screenshot. Keep burst
+   off. Never repeat the interaction to collect a missing measurement.
+   Inspect the Run Report. A shift score above 0.1 or a task longer than
+   500 ms supplies measured evidence of failure. A Gap prevents a stability
+   PASS. Keep other criteria separate.
+
    For `Persist` prepare the designated record first with independent permission.
    Use a transition. After the starting image, issue one authorized Save
    click alone. Capture visible success with a separate check or wait and
@@ -41,7 +50,7 @@
    For General QA finish with a successful read-only check or wait and
    screenshot on the reviewed Page. For `Interact` first perform the
    independently permitted ordinary interaction. Require a reproducible
-   current contradiction before FAIL. Confirm the same unexpected state in
+   current contradiction before FAIL. For visual contradictions confirm the same unexpected state in
    two final successful read-only checks or waits with separate images.
    Describe the repeated observation in `explanation`. Keep raw exception
    text out of the report. Expiry, a slow response,

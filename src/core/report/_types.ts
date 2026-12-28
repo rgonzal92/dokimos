@@ -1,5 +1,6 @@
 import * as v from "valibot";
 import { journeyStep } from "../journey.ts";
+import { stabilityResult } from "../stability.ts";
 
 const text = v.string(),
   flag = v.optional(v.boolean(), false),
@@ -251,6 +252,7 @@ const batch = v.strictObject({
   navigation: v.nullish(nav),
   verify_api: flag,
   scan: flag,
+  stability: v.optional(v.literal(true)),
 });
 const began = v.strictObject({ kind: v.literal("began"), binding: batch, at: num, ops: array });
 const result = v.strictObject({
@@ -297,6 +299,7 @@ const observation = v.strictObject({
   dropped: zero,
   raw_console: flag,
   scan: v.nullish(scan),
+  stability: v.optional(stabilityResult),
   api: v.nullish(v.strictObject({ status: v.nullish(num), gap: blank })),
 });
 const fault = v.strictObject({

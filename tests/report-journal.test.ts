@@ -22,9 +22,9 @@ const start = {
   cases: [order],
   selected: ["C1"],
 };
-function workspace() {
+function workspace(ownHome = true) {
   const root = mkdtempSync(join(tmpdir(), "grading-"));
-  vi.stubEnv("HOME", root);
+  if (ownHome) vi.stubEnv("HOME", root);
   const data = join(root, ".dokimos");
   mkdirSync(data, { mode: 0o700 });
   writeFileSync(join(data, "config.toml"), '[app]\nbase_url="https://app.test"\nrevision="abc"\n', {
@@ -1086,4 +1086,102 @@ test("private text and sign-in paths cannot become draft evidence", () => {
   ]) {
     expect(captureStep({ op: "goto" }, route)).toBeUndefined();
   }
+});
+
+import { reviewGeneral } from "./general-qa.ts";
+
+const measured = { ...batch, stability: true };
+const stable = {
+  cls_score: 0.1,
+  shift_count: 1,
+  freeze_count: 1,
+  max_blocking_ms: 500,
+  roles: ["region"],
+  gap: "",
+};
+function reviewed(expected: "Render" | "Interact" | "Withhold") {
+  const { root, db } = workspace(false);
+  const { general, source } = reviewGeneral(root, expected);
+  const criteria = [expected];
+  startRun(
+    db,
+    "trial",
+    { ...start, criteria, cases: [{ ...order, criteria, prerequisites: general.prerequisites }] },
+    root,
+  );
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root }).batch;
+  append({ ...decision, expected, source, general });
+  return { db, root, general, append };
+}
+
+test.each([
+  [stable, "PASS"],
+  [{ ...stable, cls_score: 0.100001 }, "FAIL"],
+  [{ ...stable, max_blocking_ms: 501 }, "FAIL"],
+  [{ ...stable, gap: "frames omitted" }, "BLOCKED"],
+  [{ ...stable, gap: "frames omitted", max_blocking_ms: 501 }, "FAIL"],
+  [{ ...stable, gap: "changed state" }, "BLOCKED"],
+  [{ ...stable, gap: "timeout", max_blocking_ms: 1700 }, "FAIL"],
+  [{ ...stable, gap: "timeout" }, "BLOCKED"],
+  [undefined, "BLOCKED"],
+] as const)("grades requested General QA measurements %j as %s", async (stability, verdict) => {
+  const { root, db, general, append } = reviewed("Render");
+  const id = append(measured);
+  const p = prepareBatch(db, root, id);
+  expect(() => p.claim(["click"])).toThrow(/stability/i);
+  expect(p.claim(["check"])).toBe(true);
+  p.observe(result(shot(root), { current_url: "https://app.test/items" }), stability ? { stability } : {});
+  append({ ...assess(id), general });
+  const output = await report(["trial"], "", root);
+  expect(output).toContain(`Ticket verdict ${verdict}`);
+  if (stability) {
+    expect(output).toContain(`"cls_score":${stability.cls_score}`);
+    expect(output).toContain(`"max_blocking_ms":${stability.max_blocking_ms}`);
+  }
+  if (stability?.gap || !stability) expect(output).toContain("Stability Gap");
+});
+
+test("an ordinary matching final read cannot hide a measured freeze on the interaction", async () => {
+  const { root, db, general, append } = reviewed("Interact");
+  const p = prepareBatch(db, root, append(measured));
+  expect(() => p.claim(["click", "check"])).toThrow(/stability/i);
+  expect(p.claim(["click"])).toBe(true);
+  const url = { current_url: "https://app.test/items" };
+  p.observe(result(shot(root, "trial", "before"), url), { stability: { ...stable, max_blocking_ms: 540 } });
+  const id = append(batch);
+  const read = prepareBatch(db, root, id);
+  read.claim(["check"]);
+  read.observe(result(shot(root), url));
+  append({ ...assess(id), general });
+  expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe("FAIL");
+});
+
+test("measuring stability needs its own approved Render or Interact batch", () => {
+  const { append } = reviewed("Withhold");
+  expect(() => append(measured)).toThrow(/Render or Interact/);
+});
+test("ordinary expectations cannot request or inject a measurement", () => {
+  const { root, db } = workspace();
+  startRun(db, "trial", start, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  expect(() => append([decision, measured])).toThrow(/Render or Interact/);
+  expect(() => append([decision, { ...batch, stability: stable }])).toThrow();
+  expect(() => append({ ...stable, kind: "observation" })).toThrow(/Browser/);
+});
+
+test("a safety stop during measurement persists the fault and forbids replay", () => {
+  const { root, db, append } = reviewed("Render");
+  const id = append(measured);
+  const p = prepareBatch(db, root, id);
+  expect(p.claim(["check"])).toBe(true);
+  p.observe(result("", { ok: false, steps_completed: 0, auth_expired: true }), {
+    safety: true,
+    stability: stable,
+  });
+  expect(readRun(db, "trial").slice(-2)).toMatchObject([
+    { kind: "observation", error: "safety" },
+    { kind: "fault", category: "safety" },
+  ]);
+  expect(p.claim(["check"])).toBe(false);
+  expect(() => prepareBatch(db, root, id)).toThrow(/replay/i);
 });

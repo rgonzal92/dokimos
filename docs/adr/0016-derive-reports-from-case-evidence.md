@@ -518,3 +518,23 @@ proof or it cannot fit. Export reads an assessed attempt or a Finding's linked
 batch and rechecks the current browser locator, including every frame. Decline
 partial, stale and historical attempts without this evidence. Drafts start
 skipped because even a verified click could have a live effect.
+
+## Explicit Stability Checks in 0.2.7
+
+Keep a Stability Check on its original browser observation. The batch flag
+records the request even if observation fails. Validate the bounded counters,
+score, duration, role hints and Gap reason before saving or grading. Leave
+earlier attempts and ordinary batches unchanged.
+
+For an otherwise decisive Render or Interact attempt, an unexpected shift
+score above 0.1 or a longest task above 500 ms establishes FAIL. A later
+clean read cannot cancel that observation. An omitted frame or a paint
+timeout leaves a Gap. Keep violations already measured in the covered
+frames. Missing, changed, timed out and truncated measurements cannot
+establish a match.
+
+Preserve the approved scope, live conditions, successful final read and
+screenshot requirements. A measured breach supplies its own evidence.
+A separate visual contradiction still requires two independent images.
+Include the sequence of measured operations in the evidence used to
+verify a correction. Do not export a test that drops a Stability Check.

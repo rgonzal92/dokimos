@@ -52,7 +52,7 @@ function deployed(a: Attempt, r?: Rollout): CaseEvidence["deployment"] {
 }
 function claimScope(c: Case, a: Attempt) {
   return {
-    scope: scope(c, a.decision),
+    scope: scope(c, a),
     components: c.dependencies,
     fix_components: c.fix_components,
     api: c.api ? JSON.stringify(c.api) : undefined,

@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { knownId } from "../config.ts";
 import { pageRoute } from "../endpoints.ts";
+import { interaction } from "../operations.ts";
+import { exceeded } from "../stability.ts";
 import { type Attempt, activity, type State } from "./_state.ts";
 import type { Assessment, Batch, Case, Decision, Observation, Start } from "./_types.ts";
 
@@ -68,17 +70,22 @@ function independent(d: Decision, proof: Observation[], a: Assessment) {
   return proof.length === plan.threshold && !last?.error;
 }
 const read = (o: Observation) => o.began.ops.every((op) => op === "wait" || op === "check");
+function stability(proof: Observation[]): Verdict {
+  let gap = false;
+  for (const o of proof) {
+    if (!o.began.binding.stability) continue;
+    if (o.stability && exceeded(o.stability)) return "FAIL";
+    if (!o.stability || o.stability.gap) gap = true;
+  }
+  return gap ? "BLOCKED" : "PASS";
+}
 function general(c: Case, d: Decision, a: Assessment, proof: Observation[]) {
   if (!isDeepStrictEqual(a.general, d.general) || proof.some((o) => o.error || o.route !== c.pages[0]))
     return false;
-  const failed = a.conclusion === "contradiction";
+  const failed = a.conclusion === "contradiction" && stability(proof) !== "FAIL";
   const reads = proof.slice(failed ? -2 : -1);
   if (!reads.every(read)) return false;
-  if (
-    d.expected === "Interact" &&
-    !proof.some((o) => o.began.ops.some((op) => ["click", "fill", "press", "select", "hover"].includes(op)))
-  )
-    return false;
+  if (d.expected === "Interact" && !proof.some((o) => o.began.ops.some(interaction))) return false;
   if (d.expected === "Persist") {
     const save = proof.findIndex((o) => o.began.ops.join() === "click"),
       after = proof[save + 1];
@@ -211,6 +218,8 @@ export function grade(s: State, c: Case, attempt: Attempt): Verdict {
     !consistent(s, c, attempt, a, last.began.binding)
   )
     return "BLOCKED";
+  const measured = stability(proof);
+  if (measured !== "PASS") return measured;
   return a.conclusion === "contradiction" ? "FAIL" : passive(c, proof);
 }
 export function images(proof: Observation[], readImage: ReadImage) {

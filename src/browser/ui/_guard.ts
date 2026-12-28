@@ -1,4 +1,5 @@
 import type { JourneyStep } from "../../core/journey.ts";
+import { interaction } from "../../core/operations.ts";
 import type { Step } from "../types.ts";
 import type { Control, Controls } from "./_control.ts";
 import { key, Records } from "./_records.ts";
@@ -21,7 +22,7 @@ function enters(step: Step) {
   );
 }
 function changes(step: Step) {
-  return ["click", "fill", "select", "press", "hover"].includes(step.op) || scripted(step);
+  return interaction(step.op) || scripted(step);
 }
 const tabs = (step: Step) => step.op === "press" && step.value?.split("+").at(-1) === "Tab";
 const alone = (step: Step) => step.op === "press" && !step.target;
