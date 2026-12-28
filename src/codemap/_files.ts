@@ -4,7 +4,7 @@ import { closeSync, fstatSync, lstatSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { blake3 } from "@noble/hashes/blake3.js";
-import { openDirectory, openRegular, readBounded } from "../core/files.ts";
+import { openDirectory, openRegular, readBounded, readRegular } from "../core/files.ts";
 import { isPrivate, mask } from "../core/sanitize.ts";
 import type { Repo, Warning } from "../store/codemap/types.ts";
 
@@ -87,11 +87,21 @@ function listing(root: string, run: Git, known: boolean, truncated: () => void =
   return { tracked: list !== null, paths: [...new Set(names)].sort() };
 }
 
+function privateDocument(path: string) {
+  if (!/\.(?:json|ya?ml)$/i.test(path)) return false;
+  const names = path.replace(/([a-z0-9])([A-Z])/g, "$1-$2");
+  return (
+    /(?:^|\/)\.|appsettings|local\.settings|launchsettings|private|passw|passcode|passphrase|key|\.allow|dotenv|environment/i.test(
+      path,
+    ) || /(?:^|[^a-z])(?:env|creds?|id[-_](?:rsa|dsa|ecdsa|ed25519))(?:$|[^a-z])/i.test(names)
+  );
+}
 function safeInput(path: string) {
   const parts = path.split("/");
   return (
     parts.every((s) => s && s !== ".." && s !== "." && !skip.has(s) && !s.includes("\uFFFD")) &&
     !isPrivate(path) &&
+    !privateDocument(path) &&
     mask(path) === path
   );
 }
@@ -110,10 +120,17 @@ function read(path: string) {
   }
 }
 
-function eligible(path: string, warnings: Warning[], repo: string, cited: ReadonlySet<string>) {
+function eligible(
+  path: string,
+  warnings: Warning[],
+  repo: string,
+  cited: ReadonlySet<string>,
+  contract: boolean,
+) {
   if (!safeInput(path)) return false;
   if (
     !(
+      contract ||
       code.test(path) ||
       path.endsWith(".json") ||
       path === "index.scip" ||
@@ -135,14 +152,41 @@ function eligible(path: string, warnings: Warning[], repo: string, cited: Readon
   }
   return true;
 }
+function readContract(repo: Repo, path: string, warnings: Warning[]) {
+  try {
+    const bytes = readRegular(resolve(repo.root, path), { limit: 2 * 1024 * 1024, private: false });
+    return { text: new TextDecoder("utf8", { fatal: true }).decode(bytes), hash: digest(bytes) };
+  } catch {
+    warnings.push({
+      repo: repo.id,
+      path,
+      line: 1,
+      reason: "Note: OpenAPI file unreadable, unsafe or exceeds 2 MiB",
+    });
+  }
+}
 function collect(repo: Repo, paths: string[], warnings: Warning[], cited: ReadonlySet<string>) {
   const files = new Map<string, string>(),
     hashes = new Map<string, string>();
+  const contracts = new Map<string, string>();
+  const requested = new Set(repo.openapi_files);
   const revisions = createHash("sha256");
   let scip: Buffer | undefined;
   for (const path of paths) {
-    if (!eligible(path, warnings, repo.id, cited)) continue;
+    const contract =
+      /(?:^|\/)(?:openapi|swagger)\.(?:json|ya?ml)$/i.test(path) ||
+      (requested.has(path) && /\.(?:json|ya?ml)$/i.test(path));
+    if (!eligible(path, warnings, repo.id, cited, contract)) continue;
     const name = resolve(repo.root, path);
+    if (contract) {
+      requested.delete(path);
+      const doc = readContract(repo, path, warnings);
+      if (!doc) continue;
+      contracts.set(path, doc.text);
+      hashes.set(path, doc.hash);
+      revisions.update(JSON.stringify([path, doc.hash]));
+      continue;
+    }
     const info = lstatSync(name, { throwIfNoEntry: false });
     if (!info?.isFile()) continue;
     const { bytes, stamp } = read(name);
@@ -152,7 +196,14 @@ function collect(repo: Repo, paths: string[], warnings: Warning[], cited: Readon
     if (path === "index.scip") scip = bytes;
     else if (!path.endsWith(".md")) files.set(path, bytes.toString("utf8"));
   }
-  return { files, hashes, scip, stamp: revisions.digest("hex") };
+  if (requested.size)
+    warnings.push({
+      repo: repo.id,
+      path: "",
+      line: 0,
+      reason: "Note: Configured OpenAPI document unavailable or excluded",
+    });
+  return { files, hashes, contracts, scip, stamp: revisions.digest("hex") };
 }
 
 function history(root: string, run: Git) {
@@ -232,5 +283,5 @@ export function changedFiles(root: string, base: string) {
   if (names === null) return null;
   return names
     .split("\0")
-    .filter((path) => path && safeInput(path) && /\.(?:[cm]?[tj]sx?|cs|graphql|gql|json)$/i.test(path));
+    .filter((path) => path && safeInput(path) && /\.(?:[cm]?[tj]sx?|cs|graphql|gql|json|ya?ml)$/i.test(path));
 }

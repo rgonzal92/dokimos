@@ -200,3 +200,10 @@ code beyond the cited line. An automated check cannot establish that a
 handler has no indirect effects. Neither tier grants any Live Effect.
 Maintain ADR-0005 and ADR-0006 and the stricter recovery and protected
 Attempt rules.
+
+## Schema evidence
+
+A field constraint, an enumerated value or a documented HTTP status
+is a Candidate Rule. The same rule in an eligible ticket can corroborate
+an Inferred Expectation. A declaration in code cannot establish an
+approved Requirement, authorize a request or grant a Live Effect.

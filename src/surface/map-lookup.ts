@@ -68,7 +68,7 @@ function contextTarget(q: Query) {
   const value = q.target ?? "";
   if (value.startsWith("/")) return true;
   const file =
-    /\.(?:[mc]?[tj]sx?|cs|gql|graphql|json)$/i.test(value) &&
+    /\.(?:[mc]?[tj]sx?|cs|gql|graphql|json|ya?ml)$/i.test(value) &&
     value.split(/[:/]/).every((part) => part && part !== "." && part !== "..");
   const symbol = value.split(".").every((part) => /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(part));
   return !q.details && (file || symbol);

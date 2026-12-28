@@ -157,8 +157,10 @@ function nativeResolver(root: string, files: Files) {
 }
 
 function dependencyList(program: ts.Program, deps: Map<string, Set<string>>, targets: Map<string, string>) {
+  const enumFiles = new Set<string>();
   const redirects = new Map<string, string[]>();
   for (const file of program.getSourceFiles()) {
+    if (file.statements.some(ts.isEnumDeclaration)) enumFiles.add(relative(file.fileName));
     for (const statement of file.statements) {
       if (
         !ts.isExportDeclaration(statement) ||
@@ -177,6 +179,12 @@ function dependencyList(program: ts.Program, deps: Map<string, Set<string>>, tar
   return (path: string) => {
     const all = new Set(deps.get(path));
     for (const item of all) for (const forwarded of redirects.get(item) ?? []) all.add(forwarded);
+    const constants = new Set([...all, path].filter((p) => enumFiles.has(p)));
+    for (const source of constants)
+      for (const dep of deps.get(source) ?? []) {
+        constants.add(dep);
+        all.add(dep);
+      }
     all.delete(path);
     return [...all].sort();
   };

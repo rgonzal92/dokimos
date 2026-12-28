@@ -132,7 +132,8 @@ stemmed words in route segments, component names or UI Text can seed a Page.
 It combines touched files, affected Pages, the code chain, Candidate
 Rules, Rules and Prerequisites, Intent Locators and active Findings. The chain
 identifies GraphQL queries, mutations and subscriptions. Candidate Rules include
-HTML input bounds. Rules and Prerequisites lists approved Requirements first,
+HTML input bounds, local OpenAPI or Swagger operations and Zod checks
+linked to the Page. Rules and Prerequisites lists approved Requirements first,
 then other matched declarations, role and permission gates, feature flags,
 possible setting editors and unlinked write requests. When ticket text is
 clipped, `ticket` shows it in pages of Fenced Output.

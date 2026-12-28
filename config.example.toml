@@ -62,6 +62,7 @@ auth_timeout_seconds = 5
 # id = "web"
 # root = "."
 # role = "frontend"  # frontend, backend or tests
+# openapi_files = ["contracts/orders.yaml"]  # Extra paths relative to this repository
 
 # Optional exact file relative to this repository. Read docs/knowledge.md before adding.
 # [[knowledge]]

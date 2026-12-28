@@ -39,6 +39,7 @@ const repo = v.strictObject({
   id: required,
   root: required,
   role: v.picklist(["frontend", "backend", "tests"]),
+  openapi_files: v.optional(v.array(required)),
 });
 const mapLimits = {
   discovery_lookups: [1, 50, 15],

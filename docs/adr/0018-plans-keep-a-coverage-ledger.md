@@ -119,3 +119,10 @@ and the run ID. Keep the existing digest and stale-case rules. A map sync
 or failed save cannot remove a plan. Each numbered migration records its
 SHA-256 digest. Stop on unknown, missing or altered history and preserve
 the data for inspection. The Markdown copy remains a view of the plan.
+
+## Saved schema cases
+
+Link each schema Obligation to its source, operation or form, field and
+rule. Compare its semantic digest on refresh. A changed bound or unit
+makes affected cases stale. A case about a specific enum value keeps
+its identity if the same option remains available.

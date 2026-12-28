@@ -121,6 +121,13 @@ function contact(text: string) {
   return address.test(text) || /\d(?:[ ().-]{0,3}\d){6,}/.test(text.replace(day, "").replace(span, range));
 }
 
+const ambiguousChoice = /^(?:true|false|-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)$/;
+export function choice(value: unknown) {
+  if (typeof value === "string")
+    return ambiguousChoice.test(value) ? JSON.stringify(value) : value.includes('"') ? undefined : value;
+  if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)))
+    return String(value);
+}
 function choices(value: string) {
   const values = value.split("|");
   if (values.includes("")) return "";
@@ -128,7 +135,8 @@ function choices(value: string) {
     values.map((item) =>
       item.length <= 200 &&
       item.trim() === item &&
-      !item.includes('"') &&
+      (!item.includes('"') ||
+        (item.startsWith('"') && item.endsWith('"') && ambiguousChoice.test(item.slice(1, -1)))) &&
       !/[\p{C}\p{Zl}\p{Zp}]/u.test(item) &&
       readable(item) &&
       !contact(item)
