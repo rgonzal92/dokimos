@@ -1,9 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, hash } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
-import { blake3 } from "@noble/hashes/blake3.js";
 import { openDirectory, openRegular, readBounded, readRegular } from "../core/files.ts";
 import { isPrivate, mask } from "../core/sanitize.ts";
 import type { Repo, Warning } from "../store/codemap/types.ts";
@@ -12,8 +11,7 @@ const skip = new Set([".git", ".dokimos", "node_modules"]);
 const build = new Set(["dist", "build", "bin", "obj", ".venv"]);
 const code = /\.(?:[cm]?[jt]sx?|cs|gql|graphql)$/;
 const generated = /(?:^|\/)migrations\/.*\.cs$|\.(?:g|designer|generated)\.cs$/i;
-export const digest = (data: Uint8Array | string) =>
-  Buffer.from(blake3(typeof data === "string" ? Buffer.from(data) : data)).toString("hex");
+export const digest = (data: Uint8Array | string) => hash("sha256", data);
 export type Git = (root: string, ...args: string[]) => string | null;
 function git(root: string, ...args: string[]) {
   const result = spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], {

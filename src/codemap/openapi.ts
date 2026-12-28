@@ -1,5 +1,5 @@
-import { normalize } from "@scalar/openapi-parser";
 import * as v from "valibot";
+import { parse } from "yaml";
 import { codeSymbol } from "../core/models.ts";
 import { choice, describeRule } from "../core/rules.ts";
 import { mask, shown, shownPattern } from "../core/sanitize.ts";
@@ -289,9 +289,17 @@ function endpoints(
     symbols.push(symbol);
   }
 }
+function decode(source: string) {
+  const text = source.replace(/^\uFEFF/, "");
+  try {
+    return JSON.parse(text);
+  } catch {
+    if (!/^\s*[{[]/.test(text)) return parse(text, { maxAliasCount: 100_000, merge: true });
+  }
+}
 function document(source: string) {
   try {
-    const doc = object(normalize(source));
+    const doc = object(decode(source));
     const version = typeof doc.openapi === "string" && /^3\.[01](?:\.\d+)?$/.test(doc.openapi);
     if ((version || doc.swagger === "2.0" || doc.swagger === 2) && doc.paths === object(doc.paths))
       return doc;

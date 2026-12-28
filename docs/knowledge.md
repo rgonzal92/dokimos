@@ -136,9 +136,10 @@ is relative to this repository. It must belong to you, have a single link, be at
 most 2 MB and forbid group or other writes. Avoid symbolic links.
 
 Example record with a placeholder digest. Replace it with the 64 lowercase
-hex digits of the BLAKE3 digest of the complete original file. Pin a one-based
-line in the current document. A reviewed local ticket criterion can use a
-private Markdown reference to the approved version and section.
+hex digits that `sha256sum <file>` prints for the complete original file.
+Pin a one-based line in the current document. A reviewed local ticket
+criterion can use a private Markdown reference to the approved version and
+section.
 
 ```json
 {
@@ -150,7 +151,7 @@ private Markdown reference to the approved version and section.
   "reason": "identifySelection",
   "source": "criteria.md",
   "line": 3,
-  "digest": "<BLAKE3>",
+  "digest": "<SHA-256>",
   "when": {"op": "eq", "key": "site.panels", "value": true}
 }
 ```
@@ -189,7 +190,7 @@ the sample values and digest before review.
   "subject": "Page", "relation": "requires", "target": "Render",
   "scope": "Billing", "role": "Viewer", "build": "v1",
   "reason": "Usability", "source": "criteria.md", "line": 3,
-  "digest": "<BLAKE3>",
+  "digest": "<SHA-256>",
   "general": {
     "application": "https://app.example.test",
     "include": ["/orders", "/invoices"],
@@ -238,7 +239,7 @@ source_repo = "api"
   "reason": "visibility",
   "source": "Models/Policy.cs",
   "line": 1,
-  "digest": "<BLAKE3>"
+  "digest": "<SHA-256>"
 }
 ```
 

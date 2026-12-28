@@ -3,7 +3,6 @@ import { hash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { blake3 } from "@noble/hashes/blake3.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { personalStorage } from "../src/core/files.ts";
 import { EXTRACTION_REVISION } from "../src/store/codemap/types.ts";
@@ -187,7 +186,7 @@ function review() {
   const put = log.prepare("INSERT INTO evidence_declarations VALUES(?, 'requirement','web','policy.md',?,?)");
   const spec = { id: "approved", repo: "web", file: "R1.json", purpose: "requirement", revision: 1 };
   const source = "heading\nreviewed\n";
-  const digest = Buffer.from(blake3(Buffer.from(source))).toString("hex");
+  const digest = hash("sha256", source);
   const fact = {
     subject: "web:orders.tsx#Checkout",
     relation: "requires",
@@ -425,7 +424,7 @@ test("General QA requires a current declaration, citation and unique Page", () =
   const { spec, fact } = review();
   const check = "Ready Page shows usable content";
   const body = "This document\napplies here";
-  const digest = Buffer.from(blake3(Buffer.from(body))).toString("hex");
+  const digest = hash("sha256", body);
   const rule = {
     ...fact,
     subject: "Page",

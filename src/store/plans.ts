@@ -1,5 +1,5 @@
+import { hash } from "node:crypto";
 import { join, resolve } from "node:path";
-import { blake3 } from "@noble/hashes/blake3.js";
 import type { Database } from "better-sqlite3";
 import { loadConfig } from "../core/config.ts";
 import { pageRoute } from "../core/endpoints.ts";
@@ -90,7 +90,7 @@ function current(workspace: string, db: Database, c: Citation) {
     .get(repo, path);
   if (!root || !row || resolve(workspace, root) !== row.root) return "";
   const file = readRegular(join(row.root, path), { limit: 2_000_000, private: false });
-  return Buffer.from(blake3(file)).toString("hex") === row.digest ? row.digest : "";
+  return hash("sha256", file) === row.digest ? row.digest : "";
 }
 export function citations(workspace: string) {
   const seen = new Map<string, string>();

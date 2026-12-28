@@ -1,12 +1,10 @@
-import { blake3 } from "@noble/hashes/blake3.js";
+import { hash } from "node:crypto";
 import type { Fact } from "./facts.ts";
 import { seeds } from "./seeds.ts";
 
 const kinds = ["declaration", "rule", "prerequisite", "request", "effect", "condition", "display"];
 function fingerprint(...parts: unknown[]) {
-  return Buffer.from(blake3(Buffer.from(JSON.stringify(parts))))
-    .toString("hex")
-    .slice(0, 16);
+  return hash("sha256", JSON.stringify(parts)).slice(0, 16);
 }
 
 function entry(fact: Fact) {

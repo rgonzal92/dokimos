@@ -1,6 +1,6 @@
 import type * as v from "valibot";
 import type { codeSymbol, Locator } from "../../core/models.ts";
-export const EXTRACTION_REVISION = 4;
+export const EXTRACTION_REVISION = 5;
 export type CodeSymbol = v.InferOutput<typeof codeSymbol>;
 export type Repo = { id: string; root: string; role: string; openapi_files?: string[] };
 export type Warning = { repo: string; path: string; line: number; reason: string; target?: string };

@@ -28,7 +28,7 @@ function asset(path, contents) {
 }
 
 for (const { path, contents } of result.outputFiles) asset(path, contents);
-const licenses = ["valibot/LICENSE.md", "@noble/hashes/LICENSE", "smol-toml/LICENSE"].map(
+const licenses = ["valibot/LICENSE.md", "smol-toml/LICENSE"].map(
   (path) => `${path}\n\n${readFileSync(`node_modules/${path}`, "utf8").trimEnd()}\n`,
 );
 asset(`${folder}/LICENSES.txt`, Buffer.from(licenses.join("\n")));
