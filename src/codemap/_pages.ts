@@ -41,13 +41,13 @@ function reached(next: Map<number, number[]>, start: number) {
     for (const src of queue)
       for (const dst of next.get(src) ?? []) {
         if (seen.has(dst)) continue;
-        if (seen.size >= 1024) return { seen, limited: true };
+        if (seen.size >= 1024) return seen;
         seen.add(dst);
         fresh.push(dst);
       }
     queue = fresh;
   }
-  return { seen, limited: queue.some((i) => next.get(i)?.some((id) => !seen.has(id))) };
+  return seen;
 }
 function compatible(specific: Locator, partial: Locator) {
   return (["test_id", "aria_role", "aria_name", "stable_selector", "frame_chain"] as const).every(
@@ -79,7 +79,7 @@ function renders(graph: Graph) {
       seen = new Set<number>(),
       repeated = new Set<number>();
     let pending = [start];
-    for (let depth = 0; depth < 6; depth++) {
+    for (let depth = 0; pending.length && depth < 32; depth++) {
       const fresh: number[] = [];
       for (const id of pending)
         for (const child of next.get(id) ?? []) {
@@ -87,12 +87,12 @@ function renders(graph: Graph) {
           if (seen.has(child)) repeated.add(child);
           seen.add(child);
           fresh.push(child);
-          if (ids.length >= 1024) return [];
+          if (ids.length >= 8192) return { ids: [], limited: true };
           ids.push(child);
         }
       pending = fresh;
     }
-    return ids;
+    return { ids, limited: pending.length > 0 };
   };
 }
 function attach(graph: Graph, route: string, ids: number[], headings: Links, rejected: Set<string>) {
@@ -143,11 +143,10 @@ function sourcePages(graph: Graph) {
     if (point.symbol.kind !== "route") continue;
     const route = declaredPageRoute(point.symbol.name);
     roots.set(route, [...(roots.get(route) ?? []), id]);
-    const result = reached(next, id);
     const conflicts = rejected.get(route) ?? new Set<string>();
     rejected.set(route, conflicts);
     const seeds = graph.seeds.get(route);
-    if (seeds) seeds.churn = Math.max(seeds.churn, churn(graph, result.seen));
+    if (seeds) seeds.churn = Math.max(seeds.churn, churn(graph, reached(next, id)));
     const {
       path,
       repo,
@@ -156,13 +155,13 @@ function sourcePages(graph: Graph) {
     if (ambiguous.has(route))
       graph.warnings.push({ repo, path, line, node: id, reason: "Gap: ambiguous Page declaration" });
     else {
-      const ids = rendered(id);
+      const { ids, limited } = rendered(id);
       pages.set(route, [...new Set(ids)]);
       attach(graph, route, ids, headings, conflicts);
+      if (limited)
+        graph.warnings.push({ repo, path, line, node: id, reason: "Gap: component traversal limit" });
     }
     if (conflicts.size) graph.warnings.push({ repo, path, line, node: id, reason: "Gap: ambiguous control" });
-    if (result.limited)
-      graph.warnings.push({ repo, path, line, node: id, reason: "Gap: component traversal limit" });
   }
   return { links, headings, rejected, pages, roots };
 }

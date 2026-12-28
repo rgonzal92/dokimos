@@ -135,8 +135,8 @@ changed in the last 30 days. It orders results and proves no risk. _Avoid_:
 churn
 
 **Map Lookup**: A read-only query of the saved Source Map: Find (search by
-phrase), Trace (one Page or setting to its conditions), Impact (Pages a change
-can reach), Unresolved (saved warning counts for one source) or Context (a
+phrase), Trace (one Page or setting to its conditions), Impact (the Pages,
+controls, API Contracts, rules and Existing Tests a change can reach), Unresolved (saved warning counts for one source) or Context (a
 Context Packet for a route, symbol or file). For a Page, `map_query` with
 `mode="context"` and `details=true` or `dokimos context <route> --details`
 reads a dossier from the saved map. Its fenced JSON adds route samples,

@@ -2,13 +2,12 @@ import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import type * as v from "valibot";
-import { chain, concerns, lines as facts } from "../codemap/trace/facts.ts";
 import { trace } from "../codemap/trace/index.ts";
-import { impact } from "../codemap/trace/paths.ts";
 import type { mapQuery } from "../core/models.ts";
-import { capLines, evidenceText, fence, isPrivate, shown, shownPattern } from "../core/sanitize.ts";
+import { capLines, evidenceText, fence, fenceJson, isPrivate, shown } from "../core/sanitize.ts";
 import { type Lookup, readMap } from "../store/codemap/lookup.ts";
 import type { Warning } from "../store/codemap/types.ts";
+import { impactData, impactJson, pageRow, sections } from "./impact-report.ts";
 
 function fingerprint(...parts: unknown[]) {
   return hash("sha256", JSON.stringify(parts)).slice(0, 16);
@@ -49,33 +48,45 @@ const mismatch = {
   outcome: "invalid" as const,
 };
 
-function impactReport(map: Lookup, path: string, target: string, top: number, after: string | null) {
-  const { hits, forward } = impact(map, target);
-  const rows = hits.map((h) => `${shownPattern(h.route)} (30-day File Changes ${h.churn}) ${h.reason}`);
-  const page = continuation(fingerprint(path, target, top), map.generation, rows, after);
+type ImpactQuery = { target: string | null; top: number; after: string | null; details: boolean };
+function impactReport(map: Lookup, path: string, q: ImpactQuery): Answer {
+  const target = q.target?.trim() ?? "";
+  const data = impactData(map, target);
+  const page = continuation(
+    fingerprint(path, target, q.top),
+    map.generation,
+    data.hits.map(pageRow),
+    q.after,
+  );
   if (!page) return mismatch;
   const { offset, restart, token } = page;
-  const lines = head(rows.slice(offset), 29100, top);
+  const lines = head(data.hits.slice(offset).map(pageRow), 14_000, q.top);
   const end = offset + lines.length;
-  if (end < hits.length)
+  const more = end < data.hits.length;
+  if (q.details) {
+    const next = more && end > offset ? token(end) : null;
+    const json = impactJson(map, data, data.hits.slice(offset, end), next);
+    return { outcome: "ok", text: fenceJson(json), data: json };
+  }
+  if (more)
     lines.push(
       end > offset
-        ? `Gaps: affected Pages not shown (${hits.length - end}). Repeat with --after ${token(end)}`
+        ? `Gaps: affected Pages not shown (${data.hits.length - end}). Repeat with --after ${token(end)}`
         : "Gap: Impact path too long. Paths remaining unknown. Use Trace.",
     );
   if (restart) lines.unshift("Generation changed. Restarted this Impact lookup from the first Page.");
-  const selected = hits.slice(offset, end).flatMap((h) => h.path);
-  const nodes = [...new Set([...selected, ...forward.nodes])];
-  concerns(map, nodes);
-  const extra = [...[...map.gaps].map((g) => `Gap: ${g}`), ...nodes.map(chain), ...facts(nodes)];
-  const kept = head(extra, 29800 - Buffer.byteLength(evidenceText(lines.join("\n"))), 1000);
+  return impactText(map, lines, sections(map, data, data.hits.slice(offset, end)));
+}
+function impactText(map: Lookup, lines: string[], details: string[]): Answer {
+  const extra = [...[...map.gaps].map((g) => `Gap: ${g}`), ...details];
+  const kept = head(extra, 29_800 - Buffer.byteLength(evidenceText(lines.join("\n"))), 1000);
   lines.push(...kept);
   if (kept.length < extra.length)
     lines.push(`Gap: Additional lines omitted. ${extra.length - kept.length} lines clipped. Try Trace.`);
   if (!lines.length) lines.push("No matches in saved evidence. Paths remaining unknown. Try Find or Trace.");
   return {
-    outcome: "ok" as const,
-    text: fence(lines.join("\n"), { maxBytes: 29940, maxChars: 30000, maxLines: lines.length }),
+    outcome: "ok",
+    text: fence(lines.join("\n"), { maxBytes: 29_940, maxChars: 30_000, maxLines: lines.length }),
   };
 }
 
@@ -198,7 +209,7 @@ function render(
   for (const id of map.offline())
     map.gaps.add(`Source ${map.sources().indexOf(id) + 1} offline. Run map sync when available.`);
   if (q.mode === "unresolved") return unresolvedReport(map, path, q);
-  if (q.mode === "impact") return impactReport(map, path, q.target?.trim() ?? "", q.top, q.after);
+  if (q.mode === "impact") return impactReport(map, path, q);
   if (context) return context.report(map, q);
   return { outcome: "ok", text: traceReport(map, path, q, trace(map, q)), saved: map.saved };
 }
@@ -209,7 +220,7 @@ if (import.meta.main) {
     const context = request.q.mode === "context" ? await import("./context-packet.ts") : undefined;
     const result = readMap(
       request.map,
-      request.q.max_nodes ?? 8000,
+      request.q.max_nodes ?? (["impact", "context"].includes(request.q.mode) ? 50_000 : 8000),
       ["find", "trace", "context"].includes(request.q.mode) ? request.ledger : undefined,
       (map) => render(map, request, context),
     );

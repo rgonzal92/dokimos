@@ -44,7 +44,7 @@ Type these in Claude Code:
 | `/dokimos:login [fresh]` | Check the saved staging sign-in and sign in again if it expired. Add `fresh` to switch accounts. |
 | `/dokimos:map` | Refresh the local Source Map (never opens the browser). |
 | `/dokimos:explain <phrase>` | Explain a saved feature, route, symbol or setting offline. |
-| `/dokimos:impact <file, symbol or route>` | List pages and rules affected by a change. |
+| `/dokimos:impact <file, symbol or route>` | List the pages, controls, APIs, rules and tests a change can affect. |
 | `/dokimos:generate-smoke <target>` | Save a core smoke Test Plan (P0–P1) under `.dokimos/plans/`. |
 | `/dokimos:generate-regression <target>` | Save a full regression Test Plan (P0–P3) under `.dokimos/plans/`. |
 | `/dokimos:run <plan> [IDs]` | Run a saved Test Plan (or selected case IDs) on staging. |

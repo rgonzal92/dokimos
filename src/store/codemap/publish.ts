@@ -6,7 +6,14 @@ import * as v from "valibot";
 import { codeSymbol, type Locator, locator } from "../../core/models.ts";
 import { connectMap, snapshot, write } from "../db.ts";
 import { ensurePage, refreshPages, replaceSourceSeeds } from "../navigation.ts";
-import { EXTRACTION_REVISION, type Graph, type Scan, type Summary, type Warning } from "./types.ts";
+import {
+  type CodeSymbol,
+  EXTRACTION_REVISION,
+  type Graph,
+  type Scan,
+  type Summary,
+  type Warning,
+} from "./types.ts";
 
 const text = v.string();
 const list = v.array(text);
@@ -100,6 +107,12 @@ function saveWarnings(db: Database, warnings: Warning[], files: FileIds) {
   }
 }
 
+function compact(symbol: CodeSymbol) {
+  const filled = Object.entries(symbol).filter(
+    ([, value]) => value && (typeof value !== "object" || Object.keys(value).length),
+  );
+  return JSON.stringify(Object.fromEntries(filled));
+}
 function saveGraph(db: Database, graph: Graph, files: FileIds) {
   const node = db.prepare("INSERT INTO code_nodes VALUES(?,?,?,?,?,?,?)");
   const edge = db.prepare("INSERT OR IGNORE INTO code_edges VALUES(?,?,?)");
@@ -118,7 +131,7 @@ function saveGraph(db: Database, graph: Graph, files: FileIds) {
       ...s.refs.map(([, name]) => name),
       ...s.effects.map((e) => e.subject),
     ];
-    node.run(id, files.get(fileKey(repo, path)), s.kind, s.name, terms.join(" "), s.line, JSON.stringify(s));
+    node.run(id, files.get(fileKey(repo, path)), s.kind, s.name, terms.join(" "), s.line, compact(s));
     for (const item of s.rules) rule.run(id, ...item);
     if (s.kind === "route") page.run(ensurePage(db, s.name), id);
   }
