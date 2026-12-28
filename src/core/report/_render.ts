@@ -1,5 +1,6 @@
 import { MAX_RUN } from "../files.ts";
 import { fence, fenceJson } from "../sanitize.ts";
+import { exceeded } from "../stability.ts";
 import type { Evaluation } from "./_outcomes.ts";
 import { activity } from "./_state.ts";
 import type { Batch, Entry, Observation } from "./_types.ts";
@@ -69,13 +70,15 @@ function application(b: Batch) {
     ")"
   );
 }
-function observed(o: Observation) {
-  const b = o.began.binding;
-  const rows = [
-    fence(
-      `Batch ${b.batch} · ${application(b)} · ${o.completed}/${o.began.ops.length} · ${o.duration_ms} ms`,
-    ),
-  ];
+function describeStability(o: Observation) {
+  const result = o.stability;
+  const lines = [];
+  if (!result || result.gap) lines.push(`Stability Gap — ${result?.gap ?? "missing measurement"}.`);
+  if (result && exceeded(result)) lines.push("Stability limit exceeded. Review the measured action.");
+  return lines;
+}
+function describeComparison(o: Observation) {
+  const rows = [];
   if (o.dimension_mismatch) rows.push("Gap. Transition screenshots have different dimensions.");
   if (o.visual_gap) rows.push("Gap. The transition screenshots could not be compared safely.");
   if (o.diff_path) {
@@ -83,6 +86,17 @@ function observed(o: Observation) {
     if (!o.changed_pixels)
       rows.push("Checkpoint result — no visual change observed between transition checkpoints.");
   }
+  return rows;
+}
+function observed(o: Observation) {
+  const b = o.began.binding;
+  const rows = [
+    fence(
+      `Batch ${b.batch} · ${application(b)} · ${o.completed}/${o.began.ops.length} · ${o.duration_ms} ms`,
+    ),
+  ];
+  if (b.stability) rows.push(...describeStability(o));
+  rows.push(...describeComparison(o));
   if (o.error) rows.push(fence(`Batch stopped (${o.error}). See skills/run/recovery.md.`));
   if (o.raw_console) rows.push("Private console evidence saved separately in console-raw.jsonl.");
   if (o.generation) rows.push(`Independent generation ${o.generation}`);
@@ -100,6 +114,7 @@ function observed(o: Observation) {
       last_clean: o.last_clean,
       api: o.api,
       scan: o.scan,
+      stability: o.stability,
       activity: activity(o),
       diagnostics: o.diagnostics,
       dropped: o.dropped,
@@ -125,6 +140,7 @@ function event(e: Entry) {
         attempt: e.attempt,
         record: e.record,
         revision: e.revision,
+        stability: e.stability,
         components: e.components,
       });
     case "began":

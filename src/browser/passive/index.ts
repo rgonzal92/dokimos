@@ -1,6 +1,7 @@
 import { matchesGlob } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AccessibilityCheck, accessibility } from "./_accessibility.ts";
+import { stability } from "./_stability.ts";
 
 export type { AccessibilityCheck, ScanResult } from "./_accessibility.ts";
 
@@ -298,6 +299,18 @@ export class Monitor {
       return;
     }
     return graph(JSON.parse(body.toString())) ?? null;
+  }
+  async stability(action: () => Promise<void>, verify?: () => Promise<void>) {
+    const initial = this.#page.url();
+    await this.check();
+    if (this.#page.url() !== initial)
+      throw new HealthError("Page changed. Verify the current state. Never replay.");
+    const result = await stability(this.#page, action, async () => {
+      await this.check();
+      await verify?.();
+    });
+    await this.check();
+    return result;
   }
   async scan(check: AccessibilityCheck, action?: () => Promise<void>) {
     await this.settle();

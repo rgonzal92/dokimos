@@ -71,6 +71,11 @@ stability, save persistence or withholding raw exceptions. One personal
 review covers the named **Pages** in one application under a specific role,
 build and set of **Prerequisites**. It supplies only that expectation.
 
+**Stability Check** measures one explicitly selected Render or Interact
+action. It sums unexpected layout shifts during that action and counts
+main-thread tasks lasting at least 200 milliseconds. The shift score covers
+the observed frames and time window only. Missing frame coverage leaves a Gap.
+
 **Trusted Jira Criterion**: A clear, undisputed expectation from a verified
 Jira site and project confirmed in setup or by an existing personal grant.
 Trust the dedicated field, a section headed Acceptance Criteria, Expected

@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { loadConfig } from "../core/config.ts";
 import { readAllowlist } from "../core/files.ts";
+import { snapshotId } from "../core/operations.ts";
 import { isPrivate } from "../core/sanitize.ts";
 
 type Config = ReturnType<typeof loadConfig>;
@@ -105,7 +106,7 @@ function validate(p: Preparation, cfg: Config) {
     throw new ApprovalError("Only staging changes are allowed.");
   if (
     !/^b\.[a-f\d]{12}\.[a-zA-Z0-9][\w.-]{0,79}$/.test(p.batch) ||
-    !/^s\d{1,13}$/.test(snapshot_id) ||
+    !snapshotId.test(snapshot_id) ||
     !row.startsWith(`${snapshot_id}:`) ||
     !/^s\d+:(?:f\d+)?e\d+$/.test(row)
   )

@@ -290,6 +290,7 @@ export function verifyClaim(s: State, b: Batch, workspace: string, cmd?: Command
       "Use the exact independent check.",
     );
   }
+  if (b.stability) ensure(!cmd?.burst, "Use one stability action without burst.");
   if (b.visit) {
     ensure(cmd, "Use the verified visit.");
     visit(s, b, workspace, cmd);

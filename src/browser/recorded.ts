@@ -6,7 +6,7 @@ import { type connectLedger, runLedger } from "../store/db.ts";
 import { requireUpgrade } from "../store/migrate.ts";
 import { allowUnrecorded, nextCheck, prepareBatch, verifyChecks } from "../store/report.ts";
 import { Approvals } from "./approval.ts";
-import type { Binding } from "./binding.ts";
+import type { Binding, Observed } from "./binding.ts";
 import type { LivePage } from "./session.ts";
 import type { Act, Outcome } from "./types.ts";
 import { refusal } from "./validation.ts";
@@ -19,14 +19,15 @@ function binding(
   extras: Record<string, unknown>,
   claim: Binding["claim"],
 ): Binding {
-  const { batch: b, decision, history, preparation, pages, api, accessibility } = p;
+  const { batch: b, decision, history, preparation, pages } = p;
   const authority = new Approvals(
     workspace,
     () => loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true }),
     () => history,
   );
   const change = preparation ? { authority, target: preparation, grants: b.grants } : undefined;
-  const shared: Binding = {
+  return {
+    ...passive(p, extras),
     id: cmd.run_id,
     pages,
     claim,
@@ -39,13 +40,22 @@ function binding(
     diagnostics: ({ details, dropped, raw }) => {
       Object.assign(extras, { diagnostics: details, dropped, raw_console: raw });
     },
-    recorded: (steps) => {
-      extras.journey = steps;
-    },
+    recorded: b.stability
+      ? undefined
+      : (steps) => {
+          extras.journey = steps;
+        },
   };
+}
+function passive({ batch, api, accessibility }: Pending, extras: Record<string, unknown>): Observed {
+  if (batch.stability)
+    return {
+      measured(result) {
+        extras.stability = result;
+      },
+    };
   if (api)
     return {
-      ...shared,
       api,
       status: (result) => {
         extras.api = result;
@@ -53,13 +63,12 @@ function binding(
     };
   if (accessibility)
     return {
-      ...shared,
       accessibility,
       scanned: (result) => {
         extras.scan = result;
       },
     };
-  return shared;
+  return {};
 }
 async function perform(live: LivePage, cmd: Act, p: Pending, workspace: string) {
   let claimed = false;

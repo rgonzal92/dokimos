@@ -3,6 +3,7 @@ import { normalizeRoute, pageRoute } from "../core/endpoints.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import type { Batch, Decision, Live } from "../core/report/index.ts";
 import { isPrivate } from "../core/sanitize.ts";
+import type { Stability } from "../core/stability.ts";
 import { ApprovalError, type Approvals, type Preparation } from "./approval.ts";
 import type { AccessibilityCheck, ApiCheck, ApiResult, Monitor, ScanResult } from "./passive/index.ts";
 import type { Act } from "./types.ts";
@@ -14,10 +15,15 @@ type Change = {
   authority: Approvals;
   grants: Record<string, string>;
 };
-type Observed =
-  | { api: ApiCheck; status: (result: ApiResult) => void; accessibility?: never }
-  | { accessibility: AccessibilityCheck; scanned: (result: ScanResult) => void; api?: never }
-  | { api?: never; accessibility?: never };
+export type Observed =
+  | { api: ApiCheck; status: (result: ApiResult) => void; accessibility?: never; measured?: never }
+  | {
+      accessibility: AccessibilityCheck;
+      scanned: (result: ScanResult) => void;
+      api?: never;
+      measured?: never;
+    }
+  | { api?: never; accessibility?: never; measured?: (result: Stability) => void };
 export type Binding = Observed & {
   id: string;
   pages: string[];
@@ -232,6 +238,7 @@ export class DispatchGuard {
     return route;
   }
   async run(cmd: Act, binding: Binding, action: () => Promise<void>) {
+    const initial = this.#page.url();
     const route = await this.#admit(cmd, binding);
     if (binding.api) {
       const result = await this.#monitor.observeApi(binding.api, route, action);
@@ -245,7 +252,17 @@ export class DispatchGuard {
         ensure(this.#route() === route && (await this.#view.inspect(step)).main);
       }
       return result;
-    } else await action();
+    } else if (binding.measured)
+      binding.measured(
+        await this.#monitor.stability(action, async () => {
+          await this.#preflight(cmd, binding);
+          ensure(
+            initial === this.#page.url() && this.#route() === route,
+            "Page changed. Stop and verify. Never replay.",
+          );
+        }),
+      );
+    else await action();
     if (binding.change) await this.#record(cmd, binding.change, true);
     else if (binding.checks?.decision.live || binding.checks?.batch.visit)
       await this.#bound(cmd, binding, true);

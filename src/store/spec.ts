@@ -45,6 +45,7 @@ function recorded(o: Observation) {
     error,
   } = o;
   const failed = error === "check_failed" && ops.at(-1) === "check";
+  ensure(!o.began.binding.stability, incomplete);
   ensure(!error || failed, incomplete);
   ensure(
     !o.api &&
