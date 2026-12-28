@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 type Database = ReturnType<typeof connectLedger>;
 
@@ -35,39 +36,70 @@ export function snapshot(workspace: string, start: Pick<Start, "ticket" | "crite
     return empty;
   }
 }
-function history(workspace: string) {
+function settings(workspace: string) {
   try {
-    const cfg = environment(workspace);
-    if (cfg.gitlab.components.length) return fetchVersions(cfg);
+    return environment(workspace);
   } catch {
     return;
   }
 }
+function history(cfg: ReturnType<typeof settings>, read = fetchVersions) {
+  try {
+    if (cfg?.gitlab.components.length) return read(cfg);
+  } catch {
+    return;
+  }
+}
+export type StartServices = { build?: () => string; versions?: typeof fetchVersions };
+export function startContext(workspace: string, services: StartServices = {}) {
+  return { workspace, build: (services.build ?? buildHash)(), cfg: settings(workspace), services };
+}
+function verify(context: ReturnType<typeof startContext>, start: Start, at: number) {
+  const now = Date.now();
+  const { cfg } = context;
+  ensure(
+    isDeepStrictEqual(context, startContext(context.workspace, context.services)),
+    "Settings or build changed during start.",
+  );
+  ensure(
+    at <= now &&
+      start.versions.every(
+        (p) =>
+          p.observed_ms >= at &&
+          p.observed_ms <= now &&
+          cfg &&
+          p.environment === cfg.app.base_url &&
+          cfg.gitlab.components.some((c) => c.id === p.component),
+      ),
+    "Missing or stale deployment during start.",
+  );
+}
 export function startPlan(
-  db: Database,
-  run: string,
   data: unknown,
-  workspace = process.cwd(),
+  context: ReturnType<typeof startContext>,
   inferred: Record<string, [string, string]> = {},
   fresh?: Ticket,
 ) {
   const start = validateStart(data),
     at = Date.now();
-  const versions = history(workspace);
+  const { workspace, cfg } = context;
+  const versions = history(cfg, context.services.versions);
   start.jira = { ...(fresh ?? snapshot(workspace, start)), inferred };
   start.versions = versions?.components ?? [];
   start.unrecorded = versions?.unrecorded ?? {};
-  return write(db, () => {
-    const opened = startRun(db, run, start, workspace, () => at);
-    if (versions && start.cases.some((c) => start.selected.includes(c.id) && c.dependencies.length))
-      record(
-        db,
-        run,
-        { kind: "deployment", reason: "start", components: [] },
-        { workspace, history: versions },
-      );
-    return opened;
-  });
+  return (db: Database, run: string) =>
+    write(db, () => {
+      verify(context, start, at);
+      const opened = startRun(db, run, start, workspace, () => at);
+      if (versions && start.cases.some((c) => start.selected.includes(c.id) && c.dependencies.length))
+        record(
+          db,
+          run,
+          { kind: "deployment", reason: "start", components: [] },
+          { workspace, history: versions },
+        );
+      return opened;
+    });
 }
 export function completedCases(db: Database, run: string, workspace = process.cwd()) {
   const { results } = evaluateRun(db, run, workspace);
@@ -77,7 +109,7 @@ function options(workspace: string, rollout: boolean): Options {
   return {
     workspace,
     ticket: (start) => snapshot(workspace, start),
-    history: rollout ? history(workspace) : undefined,
+    history: rollout ? history(settings(workspace)) : undefined,
     authorize: authorizer(workspace, () => environment(workspace)),
   };
 }
@@ -86,7 +118,7 @@ function append(db: Database, run: string, data: unknown, workspace: string) {
     e = group[0];
   ensure(e, "Missing report entry.");
   if (e.kind === "start") {
-    const start = startPlan(db, run, e, workspace);
+    const start = startPlan(e, startContext(workspace))(db, run);
     const n = start.selected.length;
     return `Recorded start for ${run} (${n} selected case${n === 1 ? "" : "s"}, entry 1, started_ms ${start.started_ms}).`;
   }

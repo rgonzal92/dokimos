@@ -28,7 +28,13 @@ import { citations, hasPlan, linkPlan, listPlans, readPlan, savePlan } from "../
 import { readRun } from "../store/report.ts";
 import { requireOption as check, paths } from "./map-cli.ts";
 import { gather, intent } from "./plan-input.ts";
-import { completedCases, snapshot as snapshotForRun, startPlan } from "./report/index.ts";
+import {
+  completedCases,
+  type StartServices,
+  snapshot as snapshotForRun,
+  startContext,
+  startPlan,
+} from "./report/index.ts";
 import { inventoryReply, seedBrief } from "./seed-brief.ts";
 
 const dir = () => resolve(".dokimos/plans");
@@ -221,7 +227,7 @@ function resolvedRules(plan: Plan, draft: ReturnType<typeof prepareSelection>, s
   }
   return resolved;
 }
-async function start(db: Database, plan: Plan, args: string[]) {
+async function start(db: Database, plan: Plan, args: string[], services: StartServices) {
   const { choice, next, runs, run } = options(args);
   const link = run ? randomBytes(16).toString("hex") : "";
   const opts = { ...choice, link, done: next ? prior(db, plan, runs) : undefined };
@@ -230,6 +236,7 @@ async function start(db: Database, plan: Plan, args: string[]) {
     return fenceJson(preview);
   }
   const draft = prepareSelection(plan, opts);
+  const context = startContext(process.cwd(), services);
   const { inferred, snapshot } =
     choice.command === "test"
       ? await (await import("./inference.ts")).infer(plan, draft)
@@ -237,11 +244,12 @@ async function start(db: Database, plan: Plan, args: string[]) {
   const opened = completeSelection(draft, resolvedRules(plan, draft, snapshot));
   const { plan_link, ...content } = opened;
   const linked = { ...plan, run_ids: [...plan.run_ids, run], run_links: [...plan.run_links, link] };
+  const commit = startPlan(opened, context, inferred, snapshot);
   const release = runLock(process.cwd());
   try {
     write(db, () => {
       linkPlan(db, plan, run, link, opened.selected);
-      startPlan(db, run, opened, process.cwd(), inferred, snapshot);
+      commit(db, run);
       savePlan(db, linked, plan);
     });
   } finally {
@@ -249,7 +257,7 @@ async function start(db: Database, plan: Plan, args: string[]) {
   }
   return `${show(linked)}\n${fenceJson({ run, ...content, inferred })}`;
 }
-function existing(db: Database, [op, ...args]: string[]) {
+function existing(db: Database, [op, ...args]: string[], services: StartServices) {
   if (!op || op === "--init") {
     check(!args.length);
     if (op) privateFolder(dir(), true);
@@ -264,19 +272,19 @@ function existing(db: Database, [op, ...args]: string[]) {
     return show(plan);
   }
   if (op === "check") return compare(plan, args);
-  if (op === "start") return start(db, plan, args);
+  if (op === "start") return start(db, plan, args, services);
   check(args.length === 2 && args[0] === "--record" && args[1]);
   const data = JSON.parse(args[1]);
   const edited = op === "save" ? update(plan, data, citations(process.cwd())) : confirm(plan, data);
   savePlan(db, edited, plan);
   return show(edited);
 }
-export async function plans(cmd: string, args: string[]) {
+export async function plans(cmd: string, args: string[], services: StartServices = {}) {
   if (cmd === "context") return create(args, true);
   if (args[0] === "seed") return create(args.slice(1), false);
   const db = connectLedger(paths().ledger);
   try {
-    return await existing(db, args);
+    return await existing(db, args, services);
   } finally {
     db.close();
   }
