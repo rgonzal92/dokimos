@@ -9,18 +9,26 @@ stamp = re.compile(r"\s*(\d{4}-\S+?Z)\s+(pw:\S+)\s+(.*)")
 end, shown, i = time.time() + seconds, 0, 0
 while time.time() < end:
     i += 1
+    if os.environ.get("COLD"):
+        subprocess.run("sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null", shell=True)
     run = subprocess.run(["node_modules/.bin/vitest", "run", *files, "-t", names, "--reporter=verbose", "--disable-console-intercept"], env=env, capture_output=True, text=True, errors="replace")
     out = ansi.sub("", run.stdout)
     took = dict(re.findall(r"[✓×].*?(Snapshot lists|only listed|quiet batch).*?\s(\d+)ms", out))
     print(f"{mode} #{i} {took}", flush=True)
-    if int(took.get("only listed", 0)) < 1200 or shown >= 2:
-        continue
-    shown += 1
     rows = []
     for line in ansi.sub("", run.stderr).splitlines():
         if m := stamp.match(line):
-            rows.append((datetime.datetime.fromisoformat(m[1].replace("Z", "+00:00")).timestamp() * 1000, m[2], m[3]))
-    at = next((n for n, r in enumerate(rows) if "elementHandle.click started" in r[2]), 0)
-    origin = rows[at][0] if rows else 0
-    for t, kind, text in [r for r in rows if origin - 700 < r[0] < origin + 1700][:260]:
-        print(f"  {t - origin:7.0f} {kind[3:6]} {text[:260]}")
+            rows.append((datetime.datetime.fromisoformat(m[1].replace("Z", "+00:00")).timestamp() * 1000, m[2][3:6], m[3]))
+    api = [r for r in rows if r[1] == "api"]
+    at = next((n for n, r in enumerate(api) if "elementHandle.click started" in r[2]), None)
+    if at is None:
+        continue
+    origin = api[at][0]
+    waits = [(api[n + 1][0] - api[n][0], api[n]) for n in range(len(api) - 1) if api[n + 1][0] - api[n][0] >= 250]
+    for gap, (t, _, text) in waits:
+        print(f"    api gap {gap:.0f} at {t - origin:.0f} after {text[:90]}")
+    stuck = [t for gap, (t, _, text) in waits if "visible, enabled and stable" in text and gap >= 500]
+    if stuck and shown < 3:
+        shown += 1
+        for t, kind, text in [r for r in rows if stuck[0] - 400 < r[0] < stuck[0] + 1700 and "Network." not in r[2]][:220]:
+            print(f"  {t - origin:7.0f} {kind} {text[:230]}")

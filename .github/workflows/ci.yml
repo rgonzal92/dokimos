@@ -68,8 +68,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [pair, alone, single]
-        copy: [1, 2]
+        mode: [pair, alone]
+        copy: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,4 +78,6 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
-      - run: nproc; xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" python3 .github/diagnose.py ${{ matrix.mode }} 75
+      - env:
+          COLD: "1"
+        run: nproc; xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" python3 .github/diagnose.py ${{ matrix.mode }} 75
