@@ -2,6 +2,7 @@ import { declaredPageRoute } from "../core/endpoints.ts";
 import type { Graph, Point, Scan, Warning } from "../store/codemap/types.ts";
 import { bindContracts } from "./_contracts.ts";
 import { seedPages } from "./_pages.ts";
+import { testPoints } from "./_tests.ts";
 
 type Index = Map<string, Set<number>>;
 function add(index: Index, key: string, id: number) {
@@ -63,6 +64,7 @@ function resolve(c: Catalog, item: Point, kind: string, name: string) {
 function warning(id: number, node: Point, reason: string, target?: string, kind?: string): Warning {
   return { repo: node.repo, path: node.path, line: node.symbol.line, reason, target, kind, node: id };
 }
+const network = new Set(["api", "resolver", "asserts_api", "asserts_operation"]);
 const optional = new Set(["input", "enum", "handler", "validator", "consumer"]);
 function follow(c: Catalog, graph: Graph, id: number, item: Point, [kind, ref]: [string, string]) {
   if (kind === "ambiguous_service")
@@ -81,8 +83,7 @@ function connect(c: Catalog, graph: Graph, id: number, item: Point) {
   const issues = symbol.owner === "openapi" ? [] : symbol.issues;
   for (const issue of issues) graph.warnings.push(warning(id, item, issue));
   if (symbol.reason) graph.warnings.push(warning(id, item, symbol.reason, symbol.name));
-  for (const ref of symbol.refs)
-    if (ref[0] !== "api" && ref[0] !== "resolver") follow(c, graph, id, item, ref);
+  for (const ref of symbol.refs) if (!network.has(ref[0])) follow(c, graph, id, item, ref);
 }
 
 function points(scans: Scan[]) {
@@ -108,7 +109,8 @@ function points(scans: Scan[]) {
 }
 
 export function link(scans: Scan[]) {
-  const { nodes, edges, warnings } = bindContracts(points(scans));
+  const tests = testPoints(scans);
+  const { nodes, edges, warnings } = bindContracts([...points(scans), ...tests.values()]);
   const c = catalog(nodes);
   const graph: Graph = { nodes, edges: [], seeds: new Map(), warnings: scans.flatMap((s) => s.warnings) };
   const ids = new Map(nodes.map((point, id) => [point, id]));
@@ -118,12 +120,9 @@ export function link(scans: Scan[]) {
     connect(c, graph, id, item);
     if (item.symbol.kind === "route") {
       const route = declaredPageRoute(item.symbol.name);
-      graph.seeds.set(route, { frame: "", samples: new Set(), controls: new Map(), tests: [], churn: 0 });
+      graph.seeds.set(route, { frame: "", samples: new Set(), controls: new Map(), churn: 0 });
     }
   }
-  seedPages(
-    graph,
-    scans.flatMap((s) => s.files.flatMap((f) => f.summary.specs ?? [])),
-  );
+  seedPages(graph, tests);
   return graph;
 }

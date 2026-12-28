@@ -199,6 +199,7 @@ export const codeSymbol = v.object({
   frame_factory: off,
   parameters: strings,
   method: blank,
+  checks: list(numbered),
   ambiguous: off,
   exported: off,
   forwards: off,

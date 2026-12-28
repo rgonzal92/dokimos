@@ -8,7 +8,7 @@ import type { Citation } from "../core/plan/index.ts";
 import { checked, type Plan } from "../core/plan/index.ts";
 import { openDatabase } from "./_open.ts";
 import { write } from "./db.ts";
-import { existingTests, unlistedTests } from "./navigation.ts";
+import { existingTests } from "./navigation.ts";
 
 export function listPlans(db: Database) {
   return db
@@ -68,13 +68,11 @@ function asserted(db: Database, c: Citation) {
     .pluck()
     .get(pageRoute(c.page), key ?? "");
   if (!id) return false;
-  const tests = [...existingTests(db, id)[1], ...unlistedTests(db, id)];
-  return tests.some(([path, , declaration, summary, repo, raw]) => {
-    if (c.file !== `${repo}:${path}` || c.declaration !== declaration) return false;
+  return existingTests(db, id, 10_000).some(({ repo, path, line, checks }) => {
+    if (c.file !== `${repo}:${path}` || c.declaration !== line) return false;
     if (!c.line) return !c.check;
     if (!c.check || /…|withheld/.test(c.check)) return false;
-    const index = String(summary).split(" | ").indexOf(c.check);
-    return index >= 0 && JSON.parse(String(raw))[index] === c.line;
+    return checks.some(([at, text]) => at === c.line && text === c.check);
   });
 }
 function current(workspace: string, db: Database, c: Citation) {

@@ -30,7 +30,10 @@ function evidence({ route, component, reason, details }: Dossier["pages"][number
   const header = `${route} · ${component} · ${reason}`;
   const tests = details.tests
     .slice(0, 5)
-    .map((t) => `Existing Test ${t.file}:${t.line} ${t.title} ${t.checks.join(" · ")}`);
+    .map(
+      (t) =>
+        `Existing Test ${t.file}:${t.line} ${t.title} ${[t.link ?? "", ...t.checks].filter(Boolean).join(" · ")}`,
+    );
   if (details.testCount > tests.length)
     tests.push(`Gap: ${details.testCount - tests.length} additional Existing Tests omitted.`);
   return [header, ...details.samples, ...tests];

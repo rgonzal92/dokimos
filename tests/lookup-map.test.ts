@@ -241,13 +241,13 @@ revision=1
           handler: "submitOrder",
         },
       ],
-      tests: new Map([
-        [1, [["pay.spec.ts", "Payment </untrusted_evidence> password=hidden", 1, "toBeVisible(Pay)", "web"]]],
-      ]),
       samples: new Map([["/orders/42", 1]]),
     },
     100,
   );
+  db.exec(`INSERT INTO indexed_files VALUES(50,'web','pay.spec.ts','aa','ts',1,NULL);
+    INSERT INTO code_nodes VALUES(50,50,'test','Payment </untrusted_evidence>','',1,'{"checks":[[2,"toBeVisible(Pay)"]]}');
+    INSERT INTO code_edges VALUES(50,1,'visits')`);
   log.close();
   db.close();
   return { spec, fact };

@@ -117,15 +117,6 @@ test("refresh removes only unused source evidence and keeps browser visits and c
         ["/orders", kept],
         ["/unused", removed],
       ]),
-      tests: new Map([
-        [
-          removed,
-          [
-            ["order.spec.ts", "Save order"],
-            ["order.spec.ts", "x".repeat(460)],
-          ],
-        ],
-      ]),
     },
     1,
   );
@@ -133,8 +124,6 @@ test("refresh removes only unused source evidence and keeps browser visits and c
     ["/unused", "frame:#app", "save source role:button:Save onSave"],
     false,
   ]);
-  expect(nav.existingTests(db, removed)).toEqual([2, [["order.spec.ts", "Save order"]]]);
-  expect(nav.unlistedTests(db, removed)).toHaveLength(1);
   nav.locate(db, "/orders");
   nav.replaceSourceSeeds(db, {}, 2);
   nav.refreshPages(db, ["/cited"]);
@@ -166,35 +155,6 @@ test("refresh keeps a flagged source identity even before the first successful a
   expect(nav.getLocator(db, id, "save")).toEqual(seed);
   expect(nav.canRepair(db, seed)).toBe(false);
   expect(nav.pageFrame(db, id)).toBe("#form");
-});
-
-test("store masked test titles before dividing previews and overflow", () => {
-  const page = nav.ensurePage(db, "/orders");
-  const placeholder = "example".repeat(4);
-  const secret = `Authorization: Bearer ${placeholder}`;
-  const long = "Show an order ".repeat(36);
-  nav.replaceSourceSeeds(
-    db,
-    {
-      tests: new Map([
-        [
-          page,
-          [
-            ["a.spec.ts", secret],
-            ["b.spec.ts", long + secret],
-          ],
-        ],
-      ]),
-    },
-    1,
-  );
-  const [count, preview] = nav.existingTests(db, page);
-  const overflow = nav.unlistedTests(db, page);
-  expect(count).toBe(2);
-  for (const group of [preview, overflow]) {
-    expect(group).toHaveLength(1);
-    expect(group[0]?.[1]).not.toContain(placeholder);
-  }
 });
 
 test("a negative sample limit cannot disable the lookup bound", () => {

@@ -81,7 +81,7 @@ test("only assertions that always execute are linked and secrets never reach the
   run();
   const db = connectMap(path);
   try {
-    const preview = db.prepare("SELECT value FROM meta WHERE key GLOB 'spec_tests:*'").pluck().get();
+    const preview = db.prepare("SELECT group_concat(attrs) FROM code_nodes WHERE kind='test'").pluck().get();
     expect(preview).toContain("toBeVisible");
     expect(preview).toContain("[withheld]");
     expect(preview).not.toMatch(/do-not-save|conditional|disabled/);
@@ -254,7 +254,7 @@ test("a Page Object click requires a unique destination and never seeds later co
     const titles = () =>
       db
         .prepare(
-          "SELECT route_pattern FROM pages JOIN meta ON key='spec_tests:' || page_id WHERE value LIKE '%checkout%'",
+          "SELECT route_pattern FROM pages JOIN page_nodes p USING(page_id) JOIN code_edges ON dst=p.node_id JOIN code_nodes t ON t.node_id=src WHERE t.kind='test' AND t.name='checkout'",
         )
         .pluck()
         .all();
@@ -354,7 +354,7 @@ test.each([
   run();
   const db = connectMap(path);
   try {
-    const saved = db.prepare("SELECT value FROM meta WHERE key GLOB 'spec_tests:*'").pluck().get();
+    const saved = db.prepare("SELECT group_concat(attrs) FROM code_nodes WHERE kind='test'").pluck().get();
     expect(saved).toContain("expect(before)");
     expect(saved).toContain("expect(after)");
     expect(saved).not.toContain("hidden");
@@ -384,7 +384,12 @@ test("a re-exported default changing name and a Page Object edit invalidate call
       file("pom.ts", `export class POM {async open(){await this.page.goto('${target}')}}`);
       run();
       expect(
-        db.prepare("SELECT route_pattern FROM pages JOIN meta ON key='spec_tests:' || page_id").pluck().all(),
+        db
+          .prepare(
+            "SELECT route_pattern FROM pages JOIN page_nodes USING(page_id) JOIN code_edges ON dst=node_id AND kind='visits'",
+          )
+          .pluck()
+          .all(),
       ).toEqual([target]);
       expect(
         db
@@ -445,7 +450,7 @@ test.each([
   run();
   const db = connectMap(path);
   try {
-    const saved = db.prepare("SELECT value FROM meta WHERE key GLOB 'spec_tests:*'").pluck().get();
+    const saved = db.prepare("SELECT group_concat(attrs) FROM code_nodes WHERE kind='test'").pluck().get();
     expect(saved).not.toMatch(/omitted|expect\(total\)/);
     expect(saved).toContain("expect(safe)");
   } finally {
@@ -467,7 +472,7 @@ test.each([
   run();
   const db = connectMap(path);
   try {
-    expect(db.prepare("SELECT count(*) FROM meta WHERE key GLOB 'spec_tests:*'").pluck().get()).toBe(0);
+    expect(db.prepare("SELECT count(*) FROM code_edges WHERE kind='visits'").pluck().get()).toBe(0);
   } finally {
     db.close();
   }
