@@ -46,3 +46,7 @@ An Intent Locator stays in its original dialog or page area. If the area
 changes or a dialog has no safe identifier, take a fresh Snapshot and use
 a Ref. Older locators learn the area on an exact match. Repairs wait for
 the step and safety checks to succeed.
+
+Choose another name when `save_as` conflicts with an older identity.
+Use a fresh Ref for controls projected through a closed shadow root.
+The browser cannot reliably identify dialogs hidden inside it.

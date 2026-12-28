@@ -515,6 +515,11 @@ test.each([
   ['<dialog open aria-label="Edit">', '<dialog open aria-label="New">'],
   ['<dialog open id="edit">', "<main>"],
   ["<main>", "<nav>"],
+  [
+    '<dialog open id="edit"><dialog open id="confirm">',
+    '<dialog open id="delete"><dialog open id="confirm">',
+  ],
+  ['<dialog open id="modal" aria-label="Edit">', '<dialog open id="modal" aria-label="Delete">'],
 ])("Save stays inside %s when replaced by %s", async (before, after) => {
   const button = '<button onclick="document.title=1">Save</button>';
   const { run, page } = await live(before + button);
@@ -546,7 +551,7 @@ test.each([false, true])("a disconnect after the click leaves no saved button (b
 });
 test("old buttons learn an area on exact reuse and cannot heal under a dialog", async () => {
   const { page, db, run } = await live(
-    '<dialog open id="orders"><button id="new" data-testid="save">Save</button>',
+    '<div role="dialog" id="orders"><button style="position:fixed" id="new" data-testid="save">Save</button>',
   );
   const page_id = locate(db, page.url())[1];
   commitLocator(
@@ -627,4 +632,182 @@ test.each(["frame", "shadow"])("Save inside a %s still belongs to the outer dial
     el.id = "create";
   });
   await expect(run([{ op: "click", target: "save" }])).rejects.toThrow(/area/);
+});
+
+test("counts stay in one area and simultaneous Save buttons stop an action", async () => {
+  const { page, run } = await live("<main><button>Save</button></main>");
+  await run([{ op: "wait", target: "role:button:Save", save_as: "save" }]);
+  await page.setContent("<main><button>Save</button><button>Save</button></main>");
+  expect((await run([{ op: "check", target: "save", value: "count=2" }]))[0]?.check_failed).toBeUndefined();
+  await page.setContent(
+    '<main><button>Save</button></main><dialog open id="edit"><button>Save</button></dialog>',
+  );
+  await expect(run([{ op: "click", target: "save" }])).rejects.toThrow(/Ambiguous/);
+  await expect(run([{ op: "check", target: "save", value: "count=2" }])).rejects.toThrow(/area/);
+});
+test("a burst reuses a provisional name and ignores changing generated dialog IDs", async () => {
+  const { page, db, config, root, run } = await live(
+    '<dialog open id="radix-:r1:" aria-label="Edit"><button>Save</button></dialog>',
+  );
+  const session = new LivePage(page, config(), db, () => 1, root);
+  try {
+    const { result } = await session.execute(
+      v.parse(act, {
+        burst: true,
+        steps: [
+          { op: "click", target: "role:button:Save", save_as: "edit" },
+          { op: "click", target: "edit" },
+        ],
+      }),
+    );
+    expect(result?.cache).toEqual([
+      [1, "stored", "edit"],
+      [2, "reused", "edit"],
+    ]);
+    await page.locator("dialog").evaluate((el) => {
+      el.id = "_r_1_";
+    });
+    expect((await run([{ op: "click", target: "edit" }]))[0]?.cache).toEqual([1, "reused", "edit"]);
+  } finally {
+    await session.close();
+  }
+});
+
+test("an old exact match in an unnamed dialog stays unscoped", async () => {
+  const { page, run, db } = await live("<dialog open><button>Save</button></dialog>");
+  const page_id = locate(db, page.url())[1];
+  const old = {
+    page_id,
+    intent: "save",
+    frame_chain: "",
+    aria_role: "button",
+    aria_name: "Save",
+    test_id: null,
+    stable_selector: null,
+  };
+  commitLocator(db, old, null);
+  await run([{ op: "click", target: "save" }]);
+  expect(getLocator(db, page_id, "save")).toEqual(old);
+});
+
+test("a component-local ID cannot identify the same Save in another component", async () => {
+  const { run, page } = await live("<main></main>");
+  const show = (tag: string) =>
+    page.evaluate((tag) => {
+      const host = document.createElement(tag);
+      host.id = tag;
+      document.body.replaceChildren(host);
+      host.attachShadow({ mode: "open" }).innerHTML =
+        '<dialog open id="panel"><button>Save</button></dialog>';
+    }, tag);
+  await show("edit-panel");
+  await run([{ op: "wait", target: "role:button:Save", save_as: "save" }]);
+  await show("remove-panel");
+  await expect(run([{ op: "click", target: "save" }])).rejects.toThrow(/area/);
+});
+test("waiting for a hidden Save refuses a replacement in another area", async () => {
+  const { run, page } = await live('<main><button id="save">Save</button></main>');
+  await run([{ op: "wait", target: "css:#save", save_as: "save" }]);
+  await page.evaluate(() => {
+    const el = document.querySelector("button");
+    if (el) el.hidden = true;
+  });
+  const waiting = run([{ op: "wait", target: "save" }]);
+  await page.evaluate(() => {
+    document.body.innerHTML = '<dialog open id="edit"><button id="save">Save</button></dialog>';
+  });
+  await expect(waiting).rejects.toThrow(/area/);
+});
+
+test("a slotted title cannot silently use its fallback text", async () => {
+  const { page, run } = await live('<edit-panel><span slot="title">Edit</span></edit-panel>');
+  await page.locator("edit-panel").evaluate((host) => {
+    host.attachShadow({ mode: "open" }).innerHTML =
+      '<dialog open><h2><slot name="title">Fallback</slot></h2><button>Save</button></dialog>';
+  });
+  await expect(run([{ op: "wait", target: "role:button:Save", save_as: "save" }])).rejects.toThrow(/area/);
+});
+
+import { replaceSourceSeeds } from "../src/store/navigation.ts";
+
+test.each(["old", "source"])("a burst cannot follow an outdated %s name to Archive", async (kind) => {
+  const { page, db, config, root } = await live(
+    '<app-root><main><button id="save" onclick="document.title+=1">Save</button><button id="archive" onclick="document.title+=2">Archive</button></main></app-root>',
+  );
+  const page_id = locate(db, page.url())[1];
+  const old = {
+    page_id,
+    intent: "submit",
+    frame_chain: "",
+    aria_role: "button",
+    aria_name: "Archive",
+    test_id: null,
+    stable_selector: "#archive",
+  };
+  if (kind === "old") commitLocator(db, old, null);
+  else replaceSourceSeeds(db, { controls: [old] }, 1);
+  const session = new LivePage(page, config(), db, () => 1, root);
+  try {
+    const { result } = await session.execute(
+      v.parse(act, {
+        burst: true,
+        steps: [
+          { op: "click", target: "role:button:Save", save_as: "submit" },
+          { op: "click", target: "submit" },
+        ],
+      }),
+    );
+    expect(await page.title()).toBe(kind === "old" ? "" : "11");
+    expect(result?.ok).toBe(kind === "source");
+    if (kind === "old") expect(result?.error).toMatch(/another name/);
+  } finally {
+    await session.close();
+  }
+});
+test("stable dialog IDs survive new records and changing landmark labels", async () => {
+  const show = (n: number) =>
+    `<main aria-label="Orders (${n})"><dialog open id="edit"><h2>Order ${n}</h2><button>Save</button></dialog></main>`;
+  const { page, run } = await live(show(1));
+  await run([{ op: "wait", target: "role:button:Save", save_as: "save" }]);
+  await page.setContent(show(2));
+  expect((await run([{ op: "click", target: "save" }]))[0]?.cache).toEqual([1, "reused", "save"]);
+});
+
+test("a dialog ID private to an anonymous component needs a safe title", async () => {
+  const { page, run } = await live("<app-dialog></app-dialog>");
+  await page.locator("app-dialog").evaluate((host) => {
+    host.attachShadow({ mode: "open" }).innerHTML = '<dialog open id="panel"><button>Save</button></dialog>';
+  });
+  await expect(run([{ op: "wait", target: "role:button:Save", save_as: "save" }])).rejects.toThrow(/area/);
+});
+
+test.each(["modal", "dialog", "radix-0", "_R_1_", "_r_1_-dialog", "headlessui-dialog-1"])(
+  "a generic or generated dialog ID %s needs a safe title",
+  async (id) => {
+    const { run } = await live(
+      `<dialog open id="${id}" aria-label="Order 104233"><button>Save</button></dialog>`,
+    );
+    await expect(run([{ op: "wait", target: "role:button:Save", save_as: "save" }])).rejects.toThrow(/area/);
+  },
+);
+test("a nested component ID cannot stand in for a missing outer host ID", async () => {
+  const { page, run } = await live("<app-dialog></app-dialog>");
+  await page.locator("app-dialog").evaluate((host) => {
+    const inner = document.createElement("base-dialog");
+    inner.id = "base";
+    host.attachShadow({ mode: "open" }).append(inner);
+    inner.attachShadow({ mode: "open" }).innerHTML = '<dialog open id="panel"><button>Save</button></dialog>';
+  });
+  await expect(run([{ op: "wait", target: "role:button:Save", save_as: "save" }])).rejects.toThrow(/area/);
+});
+
+test("an iframe under an anonymous component cannot rely on a local dialog ID", async () => {
+  const { page, run, shot } = await live("<app-dialog></app-dialog>");
+  await page.locator("app-dialog").evaluate((host) => {
+    host.attachShadow({ mode: "open" }).innerHTML =
+      '<iframe srcdoc="<dialog open id=edit><button>Save</button></dialog>"></iframe>';
+  });
+  await page.frameLocator("iframe").locator("button").waitFor();
+  const target = `s1:${token(await shot(), "button Save")}`;
+  await expect(run([{ op: "click", target, save_as: "save" }])).rejects.toThrow(/area/);
 });

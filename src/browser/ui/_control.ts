@@ -9,6 +9,7 @@ import * as nav from "../../store/navigation.ts";
 import { pageAddress } from "../_capture.ts";
 import type { MapDb as Database, Step } from "../types.ts";
 import { area, dialogOpen, verifyArea } from "./_area.ts";
+import { framePath, ownerChain } from "./_frame-path.ts";
 import type { Refs } from "./_snapshot.ts";
 import type { Tree } from "./_tree.ts";
 import { type Config, type Options, type StepObservation, UiError } from "./_types.ts";
@@ -30,6 +31,7 @@ export type Located = {
   exact?: boolean;
 };
 export type Control = {
+  exact?: boolean;
   element: Locator;
   anchor: Saved | null;
   cached: Saved | null;
@@ -41,42 +43,6 @@ function inFrame(page: Page, chain: string) {
   if (chain) for (const selector of chain.split(" >> ")) root = root.frameLocator(selector);
   return root;
 }
-async function ownerChain(locator: Locator) {
-  const handle = await locator.elementHandle();
-  try {
-    return await framePath(handle);
-  } finally {
-    await handle.dispose();
-  }
-}
-
-async function framePath(handle: ElementHandle) {
-  let frame = await handle.ownerFrame();
-  const selectors: string[] = [];
-  while (frame?.parentFrame()) {
-    if (selectors.length >= 8) return null;
-    const parent = frame.parentFrame();
-    const node = await frame.frameElement();
-    try {
-      const css = await node.evaluate((el) => {
-        if (!(el instanceof Element)) return "";
-        if (el.id) return `#${CSS.escape(el.id)}`;
-        for (const key of ["data-testid", "name", "title"]) {
-          const value = el.getAttribute(key);
-          if (value) return `iframe[${key}=${CSS.escape(value)}]`;
-        }
-        return "iframe";
-      });
-      if (!parent || (await parent.locator(css).count()) !== 1) return null;
-      selectors.unshift(css);
-    } finally {
-      await node.dispose();
-    }
-    frame = parent;
-  }
-  return frame ? selectors.join(" >> ") : null;
-}
-
 async function explicit(root: Root, target: string, step: Step) {
   const value = target.slice(target.indexOf(":") + 1);
   if (target.startsWith("css:")) return root.locator(value);
@@ -128,12 +94,17 @@ async function cacheHit(page: Page, db: Database, root: Root, cached: Saved, ste
   const { all, label, exact } = await candidates(root, cached, step);
   const matches = await exact.count();
   const any = all.reduce((a, b) => a.or(b));
-  if (matches && cached.area) await verifyArea(exact, cached.area);
+  if (matches > 1 && !step.value?.startsWith("count="))
+    throw new UiError("Ambiguous control. Take a new snapshot.");
+  if (cached.area) {
+    if (matches > 100) throw new UiError("Too many matches to verify the area.");
+    for (let i = 0; i < matches; i++) await verifyArea(exact.nth(i), cached.area);
+  }
   if (step.op === "check") {
     if (!matches && absent(step) && (await any.count())) throw new UiError("Cannot verify saved identity.");
     return { element: exact, exact: true };
   }
-  if (matches > 1) throw new UiError("Ambiguous control. Take a new snapshot.");
+
   if (matches || step.op === "wait" || !label || all.length === 1 || nav.isSource(db, cached))
     return { element: exact, exact: true };
   await any.first().waitFor({ state: "attached" });
@@ -146,7 +117,11 @@ async function repair(db: Database, cached: Saved, planning: boolean, all: Locat
   for (const item of all) if (item !== label && (await item.count())) stable.push(item);
   const element = stable.reduce((a, b) => a.and(b), label);
   const size = await element.count();
-  if (cached.area) for (const candidate of stable) await verifyArea(candidate, cached.area);
+  if (cached.area && !size)
+    for (const candidate of stable) {
+      if ((await candidate.count()) !== 1) throw new UiError("Ambiguous control. Take a new snapshot.");
+      await verifyArea(candidate, cached.area);
+    }
   if (stable.length && !size) {
     if (!planning) nav.markRegressed(db, cached);
     throw new UiError("Cannot verify saved role and accessible name.");
@@ -207,6 +182,7 @@ export class Controls {
   readonly #db: Database;
   readonly #cfg: Config;
   readonly #options: Options;
+  readonly #pending = new Map<string, Saved>();
   readonly #steps: () => Step[];
   constructor(refs: Refs, db: Database, cfg: Config, options: Options, steps: () => Step[]) {
     this.#steps = steps;
@@ -252,7 +228,10 @@ export class Controls {
       return { element, info: token, cached: null, chain };
     }
     const id = this.location()[1];
-    const cached = !target.includes(":") && !step.scope && id ? nav.getLocator(this.#db, id, target) : null;
+    const cached =
+      !target.includes(":") && !step.scope && id
+        ? (this.#pending.get(`${id}:${target}`) ?? nav.getLocator(this.#db, id, target))
+        : null;
     if (!target.includes(":") && !cached)
       throw new UiError("Unknown intent. Take a snapshot or use a selector.");
     const chain = step.scope ? "" : await this.#chain(id, step, cached ?? null);
@@ -297,11 +276,20 @@ export class Controls {
     const item = await this.#prepare(step);
     if (!item.anchor) return item;
     const found = await area(item.element);
+    if (!found && item.cached && !item.cached.area && item.exact)
+      return { ...item, anchor: null, frame: undefined };
     if (!found || (item.cached?.area && item.cached.area !== found)) {
       if (item.cached || step.save_as)
         throw new UiError("Cannot verify this area. Use a fresh Snapshot Ref.");
       item.anchor = null;
-    } else item.anchor.area = found;
+    } else {
+      item.anchor.area = found;
+      if (!this.#allowed(item.anchor, item.cached)) {
+        if (step.save_as || item.cached)
+          throw new UiError("Saved control conflicts with this area or identity. Use another name.");
+        item.anchor = null;
+      }
+    }
     return item;
   }
   async #prepare(step: Step): Promise<Control> {
@@ -324,7 +312,8 @@ export class Controls {
     const role = cached?.aria_role ?? info?.role ?? "";
     const name = cached?.aria_name ?? info?.name ?? "";
     const counted = configured || actual.counted || (role === "button" && numbered.test(name));
-    if (!counted && cached && exact) return this.#reuse(element, cached, chain, frame);
+    if (!counted && cached && exact)
+      return { ...(await this.#reuse(element, cached, chain, frame)), exact: true };
     const anchor = learn(id, chain, actual, role, name, chosen);
     if (!anchor || (counted && !chosen)) return missing();
     if (counted) {
@@ -386,8 +375,18 @@ export class Controls {
     const css = selector || (/^css:\.[a-zA-Z_][\w-]*$/.test(target) ? target.slice(4) : "");
     const proposed = sourceLocator(testid, label?.role ?? "", label?.name ?? "", css, chain);
     if (!proposed || ![testid, label?.name, css, chain].every((s) => !s || safeLabel(s))) return;
-    const key = hash("sha256", JSON.stringify(proposed)).match(/.{4}/g)?.join("-");
-    return { ...proposed, page_id: page, intent: `${observedPrefix}${key}` };
+    const found = await area(node);
+    if (!found) return;
+    const name = (item: Saved) =>
+      observedPrefix + hash("sha256", JSON.stringify(item)).match(/.{4}/g)?.join("-");
+    const old = name(proposed);
+    const previous = nav.getLocator(this.#db, page, old);
+    const located = { ...proposed, area: found };
+    return {
+      ...located,
+      page_id: page,
+      intent: previous && (!previous.area || previous.area === found) ? old : name(located),
+    };
   }
   async recordWait(journey: JourneyStep[], step: Step, element: Locator, saved: Saved | null) {
     const node = await element.elementHandle({ timeout: 500 }).catch(() => null);
@@ -408,17 +407,20 @@ export class Controls {
     try {
       const [route, page] = location ?? this.location();
       if (!page || new URL(this.#page.url()).origin !== new URL(this.#cfg.app.base_url).origin) return;
-      if (saved && step.op === "check" && (nav.isSource(this.#db, saved) || !nav.canRepair(this.#db, saved)))
+      if (
+        saved &&
+        step.op === "check" &&
+        !this.#pending.has(`${saved.page_id}:${saved.intent}`) &&
+        (nav.isSource(this.#db, saved) || !nav.canRepair(this.#db, saved))
+      )
         return;
       const anchor = saved ?? (await this.#observed(step, node, page));
       if (!anchor || anchor.page_id !== page) return;
       const entry = captureStep(step, route, anchor, this.#steps());
       if (!entry || !(await verifies(this.#page, node, anchor, entry.value))) return;
       if (!saved) {
-        const found = await area(node);
-        if (!found) return;
-        this.evidence = () => {
-          if (!nav.saveEvidence(this.#db, { ...anchor, area: found })) journey.length = 0;
+        this.#evidence = () => {
+          if (!nav.saveEvidence(this.#db, anchor)) journey.length = 0;
         };
       }
       journey.push(entry);
@@ -426,9 +428,22 @@ export class Controls {
       return;
     }
   }
-  evidence: (() => void) | undefined;
+  #evidence: (() => void) | undefined;
+  reset() {
+    this.#evidence = undefined;
+    this.#pending.clear();
+  }
+  #allowed(item: Saved, cached: Saved | null) {
+    return nav.canSave(this.#db, item, cached, this.#pending.get(`${item.page_id}:${item.intent}`));
+  }
+  stage(control: Control, index: number, journey?: JourneyStep[]) {
+    const item = control.anchor;
+    if (item) this.#pending.set(`${item.page_id}:${item.intent}`, item);
+    return { commit: () => this.#commit(control, index, journey) };
+  }
   pending(result: StepObservation): StepObservation {
-    const save = this.evidence;
+    const save = this.#evidence;
+    this.#evidence = undefined;
     if (!save) return result;
     return {
       ...result,
@@ -438,7 +453,8 @@ export class Controls {
       },
     };
   }
-  commit(control: Control, index: number, journey?: JourneyStep[]): StepObservation {
+  #commit(control: Control, index: number, journey?: JourneyStep[]): StepObservation {
+    if (control.anchor) this.#pending.delete(`${control.anchor.page_id}:${control.anchor.intent}`);
     const [outcome, name] = nav.commitLocator(this.#db, control.anchor, control.cached, control.frame);
     if (journey && control.anchor && (!outcome || outcome === "unknown")) journey.length = 0;
     if (!outcome || !name) return {};

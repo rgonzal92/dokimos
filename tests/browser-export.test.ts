@@ -33,6 +33,7 @@ const html = {
   "/widget": '<iframe id="inner" src="/detail"></iframe>',
   "/detail": '<button id="print">Print</button>',
 };
+let page: import("playwright-core").Page;
 let live: LivePage, db: ReturnType<typeof connectMap>, root: string;
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "export-test-"));
@@ -40,7 +41,7 @@ beforeAll(async () => {
   const config = join(root, ".dokimos/config.toml");
   writeFileSync(config, '[app]\nbase_url="https://example.test"\nrevision="abc"\n', { mode: 0o600 });
   const browser = await chromium.launch({ executablePath: browserPath, headless: false });
-  const page = await browser.newPage();
+  page = await browser.newPage();
   await page.route("**/*", (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/moved")
@@ -224,4 +225,18 @@ test("redirects and reflected form values leave no exportable steps", async () =
   ]);
   expect(second.result?.ok).toBe(true);
   expect(second.evidence).toEqual([]);
+});
+
+test("two Save checks on the same page keep separate evidence for the page and dialog", async () => {
+  await live.execute(v.parse(act, { steps: [{ op: "goto", target: "/orders" }] }));
+  const names = new Set<string>();
+  for (const outer of ["main", 'dialog open id="edit"']) {
+    await page.setContent(`<${outer}><button>Save</button>`);
+    const { result, evidence } = await run([{ op: "check", target: "role:button:Save", value: "enabled" }]);
+    expect(result?.ok).toBe(true);
+    expect(evidence).toHaveLength(1);
+    const name = evidence[0]?.intent;
+    if (name) names.add(name);
+  }
+  expect(names.size).toBe(2);
 });

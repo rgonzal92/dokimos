@@ -308,7 +308,7 @@ export class LivePage {
     }
     if (cmd.burst) await this.#monitor.settle();
     await this.#check();
-    if (!result.error) for (const commit of pending) learned(result, commit());
+    if (cmd.burst) finishBurst(pending, result, journey);
   }
   async #shot(query: v.InferInput<typeof snapshot> = {}) {
     try {
@@ -335,4 +335,10 @@ export class LivePage {
       });
     }
   }
+}
+
+function finishBurst(pending: (() => StepObservation)[], result: StepResult, journey?: JourneyStep[]) {
+  if (!result.error) {
+    for (const commit of pending) learned(result, commit());
+  } else journey?.splice(0);
 }

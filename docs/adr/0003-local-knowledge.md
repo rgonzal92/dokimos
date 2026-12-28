@@ -328,9 +328,10 @@ Collect a Page's controls through 32 nested components, up from 6.
 
 ## Keep an Intent Locator in its area (2026-12-28)
 
-Store the enclosing dialog ID or safe title, otherwise the landmark or page,
-on the Page link. Never move a saved identity between areas. An older link
-can learn the area from an exact match. Refuse repair without an area while
+Store the enclosing dialogs, component hosts and page landmarks on the Page
+link. Prefer a stable dialog ID. Use a safe title for a generated ID or to
+distinguish generic dialog IDs. Never move a saved identity between areas. An
+older link can learn the area from an exact match. Refuse repair without an area while
 a dialog is open. UI Checks still cannot promote or repair a locator.
 
 Capture the identity before dispatch. Save it only after the step succeeds,

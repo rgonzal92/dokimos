@@ -55,8 +55,7 @@ export function backupDatabase(db: Database.Database, path: string, target: stri
       const copy = new Database(at(draft), { readonly: true, nativeBinding: verifiedBinding() });
       const saved = copy.pragma("user_version", { simple: true });
       copy.close();
-      if (saved !== version) throw new Error("Source Map changed during backup.");
-      renameSync(at(draft), at(target));
+      if (saved === version) renameSync(at(draft), at(target));
     } finally {
       rmSync(at(draft), { force: true });
     }
