@@ -226,7 +226,7 @@ test.each([2, 16, 17])("a departing client cancels the host with %i requests out
   const server = new Server("/unused", {
     browser: { execute, info: () => "", close: async () => stop.resolve() },
   });
-  const running = serve(server, input);
+  const running = serve(server, input, new PassThrough());
   input.write(`${call("browser_reset")}\n`);
   await moved.promise;
   input.write(`${call("browser_reset")}\n`.repeat(size - 1));
@@ -256,4 +256,58 @@ test("action replies preserve evidence and actionable cache outcomes without rou
   expect(response?.result).toMatchObject({
     content: [{ text: JSON.stringify({ ...result, cache: result.cache.slice(1) }) }],
   });
+});
+
+test("overflow rejects only excess calls while a browser step finishes once", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const execute = vi.fn(async () => {
+    started.resolve();
+    await finish.promise;
+    return { result: null, error: "", text: "Observed" };
+  });
+  const close = vi.fn(async () => finish.resolve());
+  const server = new Server("/unused", {
+    browser: { execute, info: () => "mode=default\npage=open", close },
+  });
+  const answers: { id: string | number; result?: unknown }[] = [];
+  output.on("data", (data) => answers.push(JSON.parse(data.toString())));
+  const running = serve(server, input, output);
+  try {
+    input.write(`${call("browser_act", { steps: [{ op: "click", target: "save" }] })}\n`);
+    await started.promise;
+    const queued = Array.from({ length: 15 }, (_, i) => request("ping", {}, i + 2));
+    input.write(
+      `${[
+        ...queued,
+        '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+        request("tools/call", { name: "browser_reset" }, "excess"),
+      ].join("\n")}\n`,
+    );
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    expect(answers[0]).toEqual({
+      id: "excess",
+      jsonrpc: "2.0",
+      error: { code: -32001, message: "Server busy" },
+    });
+    expect(close).not.toHaveBeenCalled();
+    finish.resolve();
+    await vi.waitFor(() => expect(answers).toHaveLength(17));
+    expect(answers.slice(1).map((r) => r.id)).toEqual(Array.from({ length: 16 }, (_, i) => i + 1));
+    expect(answers[1]?.result).toMatchObject({ content: [{ text: "Observed" }] });
+    input.write(
+      `${request("tools/call", { name: "browser_snapshot", arguments: { info_only: true } }, 18)}\n`,
+    );
+    await vi.waitFor(() => expect(answers).toHaveLength(18));
+    expect(JSON.stringify(answers[17]?.result)).toContain("page=open");
+    expect(close).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledTimes(1);
+  } finally {
+    finish.resolve();
+    input.end();
+    await running;
+  }
+  expect(close).toHaveBeenCalledTimes(1);
 });
