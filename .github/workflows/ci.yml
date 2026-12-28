@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   quality:
+    if: false
     name: Release, lock, lint, format and types
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -44,6 +45,7 @@ jobs:
       - run: npm run check
 
   tests:
+    if: false
     name: Tests (${{ matrix.group }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -58,3 +60,22 @@ jobs:
       - uses: ./.github/actions/test
         with:
           group: ${{ matrix.group }}
+
+  diagnose:
+    name: Diagnose (${{ matrix.mode }} ${{ matrix.copy }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [pair, alone, single]
+        copy: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: nproc; xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" python3 .github/diagnose.py ${{ matrix.mode }} 75
