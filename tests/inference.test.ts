@@ -1,0 +1,162 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { expect, onTestFinished, test } from "vitest";
+import { previous } from "../src/store/codemap/publish.ts";
+import { connectLedger } from "../src/store/db.ts";
+import { readRun } from "../src/store/report.ts";
+
+const expected = "Show orders",
+  key = "QA-42",
+  self = "https://jira.example.test/rest/api/3/issue/QA-42";
+const live = { key, self, fields: { summary: "Check /orders", description: expected } };
+const script = `
+import {registerHooks} from "node:module";
+registerHooks({load(url,context,next) {
+  if(!url.endsWith("/src/core/remote.ts")) return next(url,context);
+  return {format:"module",shortCircuit:true,source:
+    'export const installed = () => true, sandboxed = () => () => {console.error("read"); return process.env.ISSUE;};'};
+}});
+await import(process.argv[1]);
+`;
+function scenario(pasted = false) {
+  const cwd = mkdtempSync(join(tmpdir(), "infer-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  let issue = JSON.stringify(live);
+  let requests = 0;
+  function cli(...args: string[]) {
+    const reply = spawnSync(
+      process.execPath,
+      ["--input-type=module", "-e", script, resolve("src/surface/cli.ts"), ...args],
+      { cwd, env: { HOME: cwd, PATH: process.env.PATH, ISSUE: issue }, encoding: "utf8" },
+    );
+    expect(reply.status, reply.stderr).toBe(0);
+    requests += reply.stderr.split("read\n").length - 1;
+    return reply.stdout;
+  }
+  const read = () => requests;
+  function respond(raw: string) {
+    issue = raw;
+    requests = 0;
+  }
+  const folder = join(cwd, ".dokimos");
+  mkdirSync(folder, { mode: 0o700 });
+  const settings = (strict = false) =>
+    writeFileSync(
+      join(folder, "config.toml"),
+      `[app]
+base_url="https://app.test"
+[[repos]]
+id="ui"
+role="frontend"
+root="."
+[jira]
+project_key="QA"
+trusted_criteria_site="https://jira.example.test"
+trusted_criteria=["section"]
+strict_confirmation=${strict}
+`,
+    );
+  settings();
+  const text = "return <h1>Orders</h1>";
+  const path = join(cwd, "Order.tsx");
+  writeFileSync(
+    path,
+    `export function Order(){\n${text}\n}\nexport const routes = [{path:"/orders",component: Order}]`,
+  );
+  const copy = join(cwd, "ticket.txt");
+  if (pasted) writeFileSync(copy, JSON.stringify(live));
+  cli("context", key, "--seed", "demo", ...(pasted ? ["--paste", `@${copy}`] : []));
+  const row = {
+    id: "C1",
+    intent: "CHECK BEHAVIOR",
+    priority: "P1",
+    status: "UNCONFIRMED",
+    steps: "Read the heading",
+    pages: ["/orders"],
+    expected,
+    source: "suggestion",
+    infer: true,
+    code: { file: "ui:Order.tsx", line: 2, text },
+    obligation_ids: ["A"],
+  };
+  cli(
+    "plans",
+    "save",
+    "demo",
+    "--record",
+    JSON.stringify({
+      obligations: [{ origin: "jira", text: expected, id: "A" }],
+      cases: [row],
+      rest: [{ disposition: "uncovered", reason: "Later" }],
+      final: true,
+    }),
+  );
+  requests = 0;
+  const start = (id: string, command = "test") =>
+    cli("plans", "start", "demo", "--command", command, "--run", id);
+  const stamp = () => previous(join(folder, "map.db"), true).stamp;
+  function journal(id: string) {
+    const db = connectLedger(join(folder, "ledger.db"));
+    try {
+      return readRun(db, id)[0]?.jira;
+    } finally {
+      db.close();
+    }
+  }
+  return { start, read, stamp, path, settings, journal, respond };
+}
+test("ticket starts verify current source without republishing the map", () => {
+  const { start, read, stamp } = scenario();
+  const first = stamp();
+  expect(first).toBeTruthy();
+  for (let i = 1; i <= 4; i++) {
+    expect(start(`trial${i}`)).toContain("Ticket + Code");
+    expect(stamp()).toBe(first);
+    expect(read()).toBe(i);
+  }
+});
+test("unusable ticket replies are read once and cannot revive inferred authority", () => {
+  const { start, read, respond } = scenario();
+  for (const [name, raw] of [
+    ["partial", JSON.stringify({ ...live, fields: { ...live.fields, comment: { total: 1, comments: [] } } })],
+    ["noSite", JSON.stringify({ ...live, self: "" })],
+    ["bad", "invalid response"],
+  ] as const) {
+    respond(raw);
+    expect(start(name)).not.toContain("Ticket + Code");
+    expect(read()).toBe(1);
+  }
+});
+test("a changed route invalidates a mapped source citation even when the cited line still matches", () => {
+  const { start, stamp, path } = scenario();
+  const before = stamp();
+  writeFileSync(
+    path,
+    'export function Order(){\nreturn <h1>Orders</h1>\n}\nexport const routes = [{path:"/different",component: Order}]',
+  );
+  expect(start("edited")).not.toContain("Ticket + Code");
+  expect(stamp()).toBe(before);
+});
+test("strict confirmation and standalone starts keep approved Jira claims but never infer from prose", () => {
+  const { start, settings, read, journal, respond } = scenario();
+  settings(true);
+  expect(start("manual")).not.toContain("Ticket + Code");
+  expect(read()).toBe(1);
+  respond(
+    JSON.stringify({ ...live, fields: { ...live.fields, description: `Acceptance Criteria:\n${expected}` } }),
+  );
+  start("strict");
+  settings();
+  start("solo", "run");
+  for (const id of ["strict", "solo"])
+    expect(journal(id)).toMatchObject({ claims: [{ status: "Approved", expected }], inferred: {} });
+  expect(read()).toBe(2);
+});
+test("a pasted plan cannot establish live authority", () => {
+  const { start, read, journal } = scenario(true);
+  expect(start("copy")).not.toContain("Ticket + Code");
+  expect(journal("copy")).toEqual({ site: "", claims: [], inferred: {} });
+  expect(read()).toBe(0);
+});
