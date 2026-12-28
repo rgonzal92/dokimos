@@ -289,6 +289,8 @@ A fixed path segment beats a parameter. Route constraints such as `{id:guid}`
 are dropped, so two actions that differ only by constraint are ambiguous.
 A request's unknown base address is ignored. A base that adds a path prefix
 leaves the request without a handler, which `map unresolved` reports.
+A request to an address ending in `/graphql` only carries GraphQL operations,
+so the operation's fields supply the API Contracts instead.
 
 Follow a call on an injected interface to its one concrete class. Match type
 names by namespace, `using` lines and aliases. Leave out abstract classes and
@@ -300,3 +302,26 @@ get an entry. An index.scip still refines request, handler and validator links.
 Read `[Route]` from the nearest controller class that has one and add every
 inherited `[Authorize]`. `[AllowAnonymous]` removes them. This matches the web
 framework and makes no claim about policies set in startup code.
+
+## Impact report (0.2.14)
+
+Walk back from a change with one recursive query over the reverse index. Each
+entry is visited once, so a cycle ends the walk and no step limit is needed.
+Stop at 50,000 entries and report a Gap. This replaces the earlier limit of 16
+steps, which a large application can pass between a server rule and a Page.
+
+Only a general helper function with more than ten callers stops the walk.
+Many callers are normal for a component, hook, store, API Contract or C#
+service, so none of them has its own caller limit. Trace still ignores the
+helper limit, as before.
+
+Read saved details only for the entries a report prints. On a synthetic
+application with 5,000 components this brings Impact on a component used by
+all of them from a timeout to about 165 ms, inside the 250 ms deadline.
+
+Print full counts and the nearest entries first. Existing Tests are the ones
+the walk reached. A Page without one has no linked test in source, which is
+not proof that it is untested. List only the unresolved references that belong
+to entries on the path.
+
+Collect a Page's controls through 32 nested components, up from 6.

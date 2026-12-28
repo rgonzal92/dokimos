@@ -84,8 +84,8 @@ function invalid(q: Query) {
         return "Context needs only a route, symbol or file. Use details with a route.";
       break;
     case "impact":
-      if (!q.target?.trim() || q.top < 1 || extra("target", "top", "after"))
-        return "Impact needs a target and a positive top. Only after is optional.";
+      if (!q.target?.trim() || q.top < 1 || extra("target", "top", "after", "details"))
+        return "Impact needs a target and a positive top. After and details are optional.";
       break;
     case "unresolved":
       if (!q.files && (q.reason !== null || q.after !== null || q.details))

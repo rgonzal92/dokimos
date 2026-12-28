@@ -65,6 +65,9 @@ function handled({ symbol: { kind, name, category, aliases } }: Point) {
   const field = kind === "resolver" ? fieldContract(category, aliases[0] ?? "") : "";
   return field ? [field] : [];
 }
+function addressed(kind: string, ref: string) {
+  return kind === "resolver" || (kind === "api" && !ref.endsWith("/graphql"));
+}
 function collect(nodes: Point[], links: Links) {
   const catalog = new Catalog();
   for (const point of nodes) {
@@ -74,7 +77,7 @@ function collect(nodes: Point[], links: Links) {
   const requests: [string, Point][] = [];
   for (const point of nodes)
     for (const [kind, ref] of point.symbol.refs) {
-      if (kind !== "api" && kind !== "resolver") continue;
+      if (!addressed(kind, ref)) continue;
       const [verb = "", path = ""] = ref.split(" ");
       const name = kind === "api" ? restContract(verb, path)[0] : fieldContract(point.symbol.category, ref);
       if (name) requests.push([catalog.match(name), point]);

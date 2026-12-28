@@ -210,6 +210,7 @@ test("schema files name GraphQL fields, copies agree, and a conflicting copy wit
   const { db, links, rules, gaps, run, put } = workspace({
     web: {
       "schema.graphql": schema,
+      "send.ts": "export const send=(body)=>fetch('/graphql',{method:'POST',body})",
       "load.graphql":
         "query Load { ...Root ... on Query { orders { id } } } fragment Root on Query { order(id:1){id} }",
     },
@@ -231,6 +232,7 @@ test("schema files name GraphQL fields, copies agree, and a conflicting copy wit
     { name: "gql:Query.orders", repo_id: "api" },
   ]);
   expect(links("Load", "request")).toEqual(["gql:Query.orders"]);
+  expect([links("send"), gaps("send")]).toEqual([[], []]);
   expect(links("Root", "request")).toEqual(["gql:Query.order"]);
   expect(links("gql:Query.orders", "handles")).toEqual(["orders"]);
   expect(links("orders", "call")).toEqual(["Shop.LoadAsync"]);

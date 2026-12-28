@@ -359,10 +359,18 @@ have its own permission wrapper. Its warnings apply to that path. Check
 cannot establish access or which conditional section was displayed.
 
 Impact and Context follow resolved calls and event handlers to local helper
-functions. A name match alone cannot establish a call. A helper with more than
-ten distinct callers stops the search and leaves a Gap. Target that helper or
-its file directly to see up to ten Pages by default and the count omitted. The
-Context Packet can show fewer when its Page list fills up.
+functions. A name match alone cannot establish a call. A general helper with
+more than ten distinct callers stops the search and leaves a Gap. Components,
+hooks, stores, API Contracts and C# services never stop it. Target that helper
+or its file directly to see up to ten Pages by default and the count omitted.
+The Context Packet can show fewer when its Page list fills up.
+
+After the Pages, Impact lists example addresses, affected components with
+their controls, API Contracts, input and access rules, Existing Tests to run,
+Pages with no test found in source, and references left unresolved on those
+paths. Each heading shows the full count. `impact --details -- <target>`
+returns the report as JSON. An entry number from that report is a valid target
+until the next sync.
 
 For a shared input, look for the producer, the field passed to each
 component and the expression that reads it. Trace follows up to six

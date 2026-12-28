@@ -1,6 +1,6 @@
 import { contractPath, declaredPageRoute } from "../../core/endpoints.ts";
 import { shown, shownPattern } from "../../core/sanitize.ts";
-import type { Edge, Lookup, Node, Page } from "../../store/codemap/lookup.ts";
+import type { Edge, Lookup, Node, Page, Upstream } from "../../store/codemap/lookup.ts";
 
 export function site(n: Node, line = n.line) {
   return shown(`${n.repo}:${n.path}:${line}`);
@@ -18,50 +18,67 @@ export function label(n: Node) {
   return shown(n.name);
 }
 
-type Options = { business?: boolean; back?: boolean; impact?: boolean; depth?: number };
-type Reach = { nodes: Node[]; paths: Map<number, Node[]>; edges: Edge[] };
-type Hit = Page & { root?: Node; reason: string; path: Node[]; shared?: boolean };
+export type Reach = { nodes: Node[]; paths: Map<number, Node[]>; edges: Edge[] };
+export type Hit = Page & { root?: Node; reason: string; path: Node[]; shared?: boolean };
 
-function unclipped(map: Lookup, front: Node[]) {
-  const blocked = map.common(front.filter((n) => n.kind === "function").map((n) => n.id));
-  for (const n of front)
-    if (blocked.has(n.id)) map.gaps.add(`${label(n)} has more than 10 callers. Remaining unknown.`);
-  return front.filter((n) => !blocked.has(n.id));
-}
-
-function adjacent(seen: Reach, edges: Edge[], back: boolean) {
-  const found = new Map<number, Node[]>();
-  for (const edge of edges) {
-    if (["tentative", "import", "unresolved", "alias"].includes(edge.kind)) continue;
-    const id = back ? edge.src : edge.dst;
-    const path = seen.paths.get(back ? edge.dst : edge.src);
-    if (path && !seen.paths.has(id) && !found.has(id)) found.set(id, path);
-    seen.edges.push(edge);
-  }
-  return found;
-}
-
-export function walk(
-  map: Lookup,
-  roots: Node[],
-  { back = false, impact = false, depth = 128, business = false }: Options = {},
-): Reach {
+export function walk(map: Lookup, roots: Node[], depth = 128): Reach {
   const seen: Reach = { nodes: roots.slice(), paths: new Map(roots.map((n) => [n.id, [n]])), edges: [] };
   let front = roots;
   for (let step = 0; front.length; step++) {
-    const edges = map.edges(front, back);
-    const next = adjacent(seen, business ? edges.filter(relevant) : edges, back);
+    const next = new Map<number, Node[]>();
+    for (const edge of map.edges(front)) {
+      if (["tentative", "import", "unresolved", "alias"].includes(edge.kind)) continue;
+      const path = seen.paths.get(edge.src);
+      if (path && !seen.paths.has(edge.dst) && !next.has(edge.dst)) next.set(edge.dst, path);
+      seen.edges.push(edge);
+    }
     if (!next.size) break;
     if (step === depth) {
       map.gaps.add(`partial: paths deeper than ${depth} links not checked. Paths remaining unknown.`);
       break;
     }
     front = map.load(new Set(next.keys()));
-    if (impact) front = unclipped(map, front);
     for (const n of front) seen.paths.set(n.id, [...(next.get(n.id) ?? []), n]);
     seen.nodes.push(...front);
   }
   return seen;
+}
+
+function parents({ ids, edges }: Upstream) {
+  const order = new Map(ids.map((id, i) => [id, i]));
+  const found = new Map<number, number>();
+  for (const { src, dst } of edges) {
+    const at = order.get(dst) ?? Infinity;
+    const current = order.get(found.get(src) ?? -1) ?? Infinity;
+    if (at < (order.get(src) ?? -1) && at < current) found.set(src, dst);
+  }
+  return found;
+}
+
+export function upstream(map: Lookup, starts: Node[], { narrow = false, only = 0, stop = true } = {}): Reach {
+  const found = map.upstream(
+    starts.map((n) => n.id),
+    { narrow, stop },
+  );
+  const back = parents(found);
+  const nodes = map.load(new Set(found.ids));
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  for (const id of found.stopped) {
+    const helper = byId.get(id);
+    if (helper) map.gaps.add(`${label(helper)} has more than 10 callers. Remaining unknown.`);
+  }
+  const paths = new Map<number, Node[]>();
+  const wanted = new Set([only, ...starts.map((n) => n.id)]);
+  for (const { id, kind } of nodes) {
+    if (kind !== "route" && !wanted.has(id)) continue;
+    const path: Node[] = [];
+    for (let at: number | undefined = id; at !== undefined; at = back.get(at)) {
+      const node = byId.get(at);
+      if (node) path.unshift(node);
+    }
+    paths.set(id, path);
+  }
+  return { nodes, paths, edges: found.edges };
 }
 
 export function linkedPages(map: Lookup, seen: Reach) {
@@ -92,9 +109,9 @@ export function targets(map: Lookup, target: string) {
 
 export function impact(map: Lookup, target: string) {
   const roots = targets(map, target);
-  const reverse = walk(map, roots, { impact: true, back: true, depth: 16 });
+  const reverse = upstream(map, roots);
   const hits = linkedPages(map, reverse);
-  const forward = walk(map, roots, { impact: true, depth: 6 });
+  const forward = walk(map, roots, 6);
   if (target.startsWith("/") && !hits.length) {
     const saved = map.page(target);
     if (saved) {
@@ -103,7 +120,7 @@ export function impact(map: Lookup, target: string) {
     }
   }
   const shared = roots.length === 1 && roots[0]?.kind === "route" ? siblings(map, hits, forward) : [];
-  return { hits, forward, linked: subgraph([forward, reverse, ...shared]) };
+  return { roots, hits, forward, reverse, linked: subgraph([forward, reverse, ...shared]) };
 }
 
 function inputPath(path: Node[], root: Node) {
@@ -117,10 +134,6 @@ function inputPath(path: Node[], root: Node) {
     return `${initial}${binding} (${site(root, i.call_line)}) → ${component}.${shown(i.prop)} (${site(root, i.line)})`;
   });
   return rows.length ? `${label(fn)} → ${rows.join(" · ")}` : "";
-}
-
-function relevant(e: Edge) {
-  return ["render", "store", "operation", "request", "handles", "inner", "call", "event"].includes(e.kind);
 }
 
 function subgraph(groups: Reach[]) {
@@ -149,8 +162,8 @@ function siblings(map: Lookup, hits: Hit[], forward: Reach) {
       ["component", "function", "store", "operation", "contract", "symbol"].includes(n.kind),
   );
   if (!leads.length) return [];
-  const reverse = walk(map, leads, { impact: true, business: true, back: true, depth: 6 });
-  const candidates = linkedPages(map, reverse);
+  const reverse = upstream(map, leads, { narrow: true });
+  const candidates = linkedPages(map, reverse).filter((hit) => hit.path.length <= 7);
   const names = new Set(hits.map((h) => h.id));
   const byNode = Map.groupBy(
     candidates.filter((h) => !names.has(h.id)),
