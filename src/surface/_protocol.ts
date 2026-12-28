@@ -117,7 +117,7 @@ async function method(name: string, params: unknown, call: Dispatch): Promise<Pa
       return error(-32601, "Method not found");
   }
 }
-export async function reply(line: string | null, call: Dispatch): Promise<Response | undefined> {
+export async function reply(line: string | null, call: Dispatch | null): Promise<Response | undefined> {
   if (line === null || Buffer.byteLength(line) > 1048576)
     return envelope(null, error(-32600, "Request exceeds size limit"));
   let request: unknown;
@@ -132,6 +132,7 @@ export async function reply(line: string | null, call: Dispatch): Promise<Respon
   const { id, params = {}, method: name } = request;
   if (typeof id !== "string" && !(typeof id === "number" && Number.isSafeInteger(id)))
     return envelope(null, error(-32600, "Invalid id"));
+  if (!call) return envelope(id, error(-32001, "Server busy"));
   try {
     return envelope(id, await method(name, params, call));
   } catch {

@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
 
 import { setup } from "../store/runtime.ts";
@@ -98,7 +98,11 @@ async function* lines(input: Readable) {
   if (size) yield size <= 1048576 ? Buffer.concat(chunks).toString() : null;
 }
 
-export async function serve(server: Server, input: Readable = process.stdin) {
+export async function serve(
+  server: Server,
+  input: Readable = process.stdin,
+  output: Writable = process.stdout,
+) {
   let shutdown: Promise<void> | undefined;
   const close = () => (shutdown ??= server.close());
   function interrupt() {
@@ -107,12 +111,11 @@ export async function serve(server: Server, input: Readable = process.stdin) {
   }
   let waiting = 0;
   let next = Promise.resolve();
-  const send = async (line: string | null) => {
+  const send = async (line: string | null, busy = false) => {
     if (shutdown) return;
-    const response = await server.reply(line);
-    if (!shutdown && response && !process.stdout.write(`${JSON.stringify(response)}\n`))
-      await once(process.stdout, "drain");
-    waiting--;
+    const response = await (busy ? reply(line, null) : server.reply(line));
+    if (!shutdown && response && !output.write(`${JSON.stringify(response)}\n`)) await once(output, "drain");
+    if (!busy) waiting--;
   };
   process.once("SIGTERM", interrupt);
   process.once("SIGINT", interrupt);
@@ -120,12 +123,12 @@ export async function serve(server: Server, input: Readable = process.stdin) {
     void close();
   };
   input.once("end", disconnect);
-  process.stdout.once("error", interrupt);
+  output.once("error", interrupt);
   try {
     for await (const line of lines(input)) {
       if (waiting >= 16) {
-        interrupt();
-        break;
+        await send(line, true);
+        continue;
       }
       next = next.then(() => send(line)).catch(interrupt);
       waiting++;
@@ -135,7 +138,7 @@ export async function serve(server: Server, input: Readable = process.stdin) {
     process.off("SIGTERM", interrupt);
     process.off("SIGINT", interrupt);
     input.off("end", disconnect);
-    process.stdout.off("error", interrupt);
+    output.off("error", interrupt);
     await close();
   }
 }
