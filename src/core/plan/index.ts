@@ -3,8 +3,8 @@ import { digest, insist, type Plan, type Planned } from "./_model.ts";
 import { blocked } from "./_save.ts";
 
 export { checkPlan, seed } from "./_inventory.ts";
-export { type Citation, checked, inventory, type Plan } from "./_model.ts";
-export { confirm, update } from "./_save.ts";
+export { type Citation, inventory, type Plan } from "./_model.ts";
+export { checked, confirm, update } from "./_save.ts";
 
 type Choice = {
   mode?: "smoke" | "regression" | "comprehensive";
@@ -15,9 +15,9 @@ type Choice = {
   link?: string;
 };
 function caseDigest(plan: Plan, c: Planned) {
-  const { after_runs, edited, ...content } = c;
+  const { after_runs, edited, rule_confirmed, requested, ...content } = c;
   return digest([
-    content,
+    c.status === "UNCONFIRMED" && rule_confirmed ? { ...content, rule_confirmed } : content,
     plan.obligations
       .filter((o) => c.obligation_ids.includes(o.id))
       .map((o) => [o.id, o.digest, o.text, o.source]),
@@ -194,7 +194,8 @@ function prompts(plan: Plan, selected: string[], opts: Choice, lead: (s: string)
       continue;
     }
     if (c.intent === "UNCONFIRMED") result.push(`Confirm the intent for ${c.id}`);
-    if (c.status === "UNCONFIRMED") result.push(`Confirm the expected result for ${c.id}`);
+    if (c.status === "UNCONFIRMED" && !c.rule_confirmed)
+      result.push(`Confirm the expected result for ${c.id}`);
     if (c.api || c.accessibility?.required)
       result.push(
         `${c.id}: confirm ${c.api ? "the API status" : "the accessibility rule"} for this run. Approve Live Effects separately.`,
