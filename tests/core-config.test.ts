@@ -57,12 +57,21 @@ test.each([
   'base_url = "https://app.example.test"\n[browser]\nviewport = {height = -1}',
   'base_url = "https://app.example.test"\nunknown = true',
   'base_url = "https://app.example.test"\nbackground_operations = ["Poll*Alerts*"]',
+  'base_url = "https://app.example.test"\n[browser]\nmask_selectors = ["a,,b"]',
+  'base_url = "https://app.example.test"\n[browser]\nmask_selectors = [".card >"]',
+  'base_url = "https://app.example.test"\n[browser]\nmask_selectors = ["[data-id=7]"]',
   'base_url = "https://app.example.test"\nbackground_operations = ["query { me }"]',
 ] as const)("reject invalid app or browser settings %s", (invalid) => {
   writeFileSync(file, `[app]\n${invalid}`);
   expect(() => loadConfig(file)).toThrow(/Check settings in/);
 });
 
+test("simple mask selectors are accepted", () => {
+  const mask_selectors = [".customer-name", "#ssn", "td[data-col='x']", 'section > [data-kind^="pii"] *'];
+  expect(() => load(`[browser]\nmask_selectors=${JSON.stringify(mask_selectors)}`)).toThrow();
+  const valid = mask_selectors.filter((s) => !s.includes("'"));
+  expect(load(`[browser]\nmask_selectors=${JSON.stringify(valid)}`).browser.mask_selectors).toEqual(valid);
+});
 test("sign-in and application origins stay separate, including implied default ports", () => {
   const target = load('allowed_hosts=["cdn.example.test:443"]\nauth_hosts=["login.example.test:443"]').app;
   for (const url of ["https://app.example.test:443/page", "https://cdn.example.test/!"])

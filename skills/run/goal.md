@@ -19,7 +19,7 @@ this run.
 ## Covered
 
 Take every step toward the named target and effect without asking again,
-including the final action and the approved cleanup. Steps that are not Live
+including the final action, its confirm box and the approved cleanup. Steps that are not Live
 Effects never needed approval: finding controls, opening pickers, searching,
 selecting rows and entering values or times. Judge each by what it does. A
 picker or field that saves on selection is a Live Effect.

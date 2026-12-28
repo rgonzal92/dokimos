@@ -8,6 +8,8 @@ import { createDirectoryAt, openAt } from "../core/linux.ts";
 import { readPng } from "../core/png.ts";
 import { isPrivate, mask } from "../core/sanitize.ts";
 import { locate } from "../store/navigation.ts";
+import { type Box, shoot } from "./_mask.ts";
+import { bounded } from "./_timeout.ts";
 import type { MapDb, StepResult } from "./types.ts";
 
 function safe(fd: number, mode = 0o077) {
@@ -24,9 +26,9 @@ function write(folder: number, name: string, bytes: Buffer) {
   }
 }
 
-function save(workspace: string, run: string, bytes: Buffer, failed: boolean) {
+function save(workspace: string, run: string, bytes: Buffer, prefix = "") {
   if (!/^[a-zA-Z0-9][\w.-]{0,79}$/.test(run)) throw new Error("Invalid run");
-  const path = join(".dokimos", "runs", run, `${(failed ? "fail-" : "") + randomUUID()}.png`);
+  const path = join(".dokimos", "runs", run, `${prefix + randomUUID()}.png`);
   const base = openDirectory(join(workspace, ".dokimos"));
   try {
     safe(base, 0o022);
@@ -70,21 +72,35 @@ export function location(cfg: ReturnType<typeof loadConfig>, map: MapDb, page: P
   result.current_url = address;
   [result.matched_route] = locate(map, result.current_url);
 }
-export async function capture(
-  page: Page,
-  workspace: string,
-  run: string,
-  result: StepResult,
-  verify: () => Promise<boolean>,
-) {
+type Target = { page: Page; workspace: string; run: string; selectors: readonly string[] };
+type Proof = { verify: () => Promise<boolean>; hides: (boxes: Box[]) => Promise<boolean> };
+export async function capture({ page, workspace, run, selectors }: Target, result: StepResult, proof: Proof) {
   const url = page.url();
-  const bytes = await page.screenshot({ type: "png" });
-  const shown = await verify();
-  if (!shown || page.url() !== url) {
-    result.error ||= "Screenshot unverified. Check the control is fully visible. Never replay an action.";
+  const certain = !result.error || !!result.check_failed;
+  const shot = await shoot(page, { extra: selectors }).catch(() => undefined);
+  const shown = await proof.verify();
+  if (!shot || !shown || page.url() !== url) {
+    result.error ||= shot
+      ? "Screenshot unverified. Check the control is fully visible. Never replay an action."
+      : "Screenshot unavailable. Never replay an action.";
     delete result.check_failed;
     if (page.url() !== url) return;
-    result.halted ??= "cropped";
+    if (certain) result.halted ??= "cropped";
   }
-  result.screenshot_path = save(workspace, run, bytes, !!result.error);
+  if (!shot) return;
+  if (await proof.hides(shot.boxes)) result.covered = "proof";
+  else if (shot.hidden) result.covered = "frame";
+  result.screenshot_path = save(workspace, run, shot.bytes, result.error ? "fail-" : "");
+}
+export async function tabPicture({ page, workspace, run, selectors }: Target) {
+  const { bytes } = await bounded(shoot(page, { extra: selectors, timeout: 1200, patience: 300 }), 2500);
+  return () => save(workspace, run, bytes, "tab-");
+}
+export async function stopPicture({ page, workspace, run, selectors }: Target) {
+  try {
+    const shot = shoot(page, { extra: selectors, everyField: true, timeout: 1200, patience: 200 });
+    return save(workspace, run, (await bounded(shot, 1500)).bytes, "stop-");
+  } catch {
+    return;
+  }
 }

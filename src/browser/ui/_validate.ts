@@ -1,5 +1,6 @@
 import type { Locator } from "playwright-core";
 import { roles, SHORT_REF } from "../../core/models.ts";
+import { dialogRule } from "../../core/operations.ts";
 import { isPrivate, mask } from "../../core/sanitize.ts";
 import type { Act, Step } from "../types.ts";
 import { ref } from "./_snapshot.ts";
@@ -59,6 +60,11 @@ function validateTarget(step: Step) {
   if (op === "check") check(step);
   if ((target.includes(":") || scope != null) && !ref.test(target)) validateSelector(target, op === "check");
 }
+const dialogs = ["click", "press", "select", "fill", "goto", "back", "reload"];
+function validateDialog({ op, dialog }: Step) {
+  if (dialog != null && (!dialogs.includes(op) || !dialogRule.test(dialog) || !identity(dialog)))
+    throw new UiError("Use dialog=accept, accept=<text> or dismiss on the action that opens it.");
+}
 function validateStep(step: Step) {
   const { save_as: name, scope, value, op, target } = step;
   if (name != null && (!name.trim() || name.includes(":") || SHORT_REF.test(name) || !identity(name)))
@@ -95,5 +101,8 @@ export function validateAct(cmd: Act) {
   if (cmd.burst && steps.some((s) => s.op === "eval" || (s.op === "press" && !s.target?.trim())))
     throw new UiError("Burst requires scoped actions.");
   if (steps.some((s) => s.op === "scroll" || s.op === "field_state")) return single(cmd, filtered);
-  for (const step of steps) validateStep(step);
+  for (const step of steps) {
+    validateDialog(step);
+    validateStep(step);
+  }
 }

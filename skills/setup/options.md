@@ -46,3 +46,10 @@ Only the user creates a missing file after doctor passes, using
 
 The user adds the displayed SHA-256 on its own line to approve or removes it to revoke. Keep
 mode 0600.
+
+## Private data in screenshots
+
+Dokimos covers password and card fields and any element marked `data-pii`. Ask the user which other
+places show personal data, such as a customer name or account number. Propose their simple CSS
+selectors for `mask_selectors` in `[browser]`, for example `[".customer-name", "[data-testid=\"ssn\"]"]`.
+Covered text cannot support a visual check. The selectors do not change the text of a Snapshot.

@@ -223,7 +223,7 @@ For relevant media, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/attachmen
   reuses rows. A source hint can use the known Page frame. UI Checks cannot
   repair or save identities. For row controls verify the record and use a
   current Snapshot Ref. `healed_locators` lists repaired intents after successful use.
-- On a popup, download, export or `popup_blob_seen` count,
+- On a new tab, popup, download, export or `popup_blob_seen` count,
   read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/exports.md` before continuing. Never infer contents or
   replay the click. Keep unseen document contents BLOCKED.
 - Timing alone cannot tie an event to a click. A batch can receive a delayed

@@ -58,6 +58,13 @@ function operation(req: Request) {
     return { operation: "", operation_kind: "unknown" };
   return { operation: found.name ? label(found.name) : "anonymous", operation_kind: found.kind };
 }
+export function segments(url: string) {
+  return new URL(url).pathname
+    .split("/")
+    .slice(0, 10)
+    .map((v) => (v ? label(v) : ""))
+    .join("/");
+}
 export class Events {
   readonly counts: Record<string, number> = {
     console: 0,
@@ -148,11 +155,7 @@ export class Events {
   network(req: Request, state: State, at: number, reason: string, detail = "") {
     const type = state.graph ? "graphql" : "http",
       kind = state.traffic.quiet ? "background" : state.assigned ? type : `unassigned_${type}`;
-    const path = new URL(req.url()).pathname
-      .split("/")
-      .slice(0, 10)
-      .map((v) => (v ? label(v) : ""))
-      .join("/");
+    const path = segments(req.url());
     const failure = req.failure()?.errorText ?? "";
     const row: Detail = {
       path,

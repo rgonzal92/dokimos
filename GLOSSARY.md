@@ -351,8 +351,8 @@ client drives it at a time, and only release closes it. _Avoid_: persistent
 browser
 
 **Passive Monitor**: A listener that records browser errors, failed or pending
-requests and dismissed dialogs without changing traffic or recording dialog
-text. Late HTTP errors stay separate from the next Test Case. Polls, subscriptions
+requests, dialogs with masked text and tabs the page opened, without changing
+traffic. Late HTTP errors stay separate from the next Test Case. Polls, subscriptions
 and operations listed in `background_operations` get separate counts that never
 block a case. On a non-redirect
 HTTP 401, Dokimos verifies whether sign-in expired before ending the browser

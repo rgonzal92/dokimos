@@ -302,6 +302,10 @@ const observation = v.strictObject({
   scan: v.nullish(scan),
   stability: v.optional(stabilityResult),
   api: v.nullish(v.strictObject({ status: v.nullish(num), gap: blank })),
+  dialogs: v.optional(array),
+  tabs: v.optional(array),
+  covered: v.optional(v.picklist(["frame", "proof"])),
+  stop_screenshot: v.optional(text),
 });
 const fault = v.strictObject({
   kind: v.literal("fault"),

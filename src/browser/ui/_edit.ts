@@ -32,7 +32,7 @@ export async function checkInput(node: ElementHandle, value: string) {
     throw new UiError("This field checks input. Take a fresh Snapshot before filling it.");
   if ((await read(node, move, [value, true])) === "rejected") throw new UiError(reject);
 }
-async function retained(node: ElementHandle, probe: string, value: unknown) {
+export async function retained(node: ElementHandle, probe: string, value?: unknown) {
   const fn = await script(node, probe);
   try {
     return await node.evaluateHandle((el, args) => args.fn(el, args.value), { fn, value });
@@ -40,13 +40,25 @@ async function retained(node: ElementHandle, probe: string, value: unknown) {
     await fn.dispose();
   }
 }
-export async function choose(node: ElementHandle, value: string, limit: number) {
+export async function choose(
+  node: ElementHandle,
+  value: string,
+  limit: number,
+  attempt: (active: boolean) => void,
+) {
   const apply = await retained(node, select.replace("INTERACTIVE", interactive), value);
   try {
     const deadline = performance.now() + limit;
     while (performance.now() < deadline) {
-      const result = await apply.evaluate((fn) => (typeof fn === "function" ? fn() : null));
-      if (Array.isArray(result) && typeof result[0] === "string") return result[0];
+      const run = (look: boolean) =>
+        apply.evaluate((fn, look) => (typeof fn === "function" ? fn(look) : null), look);
+      let result = await run(true);
+      if (result === "ready") {
+        attempt(true);
+        result = await run(false);
+        if (Array.isArray(result) && typeof result[0] === "string") return result[0];
+        attempt(false);
+      }
       if (result === "ambiguous")
         throw new UiError("This choice matches multiple options. Use a unique label or value.");
       if (result === "custom")

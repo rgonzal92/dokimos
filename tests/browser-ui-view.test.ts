@@ -247,6 +247,57 @@ test("a changed page address retires short codes, while a changed query keeps th
   await run([{ op: "click", target: `s2:${token(next, "button Save")}` }]);
   expect(await page.title()).toBe("1");
 });
+test.each([
+  ["a sticky header", "position:sticky;top:0", "scrollTo(0,1500)"],
+  ["a fixed footer", "position:fixed;bottom:0", "scrollTo(0,0)"],
+])("rows hidden behind %s are scrolled clear and clicked once", async (_, bar, start) => {
+  const { page, run } = await live(
+    `<style>*{margin:0}</style><div style="${bar};height:80px;width:100%;background:#ccc;z-index:1">Bar</div>${Array.from({ length: 80 }, (_, i) => `<button style="display:block;height:40px" onclick="document.title+='${i},'">Row${i}</button>`).join("")}`,
+  );
+  await page.evaluate(start);
+  for (const i of [38, 36, 19, 17]) await run([{ op: "click", target: `role:button:Row${i}` }]);
+  expect(await page.title()).toBe("38,36,19,17,");
+});
+test("a button beside a sticky column is moved clear before the click", async () => {
+  const cells = Array.from(
+    { length: 12 },
+    (_, i) => `<td><button onclick="document.title='${i}'" style="width:90px">C${i}</button></td>`,
+  );
+  const { page, run } = await live(
+    `<div style="width:400px;overflow:auto"><table><tr>${cells.join("")}<td style="position:sticky;right:0;background:#ccc;z-index:1"><p style="width:150px">Total</p></td></tr></table></div>`,
+  );
+  await page
+    .locator("div")
+    .first()
+    .evaluate((el) => el.scrollTo(120, 0));
+  await run([{ op: "click", target: "role:button:C4" }]);
+  expect(await page.title()).toBe("4");
+});
+test("a control in a frame that the outer page covers is refused without a click", async () => {
+  const { page, run, shot } = await live(
+    `<div style="position:relative;width:300px;height:150px"><iframe srcdoc="<button onclick=parent.document.title=1>Inner</button>"></iframe><div id=cover style="position:absolute;inset:0;background:#fff"></div></div>`,
+  );
+  await page.frames()[1]?.waitForSelector("button");
+  const target = `s1:${token(await shot(), "button Inner")}`;
+  await expect(run([{ op: "click", target }])).rejects.toThrow(/covers this control/);
+  expect(await page.title()).toBe("");
+  await page.locator("#cover").evaluate((el) => el.remove());
+  await run([{ op: "click", target }]);
+  expect(await page.title()).toBe("1");
+}, 15000);
+test("labels, links over two lines and shadow content are not mistaken for covered controls", async () => {
+  const { page, run } = await live(
+    `<label><input type=checkbox style="position:absolute;opacity:0"><b>Agree</b></label><a href="#x">A long link<br>over two lines</a><x-card></x-card><script>document.querySelector("x-card").attachShadow({mode:"open"}).innerHTML="<button onclick=document.title=2><i>Deep</i></button>"</script>`,
+  );
+  await run([
+    { op: "click", target: "text:Agree" },
+    { op: "click", target: "role:link:A long link over two lines" },
+    { op: "click", target: "role:button:Deep" },
+  ]);
+  expect(await page.locator("input").isChecked()).toBe(true);
+  expect(page.url()).toContain("#x");
+  expect(await page.title()).toBe("2");
+});
 test("navigation stays within configured hosts and history", async () => {
   const { run, page } = await live("Ready");
   await run([{ op: "goto", target: "/?region=west" }]);

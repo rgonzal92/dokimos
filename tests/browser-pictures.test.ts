@@ -1,0 +1,443 @@
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Browser, chromium } from "playwright-core";
+import { PNG } from "pngjs";
+import * as v from "valibot";
+import { afterAll, beforeAll, expect, onTestFinished, test } from "vitest";
+import { LivePage } from "../src/browser/session.ts";
+import { loadConfig } from "../src/core/config.ts";
+import { act } from "../src/core/models.ts";
+import { readPng } from "../src/core/png.ts";
+import { connectMap } from "../src/store/db.ts";
+import { browserPath } from "./browser-path.ts";
+
+const pages = new Map<string, string>();
+const app = createServer((req, res) => {
+  const path = req.url ?? "";
+  if (path === "/hang") return;
+  if (path === "/expired") return res.writeHead(302, { location: "/login" }).end();
+  res.writeHead(200, { "content-type": "text/html" }).end(pages.get(path) ?? "<title>ready</title>");
+});
+let port = 0,
+  browser: Browser;
+const base = () => `http://127.0.0.1:${port}`;
+const other = () => `http://localhost:${port}`;
+beforeAll(async () => {
+  app.listen(0);
+  await once(app, "listening");
+  const address = app.address();
+  if (!address || typeof address === "string") throw new Error();
+  port = address.port;
+  browser = await chromium.launch({ executablePath: browserPath, headless: true });
+}, 20000);
+afterAll(async () => {
+  await browser.close();
+  app.closeAllConnections();
+  app.close();
+});
+const block = (attrs: string) =>
+  `<div ${attrs} style="width:100px;height:40px;background:rgb(0,160,0)">x</div>`;
+const frame = (src: string, attrs = "") =>
+  `<iframe ${attrs} src="${src}" style="display:block;width:200px;height:80px;border:0;background:rgb(0,0,200)"></iframe>`;
+const shell = (body: string) => `<!doctype html><style>*{margin:0}</style>${body}`;
+async function live() {
+  const root = mkdtempSync(join(tmpdir(), "pictures-"));
+  mkdirSync(join(root, ".dokimos"), { mode: 0o700 });
+  const path = join(root, ".dokimos/config.toml");
+  writeFileSync(
+    path,
+    `[app]\nbase_url="${base()}"\n[browser]\nsettle_timeout_seconds=2\nmask_selectors=[".customer"]\n`,
+    {
+      mode: 0o600,
+    },
+  );
+  const db = connectMap(join(root, ".dokimos/map.db"));
+  const context = await browser.newContext({ viewport: { width: 400, height: 300 } });
+  let id = 0;
+  const page = await context.newPage();
+  const view = new LivePage(page, loadConfig(path), db, () => ++id, root);
+  onTestFinished(async () => {
+    await view.close();
+    await context.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const run = async (steps: v.InferInput<typeof act>["steps"], more = {}) => {
+    const out = await view.execute(v.parse(act, { run_id: "demo", steps, screenshot: true, ...more }));
+    if (!out.result) throw new Error(out.error);
+    return out.result;
+  };
+  const pixel = (file: string | null | undefined, x: number, y: number) => {
+    const image = PNG.sync.read(readPng(join(root, file ?? "missing")));
+    return [...image.data.subarray((y * image.width + x) * 4).subarray(0, 3)].join();
+  };
+  const leaks = (file: string) => {
+    const { data } = PNG.sync.read(readPng(join(root, file)));
+    for (let i = 0; i < data.length; i += 4)
+      if ((data[i] ?? 0) > 150 && (data[i + 1] ?? 0) < 80 && (data[i + 2] ?? 0) < 80) return true;
+    return false;
+  };
+  return { page, run, pixel, leaks };
+}
+const covered = "255,0,255",
+  green = "0,160,0";
+
+test("private fields and configured selectors are covered, and other content stays visible", async () => {
+  const { run, pixel } = await live();
+  const marked = ["data-pii", 'class="customer"', 'autocomplete="cc-number"', ""];
+  pages.set("/mix", shell(`${marked.map(block).join("")}<input type="password" value="hidden">`));
+  const seen = await run([{ op: "goto", target: "/mix" }]);
+  expect(seen.ok, seen.error ?? "").toBe(true);
+  expect(marked.map((_, i) => pixel(seen.screenshot_path, 60, 20 + i * 40))).toEqual([
+    covered,
+    covered,
+    covered,
+    green,
+  ]);
+  expect(pixel(seen.screenshot_path, 60, 170)).toBe(covered);
+  expect(seen.covered).toBeUndefined();
+  pages.set("/none", shell(block("")));
+  const none = await run([{ op: "goto", target: "/none" }]);
+  expect(pixel(none.screenshot_path, 60, 20)).toBe(green);
+});
+
+test.each([
+  ["same site", () => "/child", ""],
+  ["another site", () => `${other()}/child`, ""],
+  ["a sandbox", () => "/child", "sandbox"],
+])("a frame from %s is covered only where it is private", async (_, src, attrs) => {
+  const { run, pixel } = await live();
+  pages.set("/child", shell(block("data-pii") + block("")));
+  pages.set("/host", shell(frame(src(), attrs)));
+  const { screenshot_path, covered: whole } = await run([{ op: "goto", target: "/host" }]);
+  expect([20, 60].map((y) => pixel(screenshot_path, 60, y))).toEqual([covered, green]);
+  expect(whole).toBeUndefined();
+});
+
+test("a frame that never answers is covered whole, and its neighbours are not", async () => {
+  const { run, pixel } = await live();
+  pages.set("/child", shell(block("")));
+  pages.set("/host", shell(frame("/child") + frame("/hang") + block("")));
+  const start = Date.now();
+  const seen = await run([{ op: "goto", target: "/host" }]);
+  expect(Date.now() - start).toBeLessThan(12000);
+  expect(seen.screenshot_path, seen.error ?? "").toBeTruthy();
+  expect([20, 120, 180].map((y) => pixel(seen.screenshot_path, 60, y))).toEqual([green, covered, green]);
+  expect(seen.covered).toBe("frame");
+}, 20000);
+
+test("a frame that appears during the picture is covered", async () => {
+  const { page, run, pixel } = await live();
+  pages.set("/child", shell(block("data-pii")));
+  pages.set("/late", shell("<main></main>"));
+  await run([{ op: "goto", target: "/late" }], { screenshot: false });
+  const take = page.screenshot.bind(page);
+  let added = false;
+  page.screenshot = async (options) => {
+    if (!added) {
+      added = true;
+      await page.locator("main").evaluate((el, html) => {
+        el.innerHTML = html;
+      }, frame("/child"));
+      await page.waitForEvent("framenavigated");
+    }
+    return take(options);
+  };
+  const seen = await run([{ op: "wait", target: "css:html" }]);
+  expect(pixel(seen.screenshot_path, 150, 60)).toBe(covered);
+  expect(seen.covered).toBe("frame");
+});
+
+test("a checked control inside a covered frame is reported as hidden proof", async () => {
+  const { page, run } = await live();
+  pages.set("/child", shell(block('data-testid="total"')));
+  pages.set("/host", shell(frame("/child")));
+  const opened = await run([{ op: "goto", target: "/host" }]);
+  const [, snapshot_id] = opened.snapshot?.match(/snapshot=(s\d+)/) ?? [];
+  const [, scope] = opened.snapshot?.match(/ (f\d+) iframe/) ?? [];
+  const take = page.screenshot.bind(page);
+  let failed = false;
+  page.screenshot = async (options) => {
+    if (!failed) {
+      failed = true;
+      throw new Error("timeout");
+    }
+    return take(options);
+  };
+  const seen = await run([{ op: "check", scope, target: "testid:total", value: "visible" }], { snapshot_id });
+  expect(seen.ok, seen.error ?? "").toBe(true);
+  expect(seen.covered).toBe("proof");
+});
+
+test("a picture that cannot be masked is not saved, and the finished step stays certain", async () => {
+  const { page, run } = await live();
+  pages.set("/mix", shell(block("data-pii")));
+  await run([{ op: "goto", target: "/mix" }], { screenshot: false });
+  page.screenshot = async () => {
+    throw new Error("timeout");
+  };
+  const seen = await run([{ op: "wait", target: "css:div" }]);
+  expect(seen).toMatchObject({ ok: false, screenshot_path: null, halted: "cropped", steps_completed: 1 });
+  expect(seen.error).toContain("Screenshot unavailable");
+});
+
+test.each([
+  ["lost sign-in", "/expired", true],
+  ["leaving for another site", "/leave", false],
+])("%s leaves one stop picture with every field covered", async (_, target, expired) => {
+  const { page, run, pixel } = await live();
+  const form = shell('<input style="display:block;width:100px;height:40px" value="ann@example.test">');
+  pages.set("/login", form);
+  pages.set("/plain", form);
+  pages.set("/leave", shell(`<script>setTimeout(()=>{location="${other()}/plain"},200)</script>`));
+  const stopped = await run([
+    { op: "goto", target },
+    { op: "wait", target: "role:textbox:Never" },
+  ]);
+  expect(stopped).toMatchObject({ ok: false, auth_expired: expired, screenshot_path: null });
+  expect(stopped.stop_screenshot).toMatch(/^\.dokimos\/runs\/demo\/stop-[\w-]+\.png$/);
+  expect(pixel(stopped.stop_screenshot, 60, 20)).toBe(covered);
+  expect(stopped.snapshot).toBeUndefined();
+  expect((await run([{ op: "goto", target: "/" }])).stop_screenshot).toBeUndefined();
+  await page.close();
+});
+
+const secret = "color:rgb(200,0,0);background:rgb(200,0,0);font-size:30px";
+test.each([
+  ["has no box of its own", `<p><span data-pii style="display:contents;${secret}">Ann Example</span></p>`],
+  [
+    "has text outside a flat box",
+    `<p style="height:50px"><b data-pii style="display:block;height:0;${secret}">Ann</b></p>`,
+  ],
+  ["wraps floated content", `<div data-pii><div style="float:left;${secret}">Ann Example</div></div>`],
+  ["has a very tight line", `<h1 data-pii style="line-height:0.4;${secret}">Ann</h1>`],
+  [
+    "is cut off with dots",
+    `<p data-pii style="width:150px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;${secret}">${"Ann Example ".repeat(20)}</p>`,
+  ],
+  [
+    "sits in a sideways scroller",
+    `<div style="width:150px;overflow-x:auto"><p data-pii style="white-space:nowrap;${secret}">${"Ann Example ".repeat(20)}</p></div>`,
+  ],
+  [
+    "holds text in a shadow root",
+    `<x-name data-pii style="display:contents;${secret}"></x-name><script>document.querySelector("x-name").attachShadow({mode:"open"}).innerHTML="Ann <b>Example</b>"</script>`,
+  ],
+  [
+    "contains a spinner",
+    `<style>@keyframes s{to{rotate:360deg}}</style><div data-pii style="width:120px;height:60px;${secret}"><i style="display:block;width:30px;height:30px;border:3px dashed gray;animation:s .5s linear infinite"></i></div>`,
+  ],
+  [
+    "sits in a scaled frame",
+    `<iframe srcdoc="<p data-pii style='margin:0;${secret}'>Ann</p>" style="border:9px solid;padding:7px;width:300px;height:100px;transform:scale(.5);transform-origin:0 0"></iframe>`,
+  ],
+  [
+    "is slotted into a component",
+    `<x-card><b style="${secret}">Ann</b> <i style="${secret}">Example</i></x-card><script>document.querySelector("x-card").attachShadow({mode:"open"}).innerHTML="<slot data-pii></slot>"</script>`,
+  ],
+  [
+    "sits in a mirrored frame",
+    `<iframe srcdoc="<body style='margin:0'><b data-pii style='${secret}'>Ann</b>" style="width:250px;height:60px;transform:scaleX(-1)"></iframe>`,
+  ],
+  [
+    "scrolls past in a ticker",
+    `<style>@keyframes t{to{transform:translateX(-300px)}}</style><div style="width:260px;overflow:hidden"><p data-pii style="width:600px;white-space:nowrap;animation:t 6s linear infinite;${secret}">Ann Example</p></div>`,
+  ],
+  [
+    "holds an empty layer over the page",
+    `<div data-pii style="width:150px;height:40px;${secret}"><i style="position:fixed;inset:0;pointer-events:none"></i>Ann</div>`,
+  ],
+  [
+    "pulses",
+    `<style>@keyframes p{50%{transform:scale(1.08)}}</style><div data-pii style="margin:20px;width:150px;height:60px;animation:p .8s infinite;${secret}">Ann</div>`,
+  ],
+  [
+    "sits in a turned frame",
+    `<iframe srcdoc="<p data-pii style='margin:0;${secret}'>Ann</p>" style="margin:90px;width:150px;height:60px;rotate:30deg"></iframe>`,
+  ],
+])("a marked element that %s is covered, and the rest of the page is not", async (_, html) => {
+  const { run, leaks, pixel } = await live();
+  pages.set("/odd", shell(`${html}<div style="position:absolute;left:300px;top:240px">${block("")}</div>`));
+  const seen = await run([{ op: "goto", target: "/odd" }]);
+  expect(seen.screenshot_path, seen.error ?? "").toBeTruthy();
+  expect(leaks(seen.screenshot_path ?? "")).toBe(false);
+  expect(pixel(seen.screenshot_path, 340, 260)).toBe(green);
+});
+test.each([150, 250, 600])("a panel that slides in for %i ms is covered where it stops", async (ms) => {
+  const { run, leaks, pixel } = await live();
+  pages.set(
+    "/panel",
+    shell(
+      `<style>#p{position:fixed;left:400px;top:60px;transition:left ${ms}ms;${secret}}#p.on{left:20px}</style><button onclick="p.className='on'">Open</button><div id=p data-pii>Ann Example</div><div style="position:absolute;left:300px;top:240px">${block("")}</div>`,
+    ),
+  );
+  await run([{ op: "goto", target: "/panel" }], { screenshot: false });
+  const seen = await run([{ op: "click", target: "role:button:Open" }]);
+  expect(seen.ok, seen.error ?? "").toBe(true);
+  expect(leaks(seen.screenshot_path ?? "")).toBe(false);
+  expect([pixel(seen.screenshot_path, 60, 75), pixel(seen.screenshot_path, 340, 260)]).toEqual([
+    covered,
+    green,
+  ]);
+});
+test("rows scrolled out of a virtual list do not cover what lies below it", async () => {
+  const { run, leaks, pixel } = await live();
+  const rows = Array.from(
+    { length: 30 },
+    (_, i) =>
+      `<div data-pii style="position:absolute;top:${i * 30}px;height:30px;width:200px;${secret}">Ann</div>`,
+  );
+  const list = `<div style="position:relative;height:90px;width:200px;overflow:auto"><div style="position:relative;height:900px">${rows.join("")}</div></div>`;
+  pages.set("/list", shell(list + block("")));
+  const seen = await run([{ op: "goto", target: "/list" }]);
+  expect(leaks(seen.screenshot_path ?? "")).toBe(false);
+  expect(pixel(seen.screenshot_path, 60, 45)).toBe(covered);
+  expect(pixel(seen.screenshot_path, 60, 115)).toBe(green);
+});
+test("text that is cut off leaves its neighbour on the same line visible", async () => {
+  const { run, leaks, pixel } = await live();
+  const name = `<p data-pii style="width:150px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;${secret}">${"Ann Example ".repeat(20)}</p>`;
+  pages.set("/line", shell(`<div style="display:flex">${name}${block("")}</div>`));
+  const seen = await run([{ op: "goto", target: "/line" }]);
+  expect(leaks(seen.screenshot_path ?? "")).toBe(false);
+  expect(pixel(seen.screenshot_path, 200, 20)).toBe(green);
+});
+test("thousands of cut-off cells are covered without slowing the picture down", async () => {
+  const { run, leaks } = await live();
+  const cell = `<td><div data-pii style="width:40px;overflow:hidden;white-space:nowrap;${secret}">Ann Example Longname</div></td>`;
+  pages.set("/table", shell(`<table>${`<tr>${cell.repeat(8)}</tr>`.repeat(1200)}</table>`));
+  await run([{ op: "goto", target: "/table" }], { screenshot: false, snapshot: false });
+  const start = Date.now();
+  const seen = await run([{ op: "wait", target: "css:html" }], { snapshot: false });
+  expect(Date.now() - start).toBeLessThan(3000);
+  expect(leaks(seen.screenshot_path ?? "")).toBe(false);
+});
+test("a checked control under a covered area is reported as hidden proof", async () => {
+  const { run } = await live();
+  pages.set("/under", shell(`<button data-pii>Ann</button><button>Save</button>`));
+  await run([{ op: "goto", target: "/under" }], { screenshot: false });
+  const hidden = await run([{ op: "check", target: "role:button:Ann", value: "visible" }]);
+  expect(hidden).toMatchObject({ ok: true, covered: "proof" });
+  for (const target of ["role:button:Save", "css:body"]) {
+    const shown = await run([{ op: "check", target, value: "visible" }]);
+    expect(shown.covered, target).toBeUndefined();
+  }
+});
+
+const hide = `<div data-pii style="width:100px;height:40px;${secret}">Ann</div>`;
+test.each([
+  ["an object", '<object data="/child" style="display:block;width:200px;height:80px"></object>', true],
+  [
+    "a hidden shadow root",
+    '<div id=box></div><script>box.attachShadow({mode:"closed"}).innerHTML=`<iframe src="/child"></iframe>`</script>',
+    true,
+  ],
+])("private content in %s is never saved, also when the first picture fails", async (_, html, saved) => {
+  const { page, run, leaks } = await live();
+  pages.set("/child", shell(hide));
+  pages.set("/host", shell(html));
+  const first = await run([{ op: "goto", target: "/host" }]);
+  expect(first.screenshot_path, first.error ?? "").toBeTruthy();
+  expect(leaks(first.screenshot_path ?? "")).toBe(false);
+  const take = page.screenshot.bind(page);
+  let failed = false;
+  page.screenshot = async (options) => {
+    if (failed) return take(options);
+    failed = true;
+    throw new Error("timeout");
+  };
+  const { screenshot_path } = await run([{ op: "wait", target: "css:html" }]);
+  expect(!!screenshot_path).toBe(saved);
+  if (screenshot_path) expect(leaks(screenshot_path)).toBe(false);
+});
+
+test.each([
+  ["frames reload", frame("/reload") + frame("/reload")],
+  [
+    "the page moves the value",
+    `<main></main><script>let n=0;setInterval(()=>{document.querySelector("main").innerHTML='<p style="height:'+(n++%5)*30+'px"></p>'+${JSON.stringify(hide)}},90)</script>`,
+  ],
+])(
+  "no picture leaks a value while %s",
+  async (_, html) => {
+    const { run, leaks } = await live();
+    pages.set("/reload", shell(`${hide}<script>setTimeout(()=>location.reload(),350)</script>`));
+    pages.set("/busy", shell(html));
+    await run([{ op: "goto", target: "/busy" }], { screenshot: false, snapshot: false });
+    const found: boolean[] = [];
+    for (let i = 0; i < 15; i++) {
+      const seen = await run([{ op: "wait", target: "css:html" }], { snapshot: false });
+      if (seen.screenshot_path) found.push(leaks(seen.screenshot_path));
+    }
+    expect(found).not.toContain(true);
+  },
+  60000,
+);
+
+test.each([
+  ["a little further than measured", 35, 20, 1],
+  ["much further than measured", 350, 100, 2],
+])("a value that moved %s during the picture stays covered", async (_, during, after, shots) => {
+  const { page, run, leaks } = await live();
+  pages.set("/jump", shell(`<div id=v style="position:absolute;left:0">${hide}</div>`));
+  await run([{ op: "goto", target: "/jump" }], { screenshot: false });
+  const move = (left: number) =>
+    page.locator("#v").evaluate((el, left) => {
+      (el as HTMLElement).style.left = `${left}px`;
+    }, left);
+  const take = page.screenshot.bind(page);
+  let count = 0;
+  page.screenshot = async (options) => {
+    if (count++) return take(options);
+    await move(during);
+    const bytes = await take(options);
+    await move(after);
+    return bytes;
+  };
+  const seen = await run([{ op: "wait", target: "css:html" }]);
+  expect(seen.screenshot_path, seen.error ?? "").toBeTruthy();
+  expect(leaks(seen.screenshot_path ?? "")).toBe(false);
+  expect(count).toBe(shots);
+});
+test("a picture taken while a frame reloaded is thrown away", async () => {
+  const { page, run, leaks } = await live();
+  pages.set("/child", shell(hide));
+  pages.set("/host", shell(frame("/child")));
+  await run([{ op: "goto", target: "/host" }], { screenshot: false });
+  const take = page.screenshot.bind(page);
+  let shots = 0;
+  page.screenshot = async (options) => {
+    if (shots++) return take(options);
+    await page.frames()[1]?.goto(`${base()}/child`);
+    return take({ type: "png" });
+  };
+  const seen = await run([{ op: "wait", target: "css:html" }]);
+  expect(shots).toBe(2);
+  expect(leaks(seen.screenshot_path ?? "")).toBe(false);
+  expect(seen.covered).toBe("frame");
+});
+
+test("a failed action stays uncertain when its picture fails too", async () => {
+  const { page, run } = await live();
+  pages.set("/ask", shell(`<button onclick="confirm('Delete order?')">Delete</button>`));
+  await run([{ op: "goto", target: "/ask" }], { screenshot: false });
+  page.screenshot = async () => {
+    throw new Error("timeout");
+  };
+  const seen = await run([{ op: "click", target: "role:button:Delete", dialog: "accept=archive" }]);
+  expect(seen).toMatchObject({ ok: false, screenshot_path: null });
+  expect(seen.error).toContain("did not contain the expected text");
+  expect(seen.halted).toBeUndefined();
+});
+
+test("a closed window stops without a picture", async () => {
+  const { page, run } = await live();
+  await run([{ op: "goto", target: "/" }]);
+  await page.close();
+  const stopped = await run([{ op: "goto", target: "/" }]);
+  expect(stopped.ok).toBe(false);
+  expect(stopped.stop_screenshot).toBeUndefined();
+});

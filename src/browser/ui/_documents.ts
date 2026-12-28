@@ -1,4 +1,5 @@
 import type { Frame, JSHandle, Page } from "playwright-core";
+import { bounded } from "../_timeout.ts";
 export class Documents {
   readonly #handles = new Map<Frame, JSHandle>();
   readonly #pending = new Set<Frame>();
@@ -21,9 +22,13 @@ export class Documents {
     this.#replaced(frame);
   };
   async watch() {
-    for (const frame of this.#page.frames()) {
-      if (!this.#handles.has(frame)) this.#handles.set(frame, await frame.evaluateHandle("document"));
-    }
+    const open = async (frame: Frame) => {
+      const handle = await bounded(frame.evaluateHandle("document"), 1000).catch(() => undefined);
+      if (handle) this.#handles.set(frame, handle);
+    };
+    await Promise.all(
+      this.#page.frames().map((frame) => (this.#handles.has(frame) ? undefined : open(frame))),
+    );
   }
   async check() {
     for (const frame of [...this.#pending]) {

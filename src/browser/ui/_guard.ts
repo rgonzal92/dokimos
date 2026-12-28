@@ -1,5 +1,6 @@
 import type { JourneyStep } from "../../core/journey.ts";
 import { interaction } from "../../core/operations.ts";
+import { type Point, placed } from "../_frames.ts";
 import type { Step } from "../types.ts";
 import type { Control, Controls } from "./_control.ts";
 import { key, NotShown, Records } from "./_records.ts";
@@ -26,6 +27,15 @@ function changes(step: Step) {
 }
 const tabs = (step: Step) => step.op === "press" && step.value?.split("+").at(-1) === "Tab";
 const alone = (step: Step) => step.op === "press" && !step.target;
+async function uncovered(node: ElementHandle) {
+  let point = await read<Partial<Point> | null>(node, reachable);
+  for (let frame = await node.ownerFrame(); point && frame?.parentFrame(); frame = frame.parentFrame()) {
+    if (point.x === undefined || point.y === undefined) return true;
+    const { owner, map } = await placed(frame);
+    point = await read<Partial<Point> | null>(owner, reachable, map({ x: point.x, y: point.y }));
+  }
+  return !!point;
+}
 type Plan = { name: string; raw: string; step: Step; node?: ElementHandle };
 const deferred = (step: Step) => ["click", "hover"].includes(step.op) && !!named(step.target ?? "");
 type Progress = { entered: boolean; held?: Plan; before?: Plan };
@@ -62,9 +72,11 @@ function advance(step: Step, found: string, at: Progress, records: Records, lock
   return plan;
 }
 
-import type { ElementHandle } from "playwright-core";
-import { checkInput, choose, Edits } from "./_edit.ts";
+import { setTimeout as wait } from "node:timers/promises";
+import type { ElementHandle, JSHandle } from "playwright-core";
+import { checkInput, choose, Edits, retained } from "./_edit.ts";
 import { focused as focus } from "./_editProbes.ts";
+import { pressed, reachable } from "./_probes.ts";
 import { moved } from "./_records.ts";
 import { read } from "./_script.ts";
 import type { Options } from "./_types.ts";
@@ -80,9 +92,54 @@ export class Guard {
   #records = new Records();
   #plans: Plan[] = [];
   sent = false;
-  send() {
+  send(state: "waiting" | "start" = "start") {
     this.sent = true;
-    this.#options.gesture?.(true);
+    this.#options.gesture?.(state);
+  }
+  async #click(node: ElementHandle, dialog: boolean) {
+    if (!dialog) {
+      this.send();
+      return node.click();
+    }
+    const press = (await retained(node, pressed)) as JSHandle<{
+      arrived: Promise<boolean>;
+      stop: () => void;
+    }>;
+    void press
+      .evaluate((p) => p.arrived)
+      .then((seen) => seen && this.#options.gesture?.("start"))
+      .catch(() => {});
+    this.send("waiting");
+    try {
+      await node.click();
+    } finally {
+      await press.evaluate((p) => p.stop()).catch(() => {});
+      await press.dispose().catch(() => {});
+    }
+  }
+  #withdraw() {
+    this.sent = false;
+    this.#options.gesture?.("withdrawn");
+  }
+  async #ready(step: Step, node: ElementHandle, pinned: boolean) {
+    const timeout = this.#limit;
+    if (step.op === "fill" && !pinned) {
+      await node.waitForElementState("visible", { timeout });
+      await node.waitForElementState("editable", { timeout });
+    }
+    if (step.op !== "click" && step.op !== "hover") return;
+    const end = performance.now() + timeout;
+    await node.waitForElementState(step.op === "click" ? "enabled" : "visible", { timeout });
+    await node.waitForElementState("stable", { timeout });
+    await node.scrollIntoViewIfNeeded({ timeout });
+    for (let i = 0; !(await uncovered(node)); i++) {
+      if (performance.now() >= end) throw new UiError("Another element covers this control.");
+      const side = (["center", "end", "start"] as const)[i % 3] ?? "center";
+      await node.evaluate((el, side) => {
+        if (el instanceof Element) el.scrollIntoView({ block: side, inline: side, behavior: "instant" });
+      }, side);
+      await wait(50);
+    }
   }
   constructor(refs: Refs, controls: Controls, options: Options, limit: number) {
     this.#options = options;
@@ -193,18 +250,18 @@ export class Guard {
       const confirm = await this.#refs.edit(step);
       await this.#options.check();
       const value = step.value ?? "";
-      this.send();
+      await this.#ready(step, node, !!guarded);
+      if (step.op !== "select" && step.op !== "click") this.send();
       if (step.op === "fill") {
         await this.edits.fill(node, value, !!guarded, this.#limit);
         confirm?.(value);
       } else if (step.op === "press") await node.press(value);
       else if (step.op === "select") {
-        const selected = await choose(node, value, this.#limit).catch((error) => {
-          this.sent = !(error instanceof UiError);
-          throw error;
-        });
+        const selected = await choose(node, value, this.#limit, (active) =>
+          active ? this.send() : this.#withdraw(),
+        );
         confirm?.(selected);
-      } else if (step.op === "click") await node.click();
+      } else if (step.op === "click") await this.#click(node, !!step.dialog);
       else if (step.op === "hover") await node.hover();
       this.#after(step, node);
     } finally {

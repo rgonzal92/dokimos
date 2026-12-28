@@ -1,11 +1,11 @@
 import { join } from "node:path";
 import type { Page } from "playwright-core";
 import * as v from "valibot";
-import { loadConfig } from "../core/config.ts";
+import { allowed, loadConfig } from "../core/config.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import { snapshot } from "../core/models.ts";
 import { mappedRoute } from "../store/navigation.ts";
-import { capture, location, pageAddress } from "./_capture.ts";
+import { capture, location, pageAddress, stopPicture, tabPicture } from "./_capture.ts";
 import { ApprovalError } from "./approval.ts";
 import { type Binding, DispatchGuard } from "./binding.ts";
 import { HealthError, Monitor } from "./passive/index.ts";
@@ -20,6 +20,10 @@ function known(error: unknown): error is Error {
 function summary(error: unknown) {
   if (known(error)) return error.message;
   return "Browser interrupted. Inspect the current state. Never replay an action.";
+}
+const runOf = (cmd: Act) => cmd.run_id.replace(/^b\.[a-f0-9]{12}\./, "");
+function journal(cmd: Act, binding?: Binding): JourneyStep[] | undefined {
+  return binding?.recorded && !cmd.steps.some((step) => step.dialog) ? [] : undefined;
 }
 function halt(result: StepResult, step: Step, sent: boolean, error: unknown) {
   result.error = summary(error);
@@ -50,6 +54,7 @@ export class LivePage {
   readonly #guard: DispatchGuard;
   readonly #active: () => boolean;
   #expiry = "";
+  #pictured = false;
   constructor(
     page: Page,
     cfg: Config,
@@ -69,11 +74,13 @@ export class LivePage {
     this.#active = active;
     page.setDefaultTimeout(cfg.browser.wait_timeout_seconds * 1000);
     page.setDefaultNavigationTimeout(30000);
-    this.#monitor = new Monitor(page, cfg, workspace);
+    this.#monitor = new Monitor(page, cfg, workspace, undefined, (tab, run) =>
+      tabPicture(this.#target(tab, run)),
+    );
     this.#view = new View(page, cfg, map, nextId, {
       settle: () => this.#monitor.settle(),
       check: () => this.#check(),
-      gesture: (active) => this.#monitor.gesture(active),
+      gesture: (state) => this.#monitor.gesture(state),
       config: () => loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true }),
       expire: (reason) => {
         this.#expiry = reason;
@@ -82,6 +89,9 @@ export class LivePage {
     this.#guard = new DispatchGuard(page, this.#view, this.#monitor, () =>
       mappedRoute(map, pageAddress(cfg, page)),
     );
+  }
+  #target(page: Page, run: string) {
+    return { page, run, workspace: this.#workspace, selectors: this.#cfg.browser.mask_selectors };
   }
   get expired() {
     return !!this.#expiry || this.#monitor.expired;
@@ -148,7 +158,7 @@ export class LivePage {
   }
   async #attempt(cmd: Act, binding?: Binding): Promise<Outcome> {
     let result = initial();
-    const journey: JourneyStep[] | undefined = binding?.recorded && [];
+    const journey = journal(cmd, binding);
     if (!binding) this.#monitor.begin(cmd.run_id);
     try {
       await this.#check();
@@ -184,14 +194,23 @@ export class LivePage {
   async #interrupted(e: unknown, prior: StepResult, cmd: Act, refused: boolean) {
     let result = prior;
     if (e instanceof HealthError || this.#unsafe) {
+      const stop_screenshot = await this.#stopped(cmd);
       this.#view.clear();
       if (this.#unsafe) this.#view.forget();
       result = { ...initial(), auth_expired: this.expired, steps_completed: prior.steps_completed };
+      if (stop_screenshot) result.stop_screenshot = stop_screenshot;
     }
     result.error = refused && !known(e) ? "Control unavailable. Check the target and scope." : summary(e);
     if (e instanceof StaleError && cmd.snapshot && !prior.steps_completed)
       result.snapshot = await this.#shot().catch(() => undefined);
     return result;
+  }
+  async #stopped(cmd: Act) {
+    const url = this.#page.url();
+    const outside = url !== "about:blank" && !allowed(this.#cfg.app, url);
+    if (this.#pictured || this.#page.isClosed() || !(this.#unsafe || outside)) return;
+    this.#pictured = true;
+    return stopPicture(this.#target(this.#page, runOf(cmd)));
   }
   #finish(
     result: StepResult,
@@ -204,6 +223,8 @@ export class LivePage {
     const data = this.#monitor.take();
     result.errors_observed = data.errors;
     result.evidence = data.counts;
+    if (data.dialogs.length) result.dialogs = data.dialogs;
+    if (data.tabs.length) result.tabs = data.tabs;
     if (!this.#unsafe) {
       const { details, dropped, raw } = data;
       binding?.diagnostics?.({ details, dropped, raw });
@@ -213,10 +234,21 @@ export class LivePage {
   async #step(step: Step, cmd: Act, result: StepResult, journey?: JourneyStep[]) {
     await this.#check();
     this.#monitor.advance(`step ${result.steps_completed + 1}, action may have run`, step.op);
+    this.#monitor.expectDialog(step.dialog);
+    try {
+      record(result, await this.#dispatch(step, cmd, journey));
+    } finally {
+      this.#monitor.expectDialog();
+    }
+  }
+  async #dispatch(step: Step, cmd: Act, journey?: JourneyStep[]) {
     const observation = await this.#view.step(step, journey);
     if (!cmd.burst) await this.#monitor.settle();
+    const matched = await this.#monitor.dialogMatched();
     await this.#check();
-    record(result, observation);
+    if (!matched)
+      throw new UiError("The dialog did not contain the expected text, so it was dismissed. Never replay.");
+    return observation;
   }
   async #run(cmd: Act, result: StepResult, journey?: JourneyStep[]) {
     for (const step of cmd.steps) {
@@ -247,16 +279,13 @@ export class LivePage {
       result.snapshot = await this.#shot({ scope: cmd.scope, find: cmd.find, snapshot_id: cmd.snapshot_id });
     if (result.current_url && (cmd.screenshot || result.error)) {
       await this.#check();
-      await capture(
-        this.#page,
-        this.#workspace,
-        cmd.run_id.replace(/^b\.[a-f0-9]{12}\./, ""),
-        result,
-        async () => {
+      await capture(this.#target(this.#page, runOf(cmd)), result, {
+        verify: async () => {
           await this.#check();
           return this.#view.verified();
         },
-      );
+        hides: (boxes) => this.#view.hides(boxes),
+      });
     }
   }
 }

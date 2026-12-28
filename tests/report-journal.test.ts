@@ -684,7 +684,10 @@ test.each([
   [{ background_incomplete: 1 }, true, []],
   [{ graphql_incomplete: 1, incomplete_pending: 1 }, false, []],
   [{ incomplete_requests: 1 }, false, []],
-])("unfinished requests %o with GraphQL required %s decide the case", (extra, graphql_required, passed) => {
+  [{ dialog_expected: 1, tab_closed: 1, popup_blob_seen: 1, unassigned_tab_closed: 1 }, false, ["C1"]],
+  [{ dialog_missing: 1 }, false, []],
+  [{ popup: 1 }, false, []],
+])("activity %o with GraphQL required %s decides the case", (extra, graphql_required, passed) => {
   const { db, root } = workspace();
   startRun(db, "trial", start, root);
   const append = (data: unknown) => record(db, "trial", data, { workspace: root });

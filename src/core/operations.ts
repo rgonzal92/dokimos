@@ -14,6 +14,7 @@ export const operations = [
   "reload",
 ] as const;
 export const modes = ["find", "trace", "impact", "unresolved", "context"] as const;
+export const dialogRule = /^(?:dismiss|accept|accept=(?=(?:\s*\S){3})[^\n]{3,300})$/;
 export const observedPrefix = ":observed:";
 
 export const snapshotId = /^s\d{1,13}$/;

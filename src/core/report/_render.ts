@@ -98,6 +98,11 @@ function observed(o: Observation) {
   if (b.stability) rows.push(...describeStability(o));
   rows.push(...describeComparison(o));
   if (o.error) rows.push(fence(`Batch stopped (${o.error}). See skills/run/recovery.md.`));
+  if (o.dialogs?.length) rows.push(...o.dialogs.map((text) => `Dialog ${text}`));
+  if (o.tabs?.length) rows.push(...o.tabs.map((text) => `Opened ${text}`));
+  if (o.covered === "frame") rows.push("A frame that could not be checked is covered in the screenshot.");
+  if (o.covered === "proof") rows.push("The checked control is covered in the screenshot.");
+  if (o.stop_screenshot) rows.push(fence(`Stop picture for the user only: ${o.stop_screenshot}`));
   if (o.raw_console) rows.push("Private console evidence saved separately in console-raw.jsonl.");
   if (o.generation) rows.push(`Independent generation ${o.generation}`);
   rows.push(

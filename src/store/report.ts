@@ -189,6 +189,10 @@ function observation(began: Began, r: Result, extras: Record<string, unknown>, c
     counts: r.evidence,
     error: category ?? failure(r, began),
     errors_observed: r.errors_observed,
+    dialogs: r.dialogs,
+    tabs: r.tabs,
+    covered: r.covered,
+    stop_screenshot: r.stop_screenshot,
   });
 }
 function safetyFault({ binding: b }: Began) {
@@ -241,7 +245,12 @@ function reservation(
   let began: Began | undefined;
   function check(ops: string[], cmd?: Act) {
     verifyClaim(s, b, workspace, cmd);
-    actions(s, b, ops);
+    actions(
+      s,
+      b,
+      ops,
+      cmd?.steps.some((step) => step.dialog?.startsWith("accept")),
+    );
   }
   function claim(ops: string[], cmd?: Act) {
     if (began) return false;
