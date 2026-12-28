@@ -175,3 +175,30 @@ test("a second connection cannot move an Intent Locator during the wait", () => 
     other.close();
   }
 });
+
+test("older recorded evidence learns the area without losing its journey", () => {
+  const item = v.parse(locator, {
+    page_id: nav.ensurePage(db, "/edit"),
+    intent: ":observed:save",
+    aria_name: "Save",
+  });
+  nav.saveEvidence(db, item);
+  const located = { ...item, area: "main" };
+  expect(nav.saveEvidence(db, located)).toBe(true);
+  expect(nav.getLocator(db, item.page_id, item.intent)).toEqual(located);
+  expect(nav.saveEvidence(db, { ...item, area: "dialog" })).toBe(false);
+});
+
+test("automatic learning cannot replace a different old button before its first exact match", () => {
+  const old = v.parse(locator, {
+    page_id: nav.ensurePage(db, "/orders"),
+    intent: "button_save",
+    test_id: "save-order",
+  });
+  nav.commitLocator(db, old, null);
+  expect(nav.commitLocator(db, { ...old, test_id: "save-popup", area: "popup" }, null)).toEqual([
+    "unknown",
+    old.intent,
+  ]);
+  expect(nav.getLocator(db, old.page_id, old.intent)).toEqual(old);
+});

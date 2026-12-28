@@ -203,6 +203,15 @@ function adopt(db: Database, control: Locator) {
   );
 }
 
+function compatible(old: Locator, anchor: Locator) {
+  return isDeepStrictEqual({ ...old, area: old.area ?? anchor.area }, { ...anchor, area: anchor.area });
+}
+export function canSave(db: Database, anchor: Locator, cached: Locator | null, pending?: Locator) {
+  const old = pending ?? cached ?? getLocator(db, anchor.page_id, anchor.intent);
+  if (!old) return true;
+  if (old.area) return old.area === anchor.area;
+  return !anchor.area || !!cached || isSource(db, old) || compatible(old, anchor);
+}
 export function commitLocator(
   db: Database,
   anchor: Locator | null,
@@ -215,16 +224,11 @@ export function commitLocator(
     () => {
       if (cached && !isDeepStrictEqual(getLocator(db, cached.page_id, cached.intent), cached))
         return ["unknown", cached.intent] as const;
-      if (anchor) {
-        const old = cached ?? getLocator(db, anchor.page_id, anchor.intent);
-        if (old?.area && old.area !== anchor.area) return ["unknown", anchor.intent] as const;
-      }
+      if (anchor && !canSave(db, anchor, cached)) return ["unknown", anchor.intent] as const;
       if (frame) learnFrame(db, ...frame);
       if (!anchor) return [null, null] as const;
       const reused = cached && !isSource(db, cached);
-      const healed =
-        !!reused &&
-        !isDeepStrictEqual({ ...cached, area: cached.area ?? anchor.area }, { ...anchor, area: anchor.area });
+      const healed = !!reused && !compatible(cached, anchor);
       saveLocator(db, anchor, now(), reused ? 1 : 0, healed);
       adopt(db, anchor);
       return [healed ? "healed" : reused ? "reused" : "stored", anchor.intent] as const;
@@ -239,7 +243,11 @@ export function saveEvidence(db: Database, anchor: Locator, now = Date.now): boo
     () => {
       if (isSource(db, anchor)) return false;
       const previous = getLocator(db, anchor.page_id, anchor.intent);
-      if (previous) return isDeepStrictEqual(previous, anchor) && canRepair(db, anchor);
+      if (previous) {
+        if (!canRepair(db, anchor)) return false;
+        if (!anchor.area || previous.area) return isDeepStrictEqual(previous, anchor);
+        if (!compatible(previous, anchor)) return false;
+      }
       saveLocator(db, anchor, now());
       return true;
     },

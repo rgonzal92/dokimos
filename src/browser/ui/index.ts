@@ -3,6 +3,7 @@ import { captureStep, type JourneyStep } from "../../core/journey.ts";
 import { interaction } from "../../core/operations.ts";
 import type { Box } from "../_mask.ts";
 import type { Act, MapDb as Database, Snapshot, Step } from "../types.ts";
+import { verifyArea } from "./_area.ts";
 import { Refs } from "./_snapshot.ts";
 import { type Config, type Options, type StepObservation, UiError } from "./_types.ts";
 
@@ -99,7 +100,6 @@ export class View {
   async step(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
     this.#guard.sent = false;
     try {
-      this.#controls.evidence = undefined;
       const result = await this.#perform(step, journey);
       return this.#controls.pending(result);
     } finally {
@@ -159,10 +159,10 @@ export class View {
         );
       }
       if (this.#at === this.#proof) await this.#checkpoint.reveal(this.#refs, item.element, step);
+      await verifyArea(item.element, item.anchor?.area);
       if (journey) await this.#controls.recordWait(journey, step, item.element, item.anchor);
     } else await this.#guard.dispatch(step, item, pin, journey);
-    const index = this.#at;
-    return { commit: () => this.#controls.commit(item, index, journey) };
+    return this.#controls.stage(item, this.#at, journey);
   }
   nonWriting(step: Step) {
     return this.#controls.nonWriting(step);
@@ -188,6 +188,7 @@ export class View {
     return this.#checkpoint.under(boxes);
   }
   end() {
+    this.#controls.reset();
     this.#guard.end();
     this.#steps = [];
   }
