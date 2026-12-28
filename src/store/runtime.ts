@@ -101,7 +101,7 @@ function install(data: string, folder: string, lock: string, run: typeof execFil
     [
       "--input-type=module",
       "-e",
-      'import "better-sqlite3"; import "koffi"; import "smol-toml"; import "valibot"; import "@noble/hashes/blake3.js";',
+      'import "better-sqlite3"; import "koffi"; import "smol-toml"; import "valibot";',
     ],
     { cwd: draft, timeout: 5000, stdio: "pipe", env: {} },
   );

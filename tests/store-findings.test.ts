@@ -32,7 +32,7 @@ test("repeat reports keep the original ID and evidence, while changed symptoms r
     () => 20,
   );
   expect(again).toBe(id);
-  expect(id).toBe("65c29b4a1366b387");
+  expect(id).toBe("130769bbf3fb818e");
   const row = findings.getFinding(store, id);
   expect(row).toMatchObject({
     route: "/items/:id",

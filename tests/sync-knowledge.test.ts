@@ -1,7 +1,7 @@
+import { hash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { blake3 } from "@noble/hashes/blake3.js";
 import { expect, test } from "vitest";
 import { syncMap } from "../src/codemap/sync.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
@@ -15,7 +15,7 @@ test("a ledger citation indexes the Markdown digest without storing the document
   const text = "A saved condition for the checkout.";
   writeFileSync(join(root, "criteria.md"), text);
   writeFileSync(join(root, "personal.md"), "unrelated");
-  const digest = Buffer.from(blake3(Buffer.from(text))).toString("hex");
+  const digest = hash("sha256", text);
   const ledger = connectLedger(join(root, "ledger.db"));
   try {
     ledger

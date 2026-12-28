@@ -1,7 +1,7 @@
+import { hash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { blake3 } from "@noble/hashes/blake3.js";
 import { syncMap } from "../src/codemap/sync.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
@@ -46,7 +46,7 @@ revision=1`,
     reason: "Reviewed",
     source: "policy.md",
     line: 1,
-    digest: Buffer.from(blake3(Buffer.from(text))).toString("hex"),
+    digest: hash("sha256", text),
     role: general.role,
     build: general.build,
     general: { application: app, include: [route], exclude: [], prerequisites: general.prerequisites },

@@ -1,5 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
-import { blake3 } from "@noble/hashes/blake3.js";
+import { createHash, hash, randomBytes } from "node:crypto";
 import type { Database } from "better-sqlite3";
 import * as v from "valibot";
 import { normalizeRoute } from "../core/endpoints.ts";
@@ -37,7 +36,7 @@ function fingerprint(route: string | null, data: Finding, mapped: boolean) {
   if (!route) return randomBytes(32).toString("hex");
   const key = [route, data.endpoint, data.http_status, words(data.title)];
   if (mapped) key.unshift("mapped");
-  const hex = Buffer.from(blake3(Buffer.from(JSON.stringify(key)))).toString("hex");
+  const hex = hash("sha256", JSON.stringify(key));
   return mapped ? `${hex}:mapped` : hex;
 }
 

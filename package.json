@@ -9,7 +9,6 @@
   "dependencies": {
     "@ast-grep/lang-csharp": "0.0.7",
     "@ast-grep/napi": "0.51.4",
-    "@noble/hashes": "2.5.1",
     "axe-core": "4.14.1",
     "better-sqlite3": "13.2.0",
     "graphql": "17.1.0",

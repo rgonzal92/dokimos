@@ -1,6 +1,5 @@
 import { hash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
-import { blake3 } from "@noble/hashes/blake3.js";
 import type { Database } from "better-sqlite3";
 import * as v from "valibot";
 import { loadConfig } from "../../core/config.ts";
@@ -234,10 +233,7 @@ function declaration(ctx: Context, spec: Config["knowledge"][number]) {
     private: false,
     limit: 2_000_000,
   });
-  if (
-    Buffer.from(blake3(source)).toString("hex") !== d.digest ||
-    d.line > source.toString("utf8").trimEnd().split("\n").length
-  )
+  if (hash("sha256", source) !== d.digest || d.line > source.toString("utf8").trimEnd().split("\n").length)
     throw new Error("Stale evidence source.");
   if (d.when !== undefined) d.when = canonical(d.when);
   if (!d.build) delete d.build;

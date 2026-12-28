@@ -222,6 +222,16 @@ deadline includes process startup. Ship the bundles and their license
 notices with the plugin and check them against source before running
 the tests. Rebuild with `npm run build:readers` after source changes.
 
+## SHA-256 digests (0.2.8)
+
+Hash sources, Obligations, Findings and Evidence Declarations with the
+SHA-256 built into Node. Earlier releases used BLAKE3 from a package. The
+extraction revision makes an older Source Map ask for a sync. Do not
+convert saved work. Older plans need review, an older declaration needs a
+new digest and approval, and a repeated older Finding gets a new ID.
+The `blake3_hash` column keeps its name because renaming it would
+reject existing maps, which also hold learned Page knowledge.
+
 ## Local schema inputs
 
 During sync, parse OpenAPI 3.0 and 3.1 and Swagger 2.0 documents in
