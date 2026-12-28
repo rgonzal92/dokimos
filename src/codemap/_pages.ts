@@ -1,6 +1,7 @@
 import { declaredPageRoute, urlPath } from "../core/endpoints.ts";
 import type { Locator } from "../core/models.ts";
 import type { Graph, Seeds, Spec } from "../store/codemap/types.ts";
+import { linkTests, type Tests, type Visited } from "./_tests.ts";
 
 type Links = Map<string, Set<string>>;
 function record(links: Links, label: string, target: string) {
@@ -135,10 +136,13 @@ function sourcePages(graph: Graph) {
   const rejected = new Map<string, Set<string>>();
   const next = neighbors(graph);
   const rendered = renders(graph);
+  const pages = new Map<string, number[]>();
+  const roots = new Map<string, number[]>();
   for (const [id, point] of graph.nodes.entries()) {
     for (const [label, href] of point.symbol.links) record(links, label, href);
     if (point.symbol.kind !== "route") continue;
     const route = declaredPageRoute(point.symbol.name);
+    roots.set(route, [...(roots.get(route) ?? []), id]);
     const result = reached(next, id);
     const conflicts = rejected.get(route) ?? new Set<string>();
     rejected.set(route, conflicts);
@@ -151,12 +155,16 @@ function sourcePages(graph: Graph) {
     } = point;
     if (ambiguous.has(route))
       graph.warnings.push({ repo, path, line, node: id, reason: "Gap: ambiguous Page declaration" });
-    else attach(graph, route, rendered(id), headings, conflicts);
+    else {
+      const ids = rendered(id);
+      pages.set(route, [...new Set(ids)]);
+      attach(graph, route, ids, headings, conflicts);
+    }
     if (conflicts.size) graph.warnings.push({ repo, path, line, node: id, reason: "Gap: ambiguous control" });
     if (result.limited)
       graph.warnings.push({ repo, path, line, node: id, reason: "Gap: component traversal limit" });
   }
-  return { links, headings, rejected, ambiguous };
+  return { links, headings, rejected, pages, roots };
 }
 
 function addresses(links: Links, headings: Links, spec: Spec) {
@@ -168,20 +176,23 @@ function addresses(links: Links, headings: Links, spec: Spec) {
   }
   return urls;
 }
-export function seedPages(graph: Graph, specs: Spec[]) {
-  const { links, headings, rejected, ambiguous } = sourcePages(graph);
-  for (const spec of specs) {
-    const urls = addresses(links, headings, spec);
-    for (const [url, names] of urls) {
+export function seedPages(graph: Graph, tests: Tests) {
+  const { links, headings, rejected, pages, roots } = sourcePages(graph);
+  const visited = new Map<Spec, Visited>();
+  for (const spec of tests.keys()) {
+    const seen: Visited = new Map();
+    visited.set(spec, seen);
+    for (const [url, names] of addresses(links, headings, spec)) {
       const route = routeFor(graph, url);
       const seeds = route && graph.seeds.get(route);
       if (!seeds) continue;
+      const page = pages.get(route);
+      seen.set(url, { route, ids: page ?? [] });
       names.delete("");
-      if (names.size && !ambiguous.has(route)) {
+      if (names.size && page) {
         seeds.pageObjects ??= new Set();
         for (const name of names) seeds.pageObjects.add(name);
       }
-      if (!seeds.tests.includes(spec)) seeds.tests.push(spec);
       if (!url.includes(":")) seeds.samples.add(url);
       for (const [location, control] of spec.controls) {
         if (location === url)
@@ -189,4 +200,5 @@ export function seedPages(graph: Graph, specs: Spec[]) {
       }
     }
   }
+  linkTests(graph, tests, visited, roots);
 }

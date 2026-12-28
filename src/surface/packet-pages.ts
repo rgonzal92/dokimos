@@ -24,7 +24,7 @@ export function packetPages(map: Lookup, target: string, details: boolean) {
       component: views[0] ?? "",
       views,
       nodes,
-      details: map.details(hit, hit.route + fragment),
+      details: map.details(hit, hit.route + fragment, nodes),
       facts: dossier(map, nodes, hit.route),
       frame: hit.frame,
     };

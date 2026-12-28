@@ -1,6 +1,7 @@
 import ts from "typescript";
 import { evidenceText, specText } from "../core/sanitize.ts";
 import type { Spec } from "../store/codemap/types.ts";
+import { fixtures } from "./_fixtures.ts";
 import { navigation } from "./_visits.ts";
 
 function callback(call: ts.CallExpression) {
@@ -164,8 +165,11 @@ function existingTest(source: Source, test: ts.CallExpression, setup: ts.CallExp
     visits: [],
     controls: [],
     clicks: [],
+    apis: [],
   };
-  navigation(result, [...setup, ...cases], checker, unconditional);
+  const given = body.parent && ts.isFunctionLike(body.parent) ? body.parent : undefined;
+  const extra = given && fixtures(test.expression, given, checker, unconditional);
+  navigation(result, [...(extra?.calls ?? []), ...setup, ...cases], checker, unconditional, extra?.classes);
   return result;
 }
 

@@ -3,7 +3,7 @@ import { fieldContract, restContract } from "../core/endpoints.ts";
 import { codeSymbol } from "../core/models.ts";
 import type { Point, Warning } from "../store/codemap/types.ts";
 
-type Side = "declared" | "handlers" | "requests";
+type Side = "declared" | "handlers" | "requests" | "tests";
 type Group = Record<Side, Set<Point>> & { name: string };
 type Links = { edges: [Point, Point, string][]; warnings: (Omit<Warning, "node"> & { at: Point })[] };
 
@@ -21,7 +21,7 @@ class Catalog {
     const key = name.toLowerCase();
     let group = this.groups.get(key);
     if (!group) {
-      group = { name, declared: new Set(), handlers: new Set(), requests: new Set() };
+      group = { name, declared: new Set(), handlers: new Set(), requests: new Set(), tests: new Set() };
       this.groups.set(key, group);
       const shape = shapeOf(key);
       this.#rest.set(shape, [...(this.#rest.get(shape) ?? []), key]);
@@ -81,7 +81,28 @@ function collect(nodes: Point[], links: Links) {
       else warn(links, point, "unresolved reference", ref, kind);
     }
   for (const [name, point] of requests) catalog.add("requests", name, point);
+  assertions(nodes, catalog, requests);
   return catalog.groups.values();
+}
+
+const verbs = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+function assertions(nodes: Point[], catalog: Catalog, requests: [string, Point][]) {
+  const operations = new Map<string, string[]>();
+  for (const [name, { symbol }] of requests)
+    if (symbol.kind === "operation")
+      operations.set(symbol.name, [...(operations.get(symbol.name) ?? []), name]);
+  for (const point of nodes) {
+    if (point.symbol.kind !== "test") continue;
+    for (const [kind, ref] of point.symbol.refs) {
+      const [verb = "", path = ""] = ref.split(" ");
+      const wanted = verb === "*" ? verbs : [verb];
+      const names =
+        kind === "asserts_api"
+          ? wanted.flatMap((item) => restContract(item, path)).map((name) => catalog.match(name))
+          : (operations.get(ref) ?? []);
+      for (const name of names) catalog.groups.get(name.toLowerCase())?.tests.add(point);
+    }
+  }
 }
 
 function scoped(group: Group): Group[] {
@@ -91,12 +112,19 @@ function scoped(group: Group): Group[] {
     new Set([...points].filter((p) => p.repo === repo));
   const own = [...repos].map((repo) => {
     const pick = within(repo);
-    const { name, declared, handlers, requests } = group;
-    return { name, declared: pick(declared), handlers: pick(handlers), requests: pick(requests) };
+    const { name, declared, handlers, requests, tests } = group;
+    return {
+      name,
+      declared: pick(declared),
+      handlers: pick(handlers),
+      requests: pick(requests),
+      tests: pick(tests),
+    };
   });
   const requests = new Set([...group.requests].filter((p) => !repos.has(p.repo)));
   const declared = new Set([...group.declared].filter((p) => !repos.has(p.repo)));
-  return requests.size || declared.size ? [...own, { ...group, requests, declared }] : own;
+  const tests = new Set([...group.tests].filter((p) => !repos.has(p.repo)));
+  return requests.size || declared.size ? [...own, { ...group, requests, declared, tests }] : own;
 }
 
 function meaning({ symbol }: Point) {
@@ -125,6 +153,19 @@ function declare(group: Group, links: Links, removed: Set<Point>) {
   return first;
 }
 
+function connect(group: Group, contract: Point, links: Links) {
+  for (const request of group.requests) links.edges.push([request, contract, "request"]);
+  for (const test of group.tests) links.edges.push([test, contract, "asserts_api"]);
+  const [handler, ...others] = group.handlers;
+  if (handler && !others.length && !handler.symbol.ambiguous)
+    links.edges.push([contract, handler, "handles"]);
+  else if (handler)
+    for (const { path, symbol } of [...group.handlers].slice(0, 10))
+      warn(links, contract, "ambiguous API handler", `${path}#${symbol.name}`, "handler");
+  else if (group.requests.size)
+    warn(links, contract, "API Contract has no mapped handler", contract.symbol.name, "handler");
+}
+
 export function bindContracts(nodes: Point[]) {
   const links: Links = { edges: [], warnings: [] };
   const removed = new Set<Point>();
@@ -134,15 +175,7 @@ export function bindContracts(nodes: Point[]) {
       const contract = declare(group, links, removed);
       if (!contract) continue;
       if (!group.declared.has(contract)) added.push(contract);
-      for (const request of group.requests) links.edges.push([request, contract, "request"]);
-      const [handler, ...others] = group.handlers;
-      if (handler && !others.length && !handler.symbol.ambiguous)
-        links.edges.push([contract, handler, "handles"]);
-      else if (handler)
-        for (const { path, symbol } of [...group.handlers].slice(0, 10))
-          warn(links, contract, "ambiguous API handler", `${path}#${symbol.name}`, "handler");
-      else if (group.requests.size)
-        warn(links, contract, "API Contract has no mapped handler", contract.symbol.name, "handler");
+      connect(group, contract, links);
     }
   return { ...links, nodes: [...nodes.filter((point) => !removed.has(point)), ...added] };
 }

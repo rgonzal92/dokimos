@@ -5,47 +5,28 @@ import { isPrivate, mask } from "../core/sanitize.ts";
 import { reusableIntent } from "./_bounds.ts";
 import { write } from "./db.ts";
 
-const spec = v.tupleWithRest([v.string(), v.string()], v.union([v.number(), v.string()]));
-type Spec = v.InferOutput<typeof spec>;
-
 type Owned = { owner?: number; handler?: string };
 export type SourceSeeds = {
   frames?: ReadonlyMap<number, string>;
   controls?: readonly (Locator & Owned)[];
   components?: readonly { owner: number; control: Locator }[];
   samples?: ReadonlyMap<string, number>;
-  tests?: ReadonlyMap<number, readonly Spec[]>;
   pageObjects?: ReadonlyMap<number, readonly string[]>;
 };
 
-function meta(db: Database, key: string) {
-  return db.prepare<[string], string>("SELECT value FROM meta WHERE key=?").pluck().get(key);
-}
-
-export function existingTests(db: Database, page: number) {
-  const raw = meta(db, `spec_tests:${page}`) ?? "[0,[]]";
-  return v.parse(v.tuple([v.number(), v.array(spec)]), JSON.parse(raw));
-}
-
-export function unlistedTests(db: Database, page: number) {
-  return v.parse(v.array(spec), JSON.parse(meta(db, `spec_more:${page}`) ?? "[]"));
-}
-
-function saveTests(db: Database, page: number, links: readonly Spec[]) {
-  const preview: Spec[] = [],
-    more: Spec[] = [];
-  let room = 4096;
-  for (const [file, title, ...citation] of links) {
-    const link: Spec = [file, mask(title), ...citation];
-    const bytes = Buffer.byteLength(JSON.stringify(link)) + 1;
-    if (bytes <= room && Buffer.byteLength(link[1]) <= 450) {
-      room -= bytes;
-      preview.push(link);
-    } else more.push(link);
-  }
-  const put = db.prepare("INSERT INTO meta VALUES(?,?)");
-  put.run(`spec_tests:${page}`, JSON.stringify([links.length, preview]));
-  if (more.length) put.run(`spec_more:${page}`, JSON.stringify(more));
+const testRow = v.object({ checks: v.optional(v.array(v.tuple([v.number(), v.string()])), () => []) });
+type Row = { id: number; repo: string; path: string; title: string; line: number; attrs: string };
+export function existingTests(db: Database, page: number, limit: number) {
+  const rows = db
+    .prepare<
+      [number, number],
+      Row
+    >(`SELECT DISTINCT t.node_id id,repo_id repo,rel_path path,t.name title,t.line,t.attrs
+     FROM page_nodes p JOIN code_edges e ON e.dst=p.node_id AND e.kind='visits'
+     JOIN code_nodes t ON t.node_id=e.src JOIN indexed_files USING(file_id)
+     WHERE p.page_id=? ORDER BY repo,path,t.line LIMIT ?`)
+    .all(page, limit);
+  return rows.map(({ attrs, ...row }) => ({ ...row, checks: v.parse(testRow, JSON.parse(attrs)).checks }));
 }
 
 function seedEvidence(db: Database, found: SourceSeeds, stamp: number) {
@@ -54,7 +35,6 @@ function seedEvidence(db: Database, found: SourceSeeds, stamp: number) {
    DELETE FROM meta WHERE key GLOB 'spec_*'`);
   const insert = db.prepare("INSERT OR IGNORE INTO route_samples VALUES(?,?,'playwright',?)");
   for (const [sample, page] of found.samples ?? []) insert.run(page, sample, stamp);
-  for (const [page, links] of found.tests ?? []) saveTests(db, page, links);
   const objects = db.prepare("UPDATE pages SET page_objects=? WHERE page_id=?");
   for (const [page, names] of found.pageObjects ?? []) objects.run(JSON.stringify(names), page);
 }

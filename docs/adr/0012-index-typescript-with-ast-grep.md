@@ -72,3 +72,25 @@ rules above and the lookup limits in ADR-0003.
 Retain resolved Page Object class names alongside direct visits to a Page.
 They can suggest refactoring a Playwright Draft. The export does not infer
 constructor arguments, method calls or assertions from those names.
+
+## Tests as linked entries in 0.2.13
+
+Save each Playwright test as an entry in the Source Map with its file, line,
+masked title and assertion summary. Link it to the Pages it opens, the
+components whose controls it uses and the API Contracts it waits for or
+mocks. These links replace the test lists kept in metadata, so a change can
+be followed back to the tests that reach it.
+
+Read navigation in the test, every enclosing `beforeEach`, helpers, Page
+Objects and fixtures added with `test.extend`. Resolve constants imported from
+another file. An unknown value can stand for one whole path segment, such as a
+record ID. A partly unknown segment links nothing.
+
+On a visited Page, a selector links when one component on that Page declares
+it. When source shows no Page at all, link only a test ID, element ID or exact
+role and name that one component in the whole map declares. Record repeated
+selectors and test IDs that match nothing. Such a link says which component a
+test uses. It cannot support a claim that the test covers a Page.
+
+A wait or mock links only to an API Contract the application already has. It
+never creates one. Without a method, every method on that address matches.

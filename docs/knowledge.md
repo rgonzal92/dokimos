@@ -341,6 +341,8 @@ and colons can hide a name. Unsafe paths or damaged records stop the lookup.
 | `ambiguous API handler` | Several server methods answer the same address. |
 | `conflicting API schemas` | Copies of a schema describe the same operation differently. |
 | `ambiguous service implementation` | Several classes could stand behind an injected interface. |
+| `ambiguous test selector` | A test's selector matches several components. |
+| `test selector matches no component` | No mapped component declares a test's test ID. |
 | `Gap: file changed during sync. Sync again` | The saved entry matches the text read before the edit. |
 
 ## Source coverage and route history

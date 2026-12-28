@@ -1,7 +1,7 @@
 import { complete, pageBounds, reusableIntent, rowLimit } from "./_bounds.ts";
 import { addLocator, controlHints, discardUnused, frameHint, linkedLocator } from "./_seeds.ts";
 
-export { existingTests, replaceSourceSeeds, unlistedTests } from "./_seeds.ts";
+export { existingTests, replaceSourceSeeds } from "./_seeds.ts";
 
 import { isDeepStrictEqual } from "node:util";
 import type { Database } from "better-sqlite3";

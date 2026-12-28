@@ -27,6 +27,7 @@ const summary = v.object({
         visits: destinations,
         clicks: destinations,
         controls: v.array(v.tuple([text, locator])),
+        apis: destinations,
       }),
     ),
   ),
@@ -126,7 +127,6 @@ function saveGraph(db: Database, graph: Graph, files: FileIds) {
 function reconcile(db: Database, graph: Graph, now: number, cited: string[] | undefined) {
   const frames = new Map<number, string>(),
     samples = new Map<string, number>();
-  const tests = new Map<number, [string, string, number, string, string, string][]>();
   const pageObjects = new Map<number, string[]>();
   const controls: (Locator & { owner?: number; handler?: string })[] = [];
   const churn = db.prepare("UPDATE pages SET churn_30d=? WHERE page_id=?");
@@ -137,18 +137,6 @@ function reconcile(db: Database, graph: Graph, now: number, cited: string[] | un
     if (seeds.frame) frames.set(page, seeds.frame);
     for (const sample of seeds.samples) samples.set(sample, page);
     if (seeds.pageObjects) pageObjects.set(page, [...seeds.pageObjects].sort());
-    if (seeds.tests.length)
-      tests.set(
-        page,
-        seeds.tests.map((t) => [
-          t.path,
-          t.title,
-          t.line,
-          t.assertions.join(" | "),
-          t.repo,
-          JSON.stringify(t.lines ?? []),
-        ]),
-      );
     for (const { control, handler, owner } of seeds.controls.values())
       controls.push({
         ...control,
@@ -161,7 +149,7 @@ function reconcile(db: Database, graph: Graph, now: number, cited: string[] | un
   const components = graph.nodes.flatMap(({ symbol }, i) =>
     symbol.controls.map(([control]) => ({ owner: i + 1, control })),
   );
-  const seeded = replaceSourceSeeds(db, { frames, samples, controls, components, tests, pageObjects }, now);
+  const seeded = replaceSourceSeeds(db, { frames, samples, controls, components, pageObjects }, now);
   if (cited) refreshPages(db, cited);
   return seeded;
 }

@@ -19,7 +19,8 @@ ID part are the same page. _Avoid_: screen, view (outside Affected Views)
 **Existing Tests**: Playwright spec files and test titles linked to a Page by a
 navigation in source, with a short summary of what each test asserts. A link
 shows a possible check to review. It cannot establish which assertions ran or
-whether they passed.
+whether they passed. A test marked `component only, page unknown` uses a
+selector that only one component has. Source never showed which Page it opens.
 
 **Playwright Draft** is a skipped TypeScript test exported from a recorded
 Test Case or a Finding's linked evidence. It uses the browser's verified
