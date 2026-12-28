@@ -289,6 +289,8 @@ A fixed path segment beats a parameter. Route constraints such as `{id:guid}`
 are dropped, so two actions that differ only by constraint are ambiguous.
 A request's unknown base address is ignored. A base that adds a path prefix
 leaves the request without a handler, which `map unresolved` reports.
+A request to an address ending in `/graphql` only carries GraphQL operations,
+so the operation's fields supply the API Contracts instead.
 
 Follow a call on an injected interface to its one concrete class. Match type
 names by namespace, `using` lines and aliases. Leave out abstract classes and
