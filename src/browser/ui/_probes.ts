@@ -153,3 +153,39 @@ export const visible = `async (el, text) => {
     const owner = await observe(frame);
     return owner.isVisible && owner.intersectionRatio === 1 && 'fractional';
 }`;
+const topmost = `(x, y) => {
+    let hit = document.elementFromPoint(x, y);
+    for (let depth = 0; hit?.shadowRoot && depth < 128; depth++) {
+        const inner = hit.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
+        hit = inner;
+    }
+    return hit;
+}`;
+export const reachable = `(el, point) => {
+    const topmost = ${topmost};
+    const target = el.closest('button, [role=button], a, [role=link]') || el;
+    const rect = [...el.getClientRects()].find(box => box.width && box.height);
+    if (!point && !rect) return {};
+    const at = point || {
+        x: (Math.max(rect.left, 0) + Math.min(rect.right, innerWidth)) / 2,
+        y: (Math.max(rect.top, 0) + Math.min(rect.bottom, innerHeight)) / 2
+    };
+    let hit = topmost(at.x, at.y);
+    for (let depth = 0; hit && depth < 1000; depth++) {
+        if (hit === target) return at;
+        hit = hit.assignedSlot || hit.parentElement || hit.getRootNode().host;
+    }
+    return null;
+}`;
+export const pressed = `el => {
+    const target = el.closest('button, [role=button], a, [role=link]') || el;
+    const page = el.ownerDocument.defaultView;
+    let stop;
+    const arrived = new Promise(resolve => {
+        const seen = event => { if (event.composedPath().includes(target)) resolve(true); };
+        page.addEventListener('pointerdown', seen, true);
+        stop = () => { page.removeEventListener('pointerdown', seen, true); resolve(false); };
+    });
+    return {arrived, stop};
+}`;

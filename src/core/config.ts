@@ -71,6 +71,13 @@ export function changedLimits(value: WorkspaceConfig["map"]) {
     .join("");
 }
 
+const piece = String.raw`(?:[#.][a-zA-Z_][\w-]*|\[[a-zA-Z][\w-]*(?:[*^$|~]?="[^"\\\]]*")?\])`;
+const compound = String.raw`(?:(?:[a-zA-Z][\w-]*|\*)${piece}*|${piece}+)`;
+const selector = v.pipe(
+  text,
+  v.maxLength(200),
+  v.regex(new RegExp(`^${compound}(?:(?: *[>+~] *| +)${compound})*$`)),
+);
 const browser = v.strictObject({
   settle_timeout_seconds: bounded(browserLimits.settle_timeout_seconds),
   wait_timeout_seconds: bounded(browserLimits.wait_timeout_seconds),
@@ -83,6 +90,7 @@ const browser = v.strictObject({
     () => ({}),
   ),
   keep_raw_console: flag,
+  mask_selectors: v.optional(v.pipe(v.array(selector), v.maxLength(100)), () => []),
 });
 const label = /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?/;
 const jiraSite = new RegExp(`^https://${label.source}(?:\\.${label.source})+$`);

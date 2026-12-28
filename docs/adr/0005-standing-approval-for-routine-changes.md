@@ -138,3 +138,10 @@ They are upper limits. A quiet page still returns after 50 ms, and a
 response slower than the limit still blocks. Neither setting grants an
 approval. Both are part of the Shared Browser identity, so a changed limit
 needs a release first.
+
+## Amendment on confirm boxes (0.2.18)
+
+Accepting a browser dialog carries out the effect that its message describes.
+It needs the approval that covers that effect, and an Approved Goal for the
+action includes its confirm box. A Standing Approval never covers accepting a
+delete, a message or a command.

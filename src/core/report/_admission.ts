@@ -348,8 +348,12 @@ function oneMeasurement(d: Decision, ops: string[]) {
   );
 }
 
-export function actions(s: State, b: Batch, ops: string[]) {
+export function actions(s: State, b: Batch, ops: string[], accepting = false) {
   const d = exact(s, b).decision;
+  ensure(
+    !accepting || d.rule === "Current" || d.rule === "Preparation",
+    "This rule allows no accepted dialog. Use a Current decision with approval for its effect.",
+  );
   ensure(ops.length > 0 && ops.length <= 20, "Supply 1 to 20 operations.");
   if (b.verify_api || d.rule === "Preparation")
     ensure(ops.length === 1 && ops[0] === "click", "Use one approved click.");

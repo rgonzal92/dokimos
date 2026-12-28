@@ -2,13 +2,14 @@ import type { CDPSession, Frame, Page, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
 import { bounded } from "../_timeout.ts";
 import { noise } from "./_background.ts";
+import { type ChildOptions, Children } from "./_children.ts";
 
 type Config = ReturnType<typeof loadConfig>;
 const local401 = "HTTP 401 interrupted the action. Sign-in verified. Never replay.";
 const unknown401 =
   "Sign-in verification inconclusive. Check sign-in and reset before continuing. Never replay.";
 const tabStop =
-  "Popup request or extra page detected. Browser actions stopped. Document unverified. An approved reset closes all managed tabs. Never replay.";
+  "A tab is open that Dokimos may not close. Browser actions stopped. An approved reset closes all managed tabs. Never replay.";
 export class HealthError extends Error {}
 
 export { bounded };
@@ -87,31 +88,32 @@ export class Health {
   readonly #cfg: Config;
   readonly #now: () => number;
   readonly #ready: Promise<CDPSession | undefined>;
-  readonly #count: (key: string) => void;
+  readonly children: Children;
   #login = "";
   #pending = "";
   #tabs?: Page[];
-  #children = new Map<Page, () => void>();
   phase = "idle, no action started";
   unverified = false;
-  stopped = false;
-  popupPending = false;
-  constructor(page: Page, cfg: Config, now: () => number, count: (key: string) => void) {
+  #stopped: boolean;
+  constructor(page: Page, cfg: Config, now: () => number, options: ChildOptions) {
     this.#page = page;
     this.#cfg = cfg;
     this.#now = now;
-    this.#count = count;
-    this.stopped = page.context().pages().length > 1;
+    this.children = new Children(page, cfg.app, options);
+    this.#stopped = page.context().pages().length > 1;
     page.context().on("page", this.#extra);
-    page.on("framenavigated", this.#navigate).on("popup", this.#popup);
+    page.on("framenavigated", this.#navigate).on("popup", this.children.popup);
     this.#ready = this.#watch().catch(() => undefined);
   }
   get expired() {
     return !!this.#login;
   }
+  get stopped() {
+    return this.#stopped || this.children.stopped;
+  }
   async #watch() {
     const cdp = await this.#page.context().newCDPSession(this.#page);
-    cdp.on("Page.windowOpen", this.#opened);
+    cdp.on("Page.windowOpen", this.children.requested);
     try {
       await cdp.send("Page.enable");
       return cdp;
@@ -120,29 +122,9 @@ export class Health {
       throw error;
     }
   }
-  #opened = () => {
-    this.stopped = this.popupPending = true;
-  };
   #extra = (tab: Page) => {
     if (this.#tabs) this.#tabs.push(tab);
-    else this.stopped = true;
-  };
-  #popup = (child: Page) => {
-    this.stopped = true;
-    this.popupPending = false;
-    this.#count("popup");
-    const cleanup = () => {
-      child.off("framenavigated", watch).off("close", cleanup);
-      this.#children.delete(child);
-    };
-    const watch = (frame: Frame) => {
-      if (frame !== child.mainFrame() || !frame.url().startsWith("blob:")) return;
-      cleanup();
-      this.#count("popup_blob_seen");
-    };
-    this.#children.set(child, cleanup);
-    child.on("framenavigated", watch).once("close", cleanup);
-    watch(child.mainFrame());
+    else this.children.opened(tab);
   };
   async withManagedTab<T>(op: () => Promise<T>): Promise<T> {
     if (this.#tabs) throw new HealthError("Finish the current tab operation first.");
@@ -152,7 +134,7 @@ export class Health {
       return await op();
     } finally {
       this.#tabs = undefined;
-      this.stopped ||= tabs.length > 1;
+      this.#stopped ||= tabs.length > 1;
     }
   }
   #signal(event: string) {
@@ -198,6 +180,7 @@ export class Health {
   }
   async check() {
     this.#require();
+    await bounded(this.children.settled(), 10000).catch(() => {});
     if (!(await bounded(this.#ready, 2000).catch(() => undefined)))
       throw new HealthError("Cannot verify the active window. Call browser_reset.");
     this.#require();
@@ -211,9 +194,9 @@ export class Health {
   }
   async close() {
     this.#page.context().off("page", this.#extra);
-    this.#page.off("framenavigated", this.#navigate).off("popup", this.#popup);
-    for (const cleanup of this.#children.values()) cleanup();
-    const detached = this.#ready.then((cdp) => cdp?.off("Page.windowOpen", this.#opened).detach());
+    this.#page.off("framenavigated", this.#navigate).off("popup", this.children.popup);
+    this.children.close();
+    const detached = this.#ready.then((cdp) => cdp?.off("Page.windowOpen", this.children.requested).detach());
     await bounded(detached, 2000).catch(() => {});
   }
 }

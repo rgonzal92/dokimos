@@ -1,6 +1,7 @@
 import type { Page } from "playwright-core";
 import { captureStep, type JourneyStep } from "../../core/journey.ts";
 import { interaction } from "../../core/operations.ts";
+import type { Box } from "../_mask.ts";
 import type { Act, MapDb as Database, Snapshot, Step } from "../types.ts";
 import { Refs } from "./_snapshot.ts";
 import { type Config, type Options, type StepObservation, UiError } from "./_types.ts";
@@ -92,7 +93,7 @@ export class View {
     try {
       return await this.#perform(step, journey);
     } finally {
-      if (this.#guard.sent) this.#options.gesture?.(false);
+      if (this.#guard.sent) this.#options.gesture?.("end");
     }
   }
   async #perform(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
@@ -171,6 +172,9 @@ export class View {
   }
   verified() {
     return this.#checkpoint.verified();
+  }
+  hides(boxes: Box[]) {
+    return this.#checkpoint.under(boxes);
   }
   end() {
     this.#guard.end();

@@ -156,14 +156,11 @@ export function preparations(s: State, b: Batch, d: Decision) {
     }
   return { history, preparation: preparation(b, d) };
 }
+const informative =
+  /^(?:graphql_checked|graphql_during_load|background_\w+|(?:unassigned_)?(?:tab_closed|popup_blob_seen)|dialog_expected)$/;
 export function activity(o: Observation) {
   const counts = o.counts ?? {};
-  const kinds = new Set(
-    Object.keys(counts).filter(
-      (k) =>
-        counts[k] && !["graphql_checked", "graphql_during_load"].includes(k) && !k.startsWith("background_"),
-    ),
-  );
+  const kinds = new Set(Object.keys(counts).filter((k) => counts[k] && !informative.test(k)));
   if (o.began.ops[0] === "goto") kinds.delete("approved_notice");
   if (kinds.has("graphql_incomplete"))
     for (const k of kinds) if (k.startsWith("incomplete_") && k !== "incomplete_requests") kinds.delete(k);

@@ -19,7 +19,7 @@ import { modes, operations } from "../core/operations.ts";
 import { VERSION } from "../version.ts";
 
 export function buildInfo(root?: string) {
-  return `Dokimos ${VERSION} build=${buildHash(root)} act=plan,field_state,check,scroll,snapshot,snapshot_id,scope,find,hover,back,reload,burst map=query snapshot=scope,cursor,max_lines,find,info_only,snapshot_id`;
+  return `Dokimos ${VERSION} build=${buildHash(root)} act=plan,dialog,field_state,check,scroll,snapshot,snapshot_id,scope,find,hover,back,reload,burst map=query snapshot=scope,cursor,max_lines,find,info_only,snapshot_id`;
 }
 export function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -28,7 +28,7 @@ const repeat = (fields: string, type: string) =>
   Object.fromEntries(fields.split(" ").map((field) => [field, { type }]));
 const step = {
   op: { enum: operations },
-  ...repeat("target value scope save_as", "string"),
+  ...repeat("target value scope save_as dialog", "string"),
 };
 const fields: Record<string, object> = {
   plan: {},
@@ -69,7 +69,7 @@ export function hint(name: string, path: unknown[]) {
     item = String(path[2]);
   if (key === "steps" && path.length >= 2) {
     if (item !== "op" && Object.hasOwn(step, item)) return `Expected steps[i].${item} (string).`;
-    return `Required steps[i].op must be one of ${operations.join(", ")}. Other fields: target, value, scope, save_as.`;
+    return `Required steps[i].op must be one of ${operations.join(", ")}. Other fields: target, value, scope, save_as, dialog.`;
   }
   const properties = tools.find((t) => t.name === name)?.inputSchema.properties;
   if (properties && Object.hasOwn(properties, key) && key !== "steps") {

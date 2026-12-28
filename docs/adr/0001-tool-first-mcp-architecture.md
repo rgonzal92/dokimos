@@ -95,6 +95,8 @@ unassigned. No later check can repair missing evidence.
 
 ## Amendment on original browser screenshots
 
+The 0.2.18 amendment covers private fields. The rest of this section applies.
+
 Keep the original viewport PNG on successful checks and automatic failure
 captures. A tester can compare what appeared in a field with the surrounding
 page. The browser controls how password fields render. Every visible value
@@ -144,3 +146,46 @@ automatic rule. Bodies are compared in memory and never saved.
 A poll that starts within a second of a gesture can still block when it never
 finishes. So can polls beside a long-polling request that is always open. List
 the operation or add the address to `ignore_noise`.
+
+## Amendment on dialogs, tabs and pictures (0.2.18)
+
+Dismissing every dialog made delete and discard flows untestable. A step can now
+name the answer it expects with `dialog`. One rule answers one dialog, and
+`accept=<text>` requires the message to contain that text. The rule applies only
+from the moment the gesture is sent. Dokimos first waits until the control is
+visible, enabled, still and uncovered in every frame around it, so a dialog from
+an earlier step cannot take the answer. For a click the rule applies only once the page receives the
+press on that control. Dokimos looks at the page for these checks. A Playwright trial click was
+rejected, because it sends mouse events that the page can see. Everything else is
+still dismissed, also inside a tab the page opened. Dokimos records each message with secrets, addresses and long
+numbers masked, so the report shows what was accepted. Approval stays with
+ADR 0005. Read-only rules cannot accept a dialog.
+
+One extra tab used to stop the browser until a reset. The browser reports a tab
+opened by the page together with its opener. Dokimos lets it load for up to three
+seconds, takes a private picture, records its route and closes it. It records a
+tab on another address and closes it too, but the request has already been sent,
+because traffic is never intercepted. A tab without an opener belongs to a person,
+so Dokimos never closes it and stops instead. The same holds for any new tab
+between calls in a visible browser, where a person may have clicked the link.
+
+Screenshots no longer keep every visible value. Dokimos covers password and card
+fields, `data-pii` and the selectors in `mask_selectors`, in every frame. It
+waits up to a second for that content to stop moving, takes the picture into
+memory, measures again and paints the areas into the image. Only the painted
+image is written to disk. Content that keeps moving is covered along its whole
+path with a margin. If it jumped too far or a frame changed, the picture is
+discarded. Two further attempts cover every frame whole. After that no picture
+is kept. A frame that fails or does not answer within 0.3 seconds is covered
+whole.
+
+Playwright's own `mask` option was tried first. It covers the boxes of elements,
+but private text can lie outside its element, for example under
+`display: contents` or a tight line height. Covering an ancestor instead hid most
+of some pages. Measuring each line of text and cutting it at the edges that hide
+it avoids both. Closed shadow roots in the page itself, canvas content and text
+that a style rule adds outside its element stay out of reach.
+
+A stop used to leave no trace of its cause. Dokimos now tries for 1.5 seconds to
+save one picture with every form field covered. It has its own field, never
+counts as evidence and is meant for the user.

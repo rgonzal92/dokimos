@@ -8,7 +8,7 @@ import { type ApiCheck, type ApiResult, api, restriction } from "./_api.ts";
 
 export type { ApiCheck, ApiResult } from "./_api.ts";
 
-import type { ConsoleMessage, Dialog, Frame, Page, Request, Response } from "playwright-core";
+import type { ConsoleMessage, Frame, Page, Request, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
 import { Background, noise } from "./_background.ts";
 import { Health, HealthError } from "./_health.ts";
@@ -17,9 +17,11 @@ import { saveRaw } from "./_raw.ts";
 
 export { HealthError, verifyPage } from "./_health.ts";
 
+import { Dialogs } from "./_dialogs.ts";
 import { Events, endpoint, graph, type State } from "./_events.ts";
 
 type Config = ReturnType<typeof loadConfig>;
+type Photo = (tab: Page, run: string) => Promise<() => string>;
 
 export class Monitor {
   #closed = false;
@@ -111,10 +113,11 @@ export class Monitor {
     for (const [request, state] of this.#pending())
       if (!this.#overdue.has(request) && !this.#spare(state)) return true;
     for (const request of this.#documents) if (!this.#overdue.has(request)) return true;
-    return this.#health.popupPending || this.#frames.size > 0;
+    return this.#health.children.busy || this.#frames.size > 0;
   }
-  gesture(active: boolean) {
-    this.#polls.gesture(active);
+  gesture(state: "waiting" | "start" | "end" | "withdrawn") {
+    if (state === "start" || state === "withdrawn") this.#dialogs.arm(state === "start");
+    this.#polls.gesture(state === "start" || state === "waiting");
   }
   checkpoint() {
     const pending = this.#idle.size;
@@ -123,7 +126,18 @@ export class Monitor {
     if (pending) counts.incomplete_requests = pending;
     return Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0));
   }
-  constructor(page: Page, cfg: Config, workspace: string, now = Date.now) {
+  readonly #dialogs = new Dialogs(
+    (kind, text) => this.#events.add(this.#run ? kind : `unassigned_${kind}`, text),
+    () => !this.#run,
+  );
+  expectDialog(rule?: string | null) {
+    this.#dialogs.expect(rule);
+  }
+  async dialogMatched() {
+    if (await this.#dialogs.appeared(this.#cfg.browser.wait_timeout_seconds * 1000)) await this.settle();
+    return this.#dialogs.finish();
+  }
+  constructor(page: Page, cfg: Config, workspace: string, now = Date.now, photo?: Photo) {
     this.#page = page;
     this.#cfg = cfg;
     this.#now = now;
@@ -132,15 +146,18 @@ export class Monitor {
     this.#polls = new Background(cfg.app, now);
     this.#notices = new Notices(page, cfg.app);
     page.on("console", this.#console).on("pageerror", this.#error).on("download", this.#download);
-    this.#health = new Health(page, cfg, now, (key) =>
-      this.#events.add(this.#run ? key : `unassigned_${key}`),
-    );
+    this.#health = new Health(page, cfg, now, {
+      count: (kind) => this.#events.add(this.#run ? kind : `unassigned_${kind}`),
+      photo: async (tab) => (this.#run ? photo?.(tab, this.#run) : undefined),
+      dialog: this.#dialogs.stray,
+      mayClose: () => !!this.#run || cfg.browser.headless,
+    });
     page
       .on("request", this.#start)
       .on("response", this.#response)
       .on("requestfinished", this.#end)
       .on("requestfailed", this.#end)
-      .on("dialog", this.#dialog);
+      .on("dialog", this.#dialogs.handle);
   }
   async close() {
     if (this.#closed) return;
@@ -153,7 +170,7 @@ export class Monitor {
       .off("response", this.#response)
       .off("requestfinished", this.#end)
       .off("requestfailed", this.#end)
-      .off("dialog", this.#dialog);
+      .off("dialog", this.#dialogs.handle);
   }
   begin(runId: string, batch = runId, required = false) {
     this.#required = required;
@@ -184,7 +201,9 @@ export class Monitor {
     this.#run = "";
     this.#required = false;
     this.#health.phase = "idle, no action started";
-    return { counts, errors, details, dropped, raw };
+    const dialogs = this.#dialogs.take(),
+      tabs = this.#health.children.take();
+    return { counts, errors, details, dropped, raw, dialogs, tabs };
   }
   #unfinished(request: Request, state: State) {
     const reading = this.#reading.has(request);
@@ -198,10 +217,6 @@ export class Monitor {
     else if (!state.graph) this.#events.add("incomplete_requests");
     else if (!state.status) this.#events.add("incomplete_pending");
   }
-  #dialog = (dialog: Dialog) => {
-    this.#events.add(this.#run ? "dialog" : "unassigned_dialog", `dialog ${dialog.type()}`);
-    void dialog.dismiss().catch(() => {});
-  };
   #start = (request: Request) => {
     if (noise(this.#cfg.app, request.url())) return;
     const fetch = ["fetch", "xhr"].includes(request.resourceType());

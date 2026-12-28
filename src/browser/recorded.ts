@@ -180,6 +180,8 @@ export async function execute(live: LivePage, cmd: Act, workspace: string) {
         return await series(db, workspace, live, cmd, p);
       }
       allowUnrecorded(db);
+      if (cmd.steps.some((step) => step.dialog?.startsWith("accept")))
+        return refusal("Accepting a dialog needs a run and a Current decision. Nothing was sent.");
       return await live.execute(cmd);
     } finally {
       close();

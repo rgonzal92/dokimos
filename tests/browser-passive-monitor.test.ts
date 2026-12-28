@@ -194,19 +194,139 @@ test("a direct 401 on navigation expires without verification", async () => {
   expect(monitor.expired).toBe(true);
   expect(received).not.toContain("/");
 });
-test("approved tab management is separate from a popup, even after the popup is closed", async () => {
+test("a managed tab is separate from the page, and a tab a person opens stops the run but stays open", async () => {
   await page.goto(base);
   await monitor.withManagedTab(async () => {
     await (await page.context().newPage()).close();
   });
   await monitor.check();
-  const popup = page.waitForEvent("popup");
+  const own = await page.context().newPage();
+  await expect(monitor.check()).rejects.toThrow(/may not close/);
+  expect(own.isClosed()).toBe(false);
+});
+const local = (): string => base.replace("127.0.0.1", "localhost");
+test.each<[string, () => string, Record<string, number>, RegExp]>([
+  ["an application page", () => "/orders/42", { tab_closed: 1 }, /^tab \/orders\/:id 200$/m],
+  ["a missing page", () => "/gone", { tab_closed: 1 }, /^tab \/gone 404$/m],
+  ["an empty print window", () => "", { tab_closed: 1 }, /^tab about$/m],
+  ["a file made by the page", () => "blob:", { tab_closed: 1, popup_blob_seen: 1 }, /^tab blob 200$/m],
+  [
+    "another address",
+    () => `${local()}/a/9912345`,
+    { popup: 1 },
+    /^blocked tab http:\/\/localhost:\d+\/a\/\[withheld\] 200$/m,
+  ],
+  ["a sign-in page", () => "/login", { popup: 1 }, /^blocked tab .*\/login 200$/m],
+])("%s opened by the page is recorded and closed, and the run continues", async (_, url, counts, row) => {
+  serve("/gone", "no", 404);
+  await page.goto(base);
+  await page.evaluate((path) => {
+    const file = () => URL.createObjectURL(new Blob(["x"], { type: "text/html" }));
+    window.open(path === "blob:" ? file() : path);
+  }, url());
+  await monitor.settle();
+  await monitor.check();
+  expect(page.context().pages()).toEqual([page]);
+  const seen = monitor.take();
+  expect(seen.counts).toMatchObject(counts);
+  expect(
+    Object.keys(seen.counts)
+      .filter((k) => /tab|popup/.test(k))
+      .sort(),
+  ).toEqual(Object.keys(counts).sort());
+  expect(seen.tabs.join()).toMatch(row);
+});
+test("a tab from the page of a visible browser is left alone between calls, and a flood stops the run", async () => {
+  await monitor.close();
+  monitor = new Monitor(page, config("headless=false"), root);
+  await page.goto(base);
+  await page.evaluate(() => void window.open("/orders"));
+  await expect.poll(() => page.context().pages().length).toBe(2);
+  await expect(monitor.check()).rejects.toThrow(/may not close/);
+  expect(page.context().pages()).toHaveLength(2);
+  await page.context().pages()[1]?.close();
+  await monitor.close();
+  monitor = new Monitor(page, config(), root);
+  monitor.begin("orders");
   await page.evaluate(() => {
-    window.open("about:blank");
+    for (let i = 0; i < 6; i++) window.open("/orders");
   });
-  await (await popup).close();
-  await expect(monitor.check()).rejects.toThrow(/Popup/);
-  expect(monitor.take().counts.popup).toBe(1);
+  await expect.poll(() => monitor.stopped).toBe(true);
+}, 15000);
+test("a requested tab that never appears is counted without stopping the run", async () => {
+  routes.set("/never", () => {});
+  await page.goto(base);
+  await page.evaluate(() => void window.open("/never"));
+  await monitor.settle();
+  await monitor.check();
+  expect(monitor.take().counts).toMatchObject({ popup: 1 });
+}, 10000);
+test.each([
+  ["accept=delete order", ["Delete  ORDER 4 of 12?"], [true], { dialog_expected: 1 }, true],
+  ["accept", ["Any text"], [true], { dialog_expected: 1 }, true],
+  ["dismiss", ["Discard?"], [false], { dialog_expected: 1 }, true],
+  ["accept=delete order", ["Delete all customers?"], [false], { dialog: 1 }, false],
+  [
+    "accept=delete",
+    ["Delete one?", "Delete the rest?"],
+    [true, false],
+    { dialog_expected: 1, dialog: 1 },
+    true,
+  ],
+  ["accept", [], [], { dialog_missing: 1 }, true],
+  [undefined, ["Delete?"], [false], { dialog: 1 }, true],
+] as const)("rule %s for dialogs %j", async (rule, texts, answers, counts, matched) => {
+  await page.goto(base);
+  monitor.expectDialog(rule);
+  touch();
+  expect(await page.evaluate((all) => all.map((text) => confirm(text)), texts)).toEqual(answers);
+  expect(await monitor.dialogMatched()).toBe(matched);
+  const seen = monitor.take();
+  expect(Object.fromEntries(Object.entries(seen.counts).filter(([k]) => k.startsWith("dialog")))).toEqual(
+    counts,
+  );
+  expect(seen.dialogs).toHaveLength(texts.length);
+  if (texts[0]) expect(seen.dialogs[0]).toContain(`${answers[0] ? "accepted" : "dismissed"}: `);
+});
+test.each([
+  ["Send 12345678 to ann@example.test with token=abc123?", "Send [masked] to [masked] with [masked]"],
+  ["Charge 4111 1111 1111 1111 or 123-45-6789?", "Charge [masked] or [masked]?"],
+  ["Call (555) 123-4567 on 2026-12-28 about order 42?", "Call [masked] on 2026-12-28 about order 42?"],
+])("recorded dialog text %s hides private values", async (text, shown) => {
+  await page.goto(base);
+  await page.evaluate((message) => alert(message), text);
+  expect(monitor.take().dialogs[0]).toContain(`alert dismissed: ${shown}`);
+});
+test("an accepted prompt keeps the answer the page suggested", async () => {
+  await page.goto(base);
+  monitor.expectDialog("accept=rename");
+  touch();
+  expect(await page.evaluate(() => prompt("Rename the order", "Order 7"))).toBe("Order 7");
+});
+test("a dialog inside an opened tab is dismissed, counted and recorded", async () => {
+  serve("/noisy", "<script>setTimeout(()=>alert('Report failed'),50)</script><img src='/slow.png'>");
+  routes.set("/slow.png", (res) => setTimeout(() => res.end(), 400));
+  await page.goto(base);
+  await page.evaluate(() => void window.open("/noisy"));
+  await monitor.settle();
+  const { counts, dialogs } = monitor.take();
+  expect(counts).toMatchObject({ dialog: 1, tab_closed: 1 });
+  expect(dialogs[0]).toContain("alert dismissed: Report failed");
+});
+test("a tab that moves to another site while it is pictured keeps no picture and needs explaining", async () => {
+  await monitor.close();
+  monitor = new Monitor(page, config(), root, Date.now, async (tab) => {
+    await tab.goto(`${local()}/away`);
+    return () => "saved picture";
+  });
+  monitor.begin("orders");
+  await page.goto(base);
+  await page.evaluate(() => void window.open("/orders"));
+  await monitor.settle();
+  const { counts, tabs } = monitor.take();
+  expect(counts).toMatchObject({ popup: 1 });
+  expect(counts).not.toHaveProperty("tab_closed");
+  expect(tabs[0]).toMatch(/^blocked tab http:\/\/localhost:\d+\/away 200$/m);
 });
 test("personal approval binds startup console text, script, frame, argument shape and load phase", async () => {
   const load = async (code: string) => {
@@ -453,8 +573,8 @@ test("network details distinguish unfinished from unreadable GraphQL", async () 
 });
 
 function touch() {
-  monitor.gesture(true);
-  monitor.gesture(false);
+  monitor.gesture("start");
+  monitor.gesture("end");
 }
 const alerts = "query Alerts($after:String,$at:String,$region:String){alerts{id}}";
 type Query = { query?: string; operationName?: string; variables?: Record<string, unknown> };
@@ -471,6 +591,8 @@ async function polling(settings = "") {
     if (act) touch();
     if (hang && !keep) routes.set("/graphql", () => {});
     const variables = { at: new Date(now()).toISOString(), ...body.variables };
+    const sent = () => received.filter((path) => path === "/graphql").length;
+    const before = sent();
     const seen = page.waitForRequest(`${base}/graphql`);
     const done = page.evaluate(
       (data) => {
@@ -480,6 +602,7 @@ async function polling(settings = "") {
       { ...body, variables, hang },
     );
     await Promise.all([seen, done]);
+    await expect.poll(sent).toBeGreaterThan(before);
     if (!hang) await monitor.settle();
   };
   const skip = (ms: number) => {
@@ -570,7 +693,7 @@ test.each<[string, (send: Send) => Promise<void>, (send: Send) => Promise<void>]
     "a request sent while a click still waits for its button",
     known,
     (send) => {
-      monitor.gesture(true);
+      monitor.gesture("start");
       return send({ query: alerts }, { wait: 1500, hang: true });
     },
   ],

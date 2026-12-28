@@ -151,7 +151,7 @@ export const select = String.raw`(el, wanted) => {
     const select = live(), interactive = INTERACTIVE;
     const clean = text => text.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
     const label = clean(wanted);
-    return () => {
+    return look => {
         if (!select?.matches('select')) return 'custom';
         if (!el.isConnected || select !== live() || select.options.length > 10000) return 'unavailable';
         if (!interactive(select) || select.matches(':disabled') || select.closest('[aria-disabled=true i]') ||
@@ -163,6 +163,7 @@ export const select = String.raw`(el, wanted) => {
         const option = matches[0];
         if (!option) return 'missing';
         if (option.matches(':disabled')) return 'waiting';
+        if (look) return 'ready';
         const chosen = option.label;
         select.selectedIndex = option.index;
         select.dispatchEvent(new Event('input', {bubbles:true, composed:true}));

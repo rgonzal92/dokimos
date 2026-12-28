@@ -3,10 +3,11 @@ import type { StepResult } from "../types.ts";
 export class UiError extends Error {}
 export class StaleError extends UiError {}
 export type Config = ReturnType<typeof loadConfig>;
+type Gesture = "waiting" | "start" | "end" | "withdrawn";
 export type Options = {
   settle: () => Promise<void>;
   check: () => Promise<void>;
-  gesture?: (active: boolean) => void;
+  gesture?: (state: Gesture) => void;
   config: () => Config;
   expire?: (reason: string) => void;
 };

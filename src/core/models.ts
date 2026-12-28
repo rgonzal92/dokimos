@@ -33,6 +33,7 @@ const step = v.strictObject({
   value: v.nullish(text),
   scope: v.nullish(text),
   save_as: v.nullish(text),
+  dialog: v.nullish(text),
 });
 const off = v.optional(v.boolean(), false);
 export const act = v.strictObject({
@@ -249,6 +250,10 @@ const stepResult = v.object({
   check_failed: v.optional(v.boolean()),
   halted: v.optional(v.picklist(["unsent", "read", "cropped"])),
   batch: v.optional(text),
+  dialogs: v.optional(v.array(text)),
+  tabs: v.optional(v.array(text)),
+  covered: v.optional(v.picklist(["frame", "proof"])),
+  stop_screenshot: v.optional(text),
   query_keys: v.optional(v.array(text)),
   checks: v.optional(v.array(checkResult)),
   unattempted: v.optional(v.array(text)),

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ElementHandle, Locator, Page } from "playwright-core";
+import type { Box } from "../_mask.ts";
 import type { Step } from "../types.ts";
 import { pathOf, textFits, visible } from "./_probes.ts";
 import { bounded, read } from "./_script.ts";
@@ -82,6 +83,17 @@ export class Checkpoint {
       (await bounded(1000, shown(node, text)).catch(() => false)) &&
       (await element.evaluate((e, old) => e === old, node, { timeout: 500 }).catch(() => false))
     );
+  }
+  async under(boxes: Box[]) {
+    const box = await this.#target?.node.boundingBox();
+    if (!box) return false;
+    let covered = 0;
+    for (let i = 0; i < 100; i++) {
+      const x = box.x + (box.width * ((i % 10) + 0.5)) / 10,
+        y = box.y + (box.height * (Math.floor(i / 10) + 0.5)) / 10;
+      if (boxes.some((b) => b.left <= x && x <= b.right && b.top <= y && y <= b.bottom)) covered++;
+    }
+    return covered >= 90;
   }
   async clear() {
     const target = this.#target;

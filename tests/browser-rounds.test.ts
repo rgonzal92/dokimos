@@ -9,9 +9,10 @@ import { Browser, profileId } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
+import { readPng } from "../src/core/png.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
 import { ensurePage } from "../src/store/navigation.ts";
-import { evaluateRun, planBatch, readRun, record, startRun } from "../src/store/report.ts";
+import { evaluateRun, finishRun, planBatch, readRun, record, startRun } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
 
 const html = `<!doctype html><title>Items</title><link rel=icon href="data:,"><h1>Items</h1>
@@ -21,7 +22,14 @@ const html = `<!doctype html><title>Items</title><link rel=icon href="data:,"><h
 <p id=done role=status>Draft</p><i id=account>Sandbox</i><i id=agency>North</i><i id=role>Viewer</i>
 <button onclick="setTimeout(()=>alert('late'),300)">Alert</button>
 <button onclick="setTimeout(()=>fetch('/denied'),300)">Ping</button>
-<button onclick="setTimeout(()=>{document.querySelector('h1').textContent='Other'},1500)">Rename</button><div style="position:relative"><button>Covered</button>
+<button onclick="setTimeout(()=>{document.querySelector('h1').textContent='Other'},1500)">Rename</button>
+<button onclick="if(confirm('Delete 3 orders?'))fetch('/delete',{method:'POST'}).then(()=>{done.textContent='Deleted'})">Delete</button>
+<button onclick="window.open('/help')">Help</button><select id=pick><option>One</option></select><input id=late style="display:none">
+<div style="position:relative;width:90px"><button id=shy>Shy</button><div id=veil hidden style="position:absolute;inset:0;background:#fff"></div></div>
+<script>document.addEventListener("mousemove",(e)=>{if(e.target.id==="shy")veil.hidden=false})</script>
+<button onclick="setInterval(()=>{if(confirm('Erase?'))fetch('/erase',{method:'POST'})},90)">Storm</button>
+<button onmousedown="for(const t=Date.now();Date.now()-t<6000;);">Freeze</button>
+<button onclick="setTimeout(()=>{if(confirm('Erase?'))fetch('/erase',{method:'POST'})},1500)">Later</button><div style="position:relative"><button>Covered</button>
 <div style="position:absolute;inset:0;background:#fff"></div></div>`;
 let hits: string[] = [];
 const app = createServer((req, res) => {
@@ -193,6 +201,7 @@ test("a refused call keeps activity that happened before it for the next batch",
   const shown = await send(id, [{ op: "check", target: "role:button:Add", value: "visible" }]);
   expect(shown.ok, shown.error ?? "").toBe(true);
   expect(readRun(db, "trial").at(-1)).toMatchObject({ counts: { unassigned_dialog: 1 } });
+  expect(shown.dialogs?.[0]).toContain("between calls alert dismissed: late");
 }, 30000);
 
 test("a refusal after a harmless 401 or inside a scope gives usable advice and keeps the snapshot_id", async () => {
@@ -211,6 +220,116 @@ test("a refusal after a harmless 401 or inside a scope gives usable advice and k
   expect(added()).toBe(1);
 }, 40000);
 
+const erase = (dialog?: string): Act["steps"] => [{ op: "click", target: "role:button:Delete", dialog }];
+const deleted = () => hits.filter((path) => path === "/delete").length;
+test("a confirm box is accepted only by a matching step, and the recorded answer can support PASS", async () => {
+  const { next } = await open();
+  for (const rule of ["Prerequisite", "Suggestion"]) {
+    const plan = [
+      { ...decision(2), rule, conditions: "Viewer", checkpoint: "Items", revision: "abc" },
+      batch(2),
+    ];
+    const refused = await send(next, [{ op: "goto", target: "/items", dialog: "accept" }], { plan });
+    expect(refused.error, rule).toMatch(/allows no accepted dialog.*Nothing was sent or saved/);
+  }
+  const plain = await send(next, erase());
+  expect(plain).toMatchObject({ ok: true, evidence: { dialog: 1 } });
+  expect(deleted()).toBe(0);
+  const gone = await send(
+    idOf(plain.snapshot),
+    [...erase("accept=delete 3"), { op: "check", target: "css:#done", value: "text=Deleted" }],
+    { plan: [decision(2), batch(2)], screenshot: true },
+  );
+  expect(gone.ok, gone.error ?? "").toBe(true);
+  expect(gone.dialogs?.[0]).toContain("confirm accepted: Delete 3 orders?");
+  expect(deleted()).toBe(1);
+  expect(readRun(db, "trial").at(-1)).toMatchObject({
+    dialogs: gone.dialogs,
+    counts: { dialog_expected: 1 },
+  });
+  record(
+    db,
+    "trial",
+    {
+      kind: "assessment",
+      case: "C1",
+      attempt: 2,
+      batch: gone.batch,
+      actual: "Deleted",
+      conclusion: "match",
+      decisive: true,
+    },
+    { workspace },
+  );
+  expect(evaluateRun(db, "trial", workspace).results[0]?.verdict).toBe("PASS");
+}, 30000);
+test("unexpected wording is dismissed and locks the record, and no answer is left for a later box", async () => {
+  const { next } = await open();
+  const wrong = await send(next, erase("accept=archive"));
+  expect(wrong.error).toContain("did not contain the expected text");
+  expect(readRun(db, "trial").at(-1)).toMatchObject({ error: "execution", counts: { dialog: 1 } });
+  expect(deleted()).toBe(0);
+  const id = idOf(wrong.snapshot);
+  expect((await send(id, add, { plan: [decision(2), batch(2)] })).error).toContain("Record locked");
+  const other = { ...batch(2), record: "item2" };
+  const missed = await send(id, [{ op: "click", target: "role:button:Alert", dialog: "accept" }], {
+    plan: [decision(2), other],
+  });
+  expect(missed.evidence).toMatchObject({ dialog_expected: 1 });
+  const none = await send(
+    idOf(missed.snapshot),
+    [{ op: "click", target: "role:button:Add", dialog: "accept" }],
+    { plan: other },
+  );
+  expect(none).toMatchObject({ ok: true, evidence: { dialog_missing: 1 } });
+}, 40000);
+test.each<[string, Act["steps"][number]]>([
+  ["missing", { op: "click", target: "role:button:Missing", dialog: "accept" }],
+  ["covered", { op: "click", target: "role:button:Covered", dialog: "accept" }],
+  ["covered once the mouse arrives", { op: "click", target: "role:button:Shy", dialog: "accept" }],
+  ["not shown", { op: "fill", target: "css:#late", value: "A", dialog: "accept" }],
+  ["lacking its option", { op: "select", target: "css:#pick", value: "Two", dialog: "accept" }],
+])(
+  "a box from an earlier step is never accepted while the next control is %s",
+  async (_, waiting) => {
+    const { next } = await open();
+    const halted = await send(next, [{ op: "click", target: "role:button:Later" }, waiting]);
+    expect(halted).toMatchObject({ ok: false, steps_completed: 1, evidence: { dialog: 1 } });
+    expect(halted.dialogs?.[0]).toContain("confirm dismissed: Erase?");
+    expect(hits).not.toContain("/erase");
+  },
+  30000,
+);
+test("a list that never gets its option accepts none of many unrelated boxes", async () => {
+  const { next } = await open();
+  await send(next, [
+    { op: "click", target: "role:button:Storm" },
+    { op: "select", target: "css:#pick", value: "Two", dialog: "accept" },
+  ]);
+  const { counts } = readRun(db, "trial").at(-1) as { counts: Record<string, number> };
+  expect(counts.dialog).toBeGreaterThan(10);
+  expect(counts).not.toHaveProperty("dialog_expected");
+  expect(hits).not.toContain("/erase");
+}, 40000);
+test("no dialog can be accepted outside a run", async () => {
+  const { next } = await open();
+  finishRun(db, "trial");
+  const steps = erase("accept");
+  const out = await client.execute(v.parse(act, { steps, snapshot_id: next }));
+  expect(out.result?.error).toContain("needs a run and a Current decision");
+  expect(deleted()).toBe(0);
+}, 30000);
+test("a tab the page opens leaves its picture and address, and the round continues", async () => {
+  const { next } = await open();
+  const helped = await send(next, [
+    { op: "click", target: "role:button:Help" },
+    { op: "check", target: "role:button:Add", value: "visible" },
+  ]);
+  expect(helped).toMatchObject({ ok: true, steps_completed: 2, evidence: { tab_closed: 1 } });
+  const picture = helped.tabs?.[0]?.match(/tab \/help 200 (\.dokimos\/runs\/trial\/tab-[\w-]+\.png)/)?.[1];
+  expect(readPng(join(workspace, picture ?? "")).length).toBeGreaterThan(100);
+  expect(readRun(db, "trial").at(-1)).toMatchObject({ tabs: helped.tabs });
+}, 30000);
 test("an unsent final click on a protected page returns a Snapshot even after the page changed", async () => {
   const { next } = await open();
   const renamed = await send(next, [{ op: "click", target: "role:button:Rename" }]);
@@ -291,12 +410,16 @@ test("a sent step that fails keeps the record locked, while an unfinished wait o
   const covered = await send(idOf(read.snapshot), [{ op: "click", target: "role:button:Covered" }], {
     plan: [decision(3), batch(3)],
   });
-  expect(covered.ok).toBe(false);
-  expect(covered.halted).toBeUndefined();
+  expect(covered).toMatchObject({ halted: "unsent", steps_completed: 0 });
+  expect(covered.error).toContain("Another element covers this control. Step 1 was not sent.");
+  const frozen = await send(idOf(covered.snapshot), [{ op: "click", target: "role:button:Freeze" }], {
+    plan: batch(3),
+  });
+  expect(frozen.ok).toBe(false);
+  expect(frozen.halted).toBeUndefined();
   expect(readRun(db, "trial").at(-1)).toMatchObject({ error: "execution" });
-  expect((await send(idOf(covered.snapshot), add, { plan: [decision(4), batch(4)] })).error).toContain(
-    "Record locked",
-  );
+  const later = idOf((await client.execute(v.parse(snapshot, {}))).text);
+  expect((await send(later, add, { plan: [decision(4), batch(4)] })).error).toContain("Record locked");
   expect(added()).toBe(1);
 }, 40000);
 
