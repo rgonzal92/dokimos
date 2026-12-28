@@ -27,7 +27,7 @@ function fixture() {
   const controls = () =>
     db
       .prepare(
-        "SELECT route_pattern,intent,locator_cache.frame_chain AS frame FROM locator_cache JOIN pages USING(page_id)",
+        "SELECT route_pattern,intent,page_locators.frame_chain AS frame FROM page_locators JOIN pages USING(page_id)",
       )
       .all();
   afterEachCleanup.push(() => {

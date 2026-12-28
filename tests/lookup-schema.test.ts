@@ -102,7 +102,7 @@ test("a shared route can have one matching contract and one backend implementati
     expect(
       db
         .prepare(
-          "SELECT rel_path FROM code_edges e JOIN code_nodes n ON e.dst=n.node_id WHERE e.kind='api' ORDER BY rel_path",
+          "SELECT rel_path FROM code_edges e JOIN code_nodes n ON e.dst=n.node_id JOIN indexed_files USING(file_id) WHERE e.kind='api' ORDER BY rel_path",
         )
         .pluck()
         .all(),

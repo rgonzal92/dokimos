@@ -8,6 +8,7 @@ import { locator } from "../core/models.ts";
 import { mask } from "../core/sanitize.ts";
 import { openDatabase } from "./_open.ts";
 import { legacySchema } from "./_schema.ts";
+import { addLocator, linkedLocator } from "./_seeds.ts";
 import { write } from "./db.ts";
 import { ensurePage } from "./navigation.ts";
 
@@ -173,14 +174,19 @@ export function fromState(ledger: Database, dir: string) {
     rmSync(draft, { recursive: true, force: true });
   }
 }
+function importLocator(map: Database, control: Row & v.InferOutput<typeof locator>) {
+  if (linkedLocator(map, control)) return;
+  const id = addLocator(map, control, null);
+  map
+    .prepare(`INSERT INTO page_locators(page_id,intent,locator_id,frame_chain,heal_count,hit_count,a11y_regressed,updated_ms)
+    VALUES(@page_id,@intent,@id,@frame_chain,@heal_count,@hit_count,@a11y_regressed,@updated_ms)`)
+    .run({ ...control, id });
+}
 export function restoreNavigation(ledger: Database, map: Database) {
   if (map.prepare("SELECT 1 FROM meta WHERE key='imported_navigation'").get()) return;
   write(map, () => {
-    const control =
-      map.prepare(`INSERT OR IGNORE INTO locator_cache VALUES(@page_id,@intent,@frame_chain,@test_id,@aria_role,@aria_name,
-    @stable_selector,@heal_count,@hit_count,@a11y_regressed,@updated_ms)`);
     const sample = map.prepare(
-      "INSERT OR IGNORE INTO route_samples VALUES(@route_pattern,@sample_path,@source,@updated_ms)",
+      "INSERT OR IGNORE INTO route_samples VALUES(@page,@sample_path,@source,@updated_ms)",
     );
     for (const { route, data } of ledger
       .prepare<[], { route: string; data: string }>("SELECT * FROM legacy_navigation")
@@ -192,8 +198,8 @@ export function restoreNavigation(ledger: Database, map: Database) {
           "UPDATE pages SET frame_chain=?,last_tested_ms=? WHERE page_id=? AND frame_chain='' AND last_tested_ms IS NULL",
         )
         .run(item.frame, item.last, page);
-      for (const c of item.controls) control.run({ ...c, page_id: page });
-      for (const s of item.samples) sample.run(s);
+      for (const c of item.controls) importLocator(map, { ...c, page_id: page });
+      for (const s of item.samples) sample.run({ ...s, page });
     }
     map.prepare("INSERT INTO meta VALUES ('imported_navigation','1')").run();
   });

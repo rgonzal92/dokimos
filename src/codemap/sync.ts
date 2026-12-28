@@ -108,9 +108,9 @@ export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Opti
   const generation = digest(JSON.stringify([EXTRACTION_REVISION, scans.map((scan) => scan.generation)]));
   const graph = link(scans);
   const now = (options.now ?? Date.now)();
-  const seeded = publish(mapDbPath, { scans, graph, now, generation, stamp: cache.stamp }, () => {
-    for (const input of inputs) input.validate();
-  });
+  const { seeded, changed } = publish(mapDbPath, { scans, graph, now, generation, stamp: cache.stamp }, () =>
+    inputs.flatMap((input) => input.validate()),
+  );
   const totals = new Map<string, number>();
   for (const { repo } of graph.nodes) totals.set(repo, (totals.get(repo) ?? 0) + 1);
   return {
@@ -123,7 +123,7 @@ export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Opti
     generation,
     seeded,
     pages: graph.seeds.size,
-    warnings: graph.warnings,
+    warnings: [...graph.warnings, ...changed],
     parsed: scans.reduce((n, s) => n + s.parsed, 0),
     reused: scans.reduce((n, s) => n + s.reused, 0),
   };

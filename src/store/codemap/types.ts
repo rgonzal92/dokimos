@@ -1,9 +1,17 @@
 import type * as v from "valibot";
 import type { codeSymbol, Locator } from "../../core/models.ts";
-export const EXTRACTION_REVISION = 5;
+export const EXTRACTION_REVISION = 6;
 export type CodeSymbol = v.InferOutput<typeof codeSymbol>;
 export type Repo = { id: string; root: string; role: string; openapi_files?: string[] };
-export type Warning = { repo: string; path: string; line: number; reason: string; target?: string };
+export type Warning = {
+  repo: string;
+  path: string;
+  line: number;
+  reason: string;
+  target?: string | null;
+  kind?: string;
+  node?: number;
+};
 export type Spec = {
   repo: string;
   path: string;
@@ -45,7 +53,7 @@ export type Graph = {
 export type Seeds = {
   tests: Spec[];
   pageObjects?: Set<string>;
-  controls: Map<string, [Locator, string]>;
+  controls: Map<string, { control: Locator; handler: string; owner?: number }>;
   samples: Set<string>;
   frame: string;
   churn: number;

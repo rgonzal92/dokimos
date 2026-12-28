@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import type { Database } from "better-sqlite3";
 import { runLock } from "../core/private.ts";
-import { openDatabase } from "./_open.ts";
+import { backupDatabase, openDatabase } from "./_open.ts";
 import type { ReadRequest } from "./_reader.ts";
 import { initialize } from "./_schema.ts";
 import { runReader } from "./read-process.ts";
@@ -39,6 +39,8 @@ function connect(path: string, kind: "map" | "ledger", wait?: Wait) {
     db.pragma("trusted_schema=OFF");
     enableWal(db, wait);
     db.pragma(kind === "map" ? "synchronous=NORMAL" : "synchronous=FULL");
+    if (kind === "map" && db.pragma("user_version", { simple: true }) === 1)
+      backupDatabase(db, path, "map-v1.db", 1);
     initialize(db, kind);
     return db;
   } catch (error) {

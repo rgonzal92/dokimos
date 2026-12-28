@@ -89,21 +89,14 @@ function settings(nodes: Node[]) {
 }
 
 export function concerns(map: Lookup, nodes: Node[]) {
-  const sites = new Set<string>();
   for (const n of nodes) {
-    sites.add(`${n.repo}:${n.path}:${n.line}`);
     if (n.item.ambiguous) map.gaps.add(`Ambiguous declaration at ${site(n)}`);
     if (n.item.reason) map.gaps.add(`${n.item.reason} at ${site(n)}`);
     for (const issue of n.item.issues) map.gaps.add(`${issue} at ${site(n)}`);
   }
-  for (const w of map.warnings()) {
-    const loc = `${w.repo}:${w.path}:${w.line}`;
-    if (sites.has(loc)) {
-      const target = w.target ? ` → ${shown(w.target)}` : "";
-      map.gaps.add(
-        `${isPrivate(w.reason) ? "Sensitive detail withheld" : w.reason} at ${shown(loc)}${target}`,
-      );
-    }
+  for (const { repo, path, line, reason, target } of map.unresolved(nodes)) {
+    const text = isPrivate(reason) ? "Sensitive detail withheld" : reason;
+    map.gaps.add(`${text} at ${shown(`${repo}:${path}:${line}`)}${target ? ` → ${shown(target)}` : ""}`);
   }
 }
 

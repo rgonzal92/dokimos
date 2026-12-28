@@ -53,14 +53,16 @@ function compatible(specific: Locator, partial: Locator) {
     (k) => !specific[k] || !partial[k] || specific[k] === partial[k],
   );
 }
-function addControl(seeds: Seeds, control: Locator, handler: string, rejected: Set<string>, spec = false) {
+type Control = { control: Locator; handler: string; owner?: number };
+function addControl(seeds: Seeds, found: Control, rejected: Set<string>, spec = false) {
+  const { control } = found;
   const intent = control.intent;
   const existing = seeds.controls.get(intent);
-  if (existing && spec && compatible(existing[0], control)) return;
+  if (existing && spec && compatible(existing.control, control)) return;
   if (existing) {
     seeds.controls.delete(intent);
     rejected.add(intent);
-  } else if (!rejected.has(intent)) seeds.controls.set(intent, [control, handler]);
+  } else if (!rejected.has(intent)) seeds.controls.set(intent, found);
 }
 
 function renders(graph: Graph) {
@@ -102,7 +104,8 @@ function attach(graph: Graph, route: string, ids: number[], headings: Links, rej
     const symbol = point.symbol;
     for (const title of symbol.headings) record(headings, title, route);
     for (const chain of symbol.frames) frames.push(chain);
-    for (const [control, handler] of symbol.controls) addControl(seeds, control, handler, rejected);
+    for (const [control, handler] of symbol.controls)
+      addControl(seeds, { control, handler, owner: id }, rejected);
   }
   if (frames.length === 1) seeds.frame = frames[0] ?? "";
 }
@@ -147,10 +150,11 @@ function sourcePages(graph: Graph) {
       symbol: { line },
     } = point;
     if (ambiguous.has(route))
-      graph.warnings.push({ repo, path, line, reason: "Gap: ambiguous Page declaration" });
+      graph.warnings.push({ repo, path, line, node: id, reason: "Gap: ambiguous Page declaration" });
     else attach(graph, route, rendered(id), headings, conflicts);
-    if (conflicts.size) graph.warnings.push({ repo, path, line, reason: "Gap: ambiguous control" });
-    if (result.limited) graph.warnings.push({ repo, path, line, reason: "Gap: component traversal limit" });
+    if (conflicts.size) graph.warnings.push({ repo, path, line, node: id, reason: "Gap: ambiguous control" });
+    if (result.limited)
+      graph.warnings.push({ repo, path, line, node: id, reason: "Gap: component traversal limit" });
   }
   return { links, headings, rejected, ambiguous };
 }
@@ -180,7 +184,8 @@ export function seedPages(graph: Graph, specs: Spec[]) {
       if (!seeds.tests.includes(spec)) seeds.tests.push(spec);
       if (!url.includes(":")) seeds.samples.add(url);
       for (const [location, control] of spec.controls) {
-        if (location === url) addControl(seeds, control, "", rejected.get(route) ?? new Set(), true);
+        if (location === url)
+          addControl(seeds, { control, handler: "" }, rejected.get(route) ?? new Set(), true);
       }
     }
   }
