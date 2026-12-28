@@ -19,7 +19,7 @@ import { type connectLedger, runLedger, write } from "../../store/db.ts";
 import { evaluateRun, finishRun, record, startRun } from "../../store/report.ts";
 import { environment, type Options } from "../../store/report-admission.ts";
 
-function snapshot(workspace: string, start: Start): Ticket {
+export function snapshot(workspace: string, start: Pick<Start, "ticket" | "criteria">): Ticket {
   const empty = { site: "", claims: [], inferred: {} };
   if (!start.ticket) return empty;
   try {

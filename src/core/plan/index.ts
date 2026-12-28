@@ -76,6 +76,15 @@ function ticketClaim(o: Item) {
   return o.origin === "jira" && !["excluded", "outside_browser"].includes(o.disposition);
 }
 export function select(plan: Plan, opts: Choice = {}) {
+  return completeSelection(prepareSelection(plan, opts));
+}
+export function completeSelection(start: ReturnType<typeof prepareSelection>, resolved = new Set<string>()) {
+  const questions = start.questions
+    .filter((q) => q.kind !== "expected" || !resolved.has(q.id))
+    .map((q) => q.prompt);
+  return { ...start, questions };
+}
+export function prepareSelection(plan: Plan, opts: Choice) {
   insist(plan.final, "Finalize this plan before starting a run.");
   const selected = choose(plan, opts);
   const cases = plan.cases
@@ -184,7 +193,7 @@ function notices(plan: Plan, selected: string[], opts: Choice) {
   return { exclusions, outside_browser, questions, advisories, gaps };
 }
 function prompts(plan: Plan, selected: string[], opts: Choice, lead: (s: string) => void, gaps: string[]) {
-  const result = [];
+  const result: { id: string; kind: "intent" | "expected" | "proof"; prompt: string }[] = [];
   for (const c of plan.cases) {
     if (!selected.includes(c.id)) {
       if (opts.command === "test") lead(`${c.id} Candidate Rule: ${c.expected} (basis: ${c.source})`);
@@ -192,13 +201,16 @@ function prompts(plan: Plan, selected: string[], opts: Choice, lead: (s: string)
         gaps.push(`${c.id} deferred: ${blocked(c) || "outside the selected batch"}`);
       continue;
     }
-    if (c.intent === "UNCONFIRMED") result.push(`Confirm the intent for ${c.id}`);
+    if (c.intent === "UNCONFIRMED")
+      result.push({ id: c.id, kind: "intent", prompt: `Confirm the intent for ${c.id}` });
     if (c.status === "UNCONFIRMED" && !c.rule_confirmed)
-      result.push(`Confirm the expected result for ${c.id}`);
+      result.push({ id: c.id, kind: "expected", prompt: `Confirm the expected result for ${c.id}` });
     if (c.api || c.accessibility?.required)
-      result.push(
-        `${c.id}: confirm ${c.api ? "the API status" : "the accessibility rule"} for this run. Approve Live Effects separately.`,
-      );
+      result.push({
+        id: c.id,
+        kind: "proof",
+        prompt: `${c.id}: confirm ${c.api ? "the API status" : "the accessibility rule"} for this run. Approve Live Effects separately.`,
+      });
   }
   return result;
 }

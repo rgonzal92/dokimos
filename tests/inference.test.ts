@@ -20,7 +20,7 @@ registerHooks({load(url,context,next) {
 }});
 await import(process.argv[1]);
 `;
-function scenario(pasted = false) {
+function scenario(pasted = false, extra = false) {
   const cwd = mkdtempSync(join(tmpdir(), "infer-"));
   onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
   let issue = JSON.stringify(live);
@@ -88,7 +88,18 @@ strict_confirmation=${strict}
     "--record",
     JSON.stringify({
       obligations: [{ origin: "jira", text: expected, id: "A" }],
-      cases: [row],
+      cases: extra
+        ? [
+            row,
+            {
+              ...row,
+              id: "C10",
+              intent: "UNCONFIRMED",
+              infer: false,
+              api: { method: "POST", path: "/submit", status: 200 },
+            },
+          ]
+        : [row],
       rest: [{ disposition: "uncovered", reason: "Later" }],
       final: true,
     }),
@@ -97,16 +108,45 @@ strict_confirmation=${strict}
   const start = (id: string, command = "test") =>
     cli("plans", "start", "demo", "--command", command, "--run", id);
   const stamp = () => previous(join(folder, "map.db"), true).stamp;
-  function journal(id: string) {
+  function stored(id: string) {
     const db = connectLedger(join(folder, "ledger.db"));
     try {
-      return readRun(db, id)[0]?.jira;
+      return readRun(db, id)[0];
     } finally {
       db.close();
     }
   }
-  return { start, read, stamp, path, settings, journal, respond };
+  const journal = (id: string) => stored(id)?.jira;
+  const preview = () => cli("plans", "start", "demo", "--command", "test", "--emit-only");
+  return { start, read, stamp, path, settings, journal, respond, stored, preview, cli, row };
 }
+function message(text: string) {
+  return JSON.parse(text.trim().split("\n").at(-2) ?? "");
+}
+test("inference removes only resolved questions from both the reply and the opening journal", () => {
+  const { start, stored, preview, settings, read } = scenario(false, true);
+  const other = [
+    "Confirm the intent for C10",
+    "Confirm the expected result for C10",
+    "C10: confirm the API status for this run. Approve Live Effects separately.",
+  ];
+  const all = ["Confirm the expected result for C1", ...other];
+  expect(message(preview()).questions).toEqual(all);
+  expect(read()).toBe(0);
+  const reply = message(start("partial"));
+  expect(reply.questions).toEqual(other);
+  expect(stored("partial")).toMatchObject({ questions: reply.questions, gaps: reply.gaps });
+  settings(true);
+  const declined = message(start("declined"));
+  expect(declined.questions).toEqual(all);
+  expect(stored("declined")).toMatchObject({ questions: declined.questions, gaps: declined.gaps });
+});
+test("successful inference reports no unresolved questions", () => {
+  const { start, stored } = scenario();
+  const reply = message(start("resolved"));
+  expect(reply.questions).toEqual([]);
+  expect(stored("resolved")).toMatchObject({ questions: reply.questions });
+});
 test("ticket starts verify current source without republishing the map", () => {
   const { start, read, stamp } = scenario();
   const first = stamp();
@@ -159,4 +199,40 @@ test("a pasted plan cannot establish live authority", () => {
   expect(start("copy")).not.toContain("Ticket + Code");
   expect(journal("copy")).toEqual({ site: "", claims: [], inferred: {} });
   expect(read()).toBe(0);
+});
+test("a requested case retains its exact approved citation but still asks about intent", () => {
+  const { start, respond, journal, cli, row, stored } = scenario();
+  const criteria = (suffix: string) =>
+    JSON.stringify({
+      ...live,
+      fields: { ...live.fields, description: `Acceptance Criteria:\n${expected}${suffix}` },
+    });
+  respond(criteria(""));
+  start("original");
+  const ticket = journal("original") as { claims: { source: string }[] };
+  const source = ticket.claims[0]?.source;
+  cli(
+    "plans",
+    "confirm",
+    "demo",
+    "--record",
+    JSON.stringify([{ id: row.id, expected, source: "Previous answer" }]),
+  );
+  cli(
+    "plans",
+    "save",
+    "demo",
+    "--record",
+    JSON.stringify({ cases: [{ ...row, intent: "UNCONFIRMED", source }], final: true }),
+  );
+  for (const mode of ["test", "run"]) {
+    const reply = message(start(mode, mode));
+    expect(reply.questions).toEqual(["Confirm the intent for C1"]);
+    expect(stored(mode)).toMatchObject({ questions: reply.questions });
+  }
+  respond(criteria("\nShow prices"));
+  expect(message(start("changed")).questions).toEqual([
+    "Confirm the intent for C1",
+    "Confirm the expected result for C1",
+  ]);
 });

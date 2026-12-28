@@ -1,5 +1,14 @@
 import { expect, test } from "vitest";
-import { checkPlan, confirm, render, seed, select, update } from "../src/core/plan/index.ts";
+import {
+  checkPlan,
+  completeSelection,
+  confirm,
+  prepareSelection,
+  render,
+  seed,
+  select,
+  update,
+} from "../src/core/plan/index.ts";
 import { active, evaluate, render as report, validateStart } from "../src/core/report/index.ts";
 
 const example = (value = "3", measure = "characters", unit = "days", choices = ["A", "B"]) => ({
@@ -174,4 +183,17 @@ test("ticket scope keeps mixed links and requested checks needing a new answer",
     final: true,
   });
   expect(select(p, { command: "test" }).selected).toEqual(["C1", "C2"]);
+});
+
+test("resolving a rule by case keeps its intent question regardless of punctuation", () => {
+  const p = update(ticket(), {
+    obligations: [claim],
+    cases: [{ ...entry, status: "UNCONFIRMED", intent: "UNCONFIRMED", obligation_ids: ["AC"] }],
+    rest,
+    final: true,
+  });
+  const draft = prepareSelection(p, { command: "test" });
+  draft.questions = draft.questions.map((q) => ({ ...q, prompt: `${q.prompt}?` }));
+  const start = validateStart(completeSelection(draft, new Set(["C1"])));
+  expect(start.questions).toEqual(["Confirm the intent for C1?"]);
 });
