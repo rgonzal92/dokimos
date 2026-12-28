@@ -99,15 +99,21 @@ function append(db: Database, run: string, data: unknown, workspace: string) {
   return `Recorded ${e.kind}${detail} (entry ${entry}).`;
 }
 function show(db: Database, run: string, workspace: string, finish: boolean) {
-  return write(db, () => {
-    if (finish) finishRun(db, run);
-    const text = render(run, evaluateRun(db, run, workspace));
-    const folder = join(workspace, ".dokimos/runs");
-    privateFolder(folder, true);
-    privateFolder(join(folder, run), true);
-    const backup = publishText(join(folder, run, "report.md"), text);
+  if (finish) write(db, () => finishRun(db, run));
+  const result = evaluateRun(db, run, workspace);
+  const text = render(run, result);
+  const path = `.dokimos/runs/${run}/report.md`;
+  try {
+    privateFolder(join(workspace, ".dokimos/runs", run), true);
+    const backup = publishText(join(workspace, path), text);
     return text + (backup ? `Previous report preserved in ${backup}.\n` : "");
-  });
+  } catch (error) {
+    const last = result.s.last;
+    if (last?.kind !== "finish" || last.active) throw error;
+    throw new Error(
+      `Run ${run} is already closed. Could not publish ${path}. Run report ${run} to regenerate it. Do not repeat browser steps.`,
+    );
+  }
 }
 function parseJson(text: string) {
   ensure(Buffer.byteLength(text) <= 65536, "Use at most 64 KiB of JSON.");
@@ -117,7 +123,7 @@ function parseJson(text: string) {
     throw new Error("Use valid JSON for the report entry.");
   }
 }
-export async function report(args: string[], input: string, workspace = process.cwd()) {
+export async function report(args: string[], input: string, workspace = process.cwd(), open = runLedger) {
   const [run, action, value] = args;
   ensure(
     run &&
@@ -130,7 +136,7 @@ export async function report(args: string[], input: string, workspace = process.
   const data = value === undefined ? undefined : parseJson(value === "-" ? input : value);
   if (data && typeof data === "object" && "kind" in data && data.kind === "plan")
     return preview(data, previewContext(workspace));
-  const { db, close } = runLedger(workspace);
+  const { db, close } = open(workspace);
   try {
     return data === undefined
       ? show(db, run, workspace, action === "--finish")
