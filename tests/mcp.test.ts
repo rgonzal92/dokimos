@@ -167,4 +167,6 @@ test.each([2, 16, 17])("a departing client cancels the host with %i requests out
   input.end();
   await running;
   expect(execute).toHaveBeenCalledTimes(1);
+  const closed = await server.reply(call("browser_reset"));
+  expect(closed?.result).toMatchObject({ isError: true, content: [{ text: "Connection closed." }] });
 });

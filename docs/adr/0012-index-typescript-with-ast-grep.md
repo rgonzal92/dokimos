@@ -1,6 +1,6 @@
 # 12. Index TypeScript in-process with ast-grep, not the TypeScript compiler
 
-Status: Superseded for the TypeScript Source Map in 0.2.1. The original decision remains the basis of the temporary Python implementation.
+Status: Superseded for the TypeScript Source Map in 0.2.1. The earlier extractor was retired in 0.2.3.
 
 The Source Map parses TS, TSX, JS, JSX and C# with `ast-grep-py`, a locked
 wheel, and resolves modules, aliases and tsconfig paths with its own code. It

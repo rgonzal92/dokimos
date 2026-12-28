@@ -186,7 +186,8 @@ function review() {
     log = connectLedger(ledger);
   const put = log.prepare("INSERT INTO evidence_declarations VALUES(?, 'requirement','web','policy.md',?,?)");
   const spec = { id: "approved", repo: "web", file: "R1.json", purpose: "requirement", revision: 1 };
-  const digest = "ab".repeat(32);
+  const source = "heading\nreviewed\n";
+  const digest = Buffer.from(blake3(Buffer.from(source))).toString("hex");
   const fact = {
     subject: "web:orders.tsx#Checkout",
     relation: "requires",
@@ -198,6 +199,8 @@ function review() {
     digest,
     role: "Viewer",
   };
+  writeFileSync(join(dir, fact.source), source);
+  writeFileSync(join(dir, spec.file), JSON.stringify(fact), { mode: 0o600 });
   const root = dir;
   db.prepare("UPDATE repos SET root=?").run(root);
   db.prepare("INSERT INTO indexed_files VALUES('web','policy.md',?,'md',1,null)").run(digest);
@@ -463,4 +466,15 @@ test("General QA requires a current declaration, citation and unique Page", () =
   );
   db.close();
   expect(answer()).not.toContain(check);
+});
+
+test("stale or missing local declarations withdraw reviewed rules immediately", () => {
+  const { spec, fact } = review();
+  const answer = () => lookupMap(map, ledger, { mode: "trace", target: "/orders/:id" });
+  expect(answer()).toContain("SeatRule");
+  const file = join(dir, spec.file);
+  writeFileSync(file, JSON.stringify({ ...fact, role: "Manager" }));
+  expect(answer()).not.toContain("SeatRule");
+  rmSync(file);
+  expect(answer()).not.toContain("SeatRule");
 });

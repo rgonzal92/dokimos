@@ -1,7 +1,7 @@
 ## Layout
 
 `/dokimos:generate-smoke` and `/dokimos:generate-regression` save a Test Plan
-through the Coverage Ledger. Keep it private under `.dokimos/plans/`. Define
+through the Coverage Ledger. Keep its ID and contents private. Define
 each shared fact, expectation and unresolved subject once and link it by ID.
 Put recovered diagnostics with proof in notes. The seed keeps packet warnings.
 Put `Note:` and `Notice:` lines in notes, never under Gaps. Trace needed rules

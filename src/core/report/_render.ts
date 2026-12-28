@@ -1,0 +1,192 @@
+import { MAX_RUN } from "../files.ts";
+import { fence, fenceJson } from "../sanitize.ts";
+import type { Evaluation } from "./_outcomes.ts";
+import { activity } from "./_state.ts";
+import type { Batch, Entry, Observation } from "./_types.ts";
+
+function coverage({ results, s: { start } }: Evaluation) {
+  const checked = new Set(results.filter((r) => r.verdict !== "BLOCKED").map((r) => r.c.id));
+  const missing: string[] = [];
+  function links(field: "criteria" | "pages") {
+    const rows = start[field].map(
+      (text) => [text, results.filter((r) => r.c[field].includes(text)).map((r) => r.c.id)] as const,
+    );
+    const linked = rows.filter(([, ids]) => ids.length || start.command !== "run");
+    for (const [text, ids] of linked)
+      if (!ids.some((id) => checked.has(id))) missing.push(`${text} uncovered`);
+    return Object.fromEntries(linked);
+  }
+  return { criteria: links("criteria"), pages: links("pages"), missing };
+}
+function status({ results, s: { start }, review }: Evaluation, uncovered: number) {
+  const covered = results.filter((r) => r.verdict !== "BLOCKED");
+  const gaps = review.pending.size + review.unresolved.length;
+  const causes = gaps ? [`${gaps} open gap(s)`] : [];
+  if (start.command === "test") {
+    if (uncovered) causes.push(`${uncovered} uncovered`);
+    if (!start.criteria.length) causes.push("no criteria");
+  }
+  const verdict = results.some((r) => r.verdict === "FAIL")
+    ? "FAIL"
+    : covered.length < results.length || causes.length
+      ? "BLOCKED"
+      : "PASS";
+  const detail = verdict === "BLOCKED" && causes.length ? ` · ${causes.join(", ")}` : "";
+  return label(start, verdict, detail);
+}
+function label(start: Evaluation["s"]["start"], verdict: "PASS" | "FAIL" | "BLOCKED", detail: string) {
+  if (start.command === "bug-hunt") {
+    const labels = {
+      PASS: "No confirmed defects found",
+      BLOCKED: "Exploration blocked",
+      FAIL: "Confirmed defects found",
+    };
+    return `Hunt Result ${labels[verdict]}${detail}`;
+  }
+  if (start.command === "run") return `Execution Scope ${verdict} · Ticket Not reassessed${detail}`;
+  const count = start.outside_browser.length;
+  return (
+    "Ticket verdict " +
+    verdict +
+    detail +
+    (verdict === "PASS" && count ? ` · ${count} outside-browser checks remaining` : "")
+  );
+}
+function application(b: Batch) {
+  if (b.revision_source === "unknown") return "Application revision unrecorded";
+  const label = {
+    config: "from config",
+    user: "user-confirmed",
+    declared: "declared, unverified",
+    history: "history",
+    observed: "observed",
+  };
+  return (
+    "Application " +
+    b.revision +
+    " (" +
+    (b.revision_source ? label[b.revision_source] : "source unrecorded") +
+    ")"
+  );
+}
+function observed(o: Observation) {
+  const b = o.began.binding;
+  const rows = [
+    fence(
+      `Batch ${b.batch} · ${application(b)} · ${o.completed}/${o.began.ops.length} · ${o.duration_ms} ms`,
+    ),
+  ];
+  if (o.error) rows.push(fence(`Batch stopped (${o.error}). See skills/run/recovery.md.`));
+  if (o.raw_console) rows.push("Private console evidence saved separately in console-raw.jsonl.");
+  if (o.generation) rows.push(`Independent generation ${o.generation}`);
+  rows.push(
+    fenceJson({
+      route: o.route,
+      ops: o.began.ops,
+      counts: o.counts,
+      screenshot: o.screenshot,
+      last_clean: o.last_clean,
+      api: o.api,
+      scan: o.scan,
+      activity: activity(o),
+      diagnostics: o.diagnostics,
+      dropped: o.dropped,
+      errors_observed: o.errors_observed,
+    }),
+  );
+  return rows.join("\n");
+}
+function event(e: Entry) {
+  switch (e.kind) {
+    case "observation":
+      return observed(e);
+    case "start":
+      return `Started ${e.started_ms}`;
+    case "finish":
+      return e.active
+        ? "Imported unfinished history"
+        : "Run finished. Journal and replay restrictions preserved.";
+    case "batch":
+      return fenceJson({
+        batch: e.batch,
+        case: e.case,
+        attempt: e.attempt,
+        record: e.record,
+        revision: e.revision,
+        components: e.components,
+      });
+    case "began":
+      return `Began ${e.binding.batch}`;
+    case "refresh-jira":
+      return "Refreshed Jira criteria";
+    default:
+      return fence(JSON.stringify(e), { maxChars: 65536 });
+  }
+}
+function caseLines({ c, attempts, verdict, confirmed }: Evaluation["results"][number]) {
+  const rows = [
+    `## ${c.id} · ${verdict}`,
+    fenceJson({ intent: c.intent, criteria: c.criteria, pages: c.pages, prerequisites: c.prerequisites }),
+  ];
+  if (confirmed) rows.push(`Finding ${confirmed.assessment?.finding || `for ${c.id}`}`);
+  const a = attempts.at(-1);
+  if (a) {
+    const { decision, assessment } = confirmed ?? a;
+    rows.push(
+      fenceJson({
+        attempt: decision.attempt,
+        rule: decision.rule,
+        source: decision.source,
+        expected: decision.expected,
+        actual: assessment?.actual,
+        explanation: assessment?.explanation,
+        batch: assessment?.batch,
+      }),
+    );
+  }
+  if (!a) rows.push("No attempt recorded.");
+  else if (verdict === "BLOCKED") {
+    const claim = a.claims.at(-1);
+    if (claim && claim.binding.batch !== a.proof.at(-1)?.began.binding.batch)
+      rows.push("Interrupted record. Never replay.");
+    else rows.push("Verify the Page, screenshot, assessment, activity and deployment before grading.");
+  }
+  if (a?.decision.intermittent)
+    rows.push(`${a.proof.length}/${a.decision.intermittent.threshold} independent observations`);
+  return rows.join("\n");
+}
+export function render(run: string, report: Evaluation) {
+  const { s, review, results } = report,
+    { start } = s;
+  const scope = coverage(report);
+  const advisories = Object.fromEntries(
+    Object.entries(start.advisories).map(([key, kind]) => [
+      `${key} ${kind}`,
+      start.gaps[Number(key.slice(1)) - 1],
+    ]),
+  );
+  const lines = [
+    `# Run Report ${run}`,
+    status(report, scope.missing.length),
+    ...results.map(caseLines),
+    "## Scope",
+    fenceJson({
+      ticket: start.ticket,
+      criteria: scope.criteria,
+      pages: scope.pages,
+      Uncovered: scope.missing,
+      selected: start.selected,
+      Exclusions: start.exclusions,
+      "Outside-Browser Checks": start.outside_browser,
+      Advisories: advisories,
+      "Questions and Gaps": Object.fromEntries(review.unresolved),
+      "Unresolved activity": [...review.pending],
+      "Incidental activity": [...review.incidental],
+      "Deployment Gaps": start.unrecorded,
+      "Next actions": start.actions,
+    }),
+    "## Journal",
+    ...s.events.map((e, i) => `### ${run}:${i + 1} · ${e.kind}\n${event(e)}`),
+  ];
+  return `${lines.join("\n\n").slice(0, MAX_RUN * 3)}\n`;
+}

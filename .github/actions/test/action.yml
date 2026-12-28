@@ -7,43 +7,40 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        version: "0.13.15"
-        python-version: "3.12"
     - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
         node-version: 24
-    - name: Install the TypeScript line counter
-      shell: bash
+    - shell: bash
       run: npm ci --ignore-scripts
-    - name: Prepare the test environment
-      shell: bash
-      run: uv sync --frozen --no-build --system-certs --compile-bytecode
+    - shell: bash
+      run: sudo apt-get update && sudo apt-get install -y bubblewrap poppler-utils libseccomp2
     - name: Run the hosted tests
       id: suite
       env:
-        GROUP: ${{ inputs.group }}
+        DOKIMOS_TEST_GROUP: ${{ inputs.group }}
         PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
-        DOKIMOS_TEST_METRICS: ${{ runner.temp }}/test-metrics.txt
       shell: bash
       run: |
-        chrome="$(command -v google-chrome || command -v google-chrome-stable)"
-        "$chrome" --version
+        google-chrome --version
         node --version
-        .venv/bin/python -m playwright --version
-        command -v Xvfb
-        command -v xvfb-run
-        command -v xauth
-        DOKIMOS_VISIBLE_TESTS=1 xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" \
-          .venv/bin/python tests/run_parallel.py --hosted "$GROUP"
-    - name: Summarize guard, CLI and offline Saved Profile timings
+        xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" \
+          npm test -- --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest.json"
+    - name: Summarize test durations
       if: always()
       shell: bash
       run: |
-        metrics="$RUNNER_TEMP/test-metrics.txt"
-        if [[ -f "$metrics" ]]; then
-          awk -f tests/summarize.awk "$metrics" >> "$GITHUB_STEP_SUMMARY"
+        if [[ -f "$RUNNER_TEMP/vitest.json" ]]; then
+          node --input-type=module <<'JS' | tee "$RUNNER_TEMP/test-metrics.txt" >> "$GITHUB_STEP_SUMMARY"
+        import { readFileSync } from "node:fs";
+        const data = JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/vitest.json", "utf8"));
+        for (const file of data.testResults) {
+          const name = file.name.split("/").pop();
+          if (!/^[a-z0-9.-]+\.ts$/i.test(name)) continue;
+          const samples = file.assertionResults.map(test => test.duration).filter(Number.isFinite);
+          const total = samples.reduce((a,b) => a + b,0);
+          console.log(`- ${name} — ${samples.length} tests, ${total.toFixed(1)} ms total, ${Math.max(0,...samples).toFixed(1)} ms maximum`);
+        }
+        JS
         fi
     - name: Keep numeric diagnostics for this failed attempt
       if: failure() && steps.suite.outcome == 'failure'
@@ -51,4 +48,3 @@ runs:
       with:
         name: test-metrics-${{ inputs.group }}-${{ github.run_id }}-${{ github.run_attempt }}
         path: ${{ runner.temp }}/test-metrics.txt
-        retention-days: 14

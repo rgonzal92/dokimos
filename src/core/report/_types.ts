@@ -1,0 +1,336 @@
+import * as v from "valibot";
+
+const text = v.string(),
+  flag = v.optional(v.boolean(), false),
+  blank = v.optional(text, "");
+const array = v.array(text),
+  list = v.optional(array, () => []),
+  dict = v.optional(v.record(text, text), () => ({}));
+const num = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const positive = v.pipe(num, v.minValue(1)),
+  zero = v.optional(num, 0);
+const marker = v.strictTuple([text, text]);
+const checks = v.picklist(["button-name", "label", "image-alt", "color-contrast"]);
+const api = v.strictObject({
+  method: v.picklist(["POST", "PATCH", "PUT", "DELETE"]),
+  path: text,
+  status: v.pipe(num, v.minValue(100), v.maxValue(599)),
+  requires: v.optional(v.picklist(["status", "json", "graphql", "readback"]), "status"),
+});
+const accessibility = v.strictObject({ required: v.nullish(checks), region: blank, frames: list });
+export const intent = v.picklist(["REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR", "UNCONFIRMED"]);
+const testCase = v.strictObject({
+  id: text,
+  intent,
+  criteria: array,
+  pages: array,
+  prerequisites: array,
+  transition: flag,
+  protected: flag,
+  shared: v.optional(v.array(v.pipe(text, v.regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/i))), () => []),
+  dependencies: list,
+  fix_components: list,
+  intent_basis: blank,
+  plan_digest: blank,
+  blocked: flag,
+  api: v.nullish(api),
+  accessibility: v.nullish(accessibility),
+});
+const claim = v.strictObject({ status: text, source: text, expected: text });
+const jira = v.strictObject({
+  site: blank,
+  claims: v.optional(v.array(claim), () => []),
+  inferred: v.optional(v.record(text, marker), () => ({})),
+});
+export const deployment = v.strictObject({
+  source: v.picklist(["visible", "history", "user"]),
+  observed_ms: num,
+  environment: text,
+  component: text,
+  revision: text,
+  correction: text,
+  links: list,
+});
+const versions = v.optional(v.array(deployment), () => []);
+const start = v.strictObject({
+  kind: v.literal("start"),
+  command: v.picklist(["test", "run", "bug-hunt"]),
+  ticket: text,
+  criteria: array,
+  pages: array,
+  cases: v.array(testCase),
+  selected: array,
+  gaps: list,
+  questions: list,
+  exclusions: list,
+  actions: list,
+  started_ms: zero,
+  observations: dict,
+  requirements: dict,
+  scoped: flag,
+  advisories: v.optional(v.record(text, v.picklist(["mapping", "automation", "lead"])), () => ({})),
+  versions,
+  unrecorded: dict,
+  configured_revision: blank,
+  outside_browser: list,
+  jira: v.nullish(jira),
+  plan_link: blank,
+});
+export type Start = v.InferOutput<typeof start>;
+export type Case = v.InferOutput<typeof testCase>;
+export type Deployment = v.InferOutput<typeof deployment>;
+export type Ticket = v.InferOutput<typeof jira>;
+
+export function ensure(valid: unknown, reason: string): asserts valid {
+  if (!valid) throw new Error(reason);
+}
+export function parse<T extends v.GenericSchema>(schema: T, data: unknown): v.InferOutput<T> {
+  const value = v.safeParse(schema, data, { abortEarly: true });
+  ensure(value.success, "Invalid report fields. Check the kind, required fields and types.");
+  return value.output;
+}
+export function parseStart(data: unknown) {
+  return parse(start, data);
+}
+
+const shared = v.strictObject({
+  protection: v.literal("staging-display-cas"),
+  version: marker,
+  receipt: marker,
+  operation: text,
+});
+const change = v.strictObject({
+  record: text,
+  designation: v.picklist(["user", "rule"]),
+  button: text,
+  effects: v.array(v.picklist(["save", "create", "edit", "delete", "command", "send"])),
+  after: text,
+  cleanup: v.picklist(["restore", "none", "manual"]),
+  restore: v.optional(text),
+  shared: v.optional(shared),
+});
+const live = v.strictObject({
+  route: text,
+  account: marker,
+  agency: marker,
+  role: marker,
+  ready: marker,
+  identity: v.nullish(marker),
+  state: v.nullish(marker),
+  frame_origin: blank,
+  flags: v.optional(v.array(marker), () => []),
+  settings: v.optional(v.array(marker), () => []),
+  comparison: v.nullish(v.strictTuple([marker, marker, marker])),
+  prepare: v.nullish(change),
+  release: v.nullish(marker),
+});
+const general = v.strictObject({ application: text, role: text, build: text, prerequisites: array });
+const refresh = v.strictObject({ kind: v.literal("refresh-jira"), jira: v.nullish(jira) });
+const recheck = v.strictObject({
+  source: v.picklist(["visible", "user"]),
+  observed_ms: num,
+  conditions: text,
+  live: v.nullish(live),
+});
+const rollout = v.strictObject({
+  kind: v.literal("deployment"),
+  reason: v.picklist(["start", "change", "resume"]),
+  components: v.array(deployment),
+  checked: v.optional(v.record(text, recheck), () => ({})),
+  environment: blank,
+  build: blank,
+  since: zero,
+  at: zero,
+  unrecorded: dict,
+});
+const series = v.strictObject({
+  frequency: text,
+  trigger: text,
+  impact: text,
+  independence: text,
+  threshold: v.pipe(positive, v.minValue(2), v.maxValue(100)),
+  rationale: text,
+  generation: marker,
+  revision: text,
+  target: text,
+  value: text,
+  visual: v.optional(v.boolean(), true),
+});
+const key = { case: text, attempt: positive };
+const decision = v.strictObject({
+  kind: v.literal("decision"),
+  ...key,
+  note: text,
+  confirmed_intent: v.nullish(v.picklist(["CHECK BEHAVIOR", "REPRODUCE", "VERIFY FIX"])),
+  deployment_fix: blank,
+  expected: blank,
+  source: blank,
+  authorized: flag,
+  verified: flag,
+  rule: v.optional(
+    v.picklist([
+      "Current",
+      "Ticket + Code",
+      "Stale Case",
+      "Gap",
+      "Suggestion",
+      "Prerequisite",
+      "Preparation",
+    ]),
+    "Gap",
+  ),
+  revision: blank,
+  checkpoint: blank,
+  conditions: blank,
+  general: v.nullish(general),
+  deployment: v.nullish(deployment),
+  live: v.nullish(live),
+  intermittent: v.nullish(series),
+  offset: zero,
+});
+const confirmation = v.strictObject({
+  revision: text,
+  checkpoint: text,
+  conditions: text,
+  expected: text,
+  build: blank,
+});
+const assessment = v.strictObject({
+  kind: v.literal("assessment"),
+  ...key,
+  batch: text,
+  actual: text,
+  conclusion: v.picklist(["match", "contradiction", "uncertain"]),
+  decisive: v.boolean(),
+  explanation: blank,
+  confirmation: v.nullish(confirmation),
+  finding: blank,
+  match_basis: blank,
+  relevance: v.optional(v.picklist(["in_scope", "unrelated", "unknown"]), "in_scope"),
+  incidentals: list,
+  exclusion: blank,
+  cause: blank,
+  independent_evidence: blank,
+  require_same_record: flag,
+  general: v.nullish(general),
+});
+const visit = v.strictObject({
+  live,
+  number: positive,
+  selector: text,
+  example: positive,
+  frame: blank,
+  generation: zero,
+});
+const nav = v.strictObject({
+  path: text,
+  op: v.picklist(["click", "fill", "select", "press"]),
+  target: text,
+  code: v.strictObject({ file: text, line: positive, text }),
+});
+const boundCheck = v.strictObject({ ...key, expected: text, digest: text });
+const batch = v.strictObject({
+  kind: v.literal("batch"),
+  ...key,
+  revision: text,
+  record: text,
+  batch: blank,
+  build: blank,
+  graphql_required: flag,
+  visit: v.nullish(visit),
+  checks: v.optional(v.array(boundCheck), () => []),
+  environment: blank,
+  snapshot_id: blank,
+  row: blank,
+  frame: blank,
+  grants: dict,
+  components: dict,
+  revision_source: v.nullish(v.picklist(["observed", "history", "user", "declared", "unknown", "config"])),
+  revision_unconfigured: flag,
+  navigation: v.nullish(nav),
+  verify_api: flag,
+  scan: flag,
+});
+const began = v.strictObject({ kind: v.literal("began"), binding: batch, at: num, ops: array });
+const result = v.strictObject({
+  rule: checks,
+  outcome: v.picklist(["violation", "manual review", "passed", "inapplicable"]),
+  impact: text,
+  count: num,
+  hint: text,
+  targets: v.optional(v.array(num), () => []),
+});
+const scan = v.strictObject({
+  scope: v.optional(text, "document"),
+  version: v.optional(v.literal("4.14.1"), "4.14.1"),
+  gap: text,
+  rules: v.optional(v.array(result), () => []),
+});
+const summary = v.record(text, num);
+const observation = v.strictObject({
+  kind: v.literal("observation"),
+  began,
+  duration_ms: num,
+  completed: num,
+  route: v.nullable(text),
+  counts: v.nullable(summary),
+  screenshot: v.nullable(text),
+  error: v.nullable(text),
+  errors_observed: list,
+  live_checked: flag,
+  setting_result: v.optional(v.array(marker), () => []),
+  last_clean: v.nullish(marker),
+  generation: zero,
+  diagnostics: v.optional(v.array(v.record(text, v.union([text, v.number()]))), () => []),
+  dropped: zero,
+  raw_console: flag,
+  scan: v.nullish(scan),
+  api: v.nullish(v.strictObject({ status: v.nullish(num), gap: blank })),
+});
+const fault = v.strictObject({
+  kind: v.literal("fault"),
+  ...key,
+  category: v.picklist(["automation", "environment", "unknown", "safety", "independent"]),
+  cause: text,
+  basis: text,
+  independent_evidence: blank,
+});
+const review = v.strictObject({
+  kind: v.literal("review"),
+  resolved: list,
+  acknowledged: list,
+  evidence: blank,
+  counts: v.optional(summary, () => ({})),
+  reset_id: blank,
+  item: blank,
+  source: v.optional(v.picklist(["", "user", "rule", "observation", "correction"]), ""),
+  reference: blank,
+  after: zero,
+});
+const finish = v.strictObject({ kind: v.literal("finish"), imported: flag, active: flag });
+const all = v.variant("kind", [
+  start,
+  decision,
+  batch,
+  began,
+  observation,
+  assessment,
+  review,
+  fault,
+  rollout,
+  refresh,
+  finish,
+]);
+export function decode(data: unknown) {
+  return parse(all, data);
+}
+export type Entry = v.InferOutput<typeof all>;
+export type Decision = v.InferOutput<typeof decision>;
+export type Batch = v.InferOutput<typeof batch>;
+export type Began = v.InferOutput<typeof began>;
+export type Observation = v.InferOutput<typeof observation>;
+export type Assessment = v.InferOutput<typeof assessment>;
+export type Rollout = v.InferOutput<typeof rollout>;
+export type Review = v.InferOutput<typeof review>;
+export type Fault = v.InferOutput<typeof fault>;
+export type Live = v.InferOutput<typeof live>;

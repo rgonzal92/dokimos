@@ -1,0 +1,239 @@
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { isDeepStrictEqual, parseArgs } from "node:util";
+
+type Database = ReturnType<typeof connectLedger>;
+
+import { buildHash } from "../core/build.ts";
+import { knownId } from "../core/config.ts";
+import {
+  checkPlan,
+  confirm,
+  describe,
+  forRun,
+  type Plan,
+  render,
+  seed,
+  select,
+  update,
+} from "../core/plan/index.ts";
+import { privateFolder, publishText, runLock } from "../core/private.ts";
+import { validateStart } from "../core/report/index.ts";
+import { fence, fenceJson, shown } from "../core/sanitize.ts";
+import { connectLedger, write } from "../store/db.ts";
+import { citations, linkPlan, listPlans, readPlan, savePlan } from "../store/plans.ts";
+import { readRun } from "../store/report.ts";
+import { requireOption as check, paths } from "./map-cli.ts";
+import { gather, intent } from "./plan-input.ts";
+import { completedCases, startPlan } from "./report/index.ts";
+
+const dir = () => resolve(".dokimos/plans");
+const word = { type: "string" } as const,
+  flag = { type: "boolean" } as const;
+function nameOf(given: string) {
+  const name = given.replace(/^\.dokimos\/plans\/([\w.-]+)\.md$/, "$1");
+  check(knownId(name) && shown(name) === name, "Use a short, non-sensitive plan name.");
+  return name;
+}
+function show(plan: Plan) {
+  privateFolder(dir(), true);
+  const name = `${plan.plan_id}.md`;
+  const kept = publishText(join(dir(), name), render(plan));
+  const goal = plan.default_goal ? `\nCase Intent: ${plan.default_goal.join(" · ")}` : "";
+  return `.dokimos/plans/${name}${kept ? ` · Preserved prior text in ${kept}` : ""}${goal}\n${describe(plan)}`;
+}
+function fresh(target: string) {
+  const slug = target
+    .replace(/[^\w]+/g, "-")
+    .slice(0, 40)
+    .replace(/^-+|-+$/g, "");
+  return `${slug && shown(slug) === slug ? slug : "plan"}-${randomBytes(4).toString("hex")}`;
+}
+function save(plan: Plan, previous?: Plan) {
+  const db = connectLedger(paths().ledger);
+  try {
+    savePlan(db, plan, previous);
+    return show(plan);
+  } finally {
+    db.close();
+  }
+}
+async function create(args: string[], context: boolean) {
+  const {
+    values: v,
+    positionals: [target = "", ...extra],
+  } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      diff: word,
+      paste: word,
+      goal: word,
+      "no-sync": flag,
+      details: flag,
+      inventory: flag,
+      seed: word,
+      name: word,
+    },
+  });
+  check(context ? !v.name : !v.seed && !v.details && !v.inventory);
+  const given = context ? v.seed : v.name,
+    plain = context && !given;
+  check(!extra.length && [v.details, v.inventory, given].filter(Boolean).length <= 1);
+  check(!v.goal || !plain);
+  check(!v.details || target.startsWith("/"));
+  const id = plain ? "" : nameOf(given ?? fresh(target || v.diff || ""));
+  if (!plain) check(!existsSync(join(dir(), `${id}.md`)), "This plan already exists.");
+  const found = await gather({ ...v, target, base: v.diff }, plain);
+  if (plain) return found.display();
+  const plan = seed(id, target, found.data, {
+    ticket: found.key,
+    base: v.diff,
+    pasted: !!v.paste,
+    goal: intent(v.goal, found),
+    explicit: !!v.goal && v.goal !== "auto",
+    now: Date.now(),
+    build: buildHash(),
+  });
+  return save(plan);
+}
+async function compare(plan: Plan, args: string[]) {
+  const { values: v } = parseArgs({ args, options: { paste: word, "no-sync": flag } });
+  check(!plan.pasted || v.paste, "Supply the same local ticket with --paste.");
+  const { data, ticket } = await gather({ ...v, target: plan.target, base: plan.base });
+  const result = checkPlan(plan, data, citations(process.cwd()));
+  const changed = new Set(result.changed);
+  if (ticket && !ticket.failed) {
+    const current = [ticket.description, ticket.criteria, ticket.comments, ticket.summary]
+      .join("\n")
+      .replace(/\s+/g, " ");
+    for (const o of plan.obligations) if (o.origin === "jira" && !current.includes(o.text)) changed.add(o.id);
+  }
+  const stale = plan.cases.filter((c) => c.obligation_ids.some((k) => changed.has(k))).map((c) => c.id);
+  return fence(
+    [
+      `Stale Cases (${stale.length}): ${stale.join(", ")}`,
+      `Changed: ${[...changed].join(", ")}`,
+      `New: ${result.added.join(", ")}`,
+      ...result.gaps.map((g) => g.text),
+    ].join("\n"),
+  );
+}
+function prior(db: Database, plan: Plan, runs: string[]) {
+  const done = new Set<string>();
+  for (const run of new Set(runs.length ? runs : plan.run_ids)) {
+    const i = plan.run_ids.indexOf(run);
+    if (i >= 0 && !plan.run_links[i]) continue;
+    const start = validateStart(readRun(db, run)[0]);
+    check(i >= 0 || start.ticket === plan.ticket, "A run named in --prior-runs tested another ticket.");
+    if (start.ticket !== plan.ticket || start.started_ms < plan.created_ms) continue;
+    if (start.plan_link !== (plan.run_links[i] ?? "")) continue;
+    for (const id of completedCases(db, run)) {
+      const c = plan.cases.find((c) => c.id === id);
+      if (!c || (i >= 0 && c.after_runs > i)) continue;
+      if (i < 0 && c.edited) continue;
+      const actual = start.cases.find((c) => c.id === id);
+      if (
+        actual &&
+        !actual.blocked &&
+        isDeepStrictEqual(JSON.parse(JSON.stringify(actual)), JSON.parse(JSON.stringify(forRun(plan, c))))
+      )
+        done.add(id);
+    }
+  }
+  return done;
+}
+function options(args: string[]) {
+  function many(flag: string) {
+    const i = args.indexOf(flag);
+    if (i < 0) return [];
+    const end = args.findIndex((a, j) => j > i && a.startsWith("--"));
+    const [, ...values] = args.splice(i, (end < 0 ? args.length : end) - i);
+    check(values.length);
+    return values;
+  }
+  const named = many("--cases"),
+    runs = many("--prior-runs");
+  const { values: v } = parseArgs({
+    args,
+    options: {
+      run: word,
+      "emit-only": flag,
+      "batch-size": word,
+      mode: word,
+      command: word,
+      "next-batch": flag,
+    },
+  });
+  const { mode = "regression", command = "run" } = v;
+  check(!!v.run !== !!v["emit-only"] && (!v.run || knownId(v.run)));
+  check(!runs.length || v["next-batch"]);
+  check(mode === "smoke" || mode === "regression" || mode === "comprehensive");
+  check(command === "test" || command === "run");
+  return {
+    run: v.run,
+    runs,
+    next: v["next-batch"],
+    choice: {
+      mode,
+      command,
+      named: named.length ? named : undefined,
+      size: Number(v["batch-size"] ?? 0),
+    } as const,
+  };
+}
+async function start(db: Database, plan: Plan, args: string[]) {
+  const { choice, next, runs, run } = options(args);
+  const link = run ? randomBytes(16).toString("hex") : "";
+  const opened = select(plan, { ...choice, link, done: next ? prior(db, plan, runs) : undefined });
+  const { plan_link, ...content } = opened;
+  if (!run) return fenceJson(content);
+  const { inferred, snapshot } =
+    choice.command === "test"
+      ? await (await import("./inference.ts")).infer(plan, opened)
+      : { inferred: {}, snapshot: undefined };
+  const linked = { ...plan, run_ids: [...plan.run_ids, run], run_links: [...plan.run_links, link] };
+  const release = runLock(process.cwd());
+  try {
+    write(db, () => {
+      linkPlan(db, plan, run, link, opened.selected);
+      startPlan(db, run, opened, process.cwd(), inferred, snapshot);
+      savePlan(db, linked, plan);
+    });
+  } finally {
+    release();
+  }
+  return `${show(linked)}\n${fenceJson({ run, ...content, inferred })}`;
+}
+function existing(db: Database, [op, ...args]: string[]) {
+  if (!op || op === "--init") {
+    check(!args.length);
+    if (op) privateFolder(dir(), true);
+    return listPlans(db).join("\n") || "No saved plans.";
+  }
+  const action = ["save", "confirm", "check", "start"].includes(op);
+  const name = nameOf(action ? (args.shift() ?? "") : op);
+  const plan = readPlan(db, name);
+  if (!action) {
+    check(!args.length);
+    return show(plan);
+  }
+  if (op === "check") return compare(plan, args);
+  if (op === "start") return start(db, plan, args);
+  check(args.length === 2 && args[0] === "--record" && args[1]);
+  const data = JSON.parse(args[1]);
+  const edited = op === "save" ? update(plan, data, citations(process.cwd())) : confirm(plan, data);
+  savePlan(db, edited, plan);
+  return show(edited);
+}
+export async function plans(cmd: string, args: string[]) {
+  if (cmd === "context") return create(args, true);
+  if (args[0] === "seed") return create(args.slice(1), false);
+  const db = connectLedger(paths().ledger);
+  try {
+    return await existing(db, args);
+  } finally {
+    db.close();
+  }
+}

@@ -6,6 +6,7 @@ const mapHash = "9752d15b204a8cb9cd8150ad813b2515f41af96871bb9c81d6992b392ac5cda
 const migrations = [
   ["001-ledger.sql", "a59ad7bc0f47c51487119d0733feac720489e4f82a1634717b41f9cc80e85fe3"],
   ["002-findings.sql", "d42d628735e977b13e0950f0fdeab6d2815120cc71eeb66871e244a9d77166d9"],
+  ["003-import.sql", "bbfbd95b4e11d23d7e1873e6f23ead780bf5f303d2348522d2f3e6a0ba5ac752"],
 ] as const;
 
 function sqlFile(file: string, expected: string) {
@@ -15,14 +16,16 @@ function sqlFile(file: string, expected: string) {
   return sql;
 }
 
-function verify(db: Database, sql: string) {
-  const rows = db
+function schemaRows(db: Database) {
+  return db
     .prepare<[], { name: string; sql: string }>(
       `SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL
-       AND name NOT IN (SELECT name FROM pragma_table_list WHERE type='shadow') LIMIT 128`,
+       AND name NOT IN (SELECT name FROM pragma_table_list WHERE type='shadow') ORDER BY name LIMIT 128`,
     )
     .all();
-  const saved = new Map(rows.map((row) => [row.name, row.sql]));
+}
+function verify(db: Database, sql: string) {
+  const saved = new Map(schemaRows(db).map((row) => [row.name, row.sql]));
   for (const [, name] of sql.matchAll(/^CREATE (?:VIRTUAL )?(?:TABLE|TRIGGER|INDEX) (\w+)/gm)) {
     const ddl = name && saved.get(name);
     if (!name || !ddl || !sql.includes(`${ddl};`))
@@ -83,4 +86,17 @@ export function ledgerSchema(db: Database) {
     db.pragma(`user_version=${i + 1}`);
   }
   verify(db, schema);
+}
+export function legacySchema(db: Database) {
+  if (version(db) !== 1) throw new Error("Unsupported legacy database. Preserve the original.");
+  const hash = createHash("sha256")
+    .update(JSON.stringify(schemaRows(db)))
+    .digest("hex");
+  if (hash !== "ea29e094748b6eb2edcd543534b3dfec04ec9bb50f37b204170d1ce8bec78351")
+    throw new Error("Unexpected legacy schema. Preserve the original.");
+  if (
+    db.pragma("quick_check", { simple: true }) !== "ok" ||
+    (db.pragma("foreign_key_check") as unknown[]).length
+  )
+    throw new Error("Invalid legacy database.");
 }

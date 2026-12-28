@@ -563,14 +563,8 @@ results. For a missing derived index use `dokimos map sync --full`.
 Keep a compatible settings backup for older clients.
 See [the storage decision](adr/0003-local-knowledge.md).
 
-Run
-`uv run --no-sync python tests/benchmark_knowledge.py --files 2000 --controls 3000 --launch 1000 --sync 30`
-in a development checkout to replay a synthetic sample. Use `--depth 2048` to
-stress forwarding calls. Use `--planning --files 4400 --sync 30 --launch 1000`
-or `--planning --files 2000` to compare the same panel with and without a large
-branch attached to its page. Values are p50, p95 and p99 milliseconds, excluding
-model time. Impact also reports how many distinct map nodes it loaded, including
-all indexed definitions when a wide search triggers a full scan. Launch samples
-include the hook and launcher with a temporary runtime pointing to the
-development Python. Bytes measure output size. Real model tokens, accuracy on
-unseen applications and installed runtime performance need separate measurement.
+To check lookup limits and the reuse of saved evidence, run
+`npm test -- tests/lookup-knowledge.test.ts tests/sync-knowledge.test.ts`
+in a development checkout. Use the Wayline evaluation for the full
+installed workflow. A lookup time measures local execution only.
+Report model time and output size separately.

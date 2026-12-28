@@ -14,16 +14,19 @@ PDF checks are user-only. Follow `skills/setup/pdf-check.md` and never run pdf-c
 
 ## 1. Check before installing
 
-Run `--check` alone to check Node.js, Git, Python and uv. Never install system tools or browsers.
-On `APPROVAL_REQUIRED <hash>`, explain that uv installs locked runtime packages in private
-plugin storage. Wait for explicit approval for this install. Stop if declined or unanswered.
+Run `--check` alone to verify Node.js 24, npm, Git and the private install receipt. Never install system tools or browsers.
+On `APPROVAL_REQUIRED <hash>`, explain that npm installs locked packages without running their
+install scripts. Packages stay in private plugin storage. Wait for explicit approval for
+this install. Stop if declined or unanswered.
 Only then run `--install <hash>` with that exact hash. Recheck and ask again if the lock changes.
 On error stop and explain the fix. Never bypass certificate checks or install globally.
 On `READY` from either command continue immediately in this conversation.
 
 ## 2. Prepare the application
 
-Run `init`. Unless it reports `Git excludes .dokimos/`, stop and explain privacy risks before
+Install and `init` import earlier workspace records into the private ledger. Preserve all old files.
+If migration fails, stop and report the problem. Never delete or reset the earlier workspace.
+Run `init`. Unless it reports `Git ignores .dokimos`, stop and explain privacy risks before
 collecting private details. Summarize fresh or configured state, installed browsers, optional
 tools (`acli`, `glab`) and project markers. Follow `skills/setup/workspace.md` for questions.
 Skip unavailable or configured options unless requested. Apply confirmed changes in one Edit to

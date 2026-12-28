@@ -18,8 +18,7 @@ successful status. Store only bounded redacted metadata with the run.
 
 ## Evidence
 
-Run `uv run --no-sync python -m pytest -q -s tests/benchmark_api.py` from a
-synced checkout with system Chromium. This optional trial uses a disposable
+The original trial used a disposable
 loopback order service, the local host and the in-process Shared Browser
 owner. It alternates ordinary clicks with clicks observed by a temporary
 request listener. It measures the listener, excluding journal writes.
@@ -57,9 +56,7 @@ available.
 
 ## Release verification (#452)
 
-Run the combined workflow with
-`DOKIMOS_DRAFT_BENCHMARK=1 uv run --no-sync python -m pytest -qs tests/test_draft.py`.
-Record measurements on the tested revision in the release PR. Each host
+The original combined workflow compared the following journeys. Each host
 alternates ten ordinary journeys and ten with both checks enabled in one
 browser. Each journey sends one synthetic PATCH. A final missing-dialog
 journey runs separately. The application returns HTTP 200 with an incorrect

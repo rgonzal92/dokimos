@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"$(git rev-parse --show-toplevel)/scripts/budget-guard\"",
+            "command": "env -u NODE_OPTIONS -u NODE_PATH node \"$(git rev-parse --show-toplevel)/scripts/budget-guard\"",
             "timeout": 10
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"$(git rev-parse --show-toplevel)/scripts/lint-edited\"",
+            "command": "env -u NODE_OPTIONS -u NODE_PATH node \"$(git rev-parse --show-toplevel)/scripts/lint-edited\"",
             "timeout": 60
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"$(git rev-parse --show-toplevel)/scripts/budget-guard\"",
+            "command": "env -u NODE_OPTIONS -u NODE_PATH node \"$(git rev-parse --show-toplevel)/scripts/budget-guard\"",
             "timeout": 10
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"$(git rev-parse --show-toplevel)/scripts/check-before-review\"",
+            "command": "env -u NODE_OPTIONS -u NODE_PATH node \"$(git rev-parse --show-toplevel)/scripts/check-before-review\"",
             "timeout": 60
           }
         ]
@@ -50,7 +50,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"$(git rev-parse --show-toplevel)/scripts/check-before-stop\"",
+            "command": "env -u NODE_OPTIONS -u NODE_PATH node \"$(git rev-parse --show-toplevel)/scripts/check-before-stop\"",
             "timeout": 180
           }
         ]

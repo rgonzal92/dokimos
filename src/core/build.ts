@@ -8,14 +8,14 @@ function sources(root: string, folder: string, files: string[]) {
     const path = join(folder, entry.name);
     if (entry.isSymbolicLink()) throw new Error("Unexpected link in plugin");
     if (entry.isDirectory()) {
-      if (entry.name !== "__pycache__") sources(root, path, files);
-    } else if (folder === "lib/dokimos/axe" || /\.(py|json|toml|sql|md|ts)$/.test(path)) files.push(path);
+      sources(root, path, files);
+    } else if (/\.(json|toml|sql|md|ts)$/.test(path)) files.push(path);
   }
 }
 
 export function shippedFiles(root: string) {
-  const files = ["scripts/dokimos", ".mcp.json", "uv.lock", "pyproject.toml", ...inventory];
-  for (const folder of ["lib", ".claude-plugin", "skills", "hooks", "src"]) sources(root, folder, files);
+  const files = ["scripts/dokimos", ".mcp.json", "config.example.toml", ...inventory];
+  for (const folder of [".claude-plugin", "skills", "hooks", "src"]) sources(root, folder, files);
   for (const name of files) {
     if (!lstatSync(join(root, name)).isFile()) throw new Error("Expected a regular plugin file");
   }

@@ -6,7 +6,15 @@
     "scripts/build-guard.mjs",
     "scripts/build-readers.mjs",
     "scripts/check-source.ts",
-    "scripts/node-runtime.mjs"
+    "scripts/node-runtime.mjs",
+    "scripts/check-release.ts",
+    "scripts/bump-version.ts",
+    "scripts/check-budgets.ts",
+    "scripts/dev-hooks.ts",
+    "scripts/check-env.ts",
+    "scripts/setup.ts",
+    "src/surface/cli.ts",
+    "src/surface/launch.ts"
   ],
   "project": ["src/**/*.ts", "scripts/*.{ts,mjs}", "tests/**/*.ts"],
   "includeEntryExports": true

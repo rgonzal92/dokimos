@@ -4,6 +4,7 @@ import { blake3 } from "@noble/hashes/blake3.js";
 import type { Database } from "better-sqlite3";
 import * as v from "valibot";
 import { loadConfig } from "../../core/config.ts";
+import { declaredPageRoute } from "../../core/endpoints.ts";
 import { personalStorage, readAllowlist, readRegular } from "../../core/files.ts";
 import { shown } from "../../core/sanitize.ts";
 
@@ -80,6 +81,7 @@ function allowlist(workspace: string) {
 function generalScope(ctx: Context, row: RecordRow, d: Fact) {
   const g = d.general;
   if (!g) return row.purpose !== "general_qa";
+  const pages = [...g.include, ...g.exclude];
   return (
     ["requirement", "general_qa"].includes(row.purpose) &&
     d.role &&
@@ -91,24 +93,22 @@ function generalScope(ctx: Context, row: RecordRow, d: Fact) {
     !d.when &&
     g.include.length > 0 &&
     g.include.length + g.exclude.length <= 50 &&
-    g.prerequisites.length > 0
+    new Set(pages).size === pages.length &&
+    pages.every((p) => shown(p) === p && !p.includes("#") && declaredPageRoute(p) === p) &&
+    g.prerequisites.length > 0 &&
+    g.prerequisites.length <= 20 &&
+    g.prerequisites.every((p) => p.trim())
   );
 }
 
 function current(ctx: Context, row: RecordRow, d: Fact) {
-  if (!d.general) return d;
-  const include = ctx.map.supported(row.repo, d.general.include);
-  const file = ctx.config.knowledge.find((s) => s.id === row.id)?.file;
-  const root = ctx.map.root(row.repo);
-  if (!file || !root || !include.length || !/^(?:[\w-]+\/)*[\w-][\w.-]*\.md$/.test(d.source)) return;
+  const spec = ctx.config.knowledge.find((s) => s.id === row.id);
+  if (!spec) return;
   try {
-    const dir = resolve(ctx.workspace, root);
-    const live = readRegular(join(dir, file), { limit: 16384 });
-    const declaration = v.parse(record, JSON.parse(live.toString("utf8")));
-    if (JSON.stringify(declaration) !== JSON.stringify(d)) return;
-    const source = readRegular(join(dir, d.source), { limit: 2_000_000, private: false });
-    if (Buffer.from(blake3(source)).toString("hex") !== d.digest) return;
-    return { ...d, general: { ...d.general, include } };
+    if (declaration(ctx, spec).row.declaration !== JSON.stringify(d)) return;
+    if (!d.general) return d;
+    const include = ctx.map.supported(row.repo, d.general.include);
+    if (include.length) return { ...d, general: { ...d.general, include } };
   } catch {
     return;
   }
@@ -154,7 +154,8 @@ function verified(ctx: Context, row: RecordRow) {
     ctx.map.gaps.add("Evidence Declaration withheld. Check personal approval.");
     return;
   }
-  return current(ctx, row, fact);
+  const checked = current(ctx, row, fact);
+  if (checked) return { ...checked, grant };
 }
 
 function format(row: RecordRow, d: NonNullable<ReturnType<typeof verified>>) {
@@ -178,6 +179,9 @@ function format(row: RecordRow, d: NonNullable<ReturnType<typeof verified>>) {
     repo: row.repo,
     subject: d.subject,
     required,
+    grant: d.grant,
+    role: d.role,
+    build: d.build,
     general,
     relation: d.relation,
     target: d.target,
@@ -212,4 +216,74 @@ export function claims(db: Database, map: Inputs, path: string) {
     map.gaps.add("Evidence Declarations withheld. Check settings and citations.");
   }
   return found;
+}
+
+function declaration(ctx: Context, spec: Config["knowledge"][number]) {
+  const root = ctx.map.root(spec.repo),
+    repo = spec.source_repo || spec.repo;
+  const sourceRoot = ctx.map.root(repo);
+  if (!root || !sourceRoot) throw new Error("Missing evidence root.");
+  const bytes = readRegular(resolve(ctx.workspace, root, spec.file), { limit: 16384 });
+  const d = v.parse(record, JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes)));
+  if (
+    !/^(?:[\w-]+\/)*[\w-][\w.-]*\.(md|[cm]?[tj]sx?|cs|graphql|gql)$/i.test(d.source) ||
+    ((spec.source_repo || spec.purpose === "link") && d.source.endsWith(".md"))
+  )
+    throw new Error("Check the cited source.");
+  const source = readRegular(resolve(ctx.workspace, sourceRoot, d.source), {
+    private: false,
+    limit: 2_000_000,
+  });
+  if (
+    Buffer.from(blake3(source)).toString("hex") !== d.digest ||
+    d.line > source.toString("utf8").trimEnd().split("\n").length
+  )
+    throw new Error("Stale evidence source.");
+  if (d.when !== undefined) d.when = canonical(d.when);
+  if (!d.build) delete d.build;
+  if (!d.role) delete d.role;
+  const row = {
+    id: spec.id,
+    purpose: spec.purpose,
+    repo,
+    path: d.source,
+    digest: d.digest,
+    declaration: JSON.stringify(d),
+  };
+  const grant = identity(ctx, row, d);
+  if (!grant) throw new Error("Invalid declaration.");
+  return { row, grant };
+}
+export function declarations(workspace: string, config: Config, file?: string) {
+  const roots = new Map(config.repos.map((r) => [r.id, resolve(workspace, r.root)]));
+  const map = {
+    root: (repo: string) => roots.get(repo),
+    digest: () => undefined,
+    supported: () => [],
+    gaps: new Set<string>(),
+  };
+  const ctx = { workspace, map, config, grants: allowlist(workspace) };
+  const entries = [];
+  for (const spec of config.knowledge) {
+    if (
+      file &&
+      (resolve(roots.get(spec.repo) ?? "", spec.file) !== resolve(file) ||
+        spec.source_repo ||
+        ["setting", "contract"].includes(spec.purpose))
+    )
+      continue;
+    try {
+      entries.push(declaration(ctx, spec));
+    } catch {
+      map.gaps.add("Missing or stale declaration. Check the evidence inputs.");
+    }
+  }
+  if (file && entries.length !== 1) throw new Error("Choose a single current local declaration.");
+  return { entries, gaps: [...map.gaps] };
+}
+export function publishDeclarations(db: Database, rows: RecordRow[]) {
+  const put = db.prepare("INSERT OR REPLACE INTO evidence_declarations VALUES (?,?,?,?,?,?)");
+  db.transaction(() => {
+    for (const row of rows) put.run(row.id, row.purpose, row.repo, row.path, row.digest, row.declaration);
+  }).immediate();
 }

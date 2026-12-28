@@ -215,3 +215,22 @@ export function capture(input: Repo, known: boolean, run: Git = git, cited: Read
   }
   return { ...data, ...stats, validate, repo, generation, warnings, tracked: listed.tracked, missing: !root };
 }
+
+export function changedFiles(root: string, base: string) {
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_./~^-]{0,199}$/.test(base)) throw new Error("Use a branch name or revision.");
+  const names = git(
+    resolve(root),
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--name-only",
+    "-z",
+    base,
+    "--",
+    ".",
+  );
+  if (names === null) return null;
+  return names
+    .split("\0")
+    .filter((path) => path && safeInput(path) && /\.(?:[cm]?[tj]sx?|cs|graphql|gql|json)$/i.test(path));
+}

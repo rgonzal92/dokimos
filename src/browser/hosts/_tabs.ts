@@ -2,6 +2,7 @@ import { randomBytes, randomInt } from "node:crypto";
 import { join } from "node:path";
 import type { BrowserContext, Dialog, Page } from "playwright-core";
 import { connectMap } from "../../store/db.ts";
+import { execute } from "../recorded.ts";
 import type { LivePage } from "../session.ts";
 import type { Command, Outcome } from "../types.ts";
 import { flush, initial, launch, type Notice } from "./_chrome.ts";
@@ -190,7 +191,10 @@ export class Tabs {
     );
   }
   execute(cmd: Exclude<Command, { reload_auth: boolean }>) {
-    if ("steps" in cmd) this.#acted = true;
+    if ("steps" in cmd) {
+      this.#acted = true;
+      return execute(this.live, cmd, this.#workspace);
+    }
     return this.live.execute(cmd);
   }
   boundary() {

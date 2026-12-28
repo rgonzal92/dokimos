@@ -10,7 +10,7 @@ other than get, search and list, allows only read `acli jira` commands, denies
 the project settings. The Dokimos Jira client can check sign-in, view a ticket,
 list comments and list attachment metadata.
 
-The Guard runs under system Python (`python3 -IS`) with a 5-second timeout,
+The Guard runs under Node.js 24 with a 5-second timeout,
 outside the plugin environment, so it works before setup and cannot be changed
 by installed packages. It must stay small and import little, because it runs
 before every matched call.
@@ -52,9 +52,8 @@ Claude Code `2.1.356` confirmed that a plugin `PreToolUse` hook returning
 and plugin MCP tools (`mcp__plugin_dokimos_dokimos__*`) while preserving
 `deny`, `ask`, and default prompts for unmatched calls.
 
-`hooks/guard.py` now delegates all inspection to `decide(event, plugin_root, cwd)`
-in `hooks/_rules.py`, deriving `plugin_root` strictly from `guard.py`'s own path
-(never from environment variables) and enforcing strict fail-closed precedence:
+The bundled Guard resolves the plugin root from its own location. It applies
+the following checks in order and stops on inspection failure.
 
 1. **Tier 1 (`deny`)** and **Tier 2 (`ask`)** always run first across Jira/Atlassian
    MCP tools, file edits, and Bash commands (including unconditional `normpath`
@@ -88,7 +87,7 @@ outside the Workspace paused for confirmation. The Guard now also inspects
 file, addressed by its direct path, in one of two places:
 
 - **Guides:** `.md` files under `skills/` and `docs/` of the installed plugin,
-  located from `guard.py`'s own path and never from environment variables.
+  located from the bundled Guard's own path and never from environment variables.
 - **Source:** the file types the Source Map indexes (`.ts`, `.tsx`, `.js`,
   `.jsx`, `.cs`, `.graphql`, `.gql`) under a `[[repos]]` root in the Workspace
   settings.
@@ -146,11 +145,9 @@ client described in [ADR-0019](0019-read-gitlab-versions-at-run-start.md).
 ## Amendment on shipped plugin source inspection
 
 After Tiers 1 and 2, the Guard can allow direct regular-file reads under
-`lib/`, `hooks/`, `skills/`, `docs/`, and `scripts/`, plus
+`src/`, `hooks/`, `skills/`, `docs/`, and `scripts/`, plus
 `GLOSSARY.md` and `.claude-plugin/plugin.json`. The hook's own location
-sets the plugin root. Two known public names, `lib/dokimos/core/report/_env.py`
-and `scripts/check-env`, remain readable even though their names contain
-`env`. The existing configured source Read rules still apply outside it.
+sets the plugin root. The reviewed name `scripts/check-env` remains readable despite containing `env`. The existing configured source Read rules still apply outside it.
 
 Grep can search a verified file or directory. Glob requires a verified
 directory and a relative pattern. The Guard scans a bounded directory tree
@@ -198,6 +195,5 @@ prompts before any narrow permission grant. Unresolved syntax cannot
 earn a grant. The Guard is still a preflight check. Dokimos isolates its
 own document helpers separately under ADR-0009.
 
-During the migration keep the Python implementation available as a
-reference. Validate the bundled assets against a fresh build and run
+Validate the bundled assets against a fresh build and run
 the Guard tests without installed packages in the plugin directory.

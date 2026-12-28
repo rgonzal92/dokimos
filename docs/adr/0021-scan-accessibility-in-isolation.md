@@ -32,25 +32,9 @@ The trial checked an offline copy, a missing file and a modified file.
 Verify the final distribution independently during packaging.
 
 The scanner is 653,780 bytes and the notices total 19,687 bytes. No new
-runtime is needed. Estimate 550–800 production Python lines for packaging,
-validation, frame handling, bounded evidence and browser integration. Recheck
-the estimate after the first advisory scan.
+runtime is needed. Run `npm test -- tests/browser-passive-monitor.test.ts` with the locked packages and local Chromium.
 
-## Reproduce the trial
-
-From the checkout, after the usual locked setup, fetch the pinned release once.
-The final command can run offline with local Chromium and the unpacked package.
-
-```sh
-trial=$(mktemp -d)
-(
-  cd "$trial" || exit 1
-  npm pack --ignore-scripts axe-core@4.14.1
-  digest=$(openssl dgst -sha512 -binary axe-core-4.14.1.tgz | openssl base64 -A)
-  test "$digest" = 'FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==' || exit 1
-  tar -xzf axe-core-4.14.1.tgz
-) && AXE_PACKAGE="$trial/package" uv run --no-sync python -m pytest -qs tests/trial_accessibility.py
-```
+## Original trial
 
 On e27b0d7, ten consecutive visible UI Checks used the same Snapshot Ref
 before and during scanning. The Shared Browser used the in-process headless

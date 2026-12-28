@@ -167,9 +167,8 @@ regular file. Unavailable storage, unsafe files and lock contention leave
 the lookup result unchanged.
 
 Count each lookup once for the Workspace. Credit a run only when a complete
-scan finds exactly one valid active marker. Skip an empty journal even
-while its writer is starting. A lookup leaves markers and earlier counts
-unchanged.
+scan finds one active ledger run with a committed start. Consult earlier
+markers only when there is no ledger. Skip empty journals.
 When the sidecar reaches its size cap, drop older run buckets before active
 ones so workspace counters keep updating. An unavailable run bucket reports
 `unrecorded`.
@@ -188,8 +187,12 @@ the calling process can stop a blocked native query and report a Gap.
 Verify the database and its side files, disable trusted schemas and require
 query-only access. Keep the best-effort usage sidecar independent.
 
-The Python commands continue using the original Workspace until cutover.
-Do not remove the old database, plans, journals or images after import.
+During setup preserve the original database, plans, journals and images.
+Check the earlier schema and integrity on a private copy. Commit plans,
+reports, Findings, Evidence Declarations and import receipts together.
+Restore learned controls and samples from that record into the Source
+Map. Repeating setup can resume between those commits. A sealed run
+admits no replay. An earlier active run must still be finished.
 
 ## TypeScript refresh and lookup in 0.2.1
 

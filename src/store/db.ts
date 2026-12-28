@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import type { Database } from "better-sqlite3";
+import { runLock } from "../core/private.ts";
 import { openDatabase } from "./_open.ts";
 import type { ReadRequest } from "./_reader.ts";
 import { initialize } from "./_schema.ts";
@@ -79,5 +81,25 @@ export function write<T>(db: Database, save: () => T, busyMs?: number): T {
     return transaction.immediate();
   } finally {
     db.pragma(`busy_timeout=${previous}`);
+  }
+}
+
+export function runLedger(workspace: string) {
+  const release = runLock(workspace);
+  try {
+    const db = connectLedger(join(workspace, ".dokimos/ledger.db"));
+    return {
+      db,
+      close() {
+        try {
+          db.close();
+        } finally {
+          release();
+        }
+      },
+    };
+  } catch (e) {
+    release();
+    throw e;
   }
 }

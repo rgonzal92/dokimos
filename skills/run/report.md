@@ -4,7 +4,7 @@ Read each applicable guide once per unchanged run. If unavailable, stop dependen
 
 After the Info-only Check, plan the full scope and start the record before browser access.
 Use one fresh RUN (1–64 ASCII letters, digits, dot, dash or underscore, starting with a letter or digit).
-Use actual paths, one record or one group per shell call. Never chain writes. Only correct a confirmed pre-dispatch refusal. If a write may have run, inspect the journal and stop on doubt. Append redacted JSON with
+Use actual paths, one record or one group per shell call. Never chain writes. Only correct a confirmed pre-dispatch refusal. If a write may have run, check `report RUN` through the launcher and stop on doubt. Append redacted JSON with
 
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" report RUN --record '<JSON>'`
 
@@ -75,7 +75,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Use only documented keys for `start` and its cases. Omit `note` and
    `plan`. Every entry in a case's `criteria` or `pages` list must match a
    string in the corresponding top-level list exactly. Use unique entries
-   and exact case IDs in `selected`. Put the plan path, build, approval and other context in the
+   and exact case IDs in `selected`. Put the plan ID, build, approval and other context in the
    first decision's `note`. Set `"transition":true` on each case that compares
    before and after. Check the user's full rule before writing start.
    Include persistence across navigation (“same filters remain on return”)

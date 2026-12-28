@@ -1,0 +1,201 @@
+import type * as v from "valibot";
+import { pageRoute } from "../endpoints.ts";
+import {
+  answers,
+  checked,
+  clean,
+  digest,
+  edit,
+  type Item,
+  insist,
+  type Plan,
+  type Planned,
+  type Proof,
+} from "./_model.ts";
+
+type Edits = v.InferOutput<typeof edit>;
+export function blocked(c: Planned) {
+  if (c.status === "BLOCKED") return c.reason || "Blocked";
+  if (!c.steps.trim() || !c.source.trim() || !c.expected.trim())
+    return "Add steps, source and expected result.";
+  if (c.api && (c.api.requires !== "status" || c.api.status < 200 || c.api.status >= 300))
+    return "Unsupported API proof.";
+  return "";
+}
+function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
+  const cases = new Map(plan.cases.map((c) => [c.id, c]));
+  insist(new Set(changes.cases.map((c) => c.id)).size === changes.cases.length);
+  for (const item of changes.cases) {
+    insist(
+      item.obligation_ids.every((id) => rows.has(id)) &&
+        item.fix_components.every((id) => item.dependencies.includes(id)),
+    );
+    insist(item.status !== "BLOCKED" || item.reason.trim(), "Give the reason this case is blocked.");
+    if (plan.default_goal && !item.intent_basis) {
+      insist(
+        item.intent === plan.default_goal[0] || item.intent === "UNCONFIRMED",
+        "Give the reason for a different intent.",
+      );
+      item.intent_basis = plan.default_goal[1];
+    }
+    const known = cases.get(item.id);
+    const c = {
+      ...item,
+      edited: plan.final || !!known?.edited,
+      after_runs: plan.run_ids.length,
+      deferred: "",
+    };
+    if (known && digest({ ...c, after_runs: known.after_runs, edited: known.edited }) === digest(known))
+      continue;
+    if (c.status === "PLANNED") checkPages(c, rows);
+    if (c.status === "PLANNED")
+      insist(!blocked(c) && c.intent !== "UNCONFIRMED", blocked(c) || "Confirm the case intent.");
+    cases.set(c.id, c);
+  }
+  const unique = new Map<string, Planned>();
+  for (const c of cases.values()) {
+    const { id, obligation_ids, after_runs, edited, ...key } = c;
+    const match = digest(key);
+    const prior = unique.get(match);
+    if (!prior) unique.set(match, c);
+    else prior.obligation_ids = [...new Set([...prior.obligation_ids, ...obligation_ids])];
+  }
+  plan.cases = [...unique.values()];
+}
+function decide(row: Item, r: Edits["dispositions"][number], cases: Planned[], proof: Proof) {
+  const { ids, ...fields } = r;
+  const { disposition: d, citation } = fields;
+  insist(
+    d !== "unknown" && (d === "covered" || d === "automated" || r.reason.trim()),
+    "Name the disposition and its reason.",
+  );
+  if (d === "automated") {
+    const page = citation && pageRoute(citation.page);
+    insist(
+      citation?.check && [row.page, ...row.also].some((p) => p && pageRoute(p) === page) && proof(citation),
+      "Check the exact current test, assertion, Page and revision.",
+    );
+  } else {
+    insist(!citation);
+    insist(
+      d === "partial" ? cases.length : d === "covered" ? row.disposition === "covered" : !cases.length,
+      "A linked case decides coverage.",
+    );
+    insist((d === "outside_browser") === !!r.outside);
+  }
+  Object.assign(row, fields);
+}
+function settle(plan: Plan, changes: Edits, proof: Proof) {
+  const decisions = new Map<string, Edits["dispositions"][number]>();
+  for (const d of changes.dispositions)
+    for (const id of d.ids) {
+      insist(!decisions.has(id));
+      decisions.set(id, d);
+    }
+  for (const row of plan.obligations) {
+    const linked = plan.cases.filter((c) => c.obligation_ids.includes(row.id));
+    coverage(row, linked);
+    const d = decisions.get(row.id);
+    if (d?.disposition === "covered" && row.disposition === "partial") {
+      row.reason = "";
+      coverage(row, linked);
+    }
+    if (d) decide(row, d, linked, proof);
+    decisions.delete(row.id);
+    if (row.disposition !== "unknown" || row.origin !== "map") continue;
+    const sweep = changes.rest.find(
+      (s) =>
+        (!s.kinds.length || s.kinds.includes(row.kind ?? "")) &&
+        (!s.pages.length || [row.page, ...row.also].some((p) => s.pages.includes(p))),
+    );
+    if (sweep) Object.assign(row, { disposition: sweep.disposition, reason: sweep.reason });
+  }
+  insist(!decisions.size);
+  const open = plan.obligations.filter((o) => o.disposition === "unknown");
+  insist(
+    !plan.final || !open.length,
+    `Unknown obligations: ${open
+      .slice(0, 10)
+      .map((o) => o.id)
+      .join(", ")}`,
+  );
+}
+export function update(original: Plan, input: unknown, proof: Proof = () => false) {
+  const changes = clean(edit, input),
+    plan = structuredClone(original);
+  const rows = new Map(plan.obligations.map((o) => [o.id, o]));
+  for (const item of changes.obligations) {
+    const prior = rows.get(item.id);
+    insist(
+      !prior || (prior.origin === item.origin && prior.text === item.text && prior.page === item.page),
+      "Use a new ID for a different obligation.",
+    );
+    if (!prior)
+      rows.set(item.id, {
+        ...item,
+        disposition: "unknown",
+        digest: digest(item),
+        also: [],
+        parent: "",
+        reason: "",
+        outside: "",
+        kept_for_confirmation: false,
+      });
+  }
+  plan.obligations = [...rows.values()];
+  linkCases(plan, changes, rows);
+  plan.gaps.push(...changes.gaps);
+  plan.notes = [...new Set([...plan.notes, ...changes.notes])];
+  plan.final = changes.final;
+  settle(plan, changes, proof);
+  return checked(plan);
+}
+export function confirm(original: Plan, input: unknown) {
+  const edits = clean(answers, input),
+    plan = structuredClone(original);
+  for (const answer of edits) {
+    const c = plan.cases.find((c) => c.id === answer.id);
+    insist(c?.status === "UNCONFIRMED", "Confirm an unconfirmed case once.");
+    if (answer.intent) c.intent = answer.intent;
+    if (answer.expected) c.expected = answer.expected;
+    c.source = answer.source;
+    c.intent_basis = answer.source;
+    c.after_runs = plan.run_ids.length;
+    c.edited = true;
+    c.infer = false;
+    insist(c.intent !== "UNCONFIRMED" && !blocked(c), "Supply confirmed intent and expected result.");
+    checkPages(c, new Map(plan.obligations.map((o) => [o.id, o])));
+    c.status = "PLANNED";
+  }
+  settle(plan, clean(edit, {}), () => false);
+  return checked(plan);
+}
+
+function coverage(row: Item, linked: Planned[]) {
+  if (linked.length && row.disposition !== "automated") {
+    const ready = linked.filter((c) => c.status === "PLANNED" && !blocked(c));
+    const pages = new Set(ready.flatMap((c) => c.pages.map(pageRoute)));
+    const checked = ready.length > 0;
+    if (checked && row.disposition === "partial" && row.reason !== "Some Pages remain unchecked.") return;
+    const complete = [row.page, ...row.also].every((p) => !p || pages.has(pageRoute(p)));
+    row.disposition = checked
+      ? complete
+        ? "covered"
+        : "partial"
+      : linked.some((c) => c.status === "UNCONFIRMED")
+        ? "needs_confirmation"
+        : "blocked";
+    if (!complete && checked) row.reason = "Some Pages remain unchecked.";
+  } else if (!linked.length && ["covered", "partial"].includes(row.disposition)) row.disposition = "unknown";
+}
+
+function checkPages(c: Planned, rows: Map<string, Item>) {
+  for (const key of c.obligation_ids) {
+    const row = rows.get(key);
+    if (row?.page)
+      insist(
+        [row.page, ...row.also].some((route) => c.pages.map(pageRoute).includes(pageRoute(route))),
+        "Use a Page linked to this obligation.",
+      );
+  }
+}

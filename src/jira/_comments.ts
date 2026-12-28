@@ -1,0 +1,97 @@
+import type { Runner } from "../core/remote.ts";
+import { mask } from "../core/sanitize.ts";
+import { call, type Jira, object, ticketPattern } from "./_auth.ts";
+import { flatten } from "./_content.ts";
+import { conflicts } from "./_lines.ts";
+
+type Row = { id: string; body: string };
+type Comments = { rows: Row[]; total: number; changed: boolean };
+function parse(data: unknown): Comments {
+  const total = object(data) ? data.total : null,
+    values = object(data) ? data.comments : data;
+  if (!Array.isArray(values)) return { rows: [], total: 1, changed: false };
+  const seen = new Map<string, string>();
+  const rows: Row[] = [];
+  let changed = false;
+  for (const value of values) {
+    const id = object(value) && value.id != null ? String(value.id) : "";
+    const body = flatten(object(value) ? (value.body ?? value) : value);
+    if (id && seen.has(id)) {
+      if (seen.get(id) !== body) changed = true;
+      continue;
+    }
+    seen.set(id, body);
+    rows.push({ id, body });
+  }
+  return {
+    rows,
+    total: typeof total === "number" && Number.isSafeInteger(total) ? total : rows.length,
+    changed,
+  };
+}
+const partial = (items: Comments) => items.changed || items.rows.length < items.total;
+const identifiers = (items: Comments) =>
+  new Map(items.rows.filter((row) => row.id).map((row) => [row.id, row.body]));
+function merge(first: Comments, next: Comments): Comments {
+  const total = Math.max(first.total, next.total);
+  const known = identifiers(first),
+    listed = identifiers(next);
+  const changed =
+    first.changed ||
+    next.changed ||
+    [...known.keys()].some((id) => listed.has(id) && known.get(id) !== listed.get(id));
+  if (
+    next.rows.length >= total &&
+    !changed &&
+    (!listed.size || [...known.keys()].every((id) => listed.has(id)))
+  )
+    return next;
+  const bodies = new Set(first.rows.map((row) => row.body)),
+    unnamed = new Set(first.rows.filter((row) => !row.id).map((row) => row.body));
+  const extra = next.rows.filter(({ id, body }) => !known.has(id) && !(id ? unnamed : bodies).has(body));
+  return { rows: first.rows.concat(extra), total, changed };
+}
+function cite({ rows, changed }: Comments) {
+  const conflict = conflicts(rows.flatMap((row) => row.body.split("\n")));
+  const warning = conflict.size ? "Gap. Possible conflicting comments.\n" : "";
+  const note = changed ? "Gap. Jira returned different versions of the same comment.\n" : "";
+  const lines = rows.map(
+    ({ id, body }, i) => `Comment ${/^\d+$/.test(id) ? id : `#${i + 1}`} · Lead\n${body}`,
+  );
+  return warning + note + mask(lines.join("\n"));
+}
+function older(items: Comments, key: string, jira: Jira, run?: Runner) {
+  const cmd = ["jira", "workitem", "comment", "list", "--key", key, "--json", "--paginate"];
+  const { raw } = call(cmd, jira.ticket_timeout_seconds, run);
+  if (raw)
+    try {
+      const listed = parse(JSON.parse(raw));
+      if (listed.rows.length) return merge(items, listed);
+    } catch {}
+  return items;
+}
+export function comments(data: unknown, key: string, jira: Jira, full: boolean, run?: Runner) {
+  const initial = parse(data ?? []);
+  const found = full && key && partial(initial) ? older(initial, key, jira, run) : initial;
+  const all = mask(found.rows.map((r) => r.body).join("\n")).trim();
+  const comments = full
+    ? all
+    : mask(
+        found.rows
+          .slice(-3)
+          .map((r) => r.body)
+          .join("\n"),
+      ).trim();
+  return { comments, all, partial: partial(found), cited_comments: full ? cite(found) : "" };
+}
+export function links(rows: unknown) {
+  const labels = new Map<string, string>();
+  if (Array.isArray(rows))
+    for (const row of rows) {
+      const issue = object(row) && (row.outwardIssue || row.inwardIssue);
+      if (!object(issue) || typeof issue.key !== "string" || !ticketPattern.test(issue.key)) continue;
+      const text = flatten(object(issue.fields) ? issue.fields.summary : issue.summary);
+      labels.set(issue.key, mask(`${issue.key} ${text}`.trim()));
+    }
+  return { related: [...labels.keys()], links: [...labels.values()].join("\n") };
+}

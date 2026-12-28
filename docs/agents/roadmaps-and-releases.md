@@ -21,46 +21,28 @@ No cleanup is required. Leave the cap alone when the code count falls.
   `Approve line cap 34,000` with the proposed number. Apply the approved
   change in that turn. Approval covers one change in this worktree.
 
-Update `LINE_LIMIT` in `tests/check_release.py`, its boundary tests in
-`tests/test_release.py` and the documented count together. See
+Update `LINE_LIMIT` in `scripts/check-release.ts`, its boundary tests in
+`tests/release.test.ts` and the documented count together. See
 [ADR 0011](../adr/0011-hard-production-line-budget.md).
 
 ## When preparing a release
 
-1. Check the changed paths against `SHIPPED` in `tests/check_release.py`. If the
-   build needs a patch increase, run
-   `uv run --no-sync python tests/bump_version.py patch` from the repository
-   root. Use `--dry-run` for a preview or replace `patch` with an agreed higher
-   version.
-2. Review and stage every file the script lists, then run `uv lock --check`.
-   Keep dependency versions unchanged unless the task requires a dependency
-   change.
-3. Run the checks in `AGENTS.md`. The release check reports production Python
-   lines and the change from the base commit. The 34,000-line limit covers
-   Python files under `lib/` and `hooks/`. It excludes blank lines, comment-only
-   lines and Python module, class and function docstrings. Lines shared with
-   code still count, as do strings used for SQL, scripts and help text.
-   Check TypeScript separately under `src/` with the same 34,000-line
-   limit. Use Node.js 24 and `npm ci --ignore-scripts` before the release
-   check. Run `npm run check` and `npm test` alongside the Python checks.
-4. Before merging work from a roadmap in `.roadmap/`, record each
-   hard-to-reverse decision it made in `docs/adr/`. `.roadmap/` stays local, so
-   a reason left only there is lost.
+1. Check `SHIPPED` in `scripts/check-release.ts`. For a shipped change run
+   `node scripts/bump-version.ts patch`. Add `--dry-run` for a preview or
+   replace `patch` with an agreed higher version.
+2. Review every listed file, including both root versions in the lock.
+   Keep existing dependency versions unless the task needs a change.
+3. Run the checks in `AGENTS.md`. The 34,000-line limit counts nonblank
+   TypeScript code lines under `src/`, including multiline strings. Review
+   the change from the exact base to the tested head with
+   `node scripts/check-release.ts <base-sha> <head-sha>`.
+4. Record hard-to-reverse decisions in `docs/adr/`. Keep roadmaps local.
 
 ## CI checks
 
-Pull requests and pushes to main run the release checks and the test jobs in
-parallel. A draft pull request skips only the version bump and runtime record
-checks. Marking it ready reruns CI with both. Push work in progress as a draft,
-and bump the version before marking it ready. `batches_for` in
-`tests/run_parallel.py` decides which tests each job runs. Each job warms Chrome
-before its timed MCP or CLI checks. Guard and CLI timings appear in the job
-summary. Functional checks and subprocess timeouts still fail the job.
-
-## When test times change
-
-Use `PYTEST_ADDOPTS="--durations=0 --durations-min=0"` on the affected browser
-groups. Update `COST` in `tests/conftest.py` from setup, call and teardown time
-per case. For a CI failure, inspect the first attempt's log and available
-`test-metrics` artifact before retrying. Record the cause as unknown until
-verified.
+Pull requests and pushes to main run release and quality checks alongside
+four Vitest groups. A ready-for-review event repeats the version check.
+`vitest.config.ts` assigns each test file to one group. Run the same group
+with `DOKIMOS_TEST_GROUP=browser npm test`, substituting `mcp`, `remaining`
+or `extra` when needed. Review the first failed attempt and the numeric
+timings in the job summary or its test metrics artifact before retrying.

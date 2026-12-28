@@ -6,8 +6,8 @@ reports and screenshots locally.
 
 ## Install
 
-Requires native Linux or Ubuntu on WSL2 with Node.js 24+, Python 3.12+,
-`uv`, Git, Claude Code and Linux Chrome or Edge. WSL2 needs WSLg for sign-in and supports only
+Requires native Linux or Ubuntu on WSL2 with Node.js 24 LTS,
+npm, Git, Claude Code and Linux Chrome or Edge. WSL2 needs WSLg for sign-in and supports only
 the default per-connection browser.
 
 In your application folder, install Dokimos for your local project:
@@ -17,10 +17,21 @@ claude plugin marketplace add --scope local rgonzal92/dokimos
 claude plugin install --scope local dokimos@dokimos
 ```
 
-Start Claude Code there and run `/dokimos:setup`. Approve the Python packages
+Start Claude Code there and run `/dokimos:setup`. Review and approve the locked npm packages
 when prompted, enter your staging settings, review the proposed edit to
 `.dokimos/config.toml` and sign in personally when asked. For Jira tickets,
 sign in to `acli` first (see [Jira setup](skills/setup/jira.md)).
+
+For an existing Workspace, run setup again. Dokimos checks the earlier
+records, imports them once into `.dokimos/ledger.db` and preserves the
+original files. Keep those files if setup stops. After correcting the
+reported problem, run setup again. Finish any open earlier runs before
+starting new browser work. Refresh the Source Map in `.dokimos/map.db`
+with `/dokimos:map`.
+
+Optional Jira and GitLab access uses the sign-in saved by `acli` and
+`glab`. These commands need Bubblewrap. User-run PDF checks also need
+Poppler utilities, libseccomp and `prlimit`.
 
 ## Commands
 

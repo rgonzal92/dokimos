@@ -69,13 +69,17 @@ function packet({ pages, general, gaps }: Dossier) {
 function inventory({ pages, general, generation, more, gaps }: Dossier, details: boolean) {
   const { list, omitted } = obligations(pages, general);
   const counts = { pages: more.length, obligations: omitted, tests: 0, findings: 0 };
-  const shownPages = pages.map(({ route, component, reason, views, details: data, frame }) => {
+  const shownPages = pages.map(({ route, component, reason, views, details: data, frame, nodes }) => {
     const { tests, findings, samples, controls } = data;
     counts.tests += data.testCount - tests.length;
     counts.findings += data.omitted;
     return {
       route,
       component,
+      location: nodes
+        .filter((n) => n.kind === "component")
+        .slice(0, 1)
+        .map((n) => shown(`${n.repo}:${n.path}:${n.line}`))[0],
       reason,
       views,
       tests,
@@ -84,7 +88,7 @@ function inventory({ pages, general, generation, more, gaps }: Dossier, details:
       ...(details ? { samples, controls, frame: isPrivate(frame) ? "[withheld]" : frame } : {}),
     };
   });
-  return fenceJson({
+  return {
     schema_version: 1,
     generation,
     pages: shownPages,
@@ -92,15 +96,18 @@ function inventory({ pages, general, generation, more, gaps }: Dossier, details:
     gaps,
     omitted: counts,
     omitted_routes: more,
-  });
+  };
 }
 
 export function emptyInventory(gap: string) {
-  return inventory({ pages: [], general: [], generation: "", more: [], gaps: [gap] }, false);
+  return fenceJson(inventory({ pages: [], general: [], generation: "", more: [], gaps: [gap] }, false));
 }
 
 export function report(map: Lookup, q: { target: string | null; inventory: boolean; details: boolean }) {
   const dossier = packetPages(map, q.target ?? "", q.details);
-  if (q.details || q.inventory) return { outcome: "ok" as const, text: inventory(dossier, q.details) };
+  if (q.details || q.inventory) {
+    const data = inventory(dossier, q.details);
+    return { outcome: "ok" as const, text: fenceJson(data), data };
+  }
   return { outcome: "ok" as const, text: packet(dossier), saved: map.saved };
 }

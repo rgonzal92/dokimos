@@ -223,6 +223,19 @@ export class Controls {
     const owner = step.scope && step.op !== "check" && !planning ? await ownerChain(element) : chain;
     return { element, cached: null, chain: owner, info: step.save_as ? named(target) : undefined };
   }
+  async nonWriting(step: Step) {
+    const { element } = await this.resolve(step, true);
+    return element.evaluate(
+      (el) => {
+        if (el.closest("form,a,[contenteditable],[form],[formaction],[onclick]")) return false;
+        if (el instanceof HTMLButtonElement) return !el.form && el.type !== "reset";
+        if (el instanceof HTMLInputElement) return !el.form && el.type === "search";
+        return el instanceof HTMLSelectElement && !el.form;
+      },
+      undefined,
+      { timeout: 500 },
+    );
+  }
   async inspect(step: Step) {
     const { element, info } = await this.resolve(step, true);
     if ((await element.count()) !== 1 || !(await element.isVisible()))

@@ -142,7 +142,7 @@ export function setup(args: string[], run = execFileSync) {
   const lock = lockDigest(source);
   if (mode !== "--check" && !(mode === "--install" && approval === lock))
     throw new Error("Installation requires approval");
-  const name = `node-${process.arch}-${lock}`;
+  const name = `node-${process.arch}-${buildHash(source)}`;
   const folder = join(data, name);
   if (!lstatSync(data, { throwIfNoEntry: false })) {
     if (realpathSync(dirname(data)) !== dirname(data)) throw new Error("Linked data directory");

@@ -1,0 +1,817 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { connectLedger } from "../src/store/db.ts";
+import { allowUnrecorded, readRun, startRun } from "../src/store/report.ts";
+
+const order = {
+  id: "C1",
+  intent: "CHECK BEHAVIOR",
+  criteria: ["Submit visible"],
+  pages: ["/items"],
+  prerequisites: ["Viewer"],
+};
+const start = {
+  kind: "start",
+  command: "test",
+  ticket: "ABC-1",
+  criteria: order.criteria,
+  pages: order.pages,
+  cases: [order],
+  selected: ["C1"],
+};
+function workspace() {
+  const root = mkdtempSync(join(tmpdir(), "grading-"));
+  vi.stubEnv("HOME", root);
+  const data = join(root, ".dokimos");
+  mkdirSync(data, { mode: 0o700 });
+  writeFileSync(join(data, "config.toml"), '[app]\nbase_url="https://app.test"\nrevision="abc"\n', {
+    mode: 0o600,
+  });
+  const db = connectLedger(join(data, "ledger.db"));
+  onTestFinished(() => {
+    db.close();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { db, root };
+}
+test("one immutable start preserves full ticket scope and blocks unrecorded actions", () => {
+  const { db, root } = workspace();
+  expect(() => startRun(db, "trial", { ...start, selected: [] }, root)).toThrow(/selected/);
+  allowUnrecorded(db);
+  startRun(db, "trial", start, root);
+  expect(readRun(db, "trial")).toMatchObject([{ ...start, configured_revision: "abc", scoped: true }]);
+  expect(() => startRun(db, "trial", start, root)).toThrow(/start/i);
+  expect(() => allowUnrecorded(db)).toThrow(/active/i);
+});
+
+import { importRun, prepareBatch, record } from "../src/store/report.ts";
+
+const decision = {
+  kind: "decision",
+  case: "C1",
+  attempt: 1,
+  rule: "Current",
+  note: "Viewer verified",
+  expected: "Submit visible",
+  source: "User this run",
+  authorized: true,
+  verified: true,
+};
+const batch = { kind: "batch", case: "C1", attempt: 1, revision: "abc", record: "item1" };
+test("a rejected pair issues no ID, a committed batch is claimed once, and a crash keeps the record locked", () => {
+  const { db, root } = workspace();
+  startRun(db, "trial", start, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  expect(() => append([decision, { ...batch, attempt: 2 }])).toThrow(/attempt/i);
+  expect(readRun(db, "trial")).toHaveLength(1);
+  const id = append([decision, batch]).batch;
+  expect(id).toMatch(/^b\.[0-9a-f]{12}\.trial$/);
+  const a = prepareBatch(db, root, id),
+    b = prepareBatch(db, root, id);
+  expect(a.claim(["click"])).toBe(true);
+  expect(b.claim(["click"])).toBe(false);
+  expect(() => append({ ...decision, attempt: 2 })).not.toThrow();
+  expect(() => append({ ...batch, attempt: 2 })).toThrow(/locked/i);
+  const history = readRun(db, "trial");
+  const copy = workspace();
+  importRun(copy.db, "trial", history);
+  expect(() => prepareBatch(copy.db, copy.root, id)).toThrow(/replay|closed|active/i);
+  expect(() => append({ kind: "observation", batch: id, counts: {} })).toThrow(/browser|kind/i);
+});
+
+import * as v from "valibot";
+import { outcome } from "../src/core/models.ts";
+import { completedCases, report } from "../src/surface/report/index.ts";
+
+const counts = { console: 0, page: 0, http: 0, graphql_checked: 0, graphql_errors: 0, graphql_incomplete: 0 };
+function result(screenshot: string, overrides: Record<string, unknown> = {}) {
+  const r = v.parse(outcome, {
+    result: {
+      ok: true,
+      steps_completed: 1,
+      current_url: "",
+      matched_route: "/items",
+      evidence: counts,
+      screenshot_path: screenshot,
+      ...overrides,
+    },
+  }).result;
+  if (!r) throw new Error("Missing result.");
+  return r;
+}
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGJiYGAAAAAA///5C/FYAAAABklEQVQDAAAMAAMmccOwAAAAAElFTkSuQmCC",
+  "base64",
+);
+function shot(root: string, run = "trial", name = "proof") {
+  const path = `.dokimos/runs/${run}/${name}.png`;
+  mkdirSync(join(root, ".dokimos/runs", run), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, path), png, { mode: 0o600 });
+  return path;
+}
+function assess(id: string) {
+  return {
+    kind: "assessment",
+    case: "C1",
+    attempt: 1,
+    batch: id,
+    actual: "Submit visible",
+    decisive: true,
+    conclusion: "match",
+  };
+}
+test("ticket PASS needs a decisive screenshot on the target Page, still available at review", async () => {
+  const { root, db } = workspace();
+  const append = (value: unknown) => report(["trial", "--record", JSON.stringify(value)], "", root);
+  await append(start);
+  const id = await append([decision, batch]);
+  const live = prepareBatch(db, root, id);
+  expect(live.claim(["check"])).toBe(true);
+  const path = shot(root);
+  live.observe(result(path));
+  await append(assess(id));
+  const document = await report(["trial"], "", root);
+  expect(document).toContain("Ticket verdict PASS");
+  expect(await report(["trial"], "", root)).toEqual(document);
+  expect(completedCases(db, "trial", root)).toEqual(["C1"]);
+  writeFileSync(join(root, path), "not PNG");
+  expect(await report(["trial", "--finish"], "", root)).toContain("Ticket verdict BLOCKED");
+  expect(completedCases(db, "trial", root)).toEqual([]);
+  allowUnrecorded(db);
+  await expect(append({ ...decision, attempt: 2 })).rejects.toThrow(/closed/);
+});
+
+import { evaluateRun, nextCheck } from "../src/store/report.ts";
+
+const markers = {
+  account: ["#who", "Account"],
+  role: ["#role", "Viewer"],
+  agency: ["#where", "Agency"],
+  ready: ["h1", "Items"],
+  route: "/items",
+};
+const sample = {
+  ...decision,
+  conditions: "Same feed",
+  checkpoint: "Expected status",
+  live: markers,
+  revision: "abc",
+  intermittent: {
+    frequency: "1/2",
+    trigger: "Refresh",
+    impact: "Wrong status",
+    independence: "Distinct item",
+    threshold: 2,
+    rationale: "Two items",
+    generation: ["#cycle", "3"],
+    revision: "#revision",
+    target: "css:#status",
+    value: "text=Ready",
+  },
+};
+
+import { act } from "../src/core/models.ts";
+
+test("independent samples advance once to the declared threshold before grading", () => {
+  const { db, root } = workspace();
+  startRun(db, "trial", { ...start, cases: [{ ...order, intent: "REPRODUCE" }] }, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const id = append([sample, { ...batch, snapshot_id: "s3" }]).batch;
+  const cmd = v.parse(act, { steps: [{ op: "check", target: "css:#status", value: "text=Ready" }] });
+  const trial = prepareBatch(db, root, id);
+  trial.claim(["check"], cmd);
+  trial.observe(result(shot(root)), { generation: 3, live_checked: true });
+  const second = nextCheck(db, root, id);
+  expect(second?.decision.attempt).toEqual(2);
+  if (!second) return;
+  second.claim(["check"], cmd);
+  second.observe(result(shot(root, "trial", "step2")), { generation: 4, live_checked: true });
+  expect(nextCheck(db, root, second.batch.batch)).toBeUndefined();
+  append({ ...assess(second.batch.batch), attempt: 2 });
+  expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe("PASS");
+});
+
+test("a correction reopens exactly one requirement and requires a fresh dependent decision", () => {
+  const { db, root } = workspace();
+  startRun(db, "trial", { ...start, gaps: ["Viewer policy"], requirements: { g1: "C1" } }, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const answer = {
+    kind: "review",
+    item: "g1",
+    source: "user",
+    evidence: "Allowed",
+    reference: "Use this role",
+    resolved: ["Viewer policy"],
+  };
+  append(answer);
+  append(decision);
+  const amend = {
+    kind: "review",
+    item: "g1",
+    source: "correction",
+    reference: "trial:2",
+    evidence: "Role changed",
+  };
+  expect(() => append({ ...amend, reference: "trial:3" })).toThrow(/reference/);
+  const correction = append(amend);
+  expect(() => append(batch)).toThrow(/reopened/);
+  append({ ...answer, after: correction.entry });
+  expect(() => append(batch)).toThrow(/decision/);
+  expect(
+    append([
+      { ...decision, attempt: 2 },
+      { ...batch, attempt: 2 },
+    ]).batch,
+  ).toBeTruthy();
+});
+test("an opening review needs a passing observation, exact batch and actual result", () => {
+  const { db, root } = workspace();
+  startRun(db, "trial", { ...start, gaps: ["Visible?"], observations: { g1: "C1" } }, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const id = append([decision, batch]).batch,
+    view = prepareBatch(db, root, id);
+  view.claim(["check"]);
+  view.observe(result(shot(root)));
+  append(assess(id));
+  const answer = {
+    kind: "review",
+    source: "observation",
+    item: "g1",
+    resolved: ["Visible?"],
+    reference: id,
+    evidence: "Submit visible",
+  };
+  expect(() => append({ ...answer, evidence: "Other" })).toThrow(/exact/);
+  append(answer);
+  expect(evaluateRun(db, "trial", root).review.unresolved).toEqual([]);
+});
+
+import { finding } from "../src/surface/report/index.ts";
+
+test("Finding records require the matching failed batch and recheck every original image", async () => {
+  const { db, root } = workspace();
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  startRun(db, "trial", start, root);
+  const id = append([{ ...decision, conditions: "Viewer", checkpoint: "Form" }, batch]).batch;
+  const item = prepareBatch(db, root, id);
+  item.claim(["check"]);
+  const path = shot(root);
+  item.observe(result(path, { ok: false, check_failed: true, steps_completed: 0 }));
+  append({ ...assess(id), conclusion: "contradiction", actual: "Submit hidden" });
+  const add = [
+    "add",
+    "--route",
+    "/items",
+    "--title",
+    "Button",
+    "--symptom",
+    "Submit hidden",
+    "--batch",
+    id,
+    "--trigger",
+    "Load",
+  ];
+  const key = await finding(add, "", root);
+  expect(await finding(add, "", root)).toEqual(key);
+  expect(await finding(["list", "--route", "/items"], "", root)).toContain(`${key} OPEN`);
+  expect(await finding(["show", key], "", root)).toContain("Submit hidden");
+  writeFileSync(join(root, path), "gone");
+  expect(await finding(["show", key], "", root)).toContain("Evidence unavailable");
+  await expect(finding(add, "", root)).rejects.toThrow(/failure/);
+});
+
+test("risk preview groups duplicate smoke checks without opening a report", async () => {
+  const { root, db } = workspace();
+  const one = {
+    id: "A",
+    priority: "P1",
+    source: "User",
+    basis: "rule",
+    page: "/items",
+    risk: "Missing items",
+    conditions: "Viewer",
+    checkpoint: "Empty list",
+  };
+  const plan = {
+    kind: "plan",
+    mode: "smoke",
+    cases: [one, { ...one, id: "B" }, { ...one, id: "C", priority: "P2", risk: "Load" }],
+  };
+  const preview = await report(["dry", "--record", JSON.stringify(plan)], "", root);
+  expect(preview).toContain("B | CHECK BEHAVIOR | unknown | duplicate A");
+  expect(preview).toContain("Gap smoke priority");
+  expect(readRun(db, "dry")).toEqual([]);
+});
+test("prerequisite visits require a verified current example before issuing an ID", () => {
+  const { root, db } = workspace();
+  startRun(db, "trial", start, root);
+  const visit = {
+    number: 42,
+    selector: "#number",
+    example: 17,
+    live: { ...markers, release: ["#rev", "abc"] },
+  };
+  expect(() =>
+    record(
+      db,
+      "trial",
+      [
+        { ...decision, rule: "Prerequisite", expected: "Open /items/42" },
+        { ...batch, visit },
+      ],
+      { workspace: root },
+    ),
+  ).toThrow(/visit|route/i);
+});
+
+import * as fc from "fast-check";
+
+type Model = {
+  attempt: number;
+  locked: boolean;
+  readOnly: boolean;
+  revision: string;
+  epoch: number;
+  pass: boolean;
+  seen: boolean;
+  prior: boolean;
+};
+type Journal = ReturnType<typeof workspace> & { run: string; path: string };
+const commands = ["deploy", "refuse", "read", "interrupt", "crash", "write", "unsafe"] as const;
+type Action = (typeof commands)[number];
+function modelStep(action: Action, m: Model, { db, root, run, path }: Journal) {
+  const append = (input: unknown) => record(db, run, input, { workspace: root });
+  if (action === "deploy") {
+    m.prior = m.seen;
+    m.revision = `v${++m.epoch}`;
+    append({
+      kind: "deployment",
+      reason: "change",
+      components: [
+        {
+          source: "user",
+          component: "UI",
+          revision: m.revision,
+          observed_ms: Date.now(),
+          environment: "https://app.test",
+          correction: "",
+        },
+      ],
+    });
+    m.pass = false;
+    return;
+  }
+  const attempt = ++m.attempt;
+  const data = [
+    { ...decision, attempt },
+    { ...batch, attempt, revision: m.revision },
+  ];
+  if (m.locked) {
+    expect(() => append(data)).toThrow(/locked/);
+    return;
+  }
+  m.pass = false;
+  const id = append(data).batch;
+  const active = prepareBatch(db, root, id);
+  const fail = result(path, { ok: false, steps_completed: 0 });
+  if (action === "refuse") {
+    active.refusal(fail, "preflight", ["click"]);
+    return;
+  }
+  const write = action === "write" || action === "unsafe";
+  if (write && (m.readOnly || m.prior)) {
+    expect(() => active.claim(["click"])).toThrow(/read-only|deployment/);
+    return;
+  }
+  expect(active.claim([write ? "click" : "check"])).toBe(true);
+  if (write || action === "read") m.seen = true;
+  if (action === "crash") {
+    m.locked = true;
+    return;
+  }
+  if (action === "interrupt" || action === "unsafe") {
+    active.observe(fail);
+    m.locked = write;
+    m.readOnly = true;
+    return;
+  }
+  active.observe(result(path));
+  append({ ...assess(id), attempt });
+  m.pass = true;
+  m.readOnly = false;
+}
+test("random claim, rejection, crash, retry and deployment histories preserve locks and grades", async () => {
+  const data = workspace();
+  let index = 0;
+  const step = fc.constantFrom(...commands).map(
+    (action): fc.Command<Model, Journal> => ({
+      check: () => true,
+      run(m, j) {
+        modelStep(action, m, j);
+        expect(evaluateRun(j.db, j.run, j.root).results[0]?.verdict).toBe(m.pass ? "PASS" : "BLOCKED");
+      },
+      toString: () => action,
+    }),
+  );
+  await fc.assert(
+    fc.property(fc.commands([step], { maxCommands: 12, size: "large" }), (sequence) => {
+      const run = `trial${++index}`,
+        path = shot(data.root, run);
+      startRun(
+        data.db,
+        run,
+        { ...start, cases: [{ ...order, dependencies: ["UI"] }], unrecorded: { UI: "history unavailable" } },
+        data.root,
+      );
+      const model = {
+        attempt: 0,
+        locked: false,
+        readOnly: false,
+        revision: "abc",
+        epoch: 0,
+        pass: false,
+        seen: false,
+        prior: false,
+      };
+      fc.modelRun(() => ({ model, real: { ...data, run, path } }), sequence);
+    }),
+    { numRuns: 25, seed: 547 },
+  );
+}, 15000);
+
+test("a linked Finding stays OPEN until every affected Page passes one verification run, then reopens on regression", async () => {
+  const { root, db } = workspace();
+  const pages = ["/items", "/drafts"];
+  const call = (...args: string[]) => finding(args, "", root);
+  const common = ["--trigger", "Load", "--dependency", "Form"];
+  let key = "";
+  async function check(run: string, revision: string, failed: boolean) {
+    writeFileSync(
+      join(root, ".dokimos/config.toml"),
+      `[app]\nbase_url="https://app.test"\nrevision="${revision}"\n`,
+    );
+    const cases = pages.map((page, index) => ({
+      ...order,
+      pages: [page],
+      id: `C${index}`,
+      intent: failed ? "CHECK BEHAVIOR" : "VERIFY FIX",
+    }));
+    startRun(db, run, { ...start, cases, pages, selected: cases.map((c) => c.id) }, root);
+    const append = (data: unknown) => record(db, run, data, { workspace: root });
+    for (const [i, route] of pages.entries()) {
+      const c = `C${i}`;
+      const id = append([
+        { ...decision, case: c, checkpoint: "Form", conditions: "Viewer" },
+        { ...batch, case: c, revision },
+      ]).batch;
+      const current = prepareBatch(db, root, id);
+      current.claim(["check"]);
+      current.observe(result(shot(root, run, c), { matched_route: route }));
+      append({
+        ...assess(id),
+        case: c,
+        actual: failed ? "Hidden" : "Submit visible",
+        conclusion: failed ? "contradiction" : "match",
+        finding: key,
+        match_basis: "Shared form",
+      });
+      if (failed) {
+        const saved = await call(
+          "add",
+          "--title",
+          "Form",
+          "--route",
+          route,
+          "--symptom",
+          "Hidden",
+          "--batch",
+          id,
+          ...common,
+        );
+        expect(saved).toEqual(key || saved);
+        key = saved;
+      } else {
+        const proof = await call("verify", key, "--run", run, ...common);
+        expect(proof).toContain(i === 0 ? "OPEN" : "VERIFIED FIXED");
+        expect(proof).toContain(`Covered ${i + 1}/2`);
+      }
+    }
+  }
+  await check("old", "a", true);
+  await check("new", "b", false);
+  await check("regression", "c", true);
+  expect(await call("show", key)).toContain("OPEN → VERIFIED FIXED → REOPENED");
+});
+
+test("a shared setting is required and may not be replaced with an ordinary user assertion", () => {
+  const { db, root } = workspace();
+  startRun(db, "trial", { ...start, cases: [{ ...order, shared: ["taxRule"] }] }, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  expect(() => append([decision, batch])).toThrow(/shared/i);
+  expect(readRun(db, "trial")).toHaveLength(1);
+});
+test("reject unsafe passive scopes and invalid snapshot IDs before admission", () => {
+  const { db, root } = workspace();
+  const begin = (overrides: object) =>
+    startRun(db, "trial", { ...start, cases: [{ ...order, ...overrides }] }, root);
+  expect(() => begin({ api: { method: "POST", path: "/login", status: 200 } })).toThrow();
+  expect(() => begin({ accessibility: { region: "iframe[id]" } })).toThrow();
+});
+test("an assessment from the wrong Page stays BLOCKED, and transitions require two separate images", () => {
+  const { db, root } = workspace();
+  for (const [run, route, separate] of [
+    ["wrong", "/other", true],
+    ["same", "/items", false],
+    ["proper", "/items", true],
+  ] as const) {
+    startRun(db, run, { ...start, cases: [{ ...order, transition: true }] }, root);
+    const append = (data: unknown) => record(db, run, data, { workspace: root });
+    const id = append([decision, batch]).batch,
+      first = prepareBatch(db, root, id);
+    first.claim(["check"]);
+    first.observe(result(shot(root, run)));
+    const second = append(batch).batch,
+      after = prepareBatch(db, root, second);
+    after.claim(["click"]);
+    after.observe(result(shot(root, run, separate ? "next" : "proof"), { matched_route: route }));
+    append(assess(second));
+    expect(evaluateRun(db, run, root).results[0]?.verdict).toBe(run === "proper" ? "PASS" : "BLOCKED");
+  }
+});
+test("one uncertain classification can be corrected, three automation faults block only their Page", () => {
+  const { db, root } = workspace();
+  const cases = ["a", "b", "c", "d", "e"].map((id) => ({
+    ...order,
+    id,
+    pages: id === "e" ? ["/other"] : ["/items"],
+  }));
+  startRun(
+    db,
+    "errors",
+    { ...start, cases, pages: ["/items", "/other"], selected: cases.map((c) => c.id) },
+    root,
+  );
+  const append = (data: unknown) => record(db, "errors", data, { workspace: root });
+  const fault = { kind: "fault", attempt: 1, basis: "browser interrupted", cause: "renderer" };
+  for (const item of cases.slice(0, 3)) {
+    append({ ...decision, case: item.id });
+    append({ ...fault, case: item.id, category: "unknown" });
+    expect(() => append({ ...decision, case: item.id, attempt: 2 })).toThrow(/unknown/i);
+    append({ ...fault, case: item.id, category: "automation", independent_evidence: "Browser log" });
+  }
+  expect(() => append({ ...decision, case: "d" })).toThrow(/Page/);
+  expect(() => append({ ...decision, case: "e" })).not.toThrow();
+  append({ ...fault, case: "e", category: "safety" });
+  expect(() => append({ ...decision, case: "e", attempt: 2 })).toThrow(/safety/i);
+});
+
+test("a safety stop after dispatch closes admission before any further decision", () => {
+  const { db, root } = workspace();
+  startRun(db, "trial", start, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const live = prepareBatch(db, root, append([decision, batch]).batch);
+  live.claim(["click"]);
+  live.observe(result(shot(root), { ok: false, error: "raw private error" }), { safety: true });
+  expect(JSON.stringify(readRun(db, "trial"))).not.toContain("raw private error");
+  expect(() => append({ ...decision, attempt: 2 })).toThrow(/safety/i);
+});
+test("ticket inference allows only the linked read, refresh removes that authority", () => {
+  const { db, root } = workspace();
+  const inferred = { ...decision, rule: "Ticket + Code", source: "Ticket + Code ABC-1" };
+  startRun(db, "trial", { ...start, jira: { inferred: { C1: [inferred.expected, inferred.source] } } }, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const id = append([inferred, batch]).batch;
+  const issued = prepareBatch(db, root, id);
+  expect(() => issued.claim(["click"])).toThrow(/read-only/i);
+  expect(issued.claim(["check"])).toBe(true);
+  issued.observe(result(shot(root)));
+  append({ kind: "refresh-jira" });
+  append(assess(id));
+  expect(completedCases(db, "trial", root)).toEqual([]);
+  expect(() =>
+    append([
+      { ...inferred, attempt: 2 },
+      { ...batch, attempt: 2 },
+    ]),
+  ).toThrow();
+});
+
+test("every batch in a recovery attempt stays read-only even after its first clean check", () => {
+  const { root, db } = workspace();
+  startRun(db, "trial", start, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const id = append([decision, batch]).batch,
+    failed = prepareBatch(db, root, id);
+  failed.claim(["check"]);
+  failed.observe(result(shot(root), { ok: false, steps_completed: 0 }));
+  const next = { ...batch, attempt: 2 };
+  const retry = prepareBatch(db, root, append([{ ...decision, attempt: 2 }, next]).batch);
+  retry.claim(["check"]);
+  retry.observe(result(shot(root, "trial", "read")));
+  const risky = prepareBatch(db, root, append(next).batch);
+  expect(() => risky.claim(["click"])).toThrow(/read-only/);
+  const fresh = prepareBatch(
+    db,
+    root,
+    append([
+      { ...decision, attempt: 3 },
+      { ...batch, attempt: 3 },
+    ]).batch,
+  );
+  expect(fresh.claim(["click"])).toBe(true);
+});
+test("never credit an attempt with missing observations, even after a successful second batch", () => {
+  const { db, root } = workspace();
+  startRun(db, "trial", start, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  append([decision, batch]);
+  const id = append(batch).batch,
+    current = prepareBatch(db, root, id);
+  current.claim(["check"]);
+  current.observe(result(shot(root)));
+  append(assess(id));
+  expect(completedCases(db, "trial", root)).toEqual([]);
+});
+test("mid-run component versions retain only rechecked conditions and reject replayed writes", () => {
+  const { db, root } = workspace();
+  startRun(db, "trial", { ...start, cases: [{ ...order, dependencies: ["UI", "API"] }] }, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const deploy = (api: string) => {
+    const now = Date.now();
+    const component = (name: string, revision: string) => ({
+      component: name,
+      revision,
+      observed_ms: now,
+      environment: "https://app.test",
+      source: "user",
+      correction: "",
+    });
+    append({
+      kind: "deployment",
+      reason: "change",
+      components: [component("UI", "abc"), component("API", api)],
+      checked: { C1: { observed_ms: now, source: "user", conditions: "Viewer" } },
+    });
+  };
+  deploy("one");
+  const id = append([{ ...decision, conditions: "Viewer" }, batch]).batch,
+    live = prepareBatch(db, root, id);
+  live.claim(["click"]);
+  live.observe(result(shot(root)));
+  append(assess(id));
+  deploy("one");
+  expect(completedCases(db, "trial", root)).toEqual(["C1"]);
+  deploy("two");
+  expect(completedCases(db, "trial", root)).toEqual([]);
+  const repeated = append([
+    { ...decision, attempt: 2 },
+    { ...batch, attempt: 2 },
+  ]).batch;
+  expect(() => prepareBatch(db, root, repeated).claim(["click"])).toThrow(/replay/);
+});
+
+test("reset counts are recorded once and an explanation resolves only the reported background activity", () => {
+  const { root, db } = workspace();
+  startRun(db, "trial", start, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const seen = {
+    kind: "review",
+    reset_id: "a".repeat(16),
+    counts: { unassigned_http: 1 },
+    evidence: "Confirmed unrelated page refresh",
+  };
+  append(seen);
+  expect(evaluateRun(db, "trial", root).review.pending.size).toBe(0);
+  expect(() => append(seen)).toThrow(/already/);
+  append({ ...seen, reset_id: "b".repeat(16), evidence: "" });
+  expect(evaluateRun(db, "trial", root).review.pending.size).toBe(1);
+});
+test("a user can accept a prerequisite startup notice but cannot erase case activity", () => {
+  const { root, db } = workspace();
+  startRun(db, "trial", start, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  for (const attempt of [1, 2]) {
+    const setup = attempt === 1;
+    const id = append([
+      { ...decision, attempt, rule: setup ? "Prerequisite" : "Current" },
+      { ...batch, attempt },
+    ]).batch;
+    const current = prepareBatch(db, root, id);
+    current.claim([setup ? "goto" : "check"]);
+    current.observe(result(shot(root), { evidence: { ...counts, console: 1 } }));
+    const resolved = [`console in ${id}`];
+    const item = {
+      kind: "review",
+      resolved,
+      source: "user",
+      reference: "Recognized",
+      evidence: "Opening message",
+    };
+    if (setup) {
+      append(item);
+      continue;
+    }
+    expect(() => append(item)).toThrow(/opening/);
+    expect(() => append({ kind: "review", acknowledged: resolved })).toThrow(/evidence/);
+    append({ kind: "review", acknowledged: resolved, evidence: "Investigating" });
+    append({ ...assess(id), attempt });
+    expect(completedCases(db, "trial", root)).toEqual([]);
+  }
+});
+
+test("reports link each criterion and Page to selected cases and name uncovered work", async () => {
+  const { db, root } = workspace();
+  startRun(
+    db,
+    "trial",
+    {
+      ...start,
+      pages: ["/items", "/missing"],
+      criteria: ["Submit visible", "Save"],
+      gaps: ["No route hint"],
+      advisories: { g1: "mapping" },
+    },
+    root,
+  );
+  const doc = await report(["trial"], "", root);
+  expect(doc).toContain("Ticket verdict BLOCKED");
+  expect(doc).toContain('"Submit visible":["C1"]');
+  expect(doc).toContain("/missing uncovered");
+  expect(doc).toContain("No route hint");
+});
+
+import { verifyChecks } from "../src/store/report.ts";
+
+test("grouped row checks bind exact selectors to independent cases and issue a separate receipt for each", () => {
+  const { root, db } = workspace();
+  const row = "s7:e4";
+  const cases = ["Paid", "Save available"].map((expected, i) => ({
+    ...order,
+    protected: true,
+    id: `C${i + 1}`,
+    criteria: [expected],
+  }));
+  startRun(
+    db,
+    "trial",
+    { ...start, cases, criteria: cases.flatMap((c) => c.criteria), selected: ["C1", "C2"] },
+    root,
+  );
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const live = {
+    ...markers,
+    release: ["#build", "abc"],
+    state: ["#state", "Ready"],
+    identity: ["#identity", "Sample"],
+  };
+  append({ ...decision, expected: "Paid", live });
+  const items = cases.map((c, i) => ({
+    case: c.id,
+    attempt: 1,
+    expected: c.criteria[0],
+    target: i ? "css:#save" : "css:#status",
+    value: i ? "enabled" : "text=Paid",
+    authorized: true,
+    independent: true,
+  }));
+  const id = append({
+    kind: "checks",
+    batch: { case: "C1", attempt: 1, revision: "abc", record: "sample", snapshot_id: "s7", row },
+    items,
+  }).batch;
+  const p = prepareBatch(db, root, id),
+    steps = items.map((i) => ({ op: "check", target: i.target, value: i.value, scope: row }));
+  const cmd = v.parse(act, { steps, snapshot_id: "s7", screenshot: true });
+  expect(() => verifyChecks(p.batch, { ...cmd, steps: cmd.steps.toReversed() })).toThrow();
+  verifyChecks(p.batch, cmd);
+  p.claim(["check"]);
+  p.observe(result(shot(root)), { live_checked: true });
+  const next = nextCheck(db, root, id);
+  expect(next?.decision.case).toBe("C2");
+  if (!next) return;
+  next.claim(["check"]);
+  next.observe(result(shot(root, "trial", "second")), { live_checked: true });
+  append(assess(id));
+  append({ ...assess(next.batch.batch), case: "C2" });
+  expect(completedCases(db, "trial", root)).toEqual(["C1", "C2"]);
+});
+
+test.each([
+  { item: "q1" },
+  { item: "q1", source: "user", counts: { unassigned_http: 1 } },
+  { source: "correction", evidence: "Wrong", after: 7 },
+  { item: "q1", source: "observation", resolved: ["Required?"], reference: "wrong", evidence: "Only login" },
+])("an edited legacy review never removes a blocker without prior source evidence", (bad) => {
+  const { db, root } = workspace();
+  const history = [
+    { ...start, questions: ["Required?"] },
+    { kind: "review", ...bad },
+  ];
+  importRun(db, "history", history);
+  const { review } = evaluateRun(db, "history", root);
+  expect(review.unresolved).toEqual([["q1", "Required?"]]);
+  expect([...review.pending]).toContain("Invalid saved review at entry 2");
+});

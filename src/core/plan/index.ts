@@ -1,0 +1,203 @@
+import { fence, mask } from "../sanitize.ts";
+import { digest, insist, type Plan, type Planned } from "./_model.ts";
+import { blocked } from "./_save.ts";
+
+export { checkPlan, seed } from "./_inventory.ts";
+export { type Citation, checked, inventory, type Plan } from "./_model.ts";
+export { confirm, update } from "./_save.ts";
+
+type Choice = {
+  mode?: "smoke" | "regression" | "comprehensive";
+  size?: number;
+  command?: "test" | "run";
+  named?: string[];
+  done?: Set<string>;
+  link?: string;
+};
+function caseDigest(plan: Plan, c: Planned) {
+  const { after_runs, edited, ...content } = c;
+  return digest([
+    content,
+    plan.obligations
+      .filter((o) => c.obligation_ids.includes(o.id))
+      .map((o) => [o.id, o.digest, o.text, o.source]),
+  ]);
+}
+export function forRun(plan: Plan, c: Planned) {
+  const { id, intent } = c;
+  const claims = plan.obligations
+    .filter((o) => o.origin === "jira" && c.obligation_ids.includes(o.id))
+    .map((o) => o.text);
+  const criteria = claims.length ? claims : c.status === "PLANNED" ? [c.expected] : [];
+  return {
+    id,
+    intent,
+    criteria: [...new Set(criteria)],
+    pages: c.pages,
+    prerequisites: c.prerequisites,
+    transition: c.transition,
+    protected: c.protected,
+    shared: c.shared,
+    dependencies: c.dependencies,
+    fix_components: c.fix_components,
+    intent_basis: c.intent_basis,
+    api: c.api,
+    accessibility: c.accessibility,
+    plan_digest: caseDigest(plan, c),
+    blocked: !!blocked(c),
+  };
+}
+const lowest = { smoke: "P1", regression: "P2", comprehensive: "P3" };
+function choose(plan: Plan, { mode = "regression", size = 0, named, done, command }: Choice) {
+  insist(Number.isSafeInteger(size) && size >= 0 && size <= 1000);
+  if (command === "test") return scope(plan, named, done);
+  const eligible = plan.cases.filter((c) => !blocked(c));
+  if (named) {
+    insist(
+      !done &&
+        named.length > 0 &&
+        new Set(named).size === named.length &&
+        named.every((k) => eligible.some((c) => k === c.id)),
+      "Select named, unblocked cases once.",
+    );
+    return named;
+  }
+  const automated = new Set(plan.obligations.filter((o) => o.disposition === "automated").map((o) => o.id));
+  const rank = (c: Planned) => Number(c.obligation_ids.every((id) => automated.has(id)));
+  const all = eligible
+    .filter((c) => !done?.has(c.id) && c.priority <= lowest[mode])
+    .sort((a, b) => a.priority.localeCompare(b.priority) || rank(a) - rank(b));
+  const limit = size || (mode === "smoke" ? Math.max(7, all.filter((c) => c.priority === "P0").length) : 20);
+  insist(all.length, "No eligible case remains in this mode.");
+  return all.slice(0, limit).map((c) => c.id);
+}
+export function select(plan: Plan, opts: Choice = {}) {
+  insist(plan.final, "Finalize this plan before starting a run.");
+  const selected = choose(plan, opts);
+  const cases = plan.cases
+    .filter((c) => opts.command !== "test" || selected.includes(c.id))
+    .map((c) => forRun(plan, c));
+  const claims =
+    opts.command === "test"
+      ? plan.obligations.filter(
+          (o) => o.origin === "jira" && !["excluded", "outside_browser"].includes(o.disposition),
+        )
+      : [];
+  return {
+    kind: "start",
+    command: opts.command ?? "run",
+    ticket: plan.ticket,
+    selected,
+    cases,
+    plan_link: opts.link ?? "",
+    ...notices(plan, selected, opts),
+    criteria: [...new Set([...claims.map((o) => o.text), ...cases.flatMap((c) => c.criteria)])],
+    pages: [...new Set([...claims.map((o) => o.page).filter(Boolean), ...cases.flatMap((c) => c.pages)])],
+  };
+}
+export function render(plan: Plan) {
+  const out = [
+    `# Test Plan · ${plan.plan_id}`,
+    "",
+    `${plan.target} · ${plan.final ? "Final" : "Draft"}`,
+    "",
+    "## Affected Views",
+  ];
+  for (const page of plan.pages)
+    out.push(`- ${page.route} ${page.component} ${page.views.join(", ")} ${page.reason}`.trim());
+  out.push("", "## Cases");
+  for (const c of plan.cases) {
+    out.push(
+      "",
+      `### ${c.id} · ${c.priority} · ${c.status} · ${c.intent}`,
+      `Checks ${c.obligation_ids.join(", ")} on ${c.pages.join(", ")}`,
+    );
+    for (const field of ["prerequisites", "steps", "expected", "source", "proof", "reason"] as const)
+      if (c[field].length) out.push("", `**${field}** ${String(c[field])}`);
+  }
+  out.push("", "## Coverage Ledger");
+  for (const o of plan.obligations)
+    out.push(`- ${o.id} [${o.disposition}] ${o.text} ${o.source} ${o.reason}`.trim());
+  sections(plan, out);
+  return `${mask(out.join("\n"))}\n`;
+}
+function sections(plan: Plan, out: string[]) {
+  out.push(
+    "",
+    "## Exclusions",
+    ...plan.obligations
+      .filter((o) => ["excluded", "outside_browser"].includes(o.disposition))
+      .map((o) => `- ${o.id} ${o.reason}`),
+    "",
+    "## Gaps",
+    ...plan.gaps.map((g) => `- ${g.text}`),
+    "",
+    "## Notes",
+    ...plan.notes,
+    "",
+    "## Linked runs",
+    ...plan.run_ids,
+  );
+}
+export function describe(plan: Plan) {
+  const totals = new Map<string, number>();
+  for (const row of plan.obligations) totals.set(row.disposition, (totals.get(row.disposition) ?? 0) + 1);
+  const rows = plan.obligations.map((o) => `${o.id} ${o.text} [${o.disposition}]`);
+  return `${plan.obligations.length} Obligations: ${Array.from(totals, ([k, n]) => `${k} ${n}`).join(", ")}\n${fence(rows.join("\n"), { maxLines: 100 })}`;
+}
+
+function scope(plan: Plan, named?: string[], done?: Set<string>) {
+  insist(!named && !done && plan.ticket, "Use the full ticket scope.");
+  const claims = new Set(plan.obligations.filter((o) => o.origin !== "map").map((o) => o.id));
+  const ids = plan.cases
+    .filter((c) => c.status !== "UNCONFIRMED" || c.obligation_ids.some((id) => claims.has(id)))
+    .map((c) => c.id);
+  insist(ids.length, "Include at least one ticket claim.");
+  return ids;
+}
+
+function notices(plan: Plan, selected: string[], opts: Choice) {
+  const gaps = plan.gaps.map((g) => g.text);
+  const advisories: Record<string, string> = {};
+  plan.gaps.forEach((g, i) => {
+    if (g.advisory) advisories[`g${i + 1}`] = g.advisory;
+  });
+  const lead = (text: string) => {
+    advisories[`g${gaps.push(text)}`] = "lead";
+  };
+  const exclusions = [],
+    outside_browser = [];
+  const linked = new Set(plan.cases.flatMap((c) => c.obligation_ids));
+  let pending = 0;
+  for (const o of plan.obligations) {
+    const note = `${o.id} ${o.text} (${o.disposition}) ${o.reason}`.trim();
+    if (o.disposition === "excluded") exclusions.push(note);
+    else if (o.disposition === "outside_browser") outside_browser.push(note);
+    else if (o.disposition === "partial") gaps.push(note);
+    else if (!linked.has(o.id) && !["covered", "automated"].includes(o.disposition)) {
+      if (o.origin === "map") pending++;
+      else gaps.push(note);
+    }
+  }
+  if (pending) lead(`Source Map rules and suggested values without a case: ${pending}.`);
+  const questions = prompts(plan, selected, opts, lead, gaps);
+  return { exclusions, outside_browser, questions, advisories, gaps };
+}
+function prompts(plan: Plan, selected: string[], opts: Choice, lead: (s: string) => void, gaps: string[]) {
+  const result = [];
+  for (const c of plan.cases) {
+    if (!selected.includes(c.id)) {
+      if (opts.command === "test") lead(`${c.id} Candidate Rule: ${c.expected} (basis: ${c.source})`);
+      else if (!opts.done?.has(c.id))
+        gaps.push(`${c.id} deferred: ${blocked(c) || "outside the selected batch"}`);
+      continue;
+    }
+    if (c.intent === "UNCONFIRMED") result.push(`Confirm the intent for ${c.id}`);
+    if (c.status === "UNCONFIRMED") result.push(`Confirm the expected result for ${c.id}`);
+    if (c.api || c.accessibility?.required)
+      result.push(
+        `${c.id}: confirm ${c.api ? "the API status" : "the accessibility rule"} for this run. Approve Live Effects separately.`,
+      );
+  }
+  return result;
+}

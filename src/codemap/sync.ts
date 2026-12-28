@@ -101,7 +101,15 @@ export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Opti
   const seeded = publish(mapDbPath, { scans, graph, now, generation, stamp: cache.stamp }, () => {
     for (const input of inputs) input.validate();
   });
+  const totals = new Map<string, number>();
+  for (const { repo } of graph.nodes) totals.set(repo, (totals.get(repo) ?? 0) + 1);
   return {
+    sources: scans.map(({ repo, missing, files }) => ({
+      id: repo.id,
+      missing,
+      files: files.length,
+      nodes: totals.get(repo.id) ?? 0,
+    })),
     generation,
     seeded,
     pages: graph.seeds.size,

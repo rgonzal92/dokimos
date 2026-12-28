@@ -26,8 +26,8 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
    Record the application revision separately as unknown until observed.
    Per claim list prior rule, consumer, checkpoint, proof and PLANNED, UNCONFIRMED or BLOCKED. If no safe case remains, save the reasons and proceed to the end question.
    Follow the shared layout and complete its “Before saving” checks. Keep values and paths local.
-3. Save a new private plan under `.dokimos/plans/`. First read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` before writing anything. Name it `<ticket-or-slug>-smoke-<unique>`. Choose a fresh name on collision. Finish with a save that Dokimos accepts as final.
+3. Save a new private plan through the launcher. First read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` before writing anything. Name it `<ticket-or-slug>-smoke-<unique>`. Choose a fresh name on collision. Finish with a save that Dokimos accepts as final.
 4. If goals or rules remain unresolved, ask once, listing every UNCONFIRMED suggestion with its basis, missing or conflicting rules and ambiguous goals by ID. Write each confirmation or correction into this plan with `plans confirm` from the ledger guide, with the user as its source. Confirming a goal alone never changes Status or Expected. Unanswered cases stay UNCONFIRMED.
-   Report the plan path, the printed counts and the gaps. Tell the user to review the plan and ask here for any change, then use `/dokimos:run <path>`.
+   Report the plan ID, the printed counts and the gaps. Tell the user to review the plan and ask here for any change, then use `/dokimos:run <plan>`.
 
 Planning produces no test verdict. Every PASS or FAIL requires a screenshot and a passive error summary from a live run.

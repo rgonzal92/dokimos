@@ -35,9 +35,9 @@ plugin builder requires manual review and redaction.
 
 `dokimos mcp` also exposes one strictly read-only `map_query` tool (`find`,
 `trace`, `impact`, `unresolved`, `context`) over the existing stdio connection
-so warm lookup queries avoid repeated Python and launcher startup overhead.
-`map_query` reads saved map data exclusively through bounded `db.snapshot()`
-connections on a worker thread, never mutates `state.db`, and never launches
+so warm lookup queries avoid repeated launcher startup.
+`map_query` reads saved map data through an isolated process with a deadline,
+never mutates the saved Source Map, and never launches
 Playwright (which remains lazy until a `browser_*` call arrives). For routes,
 symbols and relative or repository-qualified file paths, `context` renders the
 same Context Packet as the offline command `context --no-sync`. It never syncs,

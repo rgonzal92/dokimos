@@ -11,8 +11,7 @@ Offline replay shows the same Gap without contacting the application.
 
 ## Evidence
 
-Run `uv run --no-sync python -m pytest -qs tests/trial_readback.py`
-with system Chromium. This optional trial uses a synthetic loopback service
+The original trial used a synthetic loopback service
 and a browser session in an isolated world. The service counts requests.
 
 In six trials with Chromium 159, a normal fetch sent one GET. Closing a
