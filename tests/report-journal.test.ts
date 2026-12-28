@@ -679,6 +679,22 @@ test.each([
   if (allowed) expect(claim()).toBe(true);
   else expect(claim).toThrow(/deployment changed/);
 });
+test.each([
+  [{ background_incomplete: 2, background_failed: 1 }, false, ["C1"]],
+  [{ background_incomplete: 1 }, true, []],
+  [{ graphql_incomplete: 1, incomplete_pending: 1 }, false, []],
+  [{ incomplete_requests: 1 }, false, []],
+])("unfinished requests %o with GraphQL required %s decide the case", (extra, graphql_required, passed) => {
+  const { db, root } = workspace();
+  startRun(db, "trial", start, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const id = append([decision, { ...batch, graphql_required }]).batch,
+    current = prepareBatch(db, root, id);
+  current.claim(["check"]);
+  current.observe(result(shot(root), { evidence: { ...counts, ...extra } }));
+  append(assess(id));
+  expect(completedCases(db, "trial", root)).toEqual(passed);
+});
 test("never credit an attempt with missing observations, even after a successful second batch", () => {
   const { db, root } = workspace();
   startRun(db, "trial", start, root);

@@ -6,6 +6,7 @@ export type Config = ReturnType<typeof loadConfig>;
 export type Options = {
   settle: () => Promise<void>;
   check: () => Promise<void>;
+  gesture?: (active: boolean) => void;
   config: () => Config;
   expire?: (reason: string) => void;
 };

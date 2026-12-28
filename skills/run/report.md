@@ -247,6 +247,8 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    `"graphql_required":true` in that batch. Missing or incomplete
    checks block that Attempt even if later traffic succeeds. Verify the
    intended operation independently. A count alone cannot identify it.
+   In that batch only a listed `background_operations` entry or a subscription
+   stays out of the count. Other polls block it too.
    The subset `graphql_during_load` cannot prove the required operation.
    Keep `frame_load_incomplete` blocked even if a later read succeeds.
    For a case with `api` or `accessibility`, keep the plan fields in start.

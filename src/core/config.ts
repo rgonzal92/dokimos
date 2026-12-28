@@ -27,12 +27,18 @@ const required = v.pipe(
   text,
   v.check((s) => !!s.trim()),
 );
+const helper = v.pipe(
+  text,
+  v.regex(/^[a-zA-Z_$][a-zA-Z0-9_$*]{0,63}$/),
+  v.check((pattern) => pattern.split("*").length <= 2),
+);
 const appSchema = v.strictObject({
   base_url: text,
   allowed_hosts: list,
   auth_hosts: list,
   ignore_noise: list,
   graphql_paths: v.optional(v.array(route), () => []),
+  background_operations: v.optional(v.pipe(v.array(helper), v.maxLength(100)), () => []),
   revision: v.optional(v.pipe(text, v.check(validRevision)), ""),
 });
 const repo = v.strictObject({
@@ -46,16 +52,11 @@ const mapLimits = {
   discovery_excerpts: [1, 30, 10],
   discovery_excerpt_lines: [10, 500, 200],
 } as const;
-const browserLimits = { settle_timeout_seconds: [2, 10, 2], wait_timeout_seconds: [4, 15, 4] } as const;
+const browserLimits = { settle_timeout_seconds: [2, 30, 10], wait_timeout_seconds: [4, 15, 4] } as const;
 type Range = readonly [number, number, number];
 function bounded([min, max, fallback]: Range) {
   return v.optional(v.pipe(integer, v.minValue(min), v.maxValue(max)), fallback);
 }
-const helper = v.pipe(
-  text,
-  v.regex(/^[a-zA-Z_$][a-zA-Z0-9_$*]{0,63}$/),
-  v.check((pattern) => pattern.split("*").length <= 2),
-);
 const map = v.strictObject({
   permission_helpers: v.optional(v.pipe(v.array(helper), v.maxLength(16)), () => []),
   discovery_lookups: bounded(mapLimits.discovery_lookups),

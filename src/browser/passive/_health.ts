@@ -1,6 +1,7 @@
 import type { CDPSession, Frame, Page, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
 import { bounded } from "../_timeout.ts";
+import { noise } from "./_background.ts";
 
 type Config = ReturnType<typeof loadConfig>;
 const local401 = "HTTP 401 interrupted the action. Sign-in verified. Never replay.";
@@ -48,7 +49,7 @@ export async function verifyPage(page: Page, cfg: Config): Promise<"VALID" | "EX
     expired ||= frame === page.mainFrame() && signInUrl(cfg.app, frame.url());
   };
   const started = (req: import("playwright-core").Request) => {
-    if (["fetch", "xhr"].includes(req.resourceType())) pending.add(req);
+    if (["fetch", "xhr"].includes(req.resourceType()) && !noise(cfg.app, req.url())) pending.add(req);
   };
   const done = (req: object) => {
     pending.delete(req);

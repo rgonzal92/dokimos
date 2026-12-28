@@ -133,7 +133,8 @@ picker is open, inspect its options before choosing one.
 `wait_timeout_seconds` (4 to 15, default 4). This resolves the wait and settle
 item deferred above, because slow staging responses left
 `incomplete_requests` and `graphql_incomplete` that no later check could
-clear. They are upper limits. A quiet page still returns after 50 ms, and a
+clear. ADR 0001 later raised the settle limit to 2 to 30 seconds, default 10.
+They are upper limits. A quiet page still returns after 50 ms, and a
 response slower than the limit still blocks. Neither setting grants an
 approval. Both are part of the Shared Browser identity, so a changed limit
 needs a release first.

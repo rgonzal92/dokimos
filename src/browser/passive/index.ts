@@ -1,4 +1,3 @@
-import { matchesGlob } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AccessibilityCheck, accessibility } from "./_accessibility.ts";
 import { stability } from "./_stability.ts";
@@ -11,6 +10,7 @@ export type { ApiCheck, ApiResult } from "./_api.ts";
 
 import type { ConsoleMessage, Dialog, Frame, Page, Request, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
+import { Background, noise } from "./_background.ts";
 import { Health, HealthError } from "./_health.ts";
 import { Notices } from "./_notices.ts";
 import { saveRaw } from "./_raw.ts";
@@ -83,7 +83,10 @@ export class Monitor {
   #loading = false;
   #run = "";
   #last = 0;
-  readonly #background = new Set<Request>();
+  readonly #idle = new Set<Request>();
+  readonly #polls: Background;
+  readonly #overdue = new WeakSet<Request>();
+  #required = false;
   readonly #active = new Map<Request, State>();
   readonly #reading = new Map<Request, State>();
   readonly #frames = new Set<Frame>();
@@ -97,13 +100,25 @@ export class Monitor {
       Object.values(this.#events.counts).some(Boolean)
     );
   }
+  #spare({ traffic }: State) {
+    return traffic.quiet || (!this.#required && this.#polls.repeats(traffic));
+  }
+  #pending() {
+    const active = [...this.#active].filter(([, state]) => state.assigned && state.fetch);
+    return new Map([...active, ...this.#reading]);
+  }
   get #busy() {
-    for (const state of this.#active.values()) if (state.assigned && state.fetch) return true;
-    return !!(this.#health.popupPending || this.#reading.size || this.#frames.size || this.#documents.size);
+    for (const [request, state] of this.#pending())
+      if (!this.#overdue.has(request) && !this.#spare(state)) return true;
+    for (const request of this.#documents) if (!this.#overdue.has(request)) return true;
+    return this.#health.popupPending || this.#frames.size > 0;
+  }
+  gesture(active: boolean) {
+    this.#polls.gesture(active);
   }
   checkpoint() {
-    const pending = this.#background.size;
-    this.#background.clear();
+    const pending = this.#idle.size;
+    this.#idle.clear();
     const { counts } = this.take();
     if (pending) counts.incomplete_requests = pending;
     return Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0));
@@ -114,6 +129,7 @@ export class Monitor {
     this.#now = now;
     this.#workspace = workspace;
     this.#events = new Events(now());
+    this.#polls = new Background(cfg.app, now);
     this.#notices = new Notices(page, cfg.app);
     page.on("console", this.#console).on("pageerror", this.#error).on("download", this.#download);
     this.#health = new Health(page, cfg, now, (key) =>
@@ -139,7 +155,8 @@ export class Monitor {
       .off("requestfailed", this.#end)
       .off("dialog", this.#dialog);
   }
-  begin(runId: string, batch = runId) {
+  begin(runId: string, batch = runId, required = false) {
+    this.#required = required;
     this.#run = runId;
     this.#batch = batch;
     this.#health.phase = "batch before actions";
@@ -150,16 +167,8 @@ export class Monitor {
     this.#documents.clear();
     this.#opening = false;
     this.#owned = new WeakSet();
-    for (const [request, state] of this.#reading) this.#network(request, state, "reading at cutoff");
-    for (const [request, state] of this.#active) {
-      if (state.assigned && state.fetch) {
-        if (!this.#reading.has(request)) this.#network(request, state, "pending at cutoff");
-        if (!state.graph) this.#events.add("incomplete_requests");
-        else if (!state.status) this.#events.add("incomplete_pending");
-      }
-      state.assigned = false;
-    }
-    if (this.#reading.size) this.#events.add("incomplete_reading", "", this.#reading.size);
+    for (const [request, state] of this.#pending()) this.#unfinished(request, state);
+    for (const state of this.#active.values()) state.assigned = false;
     this.#reading.clear();
     this.#notices.drain();
     this.#loading = false;
@@ -173,38 +182,64 @@ export class Monitor {
       saveRaw(this.#workspace, this.#run, this.#batch, this.#events.raw());
     this.#events = new Events(this.#now());
     this.#run = "";
+    this.#required = false;
     this.#health.phase = "idle, no action started";
     return { counts, errors, details, dropped, raw };
+  }
+  #unfinished(request: Request, state: State) {
+    const reading = this.#reading.has(request);
+    if (this.#spare(state) && !state.noted) {
+      this.#events.background("incomplete", state.graph && !state.traffic.quiet);
+      this.#network(request, state, "background at cutoff");
+      return;
+    }
+    this.#network(request, state, `${reading ? "reading" : "pending"} at cutoff`);
+    if (reading) this.#events.add("incomplete_reading");
+    else if (!state.graph) this.#events.add("incomplete_requests");
+    else if (!state.status) this.#events.add("incomplete_pending");
   }
   #dialog = (dialog: Dialog) => {
     this.#events.add(this.#run ? "dialog" : "unassigned_dialog", `dialog ${dialog.type()}`);
     void dialog.dismiss().catch(() => {});
   };
   #start = (request: Request) => {
-    const path = new URL(request.url()).pathname;
-    const { app } = this.#cfg;
-    if (app.ignore_noise.some((pattern) => matchesGlob(path, pattern))) return;
+    if (noise(this.#cfg.app, request.url())) return;
     const fetch = ["fetch", "xhr"].includes(request.resourceType());
-    const query =
-      fetch &&
-      request.method() !== "OPTIONS" &&
-      allowed(app, request.url()) &&
-      (/graphql/i.test(path) || app.graphql_paths.includes(path));
+    const query = this.#query(request);
     const before = request.redirectedFrom();
     const assigned = !!this.#run && (!before || this.#owned.has(before));
+    const traffic = this.#polls.start(request, query, this.#waiting());
     if (assigned) this.#assign(request, query);
-    else if (fetch) this.#background.add(request);
-    this.#active.set(request, {
+    else if (fetch && !traffic.quiet) this.#idle.add(request);
+    const state = {
       fetch,
+      load: fetch || ["document", "script", "stylesheet"].includes(request.resourceType()),
       graph: query,
       assigned,
       status: 0,
       started: this.#now(),
       phase: this.#label(),
-    });
-    if (fetch) this.#last = this.#now();
-    if (query) this.#events.add(assigned ? "graphql_incomplete" : "unassigned_graphql");
+      traffic,
+    };
+    this.#active.set(request, state);
+    if (fetch && !this.#spare(state)) this.#last = this.#now();
+    if (query && !traffic.quiet) this.#events.add(assigned ? "graphql_incomplete" : "unassigned_graphql");
   };
+  #waiting() {
+    for (const [request, { load, traffic }] of this.#active)
+      if (load && !traffic.alone && !traffic.quiet && !this.#overdue.has(request)) return true;
+    return false;
+  }
+  #query(request: Request) {
+    const { app } = this.#cfg,
+      path = new URL(request.url()).pathname;
+    return (
+      ["fetch", "xhr"].includes(request.resourceType()) &&
+      request.method() !== "OPTIONS" &&
+      allowed(app, request.url()) &&
+      (/graphql/i.test(path) || app.graphql_paths.includes(path))
+    );
+  }
   #assign(req: Request, query: boolean) {
     this.#owned.add(req);
     if (req.resourceType() === "document") this.#loading = true;
@@ -218,8 +253,9 @@ export class Monitor {
   #end = (request: Request) => {
     const state = this.#active.get(request);
     this.#active.delete(request);
-    this.#background.delete(request);
+    this.#idle.delete(request);
     if (!state) return;
+    if (state.load) this.#polls.end(state.traffic);
     if (this.#documents.delete(request) && !request.failure() && !request.redirectedTo()) {
       this.#opening = true;
       try {
@@ -228,18 +264,25 @@ export class Monitor {
         this.#events.add("frame_load_incomplete");
       }
     }
-    if (state.fetch) this.#last = this.#now();
-    if (!request.failure()) return;
+    if (state.fetch && !this.#spare(state)) this.#last = this.#now();
+    if (request.failure()) this.#failed(request, state);
+  };
+  #failed(request: Request, state: State) {
     this.#network(request, state, "transport failure");
-    if (state.graph) {
-      if (state.assigned && !state.status) this.#events.add("incomplete_failed");
-    } else if (state.fetch && request.failure()?.errorText !== "net::ERR_ABORTED") {
+    const cancelled = request.failure()?.errorText === "net::ERR_ABORTED";
+    if (state.traffic.quiet) {
+      if (state.status < 400) this.#events.background("failed");
+    } else if (state.graph) {
+      if (!state.assigned || state.status) return;
+      if (cancelled && this.#spare(state)) this.#events.background("incomplete", true);
+      else this.#events.add("incomplete_failed");
+    } else if (state.fetch && !cancelled) {
       this.#events.add(
         state.assigned ? "http_failed" : "unassigned_http",
         `HTTP transport failure ${endpoint(request)}`,
       );
     }
-  };
+  }
   #response = (response: Response) => {
     this.#health.response(response);
     const request = response.request(),
@@ -247,6 +290,10 @@ export class Monitor {
     if (!state) return;
     state.status = response.status();
     const owned = state.assigned;
+    if (state.traffic.quiet) {
+      if (state.status >= 400) this.#events.background("failed");
+      return;
+    }
     if (state.status >= 500 || (state.status >= 400 && allowed(this.#cfg.app, response.url()))) {
       this.#events.add(owned ? "http" : "unassigned_http", `HTTP ${state.status} ${endpoint(request)}`);
       if (!state.graph) this.#network(request, state, "HTTP failure");
@@ -257,6 +304,7 @@ export class Monitor {
   };
   async #read(response: Response, mime: string, events: Events, state: State) {
     if (!/[+/]json$/i.test(mime)) {
+      state.noted = true;
       events.add("incomplete_unsupported_content");
       this.#network(response.request(), state, "unsupported_content");
       return;
@@ -294,6 +342,7 @@ export class Monitor {
     const body = Number(response.headers()["content-length"]) > 4194304 ? null : await response.body();
     if (this.#events !== events) return;
     if (!body || body.length > 4194304) {
+      state.noted = true;
       events.add("incomplete_oversized");
       this.#network(response.request(), state, "oversized");
       return;
@@ -358,5 +407,6 @@ export class Monitor {
       }
       await sleep(Math.min(20, deadline - this.#now()));
     }
+    for (const request of [...this.#pending().keys(), ...this.#documents]) this.#overdue.add(request);
   }
 }

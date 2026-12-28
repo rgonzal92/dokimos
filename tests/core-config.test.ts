@@ -56,6 +56,8 @@ test.each([
   'base_url = "https://app.example.test"\nallowed_hosts = ["example.test/path"]',
   'base_url = "https://app.example.test"\n[browser]\nviewport = {height = -1}',
   'base_url = "https://app.example.test"\nunknown = true',
+  'base_url = "https://app.example.test"\nbackground_operations = ["Poll*Alerts*"]',
+  'base_url = "https://app.example.test"\nbackground_operations = ["query { me }"]',
 ] as const)("reject invalid app or browser settings %s", (invalid) => {
   writeFileSync(file, `[app]\n${invalid}`);
   expect(() => loadConfig(file)).toThrow(/Check settings in/);
@@ -108,7 +110,7 @@ test.each([
   ["map", "discovery_lookups", 1, 50],
   ["map", "discovery_excerpts", 1, 30],
   ["map", "discovery_excerpt_lines", 10, 500],
-  ["browser", "settle_timeout_seconds", 2, 10],
+  ["browser", "settle_timeout_seconds", 2, 30],
   ["browser", "wait_timeout_seconds", 4, 15],
 ] as const)("%s.%s allows whole numbers in a fixed range", (section, name, low, high) => {
   const read = (value: string | number) => load(`[${section}]\n${name}=${value}`);

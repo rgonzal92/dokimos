@@ -159,7 +159,10 @@ export function preparations(s: State, b: Batch, d: Decision) {
 export function activity(o: Observation) {
   const counts = o.counts ?? {};
   const kinds = new Set(
-    Object.keys(counts).filter((k) => counts[k] && !["graphql_checked", "graphql_during_load"].includes(k)),
+    Object.keys(counts).filter(
+      (k) =>
+        counts[k] && !["graphql_checked", "graphql_during_load"].includes(k) && !k.startsWith("background_"),
+    ),
   );
   if (o.began.ops[0] === "goto") kinds.delete("approved_notice");
   if (kinds.has("graphql_incomplete"))

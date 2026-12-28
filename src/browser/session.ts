@@ -73,6 +73,7 @@ export class LivePage {
     this.#view = new View(page, cfg, map, nextId, {
       settle: () => this.#monitor.settle(),
       check: () => this.#check(),
+      gesture: (active) => this.#monitor.gesture(active),
       config: () => loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true }),
       expire: (reason) => {
         this.#expiry = reason;

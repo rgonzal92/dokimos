@@ -89,24 +89,31 @@ export class View {
   }
   async step(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
     this.#guard.sent = false;
+    try {
+      return await this.#perform(step, journey);
+    } finally {
+      if (this.#guard.sent) this.#options.gesture?.(false);
+    }
+  }
+  async #perform(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
     const pin = await this.#guard.admit(step, this.#steps.slice(this.#at));
     this.#at++;
     if (step.op === "field_state") {
       return this.#field.check(this.root(step.target ?? ""));
     }
     if (step.op === "scroll") {
-      this.#guard.sent = true;
+      this.#guard.send();
       await this.#refs.scroll(step.scope ?? "");
       return {};
     }
     if (step.op === "eval") {
-      this.#guard.sent = true;
+      this.#guard.send();
       return evaluate(this.#refs.root(step.scope, true), step.value ?? step.target ?? "");
     }
     if (["goto", "back", "reload"].includes(step.op)) {
-      const direct = await navigate(this.#refs.page, step, this.#cfg, this.#options, () => {
-        this.#guard.sent = true;
-      });
+      const direct = await navigate(this.#refs.page, step, this.#cfg, this.#options, () =>
+        this.#guard.send(),
+      );
       const entry = journey && direct && captureStep(step, this.#controls.location()[0], null, this.#steps);
       if (entry) journey?.push(entry);
       return {};
