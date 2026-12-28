@@ -1,6 +1,6 @@
 import type * as v from "valibot";
 import type { codeSymbol, Locator } from "../../core/models.ts";
-export const EXTRACTION_REVISION = 3;
+export const EXTRACTION_REVISION = 4;
 export type CodeSymbol = v.InferOutput<typeof codeSymbol>;
 export type Repo = { id: string; root: string; role: string; openapi_files?: string[] };
 export type Warning = { repo: string; path: string; line: number; reason: string; target?: string };
@@ -11,9 +11,9 @@ export type Spec = {
   line: number;
   assertions: string[];
   lines?: number[];
-  visits: string[];
+  visits: [url: string, pageObject: string][];
   controls: [string, Locator][];
-  clicks: string[];
+  clicks: [label: string, pageObject: string][];
 };
 export type Summary = { symbols: CodeSymbol[]; dependencies: string; specs?: Spec[]; notes?: string[] };
 export type Indexed = {
@@ -44,6 +44,7 @@ export type Graph = {
 };
 export type Seeds = {
   tests: Spec[];
+  pageObjects?: Set<string>;
   controls: Map<string, [Locator, string]>;
   samples: Set<string>;
   frame: string;

@@ -2,7 +2,7 @@ import { mask } from "../core/sanitize.ts";
 import { buildInfo } from "./_protocol.ts";
 
 const help =
-  "Dokimos · init | doctor [--jira] | auth login [--no-verify] | auth status [--live] | browser release | map sync|unresolved | find | trace | impact | context | knowledge record | ticket | plans | report | finding | pdf-check | audit | debrief-check | mcp";
+  "Dokimos · init | doctor [--jira] | auth login [--no-verify] | auth status [--live] | browser release | map sync|unresolved | find | trace | impact | context | knowledge record | ticket | plans | report | finding | export spec ID [--case ID] [--out PATH] [--overwrite] | pdf-check | audit | debrief-check | mcp";
 function valid(ok: unknown): asserts ok {
   if (!ok) throw new Error(help);
 }
@@ -63,6 +63,7 @@ async function dispatch([cmd, ...args]: string[]) {
     const { serve, Server } = await import("./mcp.ts");
     return serve(new Server(process.cwd()));
   }
+  if (cmd === "export") return (await import("./spec.ts")).exportSpec(args);
   if (cmd === "pdf-check") return (await import("./pdf-check.ts")).pdfCheck(args);
   if (cmd === "debrief-check") {
     valid(!args.length);

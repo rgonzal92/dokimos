@@ -1,6 +1,9 @@
-import type { FrameLocator, Locator, Page } from "playwright-core";
+import { hash } from "node:crypto";
+import type { ElementHandle, FrameLocator, Locator, Page } from "playwright-core";
 import { requireApproval } from "../../core/files.ts";
+import { captureStep, type JourneyStep, safeLabel } from "../../core/journey.ts";
 import type { Locator as Saved } from "../../core/models.ts";
+import { observedPrefix } from "../../core/operations.ts";
 import { fence, mask, sourceLocator } from "../../core/sanitize.ts";
 import * as nav from "../../store/navigation.ts";
 import { pageAddress } from "../_capture.ts";
@@ -25,7 +28,12 @@ export type Located = {
   info?: Detail;
   exact?: boolean;
 };
-type Control = { element: Locator; anchor: Saved | null; cached: Saved | null; frame?: [number, string] };
+export type Control = {
+  element: Locator;
+  anchor: Saved | null;
+  cached: Saved | null;
+  frame?: [number, string];
+};
 
 function inFrame(page: Page, chain: string) {
   let root: Page | FrameLocator = page;
@@ -35,33 +43,37 @@ function inFrame(page: Page, chain: string) {
 async function ownerChain(locator: Locator) {
   const handle = await locator.elementHandle();
   try {
-    let frame = await handle.ownerFrame();
-    const selectors: string[] = [];
-    while (frame?.parentFrame()) {
-      if (selectors.length >= 8) return null;
-      const parent = frame.parentFrame();
-      const node = await frame.frameElement();
-      try {
-        const css = await node.evaluate((el) => {
-          if (!(el instanceof Element)) return "";
-          if (el.id) return `#${CSS.escape(el.id)}`;
-          for (const key of ["data-testid", "name", "title"]) {
-            const value = el.getAttribute(key);
-            if (value) return `iframe[${key}=${CSS.escape(value)}]`;
-          }
-          return "iframe";
-        });
-        if (!parent || (await parent.locator(css).count()) !== 1) return null;
-        selectors.unshift(css);
-      } finally {
-        await node.dispose();
-      }
-      frame = parent;
-    }
-    return frame ? selectors.join(" >> ") : null;
+    return await framePath(handle);
   } finally {
     await handle.dispose();
   }
+}
+
+async function framePath(handle: ElementHandle) {
+  let frame = await handle.ownerFrame();
+  const selectors: string[] = [];
+  while (frame?.parentFrame()) {
+    if (selectors.length >= 8) return null;
+    const parent = frame.parentFrame();
+    const node = await frame.frameElement();
+    try {
+      const css = await node.evaluate((el) => {
+        if (!(el instanceof Element)) return "";
+        if (el.id) return `#${CSS.escape(el.id)}`;
+        for (const key of ["data-testid", "name", "title"]) {
+          const value = el.getAttribute(key);
+          if (value) return `iframe[${key}=${CSS.escape(value)}]`;
+        }
+        return "iframe";
+      });
+      if (!parent || (await parent.locator(css).count()) !== 1) return null;
+      selectors.unshift(css);
+    } finally {
+      await node.dispose();
+    }
+    frame = parent;
+  }
+  return frame ? selectors.join(" >> ") : null;
 }
 
 async function explicit(root: Root, target: string, step: Step) {
@@ -151,26 +163,48 @@ async function describe(page: Page, element: Locator, timeout = 500) {
 function safeDetail(data: Detail) {
   return { role: data.role, name: identity(data.name) ? data.name : "" };
 }
-async function attributes(element: Locator) {
-  return element.evaluate(
-    (el, selector) => ({
-      row: !!el.closest(selector),
-      testid: el.getAttribute("data-testid") ?? "",
-      selector: /^[a-zA-Z_][\w-]*$/.test(el.id) ? `#${el.id}` : "",
-      counted:
-        !!el.closest("button,[role=button]") &&
-        /^\d+\s+/.test((el.closest("button,[role=button]") as HTMLElement).textContent?.trim()),
-    }),
-    rows,
+function attributes(el: Element, selector: string) {
+  return {
+    row: !!el.closest(selector),
+    testid: el.getAttribute("data-testid") ?? "",
+    selector: /^[a-zA-Z_][\w-]*$/.test(el.id) ? `#${el.id}` : "",
+    counted:
+      !!el.closest("button,[role=button]") &&
+      /^\d+\s+/.test((el.closest("button,[role=button]") as HTMLElement).textContent?.trim()),
+  };
+}
+async function verifies(page: Page, node: ElementHandle, saved: Saved, value?: string) {
+  const root = inFrame(page, saved.frame_chain);
+  const { test_id, aria_role, aria_name, stable_selector } = saved;
+  const candidate = test_id
+    ? root.getByTestId(test_id)
+    : aria_role && aria_name
+      ? root.getByRole(aria_role as Role, { name: aria_name, exact: true })
+      : root.locator(stable_selector ?? "");
+  return candidate.evaluate(
+    (el, { held, value }) => {
+      if (el !== held || !el.isConnected) return false;
+      if (value === "expanded" && el.matches("summary,[popovertarget]")) return false;
+      if (value === "expanded" || value === "pressed")
+        return ["true", "false"].includes(el.getAttribute(`aria-${value}`) ?? "");
+      if (value === "checked" || value === "unchecked")
+        return el.matches("input[type=checkbox],input[type=radio],[aria-checked]");
+      return true;
+    },
+    { held: node, value },
+    { timeout: 500 },
   );
 }
+
 export class Controls {
   readonly #page: Page;
   readonly #refs: Refs;
   readonly #db: Database;
   readonly #cfg: Config;
   readonly #options: Options;
-  constructor(refs: Refs, db: Database, cfg: Config, options: Options) {
+  readonly #steps: () => Step[];
+  constructor(refs: Refs, db: Database, cfg: Config, options: Options, steps: () => Step[]) {
+    this.#steps = steps;
     this.#refs = refs;
     this.#db = db;
     this.#cfg = cfg;
@@ -240,7 +274,7 @@ export class Controls {
     const { element, info } = await this.resolve(step, true);
     if ((await element.count()) !== 1 || !(await element.isVisible()))
       throw new UiError("Expected one visible control.");
-    const { testid, selector } = await attributes(element);
+    const { testid, selector } = await element.evaluate(attributes, rows);
     const detail = info ?? (await describe(this.#page, element));
     return {
       main: (await ownerChain(element)) === "",
@@ -264,7 +298,7 @@ export class Controls {
     };
     const learning = info && ["click", "fill", "select"].includes(step.op);
     if (chain == null || !id || !(cached || step.save_as || learning)) return missing();
-    const actual = await attributes(element);
+    const actual = await element.evaluate(attributes, rows);
     if (actual.row) return missing();
     const chosen = cached?.intent ?? step.save_as;
     const configured = this.#options
@@ -325,8 +359,52 @@ export class Controls {
     }
     return { anchor: approved, element: exact };
   }
-  commit(control: Control, index: number): StepObservation {
+  async #observed(step: Step, node: ElementHandle<Element>, page: number) {
+    const { row, counted, testid, selector } = await node.evaluate(attributes, rows);
+    if (row || counted) return;
+    const chain = await framePath(node);
+    if (chain == null) return;
+    const target = step.target ?? "";
+    const label = named(target) ?? this.#refs.resolve(target)?.token;
+    const css = selector || (/^css:\.[a-zA-Z_][\w-]*$/.test(target) ? target.slice(4) : "");
+    const proposed = sourceLocator(testid, label?.role ?? "", label?.name ?? "", css, chain);
+    if (!proposed || ![testid, label?.name, css, chain].every((s) => !s || safeLabel(s))) return;
+    const key = hash("sha256", JSON.stringify(proposed)).match(/.{4}/g)?.join("-");
+    return { ...proposed, page_id: page, intent: `${observedPrefix}${key}` };
+  }
+  async recordWait(journey: JourneyStep[], step: Step, element: Locator, saved: Saved | null) {
+    const node = await element.elementHandle({ timeout: 500 }).catch(() => null);
+    if (!node) return;
+    try {
+      if (await node.isVisible().catch(() => false)) await this.record(journey, step, node, saved);
+    } finally {
+      await node.dispose().catch(() => {});
+    }
+  }
+  async record(
+    journey: JourneyStep[],
+    step: Step,
+    node: ElementHandle<Element>,
+    saved: Saved | null,
+    location?: ReturnType<Controls["location"]>,
+  ) {
+    try {
+      const [route, page] = location ?? this.location();
+      if (!page || new URL(this.#page.url()).origin !== new URL(this.#cfg.app.base_url).origin) return;
+      if (saved && step.op === "check" && (nav.isSource(this.#db, saved) || !nav.canRepair(this.#db, saved)))
+        return;
+      const anchor = saved ?? (await this.#observed(step, node, page));
+      if (!anchor || anchor.page_id !== page) return;
+      const entry = captureStep(step, route, anchor, this.#steps());
+      if (!entry || !(await verifies(this.#page, node, anchor, entry.value))) return;
+      if (saved || nav.saveEvidence(this.#db, anchor)) journey.push(entry);
+    } catch {
+      return;
+    }
+  }
+  commit(control: Control, index: number, journey?: JourneyStep[]): StepObservation {
     const [outcome, name] = nav.commitLocator(this.#db, control.anchor, control.cached, control.frame);
+    if (journey?.length === index && control.anchor && (!outcome || outcome === "unknown")) journey.pop();
     if (!outcome || !name) return {};
     return { cache: [index, outcome, mask(name)], ...(outcome === "healed" ? { healed: mask(name) } : {}) };
   }
@@ -335,7 +413,7 @@ export class Controls {
 function learn(
   id: number,
   chain: string,
-  actual: Awaited<ReturnType<typeof attributes>>,
+  actual: ReturnType<typeof attributes>,
   role: string,
   name: string,
   chosen?: string | null,

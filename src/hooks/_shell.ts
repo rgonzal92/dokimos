@@ -39,6 +39,12 @@ function check(words: string[], hosts: () => Set<string>): Decision | undefined 
   if (cmd === "glab") return gitlab(args);
   if (cmd === "acli" && jiraWrite(args)) return jira;
   if (
+    ["dokimos", "node", "bash", "sh"].includes(cmd) &&
+    args.some((arg, i) => arg === "export" && args[i + 1] === "spec") &&
+    args.some((arg) => /^--(?:out|overwrite)(?:=|$)/.test(arg))
+  )
+    return ["ask", "Confirm the test draft destination and any replacement."];
+  if (
     cmd === "rm" &&
     args.some((arg) => /^-(?:\w*[rfR]|-recursive|-force)/.test(arg)) &&
     args.some(protectedRoot)

@@ -1,3 +1,5 @@
+import { observedPrefix } from "../core/operations.ts";
+export const reusableIntent = `intent NOT GLOB '${observedPrefix}*'`;
 export const rowLimit = 10_000;
 
 export function pageBounds(limit: number, offset = 0) {

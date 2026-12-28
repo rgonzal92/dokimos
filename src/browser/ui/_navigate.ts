@@ -33,4 +33,9 @@ export async function navigate(page: Page, step: Step, cfg: Config, options: Opt
   if (step.op === "goto") check(await page.goto(dest, { waitUntil }), cfg, options);
   else if (step.op === "back") check(await page.goBack({ waitUntil }), cfg, options);
   else check(await page.reload({ waitUntil }), cfg, options);
+  const url = new URL(dest);
+  return (
+    url.origin === new URL(cfg.app.base_url).origin &&
+    page.url().split(/[?#]/, 1)[0] === url.origin + url.pathname
+  );
 }

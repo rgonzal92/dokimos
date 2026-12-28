@@ -55,6 +55,15 @@ Type these in Claude Code:
 `<target>` accepts a ticket key, `--diff <base>`, route or symbol (and a
 feature phrase for planners).
 
+## Export a Playwright draft
+
+Use `dokimos export spec RUN --case CASE` through the launcher, or supply a
+Finding ID in place of RUN. For a single case you can omit `--case`. New runs
+can supply the verified controls and UI Checks. Older or incomplete attempts
+cannot be reconstructed. The preview and private `.dokimos/exports/` file
+contain placeholders for form values. Review the skipped test and its setup
+before enabling it in an authorized test environment.
+
 ## Safety and privacy
 
 - **Staging only and explicit approval**: Jira access is read-only. Runs finish

@@ -1,5 +1,6 @@
 import type { Locator, Page } from "playwright-core";
 import { normalizeRoute, pageRoute } from "../core/endpoints.ts";
+import type { JourneyStep } from "../core/journey.ts";
 import type { Batch, Decision, Live } from "../core/report/index.ts";
 import { isPrivate } from "../core/sanitize.ts";
 import { ApprovalError, type Approvals, type Preparation } from "./approval.ts";
@@ -24,6 +25,7 @@ export type Binding = Observed & {
   checks?: { transitionRead: boolean; batch: Batch; decision: Decision; verified?: boolean };
   // The run journal must commit this claim before any action. A stopped attempt is consumed.
   claim: (operations: string[]) => boolean;
+  recorded?: (journey: JourneyStep[]) => void;
   diagnostics?: (observed: Pick<ReturnType<Monitor["take"]>, "details" | "dropped" | "raw">) => void;
 };
 function ensure(

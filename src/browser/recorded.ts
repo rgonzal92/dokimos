@@ -39,6 +39,9 @@ function binding(
     diagnostics: ({ details, dropped, raw }) => {
       Object.assign(extras, { diagnostics: details, dropped, raw_console: raw });
     },
+    recorded: (steps) => {
+      extras.journey = steps;
+    },
   };
   if (api)
     return {

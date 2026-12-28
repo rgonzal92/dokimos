@@ -2,8 +2,9 @@ import ts from "typescript";
 import { urlPath } from "../core/endpoints.ts";
 import { isPrivate, mask, sourceLocator } from "../core/sanitize.ts";
 import type { Spec } from "../store/codemap/types.ts";
+import { safePageObject } from "../store/page-objects.ts";
 
-type Values = { checker: ts.TypeChecker; params: Map<string, string> };
+type Values = { checker: ts.TypeChecker; params: Map<string, string>; pageObject?: string };
 function constant(id: ts.Identifier, args: Values) {
   const decl = args.checker.getSymbolAtLocation(id)?.valueDeclaration;
   if (!decl || ts.isParameter(decl)) return args.params.get(id.text) ?? "";
@@ -95,6 +96,9 @@ function modified(node: ts.Node, bound: Map<string, string>) {
   }
   ts.forEachChild(node, (n) => modified(n, bound));
 }
+function interpolated(node: ts.Node): boolean {
+  return ts.isTemplateExpression(node) || !!ts.forEachChild(node, interpolated);
+}
 function follow(state: Visit, call: ts.CallExpression, args: Values, depth: number) {
   const decl = bodyOf(state.checker, call);
   if (!decl?.body || depth >= 6) return false;
@@ -102,7 +106,13 @@ function follow(state: Visit, call: ts.CallExpression, args: Values, depth: numb
   modified(decl.body, bound);
   const before = state.result.clicks.length;
   const nested = state.read(decl.body);
-  for (const sub of nested) handle(state, sub, { checker: state.checker, params: bound }, depth + 1);
+  const parent = decl.parent.kind === ts.SyntaxKind.PropertyDeclaration ? decl.parent.parent : decl.parent;
+  const name = ts.isClassLike(parent) ? parent.name?.text : args.pageObject;
+  const linked = safePageObject(name) && !interpolated(call);
+  for (const sub of nested) {
+    const pageObject = linked && !interpolated(sub) ? name : "";
+    handle(state, sub, { checker: state.checker, params: bound, pageObject }, depth + 1);
+  }
   if (state.result.clicks.length - before > 1) state.result.clicks.length = before;
   return true;
 }
@@ -126,15 +136,16 @@ function linkClick(state: Visit, target: ts.Expression, args: Values, depth: num
     if (!owner) return;
     const control = locator(target.expression, "getByRole", args, owner.frame);
     if (control?.aria_role === "link" && control.aria_name) {
-      if (depth > 0 && !loose(target.expression.arguments[1])) state.result.clicks.push(control.aria_name);
+      if (depth > 0 && !loose(target.expression.arguments[1]))
+        state.result.clicks.push([control.aria_name, args.pageObject ?? ""]);
       state.tabs.delete(owner.tab);
     }
   }
 }
-function visit(state: Visit, tab: string, address: string) {
+function visit(state: Visit, tab: string, address: string, pageObject = "") {
   const route = destination(address);
   state.tabs.set(tab, route);
-  if (route) state.result.visits.push(route);
+  if (route) state.result.visits.push([route, pageObject]);
 }
 function forget(state: Visit, tab?: string) {
   if (tab && state.tabs.has(tab)) state.tabs.delete(tab);
@@ -148,7 +159,7 @@ function handle(state: Visit, call: ts.CallExpression, args: Values, depth: numb
   if (!/^(?:this\.)?page$/.test(String(receiver)) && follow(state, call, args, depth)) return;
   const address = value(call.arguments[method === "visit" ? 1 : 0], args);
   const owner = origin(call, args);
-  if (method === "goto" && owner) return visit(state, owner.tab, address);
+  if (method === "goto" && owner) return visit(state, owner.tab, address, args.pageObject);
   if (method === "visit" || method === "start") return visit(state, "page", address);
   if (method === "click") linkClick(state, target, args, depth);
   if (/^(?:goBack|goForward|goto|gotoDetails|navigate|open|next)$/.test(method)) {

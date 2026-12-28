@@ -297,6 +297,7 @@ test("all documented launcher examples support help in another application direc
     "browser release",
     "context",
     "doctor",
+    "export spec ID CASE",
     "find",
     "finding add",
     "finding list",

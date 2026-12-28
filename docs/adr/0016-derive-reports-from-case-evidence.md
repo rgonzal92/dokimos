@@ -508,3 +508,13 @@ An unchanged image can still support a reviewed contradiction.
 Migration 004 leaves earlier entries intact. A transition match with no
 saved comparison stays BLOCKED when regraded. Preserve the journal and
 never replay a recorded action to fill a gap.
+
+## Playwright Drafts in 0.2.6
+
+A browser observation may include up to 20 ordered operations with public
+route patterns, locator identities and fingerprints, supported checks and
+navigation keys. Never copy form values. Omit the sequence if any step lacks
+proof or it cannot fit. Export reads an assessed attempt or a Finding's linked
+batch and rechecks the current browser locator, including every frame. Decline
+partial, stale and historical attempts without this evidence. Drafts start
+skipped because even a verified click could have a live effect.
