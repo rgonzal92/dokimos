@@ -4,6 +4,8 @@
     "src/browser/hosts/_owner.ts",
     "tests/**/*.test.ts",
     "tests/mapper-benchmark.ts",
+    "tests/ticket-benchmark.ts",
+    "tests/ticket-meter.ts",
     "scripts/build-guard.mjs",
     "scripts/build-readers.mjs",
     "scripts/check-source.ts",
