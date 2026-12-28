@@ -17,7 +17,7 @@ import {
 
 const supplied: Record<string, string> = {
   start: "started_ms scoped versions unrecorded configured_revision jira plan_link",
-  batch: "batch build checks environment components grants revision_unconfigured",
+  batch: "batch build turn checks environment components grants revision_unconfigured",
   decision: "offset",
   assessment: "require_same_record",
   deployment: "environment build since at unrecorded",
@@ -372,14 +372,17 @@ function writes(s: State, b: Batch, saved: boolean) {
   let changed = false;
   for (const e of s.events.toReversed()) {
     if (e.kind === "deployment") changed = true;
-    if (e.kind !== "began" || s.observed.get(e.binding.batch)?.error === "preflight") continue;
-    const prior = e.binding;
+    if (e.kind !== "began") continue;
+    const prior = e.binding,
+      o = s.observed.get(prior.batch);
+    if (o?.error === "preflight") continue;
+    const sent = o?.error === "halted" ? e.ops.slice(0, o.completed) : e.ops;
     if (saved && prior.case === b.case)
-      ensure(!e.ops.includes("click"), "A save may already have run. Never replay.");
+      ensure(!sent.includes("click"), "A save may already have run. Never replay.");
     if (prior.record !== b.record && prior.case !== b.case) continue;
     if (changed || prior.revision !== b.revision)
       ensure(
-        isRead(e.ops) &&
+        isRead(sent) &&
           !(
             prior.case === b.case && s.events.some((x) => x.kind === "assessment" && x.batch === prior.batch)
           ),

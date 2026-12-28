@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 type Database = ReturnType<typeof connectLedger>;
 
-import { Approvals } from "../../browser/approval.ts";
+import { authorizer } from "../../browser/approval.ts";
 import { privateFolder, publishText } from "../../core/private.ts";
 import {
   ensure,
@@ -78,14 +78,7 @@ function options(workspace: string, rollout: boolean): Options {
     workspace,
     ticket: (start) => snapshot(workspace, start),
     history: rollout ? history(workspace) : undefined,
-    authorize({ history, preparation }) {
-      ensure(preparation, "Require a complete, approved preparation.");
-      return new Approvals(
-        workspace,
-        () => environment(workspace),
-        () => history,
-      ).authorize(preparation);
-    },
+    authorize: authorizer(workspace, () => environment(workspace)),
   };
 }
 function append(db: Database, run: string, data: unknown, workspace: string) {

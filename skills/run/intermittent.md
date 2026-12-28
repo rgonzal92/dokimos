@@ -28,7 +28,7 @@ Use the visible sequence selector and first positive number as text in
 Include the current Snapshot ID and any required row and frame in the batch.
 Send **one** `browser_act` with the exact UI Check, for example
 `{"op":"check","target":"css:#status","value":"text=Ready"}`, scoped as
-required. Omit burst and snapshot. Dokimos waits up to 1.5 seconds for
+required. Omit burst. Dokimos waits up to 1.5 seconds for
 each next number, increments Attempts locally and starts no further checks
 after 30 seconds. It keeps the first and last clean images, changes and
 failures when safe. `last_clean` pairs an earlier batch ID with its image
@@ -42,8 +42,8 @@ or insufficient samples leave verification BLOCKED. Never retry automatically.
 ## Planned repetitions
 
 For planned repetitions of one nonvisual UI Check, keep the same case,
-Attempt, conditions and record. Use one check per fresh batch. Request
-`screenshot=true` on the first and final verification of each sequence,
+Attempt, conditions and record. Use one check per batch with
+`snapshot=false` to keep the Refs. Set `screenshot=true` on the first and final verification of each sequence,
 even after a separate navigation or wait batch. In between, omit
 it only for identical checks on the same connection. Dokimos retains
 each observation and captures changes in target, accessible state or

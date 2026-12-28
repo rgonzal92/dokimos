@@ -194,6 +194,7 @@ test.each([false, true])(
           const action = v.parse(act, {
             run_id: issue(on),
             screenshot: value === "text=Ready",
+            snapshot: false,
             snapshot_id,
             steps: [{ op: "check", target, value }],
           });

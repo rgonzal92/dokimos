@@ -19,7 +19,7 @@ import { modes, operations } from "../core/operations.ts";
 import { VERSION } from "../version.ts";
 
 export function buildInfo(root?: string) {
-  return `Dokimos ${VERSION} build=${buildHash(root)} act=field_state,check,scroll,snapshot,snapshot_id,scope,find,hover,back,reload,burst map=query snapshot=scope,cursor,max_lines,find,info_only,snapshot_id`;
+  return `Dokimos ${VERSION} build=${buildHash(root)} act=plan,field_state,check,scroll,snapshot,snapshot_id,scope,find,hover,back,reload,burst map=query snapshot=scope,cursor,max_lines,find,info_only,snapshot_id`;
 }
 export function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -28,14 +28,12 @@ const repeat = (fields: string, type: string) =>
   Object.fromEntries(fields.split(" ").map((field) => [field, { type }]));
 const step = {
   op: { enum: operations },
-  target: { type: "string", description: "URL or locator" },
-  ...repeat("value scope save_as", "string"),
+  ...repeat("target value scope save_as", "string"),
 };
 const fields: Record<string, object> = {
+  plan: {},
   steps: {
     type: "array",
-    minItems: 1,
-    maxItems: 20,
     items: { type: "object", properties: step, required: ["op"] },
   },
   mode: { enum: modes },
@@ -45,7 +43,8 @@ const fields: Record<string, object> = {
 };
 const ask = "Per user /dokimos:test or /dokimos:bug-hunt.";
 function tool(name: string, keys: string, required?: string) {
-  const description = name === "browser_reset" ? ask : `${ask} Record prerequisites.`;
+  const plan = name === "browser_act" ? " Send plan with steps." : " Record prerequisites.";
+  const description = name === "browser_reset" ? ask : ask + plan;
   const properties = Object.fromEntries(
     keys.split(" ").map((key) => [key, fields[key] ?? { type: "string" }]),
   );
@@ -56,7 +55,7 @@ function tool(name: string, keys: string, required?: string) {
   };
 }
 const tools = [
-  tool("browser_act", "steps run_id burst screenshot snapshot snapshot_id scope find", "steps"),
+  tool("browser_act", "steps plan run_id burst screenshot snapshot snapshot_id scope find", "steps"),
   tool("browser_snapshot", "scope cursor max_lines find info_only snapshot_id"),
   tool("browser_reset", "reload_auth"),
   tool(
@@ -75,7 +74,7 @@ export function hint(name: string, path: unknown[]) {
   const properties = tools.find((t) => t.name === name)?.inputSchema.properties;
   if (properties && Object.hasOwn(properties, key) && key !== "steps") {
     if (key === "mode") return `Expected mode from ${modes.join(", ")}.`;
-    return `Expected ${key} (${(properties[key] as { type: string }).type}).`;
+    return `Expected ${key} (${(properties[key] as { type?: string }).type ?? "batch or [decision, batch]"}).`;
   }
   return name === "browser_act"
     ? "Expected steps (1–20 objects with op). Use steps[i].scope."

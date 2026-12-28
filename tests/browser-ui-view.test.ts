@@ -63,6 +63,7 @@ async function live(html: string, extra = "", settle = async () => {}) {
     const out = [];
     try {
       await view.begin(cmd);
+      view.spend(cmd.steps);
       for (const step of cmd.steps) out.push(await view.step(step));
       return out;
     } finally {
@@ -204,6 +205,47 @@ test("a predictable later entry in a row refuses the entire batch before dispatc
     ]),
   ).rejects.toThrow(/records/);
   expect(await page.locator("input").inputValue()).toBe("");
+});
+test.each([
+  ["<button onclick=document.title=1>Open</button>", "click", "role:button:Open", null],
+  [
+    "<ul><li><button onclick=document.title=2>Open</button></li></ul>",
+    "click",
+    "role:button:Open",
+    /records/,
+  ],
+  ["<input aria-label=Open>", "fill", "role:textbox:Open", /not yet shown/],
+] as const)(
+  "after an entry, %s may only be used by its turn when it is a unique click",
+  async (html, op, target, error) => {
+    const { run, page } = await live(
+      `<input type=search aria-label="Search" oninput="setTimeout(()=>{found.innerHTML='${html}'},300)"><div id=found></div>`,
+    );
+    const steps = run([
+      { op: "fill", target: "role:searchbox:Search", value: "At" },
+      { op, target, value: op === "fill" ? "x" : null },
+    ]);
+    if (error) await expect(steps).rejects.toThrow(error);
+    else await steps;
+    expect(await page.title()).toBe(error ? "" : "1");
+  },
+);
+test("a changed page address retires short codes, while a changed query keeps them", async () => {
+  const { page, shot, run } = await live(
+    `<button onclick="document.title=1">Save</button><iframe id=frame src="about:srcdoc" srcdoc="<button>Apply</button>"></iframe>`,
+  );
+  const first = await shot();
+  const save = token(first, "button Save"),
+    apply = token(first, "button Apply");
+  await page.evaluate("history.pushState({},'','?tab=2')");
+  await run([{ op: "wait", target: save }], { snapshot_id: "s1" });
+  await page.evaluate("history.pushState({},'','/orders/2')");
+  for (const target of [save, apply])
+    await expect(run([{ op: "click", target }], { snapshot_id: "s1" })).rejects.toThrow(/address changed/);
+  expect(await page.title()).toBe("");
+  const next = await shot();
+  await run([{ op: "click", target: `s2:${token(next, "button Save")}` }]);
+  expect(await page.title()).toBe("1");
 });
 test("navigation stays within configured hosts and history", async () => {
   const { run, page } = await live("Ready");

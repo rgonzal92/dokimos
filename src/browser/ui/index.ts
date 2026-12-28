@@ -1,10 +1,11 @@
 import type { Page } from "playwright-core";
 import { captureStep, type JourneyStep } from "../../core/journey.ts";
+import { interaction } from "../../core/operations.ts";
 import type { Act, MapDb as Database, Snapshot, Step } from "../types.ts";
 import { Refs } from "./_snapshot.ts";
 import { type Config, type Options, type StepObservation, UiError } from "./_types.ts";
 
-export { type StepObservation, UiError } from "./_types.ts";
+export { StaleError, type StepObservation, UiError } from "./_types.ts";
 
 import { validateAct } from "./_validate.ts";
 
@@ -14,7 +15,7 @@ import { check, precheck } from "./_check.ts";
 import { Controls } from "./_control.ts";
 import { Field } from "./_field.ts";
 import { Guard } from "./_guard.ts";
-import { navigate } from "./_navigate.ts";
+import { destination, navigate } from "./_navigate.ts";
 import { Checkpoint } from "./_paint.ts";
 import { evaluate } from "./_script.ts";
 export class View {
@@ -43,6 +44,24 @@ export class View {
       !cmd.cursor,
     );
   }
+  boot() {
+    return this.#refs.mint();
+  }
+  get newest() {
+    return this.#refs.newest;
+  }
+  accepts(id: string) {
+    return this.#refs.accepts(id);
+  }
+  forget() {
+    this.#refs.forget();
+  }
+  spend(steps: Step[]) {
+    this.#refs.spend(steps);
+  }
+  get sent() {
+    return this.#guard.sent;
+  }
   async begin(cmd: Act) {
     this.#at = 0;
     this.#steps = cmd.steps;
@@ -51,24 +70,43 @@ export class View {
     await this.#checkpoint.clear();
     validateAct(cmd);
     await this.#refs.begin(cmd);
+    await this.#ready(cmd.steps[0]);
     await precheck(this.#controls, cmd.steps);
     await this.#guard.plan(cmd.steps);
   }
+  async #ready(step?: Step) {
+    if (step?.op === "goto") destination(this.#refs.page, step, this.#cfg);
+    if (!step?.target || !interaction(step.op)) return;
+    const { element } = await this.#controls.resolve(step);
+    const timeout = this.#cfg.browser.wait_timeout_seconds * 1000;
+    await element
+      .first()
+      .waitFor({ state: "attached", timeout })
+      .catch(() => {});
+    const count = await element.count();
+    if (count !== 1)
+      throw new UiError(count ? "Several controls match. Use a fresh Ref." : "Control not found.");
+  }
   async step(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
+    this.#guard.sent = false;
     const pin = await this.#guard.admit(step, this.#steps.slice(this.#at));
     this.#at++;
     if (step.op === "field_state") {
       return this.#field.check(this.root(step.target ?? ""));
     }
     if (step.op === "scroll") {
+      this.#guard.sent = true;
       await this.#refs.scroll(step.scope ?? "");
       return {};
     }
     if (step.op === "eval") {
+      this.#guard.sent = true;
       return evaluate(this.#refs.root(step.scope, true), step.value ?? step.target ?? "");
     }
     if (["goto", "back", "reload"].includes(step.op)) {
-      const direct = await navigate(this.#refs.page, step, this.#cfg, this.#options);
+      const direct = await navigate(this.#refs.page, step, this.#cfg, this.#options, () => {
+        this.#guard.sent = true;
+      });
       const entry = journey && direct && captureStep(step, this.#controls.location()[0], null, this.#steps);
       if (entry) journey?.push(entry);
       return {};

@@ -81,7 +81,7 @@ function single(cmd: Act, filtered: boolean) {
     throw new UiError("Use scroll or field_state alone.");
   if (step.op === "scroll") {
     if (!step.scope || step.target != null || filtered) throw new UiError("Use only scope with scroll.");
-  } else if (!ref.test(step.target ?? "") || cmd.screenshot || cmd.snapshot || step.scope != null)
+  } else if (!ref.test(step.target ?? "") || cmd.screenshot || step.scope != null)
     throw new UiError("Use field_state alone with only a target Ref.");
 }
 export function validateAct(cmd: Act) {

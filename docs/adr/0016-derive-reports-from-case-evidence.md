@@ -538,3 +538,28 @@ screenshot requirements. A measured breach supplies its own evidence.
 A separate visual contradiction still requires two independent images.
 Include the sequence of measured operations in the evidence used to
 verify a correction. Do not export a test that drops a Stability Check.
+
+## Amendment on planning and acting in one call (0.2.15)
+
+Requesting a batch through the launcher before every browser call cost one more
+call per round. `browser_act` now takes the batch, or a decision with its first
+batch, as `plan`. The browser admits the call first. Then the plan and Began
+are saved in one transaction before the first step, so a refusal saves nothing
+and an interruption still finds Began. The batch records the `snapshot_id` that
+authorized it (ADR-0004). Safety stops keep the plan, Began, Observation and
+Fault. The Passive Monitor starts a batch only once its call is admitted, so
+activity seen before or during a refusal stays with the next batch as
+unassigned. The report command still accepts a batch for older callers.
+
+The 0.2 rewrite had recorded every clean refusal as `preflight` and spent its
+batch. This restores the earlier decision on clean admission refusals.
+
+A stop partway through used to lock the record even when the stopped step was
+never sent. The browser now marks the moment before each gesture:
+
+- `halted` means that earlier steps finished and the next was refused before
+  that moment. The same Attempt can continue. The halted batch keeps its
+  screenshot and earns credit only when a later batch completes the check.
+- A wait or check that could not finish after actions records `wait_timeout` or
+  `read_interrupted`. A new Attempt must read before it acts.
+- A step that failed after that moment stays uncertain and locks the record.

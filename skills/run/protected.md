@@ -66,8 +66,8 @@ journeys via the actual path. Require one declared route with one :id and
 a current Playwright example. Use only explicitly designated positive public
 IDs up to nine digits. An example grants no permission.
 
-Verify permission and markers first. Send one Prerequisite decision per
-visit, then its batch. Use the exact approved path. Omit stale refs.
+Verify permission and markers first. Pair one Prerequisite decision per
+visit with its batch. Use the exact approved path. Omit stale refs.
 Only for a discovered frame add its unique #id in visit.frame and exact
 frame_origin in visit.live.
 
@@ -79,7 +79,7 @@ frame_origin in visit.live.
 {"kind":"batch","case":"C1","attempt":2,"revision":"abc","record":"sample","visit":{"number":1073,"example":1042,"selector":"#number","live":{"route":"/items/:id","account":["#account","Sandbox"],"agency":["#agency","North"],"role":["#role","Viewer"],"release":["#build","abc"],"ready":["h1","Orders"]}}}
 ```
 
-Use the issued run_id, screenshot=true and only these matching steps.
+Send it as `plan` with screenshot=true and only these matching steps.
 
 ```json
 [{"op":"goto","target":"/items/1073"},{"op":"wait","target":"css:h1"},{"op":"check","target":"css:#number","value":"text=1073"}]
@@ -97,14 +97,14 @@ for judgment between cases.
 
 Use the first case's Current decision with source `User this run`, verified
 and authorized, live identity, state, release and a note valid for all.
-Use a fresh full snapshot. Send one checks record in place of batch.
+Use a fresh full snapshot. Send one checks record as `plan` in place of batch.
 Match each sole criterion exactly. Verify each permission and independence.
 
 ```json
 {"kind":"checks","batch":{"case":"C1","attempt":1,"revision":"abc","record":"sample","snapshot_id":"s7","row":"s7:e4"},"items":[{"case":"C1","attempt":1,"expected":"Paid","target":"css:#status","value":"text=Paid","authorized":true,"independent":true},{"case":"C2","attempt":1,"expected":"Save available","target":"css:#save","value":"enabled","authorized":true,"independent":true}]}
 ```
 
-Use the issued run_id, screenshot=true and snapshot_id. Send one check per
+Add screenshot=true and the same snapshot_id to the call. Send one check per
 item in order with the same target and value and the row as scope. Include
 frame and frame_origin as above for framed rows. Inspect each returned
 entry, original image and counts. A clean mismatch may precede independent

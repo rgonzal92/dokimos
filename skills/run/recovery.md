@@ -12,22 +12,27 @@ nothing. Apply all stop rules first, including Execution faults in the report gu
 - `auth_navigation` or `auth_read` interrupted a read. Stop for sign-in,
   verify the renewed session and record before a fresh read. Never repeat a
   navigation automatically. A safety fault still ends the run.
-- A clean admission refusal says to correct the request and send the same
-  batch ID. No step ran and no journal entry was added. Correct the targeting
-  or arguments, taking a fresh Snapshot if needed. Keep the same Attempt,
-  assertion and any starting capture. If a check-only batch reports several
+- `Nothing was sent or saved` means that no step ran and no entry was added.
+  The Attempt number and `snapshot_id` stay usable. Correct the targeting or
+  arguments and send the call again. For a stale Ref use the returned Snapshot.
+  Keep the same Attempt, assertion and any starting capture. If a check-only batch reports several
   matches, use a unique Ref from the current Snapshot. If an earlier entry may
   have moved records, verify the record before acting.
+- `halted` means that the completed steps took effect and the next one was
+  never sent. Continue in the same Attempt from the returned Snapshot and its
+  new `snapshot_id`. Leave the completed steps out. The record stays usable. A
+  halted batch earns no verdict on its own.
 - A recorded `preflight` confirms the browser stopped before any step was
-  sent, but that batch ID is spent. Use a fresh Attempt and batch ID. Where
+  sent, but that batch is spent. Use a fresh Attempt. Where
   Prerequisites still hold, it needs no intervening read-only Attempt. If a
   control needs another step to appear, end that batch at the step that shows
   it. If it says that the focus moved or may move, give the key a target.
   Verify the record and any value format before continuing.
-- On a refusal, `steps_completed` above zero means that earlier steps ran.
+- On any other stop, `steps_completed` above zero means that earlier steps ran.
   That record is locked. Never replay those steps.
   Execution errors and safety failures stay locked even at zero steps.
-- `wait_timeout` permits a corrected read on the current page. It also covers a
+- `wait_timeout` permits a corrected read on the current page, also after
+  completed actions in the same batch. It also covers a
   wait that matched several elements. Use one unique Ref and its Snapshot ID
   from the returned Snapshot. If none was returned, take a fresh
   `browser_snapshot`. Preserve the failure capture and completed steps. Never
@@ -46,8 +51,8 @@ fault and its basis, with the category from Recording a fault below. With
 verified continuity, use the returned Snapshot if it shows the needed
 controls and the page has stayed the same. Otherwise take a fresh Snapshot.
 Recheck sign-in, Agency, route, record and frame. Keep the same case and
-record alias, increase `attempt` in a new decision and request a new
-single-use batch ID. For targeting errors, correct the scope or Snapshot ID
+record alias and send a new decision with a higher `attempt` and its first
+batch. For targeting errors, correct the scope or Snapshot ID
 once. Keep the assertion unchanged. After a recorded `preflight`, Attempt 2 may act
 directly once Prerequisites hold. After `read_interrupted`, `auth_navigation`,
 `auth_read`, `wait_timeout`, `cropped` or `partial_check_failed`, use only
@@ -62,22 +67,22 @@ Never bypass a locked record or replay uncertain actions.
 
 ## Refused batches
 
-A refusal that says `No step of this call ran` adds no observation and changes
+A refusal that says `Nothing was sent or saved` adds no observation and changes
 no lock. Follow its reason:
 
-- The batch already started: follow its recorded result in the report. With no
-  result, an earlier call may have acted. Treat that action as uncertain. Never
-  replay it or call it `independent`.
-- Another command is using the report: wait, then send the same batch. Record
+- The `snapshot_id` already ran a batch: follow its recorded result in the report.
+  With no result, an earlier call may have acted. Treat that action as uncertain.
+  Never replay it or call it `independent`.
+- Another command is using the report: wait, then send the same call. Record
   no fault.
 - An action already ran under another `batch.revision`: never repeat it. If the
   application did not change, copy the earlier revision exactly for any other
   authorized step. An assessed case stays read-only. Never reword a revision
   between Attempts. The refusal needs no fault.
 - The Dokimos build differs: stop and reconnect through /dokimos:setup. If the
-  same batch is still refused, start a new Attempt.
+  same call is still refused, start a new Attempt.
 - The steps do not match: correct them to what the batch and decision allow,
-  then send the same batch. Record no fault.
+  then send the call again. Record no fault.
 
 ## Recording a fault
 

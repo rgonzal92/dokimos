@@ -31,6 +31,7 @@ export type Binding = Observed & {
   checks?: { transitionRead: boolean; batch: Batch; decision: Decision; verified?: boolean };
   // The run journal must commit this claim before any action. A stopped attempt is consumed.
   claim: (operations: string[]) => boolean;
+  claimed?: boolean;
   recorded?: (journey: JourneyStep[]) => void;
   diagnostics?: (observed: Pick<ReturnType<Monitor["take"]>, "details" | "dropped" | "raw">) => void;
 };
@@ -234,16 +235,19 @@ export class DispatchGuard {
     if (binding.change) await this.#record(cmd, binding.change, false);
     await this.#monitor.check();
     if (binding.change) sameGrants(binding.change);
-    ensure(binding.claim(cmd.steps.map((s) => s.op)), "This batch has already started. Never replay.");
+    binding.claimed = binding.claim(cmd.steps.map((s) => s.op));
+    ensure(binding.claimed, "This batch has already started. Never replay.");
+    this.#monitor.begin(cmd.run_id.slice(15), cmd.run_id);
+    this.#view.spend(cmd.steps);
     return route;
   }
-  async run(cmd: Act, binding: Binding, action: () => Promise<void>) {
+  async run(cmd: Act, binding: Binding, action: () => Promise<void>, unsent: () => boolean) {
     const initial = this.#page.url();
     const route = await this.#admit(cmd, binding);
     if (binding.api) {
       const result = await this.#monitor.observeApi(binding.api, route, action);
       binding.status(result);
-      ensure(!result.gap, "Gap: passive API status unverified. Never replay.");
+      ensure(!result.gap || unsent(), "Gap: passive API status unverified. Never replay.");
     } else if (binding.accessibility) {
       const result = await this.#monitor.scan(binding.accessibility, action);
       const step = cmd.steps[0];
@@ -255,6 +259,7 @@ export class DispatchGuard {
     } else if (binding.measured)
       binding.measured(
         await this.#monitor.stability(action, async () => {
+          if (unsent()) return;
           await this.#preflight(cmd, binding);
           ensure(
             initial === this.#page.url() && this.#route() === route,
@@ -263,6 +268,7 @@ export class DispatchGuard {
         }),
       );
     else await action();
+    if (unsent()) return;
     if (binding.change) await this.#record(cmd, binding.change, true);
     else if (binding.checks?.decision.live || binding.checks?.batch.visit)
       await this.#bound(cmd, binding, true);

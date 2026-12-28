@@ -13,6 +13,7 @@ function check(response: Response | null, cfg: Config, options: Options) {
     throw new UiError("Sign-in expired. Verify sign-in before continuing.");
   }
 }
+const blocked = "Navigation blocked. Use a configured application URL.";
 async function previous(page: Page) {
   const session = await page.context().newCDPSession(page);
   try {
@@ -22,13 +23,22 @@ async function previous(page: Page) {
     await session.detach();
   }
 }
-export async function navigate(page: Page, step: Step, cfg: Config, options: Options) {
+export function destination(page: Page, step: Step, cfg: Config) {
   const base = page.url() === "about:blank" ? cfg.app.base_url : page.url();
-  let dest = page.url();
-  if (step.op === "goto") dest = URL.parse(step.target ?? "", base)?.href ?? "";
-  if (step.op === "back") dest = await previous(page);
-  if (!allowed(cfg.app, dest)) throw new UiError("Navigation blocked. Use a configured application URL.");
+  const dest = URL.parse(step.target ?? "", base)?.href ?? "";
+  if (!allowed(cfg.app, dest)) throw new UiError(blocked);
+  return dest;
+}
+export async function navigate(page: Page, step: Step, cfg: Config, options: Options, send = () => {}) {
+  const dest =
+    step.op === "goto"
+      ? destination(page, step, cfg)
+      : step.op === "back"
+        ? await previous(page)
+        : page.url();
+  if (!allowed(cfg.app, dest)) throw new UiError(blocked);
   await options.check();
+  send();
   const waitUntil = "domcontentloaded";
   if (step.op === "goto") check(await page.goto(dest, { waitUntil }), cfg, options);
   else if (step.op === "back") check(await page.goBack({ waitUntil }), cfg, options);

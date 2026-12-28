@@ -8,9 +8,10 @@ Use actual paths, one record or one group per shell call. Never chain writes. On
 
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" report RUN --record '<JSON>'`
 
-A group is one JSON array. Dokimos checks every entry first and saves all or
-none. Two groups exist, a decision with its first batch and several reviews
-without a correction.
+Send decisions with their first batch, and every later batch, in the `plan` of
+`browser_act` (step 3). Use this command for `start`, held decisions,
+assessments, faults and reviews. Several reviews without a correction can go in
+one JSON array. Dokimos checks every entry first and saves all or none.
 
 Use JSON escape `\u0027` for apostrophes. Never include secrets, personal data,
 field values or raw traffic. Keep each entry or group under 64 KiB and the run under 4 MiB. Stop immediately on
@@ -122,7 +123,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Verify identity and readiness first in a separate `Prerequisite` Attempt
    on the first selected case. Use `authorized:true` only
    for approved read-only access, `verified:false`, source for the setup
-   requirement and expected for the role and Agency. Request a batch as in
+   requirement and expected for the role and Agency. Send its batch as in
    step 3 with revision `pending` if unknown. This Attempt never earns a verdict.
    Stop on identity mismatch. Only after visible verification start a new
    Attempt for the actual test, with fresh evidence.
@@ -139,7 +140,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    authority, including edited user attribution. A saved plan cannot confirm itself.
    For changed meaning use `Stale Case`, preserve the original row and expected,
    and propose a replacement in note (limit 10 → 20 means test 21 instead of 11).
-   Never request a batch for either blocked state. Continue independent checks
+   Never send a batch for either blocked state. Continue independent checks
    and consolidate replacements and questions at the end.
 
    Record the goal's source in `note` and the applicable rule and its source
@@ -178,7 +179,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 {"kind":"decision","case":"C2","attempt":1,"rule":"Suggestion","note":"User requested reproduction. Viewer verified. Read-only access allowed.","expected":"No accessible Delete button","source":"Similar form","authorized":true,"verified":true,"conditions":"Viewer","checkpoint":"Item form","revision":"abc"}
 ```
 
-3. Check every proposed step before requesting a batch. `Prerequisite`,
+3. Check every proposed step before sending a batch. `Prerequisite`,
    `Suggestion` and `Ticket + Code` allow safe `goto`, `wait`, `check`,
    `scroll` and `field_state`. Never switch to `Current` to bypass these limits.
 
@@ -211,31 +212,39 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    The values valid, invalid and retained require
    the exact non-sensitive control filled in this run.
 
-   Request one batch immediately before **each** browser_act. For
-   `batch.revision`, use the verified application revision with 1–64 ASCII
+   **Plan and act in one call.** Give `browser_act` the RUN name as `run_id`, the
+   newest `snapshot_id`, the `steps` and the batch as `plan`. For a new Attempt
+   make `plan` an array of the decision and its first batch. Dokimos saves
+   the plan before the first step and returns the new `batch` ID for the
+   assessment. `browser_reset` and an Info-only Check with `profile=owned` on a
+   blank page print the first `snapshot_id`.
+
+   One `snapshot_id` backs one call that changes the page, including `goto`.
+   Checks and waits leave it usable. Every reply carries a fresh Snapshot. Set
+   `snapshot=false` to keep the current Refs across a call of only checks or
+   waits. After a changing call without one, take a `browser_snapshot`.
+   `already ran` means that the earlier call was saved. Read `report RUN` and
+   never send its steps again. A reply with `Nothing was sent or saved` leaves
+   the plan, Attempt number and `snapshot_id` unused. Correct the call and send
+   it again.
+
+   For `batch.revision`, use the verified application revision with 1–64 ASCII
    letters, digits, dots, underscores or hyphens, starting with a letter or digit.
    Join parts of a manual label with `-` or `_`. Omit spaces and `|`. Give
    the stable redacted record alias in RUN's format. If the single-revision
    path applies, copy `configured_revision` unchanged into `batch.revision`.
-   When the decision and the exact first steps are ready together, record both
-   in one group for the same case and Attempt. It prints the batch ID. Request
-   later batches alone. If a group is refused, neither entry exists, so correct
-   it under the same Attempt number. When a rule source is refused, record the
-   decision alone to keep its Gap.
-   Copy the exact single-use ID into top-level `run_id`. Never use RUN,
-   invent an ID or reuse one. Check every target and scope before sending.
-   If any uses a short Ref or frame token, put `snapshot_id` beside `run_id`
-   even for a selector, even if the previous call used that ID.
+   When a rule source is refused, record the decision alone with the report
+   command to keep its Gap. Check every target and scope before sending.
    A read-only recovery Attempt stays read-only after success; start a separately
    authorized Attempt before any click, selection, fill or key. After `preflight`
    alone, Attempt 2 may adapt and act directly.
-   Await each write before dependent calls. Keep RUN, case, Attempt and
+   Await each call before dependent ones. Keep RUN, case, Attempt and
    record fixed across related batches. One Attempt requires exactly one record alias, including panel and row checks. Never change alias to bypass uncertainty.
    The alias names the record across panels and rows. Separate setup navigation into a Prerequisite.
    Finish the active Attempt before the next decision. Capture the decisive
    checkpoint with screenshot=true on the final test batch.
    When a batch needs GraphQL evidence, include
-   `"graphql_required":true` in its batch request. Missing or incomplete
+   `"graphql_required":true` in that batch. Missing or incomplete
    checks block that Attempt even if later traffic succeeds. Verify the
    intended operation independently. A count alone cannot identify it.
    The subset `graphql_during_load` cannot prove the required operation.
@@ -247,8 +256,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    in `expected`, e.g. `API PATCH /orders/:id 200`. Record the user's
    answers to opening questions. Only the browser supplies results.
    Use one case per batch. For the API action add `"verify_api":true` and
-   the current `snapshot_id` to the batch. Send one top-level Ref click
-   with its batch token. For a scan use a separate UI Check batch within
+   the current `snapshot_id` to the batch. Send one top-level Ref click. For a scan use a separate UI Check batch within
    that Attempt. Follow `${CLAUDE_PLUGIN_ROOT}/skills/test/accessibility.md`.
    Report UI, HTTP status and accessibility separately. Keep a failed UI
    check visible even if the status matches. Apply normal Finding review.
@@ -262,6 +270,9 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    the browser. Never supply payloads, field values or scripts, refetch the
    response or repeat the action to fill this Gap.
 
+   As `plan`, a later batch of the same Attempt and then a new Attempt look like
+   these examples.
+
 ```json
 {"kind":"batch","case":"C1","attempt":1,"revision":"abc","revision_source":"user","record":"item1"}
 ```
@@ -273,22 +284,23 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Open a verified route in one batch that waits for the expected Agency
    name. A request still running when a batch ends stays incomplete for good,
    and the wait gives slow ones time to finish. Put the address in `target`.
-   Replace BATCH_ID with the newly issued ID in each example.
+   In each example replace PLAN with a batch or pair like those above and
+   SNAPSHOT_ID with the newest ID.
 
 ```json
-{"run_id":"BATCH_ID","steps":[{"op":"goto","target":"/items"},{"op":"wait","target":"text:Sample Agency"},{"op":"check","target":"text:Sample Agency","value":"visible"}],"snapshot":true}
+{"run_id":"RUN","snapshot_id":"SNAPSHOT_ID","plan":"PLAN","steps":[{"op":"goto","target":"/items"},{"op":"wait","target":"text:Sample Agency"},{"op":"check","target":"text:Sample Agency","value":"visible"}]}
 ```
 
    If the Agency name may appear more than once on the main page, use a unique
    `role:` or `testid:` selector or a verified Intent Locator for both steps.
    If the wait times out, follow `wait_timeout` in the recovery guide. Use one
-   exact Ref from the returned or a fresh Snapshot. Send **goto alone** with
-   `snapshot=true` when another guide requires it or you have no verified Agency
+   exact Ref from the returned Snapshot. Send **goto alone** when another guide
+   requires it or you have no verified Agency
    selector on the main page, such as when its name is inside a frame.
    Never append an unscoped heading wait.
 
 ```json
-{"run_id":"BATCH_ID","steps":[{"op":"goto","target":"/items"}],"snapshot":true}
+{"run_id":"RUN","snapshot_id":"SNAPSHOT_ID","plan":"PLAN","steps":[{"op":"goto","target":"/items"}]}
 ```
 
    Inspect the fresh Snapshot for the route, signed-in identity, Agency and
@@ -298,7 +310,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Omit `steps[i].scope` for a Ref used as `target`, even in a frame.
    For a verified click, copy the listed Ref and ID from the same fresh
    Snapshot. Keep both `scope` and `find` out of the request.
-   `{"run_id":"BATCH_ID","snapshot_id":"SNAPSHOT_ID","steps":[{"op":"click","target":"REF"}],"snapshot":true}`
+   `{"run_id":"RUN","snapshot_id":"SNAPSHOT_ID","plan":"PLAN","steps":[{"op":"click","target":"REF"}]}`
    Use `scroll` alone with only `steps[i].scope` set to a frame or scrollable
    subtree Ref. For controls in table headers, rows or lists, verify the
    current record and use a fresh Ref. Never use `save_as` or an Intent
@@ -313,11 +325,18 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Snapshot into each selector's `steps[i].scope`. Never infer it from a Ref.
    For an authorized framed selection, copy SNAPSHOT_ID and FRAME together
    before adding the selector and option. Use the actual verified values.
-   `{"run_id":"BATCH_ID","snapshot_id":"SNAPSHOT_ID","steps":[{"op":"select","scope":"FRAME","target":"css:#time","value":"B"}],"snapshot":true}`
+   `{"run_id":"RUN","snapshot_id":"SNAPSHOT_ID","plan":"PLAN","steps":[{"op":"select","scope":"FRAME","target":"css:#time","value":"B"}]}`
 
-   After an action changes the view, confirm its effect and inspect a fresh
-   Snapshot before using a dependent Ref in a new batch. Keep uncertain waits
-   and checks out of the action batch. When a list and its details panel
+   Dokimos checks each target when its step comes. A `role:` target may name a
+   control that an earlier click in the call reveals, such as an item of an
+   opened menu. A Ref goes stale when its control, its row or the Page address
+   changes. `"halted":"unsent"` means that `steps_completed` steps ran and the
+   next was never sent. Continue in the same Attempt from the returned Snapshot
+   and leave the completed steps out.
+
+   After an action changes the view, confirm its effect in the returned Snapshot
+   before using a dependent Ref. Keep uncertain waits and checks out of the
+   action batch. When a list and its details panel
    repeat text, avoid `text:`. Check each unique cell such as `role:cell:Open`
    in a new read-only batch for the same case and Attempt. Never replay the action.
    A row button can cover individual cells. **End the screenshot batch on
@@ -333,12 +352,12 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Resolve activity only with evidence explaining that event, such as an
    independent source matched to the observed state.
 
-   With another fresh batch ID, wait for the unique ready marker there and
+   In another call, wait for the unique ready marker there and
    check the intended control. Replace FRAME, SNAPSHOT_ID and the example
    selectors with the verified live values. Never change the assertion to pass.
 
 ```json
-{"run_id":"BATCH_ID","snapshot_id":"SNAPSHOT_ID","steps":[{"op":"wait","scope":"FRAME","target":"role:textbox:Amount"},{"op":"check","scope":"FRAME","target":"role:button:Submit","value":"visible"}],"screenshot":true}
+{"run_id":"RUN","snapshot_id":"SNAPSHOT_ID","plan":"PLAN","steps":[{"op":"wait","scope":"FRAME","target":"role:textbox:Amount"},{"op":"check","scope":"FRAME","target":"role:button:Submit","value":"visible"}],"screenshot":true}
 ```
 
    Before a negative check, verify readiness and the exact scope. Use
@@ -352,7 +371,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    the ready form. Hold its verdict and continue independent cases.
 
 ```json
-{"run_id":"BATCH_ID","snapshot_id":"SNAPSHOT_ID","steps":[{"op":"wait","scope":"FRAME","target":"role:textbox:Amount"},{"op":"check","scope":"FRAME","target":"role:button:Delete","value":"count=0"}],"screenshot":true}
+{"run_id":"RUN","snapshot_id":"SNAPSHOT_ID","plan":"PLAN","steps":[{"op":"wait","scope":"FRAME","target":"role:textbox:Amount"},{"op":"check","scope":"FRAME","target":"role:button:Delete","value":"count=0"}],"screenshot":true}
 ```
 
    For safe visual proof end the batch with a unique `wait` or UI Check and
@@ -475,10 +494,10 @@ Follow steps 4 and 5 below for browser work. The numbered steps above describe r
    **All paths.** After reset compare the build with the Info-only Check. Stop on start or reset failure, build mismatch, BUSY, LOCK_PRESENT or restored tabs. Never remove locks, force closure or retry without a state change. For MISSING or EXPIRED use /dokimos:login. For BUSY, LOCK_PRESENT or restored tabs use /dokimos:setup. Record counts from before the run once outside cases. Never use them for verdicts or replay. With none or only `unassigned_graphql` proceed unless blocked. For popups including `unassigned_popup_blob_seen`, downloads, other counts or incomplete results at the start of a conversation pause and ask before page access. After the run's own popup reset note the popup beside the blocked case and continue.
    After reset, login, expiry, switch or fresh start verify visible sign-in and active selection on the approved site before protected work. Stop on wrong account. On a login prompt follow expiry guidance. With a Standing Approval and another Agency selected, choose the named Agency by its exact unique visible name, re-read the screen and confirm it. Stop if it is missing, duplicated or uncertain. Without one, stop for personal correction or ask the user to authorize one exact unique visible choice. Re-read independently. Never replay or count-match selection. Cached controls prove no identity. Keep IDs local.
    Never edit counted.allow. Click a numbered button such as "3 Pending" once from a fresh Snapshot ref without save_as. Saved numbered buttons need personal approval via /dokimos:setup. A denial blocks the case. Never bypass it. Never enroll records, inputs or Agency choices.
-4. Keep one agent and tab. Await one browser call at a time, including reset and snapshot. In a partial batch (`steps_completed` below the steps sent), only `check_failed=true` signals a UI Check assertion failure. Record it and continue remaining read-only Test Cases on the same record only if all actions completed with confirmed effects. For a batch recorded as `preflight`, wait timeout or cropped checkpoint, follow Read-only recovery in `${CLAUDE_PLUGIN_ROOT}/skills/run/recovery.md`. `preflight` means that nothing ran, for writes too. Any other partial batch or failed, incomplete or unconfirmed action (including a skipped action) blocks every case on the same record. Never replay a completed click. Continue with other records. Unless stopped for /dokimos:setup or /dokimos:login, end in default mode with `browser_reset` with `reload_auth=true` as the last browser call, without asking.
-   Use 1–20 ordered `browser_act` steps. Use visible navigation or unscoped `{"op":"goto","target":"/sample"}` with a verified path. Never guess routes. Verify Prerequisites in a separate first Attempt. Before each batch, follow step 3 in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` for allowed steps, UI Check values, Refs, frame scope, `save_as` and checkpoints.
-   Recheck Agency and readiness after navigation. Ignore transient states. Before judging access, `wait` for the expected Agency name, then `check` it in the same batch. A label such as "No Access" can show briefly while the page loads. After view changes wait for readiness before a fresh snapshot. Use an issued single-use batch ID for browser_act. Copy it exactly into run_id. On a clean admission refusal follow Read-only recovery and correct the call with the same batch ID. Never read back form values.
-   On `browser_act`, `snapshot=true` already returns a fresh unfiltered Snapshot. **Never add top-level `find` or `scope` to `browser_act`.** Both action and standalone Snapshots default to 120 lines. If the control is past the printed lines, continue that Snapshot with `browser_snapshot(cursor=..., max_lines=200)`. Pass the newest Cursor without `find` or `scope` until you find the control, finish the scan or reach a limit. A new Snapshot replaces the Cursor and its Refs. Use a separate `browser_snapshot` to scope to a known subtree or use find for a literal role or label. After filtering, take an unfiltered `browser_snapshot` before acting. Discard earlier scopes. Check the whole page for outer panels.
+4. Keep one agent and tab. Await one browser call at a time, including reset and snapshot. In a partial batch (`steps_completed` below the steps sent), only `check_failed=true` signals a UI Check assertion failure. Record it and continue remaining read-only Test Cases on the same record only if all actions completed with confirmed effects. After `halted`, continue as in recording step 3. For a batch recorded as `preflight`, wait timeout or cropped checkpoint, follow Read-only recovery in `${CLAUDE_PLUGIN_ROOT}/skills/run/recovery.md`. `preflight` means that nothing ran, for writes too. Any other partial batch or failed, incomplete or unconfirmed action (including a skipped action) blocks every case on the same record. Never replay a completed click. Continue with other records. Unless stopped for /dokimos:setup or /dokimos:login, end in default mode with `browser_reset` with `reload_auth=true` as the last browser call, without asking.
+   Use 1–20 ordered `browser_act` steps. Use visible navigation or unscoped `{"op":"goto","target":"/sample"}` with a verified path. Never guess routes. Verify Prerequisites in a separate first Attempt. For each batch, follow step 3 in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` for allowed steps, UI Check values, Refs, frame scope, `save_as` and checkpoints.
+   Recheck Agency and readiness after navigation. Ignore transient states. Before judging access, `wait` for the expected Agency name, then `check` it in the same batch. A label such as "No Access" can show briefly while the page loads. After view changes wait for readiness before a fresh snapshot. Never read back form values.
+   `browser_act` already returns a fresh unfiltered Snapshot. **Never add top-level `find` or `scope` to `browser_act`.** Both action and standalone Snapshots default to 120 lines. If the control is past the printed lines, continue that Snapshot with `browser_snapshot(cursor=..., max_lines=200)`. Pass the newest Cursor without `find` or `scope` until you find the control, finish the scan or reach a limit. A new Snapshot replaces the Cursor and its Refs. Use a separate `browser_snapshot` to scope to a known subtree or use find for a literal role or label. After filtering, take an unfiltered `browser_snapshot` before acting. Discard earlier scopes. Check the whole page for outer panels.
    A filtered miss never proves absence. Before declaring a control missing, scan unfiltered to the last cursor, including fixed footers, frames and outer portals. Report labels, scopes, pages and limits. Block incomplete searches. After a view change inspect a fresh unfiltered tree before filtering. Unlisted tokens were never delivered in this view. Stale refs have lost their snapshot or identity.
    Use hover to reveal a tooltip, then read it while visible. A vanished toast means gone now, never proof it was never shown. Check the active frame and mounted row again after scrolling. Re-read selected, checked and expanded states after changes. Busy grids and skeletons require an independent ready marker. A restriction panel blocks the underlying case. Label canvas-only content not observable unless original visual evidence proves the required detail.
    Before the first fill, select, key press or script on an element, and before opening a menu, picker or dialog, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/entries.md` before that step. Leaving a field can save it, which is a Live Effect.

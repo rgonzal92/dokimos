@@ -172,6 +172,12 @@ function personal() {
 function fingerprint(values: unknown[]) {
   return hash("sha256", JSON.stringify(values));
 }
+export function authorizer(workspace: string, config: () => Config) {
+  return ({ history, preparation }: { history: Prior[]; preparation?: Preparation | undefined }) => {
+    if (!preparation) throw new ApprovalError("Require a complete, approved preparation.");
+    return new Approvals(workspace, config, () => history).authorize(preparation);
+  };
+}
 // One instance per active client. Only trusted run code can supply a live answer.
 export class Approvals {
   readonly #workspace: string;

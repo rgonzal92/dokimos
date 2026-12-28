@@ -1,17 +1,19 @@
 import { join } from "node:path";
+import * as v from "valibot";
 import { loadConfig } from "../core/config.ts";
-
+import { snapshot } from "../core/models.ts";
 import { isRead } from "../core/report/index.ts";
 import { type connectLedger, runLedger } from "../store/db.ts";
 import { requireUpgrade } from "../store/migrate.ts";
-import { allowUnrecorded, nextCheck, prepareBatch, verifyChecks } from "../store/report.ts";
-import { Approvals } from "./approval.ts";
+import { allowUnrecorded, nextCheck, planBatch, prepareBatch, verifyChecks } from "../store/report.ts";
+import { ApprovalError, Approvals, authorizer } from "./approval.ts";
 import type { Binding, Observed } from "./binding.ts";
 import type { LivePage } from "./session.ts";
 import type { Act, Outcome } from "./types.ts";
 import { refusal } from "./validation.ts";
 
 type Pending = ReturnType<typeof prepareBatch>;
+const settings = (workspace: string) => loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
 function binding(
   workspace: string,
   p: Pending,
@@ -22,7 +24,7 @@ function binding(
   const { batch: b, decision, history, preparation, pages } = p;
   const authority = new Approvals(
     workspace,
-    () => loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true }),
+    () => settings(workspace),
     () => history,
   );
   const change = preparation ? { authority, target: preparation, grants: b.grants } : undefined;
@@ -70,25 +72,36 @@ function passive({ batch, api, accessibility }: Pending, extras: Record<string, 
     };
   return {};
 }
-async function perform(live: LivePage, cmd: Act, p: Pending, workspace: string) {
-  let claimed = false;
+const clean = "Nothing was sent or saved. Correct the call and send it again.";
+async function perform(live: LivePage, cmd: Act, p: Pending, workspace: string, first: boolean) {
+  let claimed = false,
+    tried = false;
   const extras: Record<string, unknown> = {};
   const bound = binding(workspace, p, cmd, extras, (ops) => {
+    tried = true;
     claimed = p.claim(ops, cmd);
     return claimed;
   });
   const out = await live.executeRecorded(cmd, bound);
   const r = out.result;
   if (!r) throw new Error();
+  if (tried && !claimed) return out;
   if (!claimed) {
     const safety = r.auth_expired || live.stopped || live.unverified;
+    const { prepare: change } = p.preparation?.live ?? {};
+    if (!safety && first && !change?.shared) {
+      r.error = `${r.error?.replace(/ Never replay[^.]*\./g, "")} ${clean}`;
+      return out;
+    }
     p.refusal(
       r,
       safety ? "safety" : "preflight",
       cmd.steps.map((s) => s.op),
     );
+    r.batch = p.batch.batch;
     return out;
   }
+  r.batch = p.batch.batch;
   const { live: markers, intermittent, offset } = p.decision;
   if ((markers || p.batch.visit) && (r.ok || r.check_failed) && bound.checks?.verified) {
     extras.live_checked = true;
@@ -101,10 +114,11 @@ async function perform(live: LivePage, cmd: Act, p: Pending, workspace: string) 
   p.observe(r, extras);
   return out;
 }
-async function series(db: ReturnType<typeof connectLedger>, workspace: string, live: LivePage, cmd: Act) {
-  let p: Pending | undefined = prepareBatch(db, workspace, cmd.run_id);
+type Ledger = ReturnType<typeof connectLedger>;
+async function series(db: Ledger, workspace: string, live: LivePage, cmd: Act, opened: Pending) {
+  let p: Pending | undefined = opened;
   const checks = p.batch.checks.length;
-  if (checks) verifyChecks(p.batch, cmd);
+  const many = checks > 0 || !!p.decision.intermittent;
   const end = performance.now() + 30000;
   let i = 0,
     out: Outcome;
@@ -112,7 +126,8 @@ async function series(db: ReturnType<typeof connectLedger>, workspace: string, l
     const step = cmd.steps[checks ? i : 0];
     if (!step) throw new Error();
     const single = { ...cmd, run_id: p.batch.batch, steps: checks ? [step] : cmd.steps };
-    out = await perform(live, single, p, workspace);
+    if (many) single.snapshot = false;
+    out = await perform(live, single, p, workspace, i === 0);
     i++;
     if (
       (!checks && !p.decision.intermittent) ||
@@ -122,15 +137,48 @@ async function series(db: ReturnType<typeof connectLedger>, workspace: string, l
       break;
     p = nextCheck(db, workspace, single.run_id);
   } while (p);
+  if (many && cmd.snapshot && out.result && !out.result.snapshot)
+    out.result.snapshot = (await live.execute(v.parse(snapshot, {}))).text || undefined;
   if (i > 1) out.text += `\nRecorded ${i} checks. Review the run before continuing.`;
   return out;
+}
+function reason(error: unknown) {
+  const known = error instanceof ApprovalError || (error instanceof Error && !("code" in error));
+  return known ? error.message : "Check setup and the active Run Report.";
+}
+async function planned(db: Ledger, workspace: string, live: LivePage, { plan, ...cmd }: Act) {
+  let p: Pending;
+  try {
+    const turn = cmd.snapshot_id ?? "";
+    p = planBatch(db, workspace, cmd.run_id, {
+      data: plan,
+      turn,
+      authorize: authorizer(workspace, () => settings(workspace)),
+    });
+    if (!live.accepts(turn))
+      throw new Error("Copy snapshot_id from the newest reply, or take a fresh browser_snapshot.");
+    if (p.batch.checks.length) verifyChecks(p.batch, cmd);
+    else
+      p.check(
+        cmd.steps.map((s) => s.op),
+        cmd,
+      );
+  } catch (error) {
+    return refusal(`${reason(error)} ${clean}`);
+  }
+  return series(db, workspace, live, cmd, p);
 }
 export async function execute(live: LivePage, cmd: Act, workspace: string) {
   try {
     const { db, close } = runLedger(workspace);
     try {
       requireUpgrade(workspace);
-      if (cmd.run_id.startsWith("b.")) return await series(db, workspace, live, cmd);
+      if (cmd.plan !== undefined) return await planned(db, workspace, live, cmd);
+      if (cmd.run_id.startsWith("b.")) {
+        const p = prepareBatch(db, workspace, cmd.run_id);
+        if (p.batch.checks.length) verifyChecks(p.batch, cmd);
+        return await series(db, workspace, live, cmd, p);
+      }
       allowUnrecorded(db);
       return await live.execute(cmd);
     } finally {
@@ -138,7 +186,7 @@ export async function execute(live: LivePage, cmd: Act, workspace: string) {
     }
   } catch {
     return refusal(
-      "Check setup and the active Run Report. Use only the latest unclaimed batch. Never replay an action.",
+      "Check setup and the active Run Report. An open run needs plan with its steps. Never replay an action.",
     );
   }
 }

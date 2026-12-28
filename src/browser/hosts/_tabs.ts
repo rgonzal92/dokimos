@@ -152,6 +152,7 @@ export class Tabs {
       temporary: !this.profile,
       active: this.#active,
     });
+    this.#live.boot();
     this.#page = page;
     this.#retired = false;
     this.#crashed = this.#acted = false;
@@ -170,6 +171,9 @@ export class Tabs {
   }
   get gone() {
     return this.#crashed || this.page.isClosed();
+  }
+  get first() {
+    return `snapshot=${this.live.newest}`;
   }
   get blank() {
     return (

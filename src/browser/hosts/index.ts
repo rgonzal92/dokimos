@@ -75,7 +75,8 @@ export class Browser {
       if (JSON.stringify(cfg) !== JSON.stringify(this.#cfg) || (!this.#temporary && !owned))
         info += " settings=changed";
       if (owned) info += " profile=owned";
-      return `${info}\npage=${this.#tabs.blank ? "blank" : "open"}`;
+      const page = this.#tabs.blank ? `blank${owned ? ` ${this.#tabs.first}` : ""}` : "open";
+      return `${info}\npage=${page}`;
     }
     return `${info}\npage=${cfg && !cfg.browser.shared ? "none" : "unknown"}`;
   }
@@ -136,7 +137,7 @@ export class Browser {
     }
     this.#blocked = "";
     return ok(
-      `${head} ${mode}. Verify sign-in and Agency selection before protected actions.${this.#activity.take(true)}`,
+      `${head} ${mode}. Verify sign-in and Agency selection before protected actions.${this.#tabs ? ` ${this.#tabs.first}` : ""}${this.#activity.take(true)}`,
     );
   }
   async #local(cfg: Config, cmd: Act | Snapshot) {

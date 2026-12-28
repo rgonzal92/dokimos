@@ -205,7 +205,12 @@ test("a recorded check binds a scan to the selected page without evidence from a
   const target = image.match(/((?:f\d+)?e\d+) button Add/)?.[1];
   const seen: unknown[] = [];
   const result = await live.executeRecorded(
-    v.parse(act, { run_id, snapshot_id, steps: [{ op: "check", target, value: "visible" }] }),
+    v.parse(act, {
+      run_id,
+      snapshot_id,
+      snapshot: false,
+      steps: [{ op: "check", target, value: "visible" }],
+    }),
     {
       id: run_id,
       pages: ["/orders"],

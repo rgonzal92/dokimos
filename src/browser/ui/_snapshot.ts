@@ -1,12 +1,16 @@
-import type { ElementHandle, Locator, Page } from "playwright-core";
+import type { ElementHandle, Frame, Locator, Page } from "playwright-core";
 import { SHORT_REF } from "../../core/models.ts";
 import { capLines, evidenceText, fence } from "../../core/sanitize.ts";
 import type { Act, Snapshot, Step } from "../types.ts";
 import { Documents } from "./_documents.ts";
 import { entered, identities, render, type Token, type Tree } from "./_tree.ts";
-import { UiError } from "./_types.ts";
+import { StaleError, UiError } from "./_types.ts";
 export const ref = /^s\d+:(?:f\d+(?:e\d+)?|e\d+)$/;
 const passive = (step: Step) => ["wait", "check", "field_state"].includes(step.op);
+function address(frame: Frame) {
+  const url = URL.parse(frame.url());
+  return url ? url.origin + url.pathname + (url.hash.startsWith("#/") ? url.hash : "") : "";
+}
 function qualifyScope(cmd: Snapshot) {
   const { scope, snapshot_id: id } = cmd;
   if (!scope) return scope;
@@ -24,6 +28,8 @@ export class Refs {
   #ids = new Map<string, string>();
   #pending?: Map<string, string>;
   #generation = "";
+  readonly #issued = new Set<string>();
+  #paths = new Map<Frame, string>();
   #previous = "";
   #reason = "";
   #rows: ReturnType<typeof render> = [];
@@ -42,6 +48,21 @@ export class Refs {
       this.clear();
       void forget();
     });
+  }
+  mint() {
+    const id = this.#nextId();
+    if (id > 9999999999999) throw new UiError("Snapshot generations exhausted. Reconnect.");
+    this.#issued.add(`s${id}`);
+    return `s${id}`;
+  }
+  get newest() {
+    return [...this.#issued].at(-1) ?? "";
+  }
+  accepts(id: string) {
+    return this.#issued.has(id);
+  }
+  forget() {
+    this.#issued.clear();
   }
   clear(reason = "frame navigated") {
     if (this.#generation) {
@@ -73,8 +94,10 @@ export class Refs {
       : newest
         ? `Read cursor=${newest}.`
         : "Take a new snapshot.";
-    const status = current ? "Unlisted token." : `Stale reference (${reason}).`;
-    return new UiError(`${status} Current snapshot=${this.#generation || "none"}. ${hint}`);
+    const text = `Current snapshot=${this.#generation || "none"}. ${hint}`;
+    return current
+      ? new UiError(`Unlisted token. ${text}`)
+      : new StaleError(`Stale reference (${reason}). ${text}`);
   }
   resolve(target: string, absent = false) {
     const item = this.#refs.get(target);
@@ -196,6 +219,7 @@ export class Refs {
       if (item && step.scope) throw new UiError("Use the reference alone. It already includes its scope.");
     }
     if (!required.size) return;
+    this.#sameAddress([...required.keys()]);
     const seen = identities((await this.page.ariaSnapshotJSON({ mode: "ai" })) as Tree);
     this.#confirm(seen);
     await this.documents.check();
@@ -205,18 +229,26 @@ export class Refs {
         !raw ||
         ((needed || seen.has(raw)) && (!this.#ids.has(raw) || this.#ids.get(raw) !== seen.get(raw)))
       )
-        throw new UiError("Stale reference (changed). Take a fresh Snapshot.");
+        throw new StaleError("Stale reference (changed). Take a fresh Snapshot.");
     }
+  }
+  #sameAddress(tokens: string[]) {
+    const framed = tokens.some((token) => token.includes(":f"));
+    for (const [frame, path] of this.#paths)
+      if ((framed || !frame.parentFrame()) && address(frame) !== path)
+        throw new StaleError("Stale reference (address changed). Take a fresh Snapshot.");
   }
   async begin(cmd: Act) {
     await this.validate(
       cmd.scope ? [...cmd.steps, { op: "eval", target: null, scope: cmd.scope }] : cmd.steps,
     );
-    if (cmd.steps.some((s) => !passive(s))) {
-      this.#dirty = true;
-      for (const key of this.#cursors.keys()) this.#cancelled.add(key);
-      this.#cursors.clear();
-    }
+  }
+  spend(steps: Step[]) {
+    if (steps.every(passive)) return;
+    this.#dirty = true;
+    this.#issued.clear();
+    for (const key of this.#cursors.keys()) this.#cancelled.add(key);
+    this.#cursors.clear();
   }
   async snapshot(cmd: Snapshot, intents: string[], reset: (tree: Tree) => void) {
     await this.documents.check();
@@ -233,18 +265,18 @@ export class Refs {
     return this.#fresh(cmd, intents, reset);
   }
   async #fresh(cmd: Snapshot, intents: string[], reset: (tree: Tree) => void) {
-    const id = this.#nextId();
-    if (id > 9999999999999) throw new UiError("Snapshot generations exhausted. Reconnect.");
     const scope = qualifyScope(cmd);
     if (scope) await this.validate([{ op: "eval", scope, target: null }]);
     const root = scope ? await this.search(scope, true) : this.page;
     const broadened = !!(!scope && cmd.find && this.#dirty);
     await this.documents.watch();
+    const paths = new Map(this.page.frames().map((frame) => [frame, address(frame)]));
     const tree = (await root.ariaSnapshotJSON({ mode: "ai" })) as Tree;
     const whole = root === this.page ? tree : ((await this.page.ariaSnapshotJSON({ mode: "ai" })) as Tree);
     this.clear("tree replaced");
     this.#ids = identities(whole);
-    this.#generation = `s${id}`;
+    this.#paths = paths;
+    this.#generation = this.mint();
     const query = broadened ? "" : (cmd.find?.trim().toLowerCase() ?? "");
     this.#rows = render(tree, query);
     if (!query && intents.length)

@@ -42,3 +42,10 @@ The server used one schema from the MCP SDK, which brought in 88 of the
 dispatcher. It checks the tool name, the arguments object and the
 optional `_meta` and `task` fields. Reconsider the SDK if Dokimos starts
 to use its transport, tasks or progress notifications.
+
+## Plan field (0.2.15)
+
+`browser_act` accepts `plan` without repeating the report schema. The run guide
+gives examples, and a refusal names the problem. The step limits and the note on
+`target` left the definition to make room. Valibot still enforces 1 to 20 steps
+and the combined limit stays at 1,890 bytes.

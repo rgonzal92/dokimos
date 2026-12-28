@@ -3,8 +3,11 @@ import { fields, type Item, type Tree } from "./_tree.ts";
 import { UiError } from "./_types.ts";
 export const moved =
   "An earlier entry may have moved the records. Take a fresh Snapshot before using this control, even after a goto.";
-const missing =
-  "A step after an entry names a control not yet shown. End the batch with snapshot=true before that step.";
+export class NotShown extends UiError {
+  constructor() {
+    super("A step after an entry names a control not yet shown. End the batch before that step.");
+  }
+}
 const controls = new Set([
   ...fields,
   ..."button link tab option menuitem menuitemcheckbox menuitemradio checkbox radio switch slider".split(" "),
@@ -74,6 +77,6 @@ export class Records {
   require(name: string, repeated = false) {
     const detail = repeated && /^(textbox|combobox|spinbutton):/.test(name);
     if (this.#blocked.has(name) || (detail && this.#owners.get(name))) throw new UiError(moved);
-    if (!this.refs.has(name)) throw new UiError(missing);
+    if (!this.refs.has(name)) throw new NotShown();
   }
 }

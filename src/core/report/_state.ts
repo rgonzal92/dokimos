@@ -30,10 +30,14 @@ export function same(a: Key, b: Key) {
 export function isRead(ops: string[]) {
   return ops.every((op) => ["goto", "check", "wait", "scroll", "field_state"].includes(op));
 }
+export function isPassive(ops: string[]) {
+  return ops.every((op) => ["check", "wait", "field_state"].includes(op));
+}
 const uncertain = (o: Observation) =>
   o.error &&
   ![
     "preflight",
+    "halted",
     "read_interrupted",
     "auth_read",
     "auth_navigation",
@@ -171,7 +175,7 @@ export function recovery(s: State, b: Batch) {
     if (old.record !== b.record) continue;
     const o = s.observed.get(old.batch);
     ensure(o && !uncertain(o), "Record locked by an uncertain action. Never replay.");
-    if (o.error && o.error !== "check_failed") {
+    if (o.error && !["check_failed", "halted"].includes(o.error)) {
       ensure(!same(old, b), "Use a new attempt and fresh batch ID.");
       if (o.error !== "preflight") retry = true;
     } else if (!same(old, b) && !o.error && isRead(e.ops) && o.counts && !activity(o).length) retry = false;
