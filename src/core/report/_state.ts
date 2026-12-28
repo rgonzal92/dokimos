@@ -103,7 +103,7 @@ function flags(events: Entry[], start: Start) {
     if (e.kind === "batch") ids.add(e.batch);
     if (e.kind === "finish") closed = true;
   }
-  return { ids, jira, closed, last: events.at(-1) };
+  return { ids, jira, closed, last: events.at(-1), recent: events.findLast((e) => e.kind !== "session") };
 }
 export type State = ReturnType<typeof active>;
 export function selected(start: Start, id: string) {
@@ -158,12 +158,27 @@ export function preparations(s: State, b: Batch, d: Decision) {
 }
 const informative =
   /^(?:graphql_checked|graphql_during_load|background_\w+|(?:unassigned_)?(?:tab_closed|popup_blob_seen)|dialog_expected)$/;
-export function activity(o: Observation) {
-  const counts = o.counts ?? {};
+function notable(counts: Record<string, number>, opening: boolean) {
   const kinds = new Set(Object.keys(counts).filter((k) => counts[k] && !informative.test(k)));
-  if (o.began.ops[0] === "goto") kinds.delete("approved_notice");
+  if (opening) kinds.delete("approved_notice");
   if (kinds.has("graphql_incomplete"))
     for (const k of kinds) if (k.startsWith("incomplete_") && k !== "incomplete_requests") kinds.delete(k);
+  return kinds;
+}
+export function sessionActivity(e?: Entry) {
+  return e?.kind === "session" ? [...notable(e.counts ?? {}, true)] : [];
+}
+export function mismatched(events: Entry[]) {
+  const e = events.findLast((e) => e.kind === "session");
+  return !!e && (e.missing.length > 0 || !!e.error);
+}
+export function sessionEntry(s: State, name = "") {
+  const position = Number(/^start-check\.(\d+)$/.exec(name)?.[1] ?? 0);
+  return s.events[position - 1];
+}
+export function activity(o: Observation) {
+  const counts = o.counts ?? {};
+  const kinds = notable(counts, o.began.ops[0] === "goto");
   if (o.began.binding.graphql_required && (counts.graphql_checked ?? 0) <= (counts.graphql_during_load ?? 0))
     kinds.add("graphql_incomplete");
   return [...kinds];

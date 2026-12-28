@@ -73,6 +73,7 @@ const fields = {
   proof: blank,
   reason: blank,
   protected: flag,
+  visual: v.optional(v.boolean()),
   transition: flag,
   shared: list,
   dependencies: list,

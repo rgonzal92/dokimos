@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
 import { join } from "node:path";
 import type { Database } from "better-sqlite3";
-import { InvalidApplicationRevision, loadConfig } from "../core/config.ts";
+import { InvalidApplicationRevision, loadConfig, pageLabel } from "../core/config.ts";
 import { MAX_RUN } from "../core/files.ts";
 import { ensure, identifier, validateStart } from "../core/report/index.ts";
 import { mask } from "../core/sanitize.ts";
@@ -63,6 +63,20 @@ function configRevision(workspace: string) {
     return "";
   }
 }
+type Config = ReturnType<typeof loadConfig>;
+type Wanted = NonNullable<ReturnType<typeof validateStart>["start_check"]>;
+function startFields({ start_check }: Config, wanted: Wanted = {}) {
+  return (["account", "role", "agency"] as const).flatMap((name) => {
+    const marker = start_check?.[name],
+      label = name === "account" ? undefined : wanted[name];
+    ensure(
+      marker || !label,
+      `Configure ${name} in [start_check] through /dokimos:setup before naming it in start.`,
+    );
+    ensure(!label || pageLabel(label), "Name the role or Agency in start_check as plain visible text.");
+    return marker ? [{ name, marker: [marker[0], label ?? marker[1]] as [string, string] }] : [];
+  });
+}
 export function startRun(
   db: Database,
   run: string,
@@ -75,6 +89,7 @@ export function startRun(
   start.started_ms = now();
   start.scoped = true;
   start.configured_revision = configRevision(workspace);
+  if (start.start_check) startFields(loadConfig(join(workspace, ".dokimos/config.toml")), start.start_check);
   return write(db, () => {
     ensure(!db.prepare("SELECT 1 FROM runs WHERE run_id=?").get(run), "A run can have only one start.");
     db.prepare("INSERT INTO runs(run_id,started_ms,link) VALUES(?,?,?)").run(
@@ -99,9 +114,13 @@ import {
   exact,
   isPassive,
   isRead,
+  mismatched,
   type Observation,
+  pendingResume,
   preparations,
+  resumes,
   selected,
+  sessionActivity,
   validateSaved,
 } from "../core/report/index.ts";
 import { type Options, supply, verifyClaim } from "./report-admission.ts";
@@ -243,8 +262,13 @@ function reservation(
   const { decision, proof: prior } = exact(s, b);
   const { api, accessibility, pages, transition } = selected(s.start, b.case);
   let began: Began | undefined;
-  function check(ops: string[], cmd?: Act) {
+  function check(ops: string[], cmd?: Act, address?: string) {
     verifyClaim(s, b, workspace, cmd);
+    const resume = pendingResume(s, b);
+    ensure(
+      !resume || (ops[0] === "goto" && resumes(resume, b.environment, address)),
+      `Resume this held case with goto ${resume?.path ?? ""}${resume?.needs_record ? " and the real record" : ""}.`,
+    );
     actions(
       s,
       b,
@@ -252,11 +276,11 @@ function reservation(
       cmd?.steps.some((step) => step.dialog?.startsWith("accept")),
     );
   }
-  function claim(ops: string[], cmd?: Act) {
+  function claim(ops: string[], cmd?: Act, address?: string) {
     if (began) return false;
     return write(db, () => {
       if (readRun(db, run).length !== length) return false;
-      check(ops, cmd);
+      check(ops, cmd, address);
       const item = { kind: "began" as const, binding: b, at: Date.now(), ops: [...ops] };
       persist(db, run, [...planned, item]);
       began = item;
@@ -306,6 +330,55 @@ function reservation(
     observe,
     refusal,
   };
+}
+export function startCheck(db: Database, run: string, config: Config) {
+  const events = saved(db, run),
+    [first] = events;
+  if (!config.start_check) {
+    ensure(
+      !mismatched(events),
+      "The Start Check was turned off after it failed. Finish this run and start a new one.",
+    );
+    return;
+  }
+  const wanted = first?.kind === "start" ? first.start_check : undefined;
+  return { path: config.start_check.path ?? config.app.base_url, fields: startFields(config, wanted) };
+}
+type Check = NonNullable<ReturnType<typeof startCheck>>;
+type Seen = { details: unknown[]; dropped: number; raw: boolean; dialogs: string[]; tabs: string[] };
+export function recordSession(
+  db: Database,
+  run: string,
+  check: Check,
+  missing: string[],
+  r: Result,
+  { details: diagnostics, dropped, raw: raw_console, dialogs, tabs }: Seen,
+) {
+  const names = check.fields.map(({ name }) => name);
+  const labels = check.fields.filter(({ name }) => name !== "account").map((f) => [f.name, f.marker[1]]);
+  const item = decode({
+    kind: "session",
+    at: Date.now(),
+    route: r.matched_route,
+    matched: r.error ? [] : names.filter((name) => !missing.includes(name)),
+    missing: r.error ? [] : missing,
+    labels: Object.fromEntries(labels),
+    error: r.error,
+    counts: r.evidence,
+    errors_observed: r.errors_observed,
+    diagnostics,
+    dropped,
+    raw_console,
+    ...(dialogs.length ? { dialogs } : {}),
+    ...(tabs.length ? { tabs } : {}),
+    stop_screenshot: r.stop_screenshot,
+    ...(r.auth_expired ? { auth_expired: true } : {}),
+  });
+  write(db, () => {
+    ensure(!active(saved(db, run), run).closed, "Run is closed. Never replay.");
+    persist(db, run, [item]);
+  });
+  return sessionActivity(item);
 }
 type Plan = Pick<Options, "authorize"> & { data: unknown; turn: string };
 export function planBatch(db: Database, workspace: string, run: string, { data, turn, ...o }: Plan) {

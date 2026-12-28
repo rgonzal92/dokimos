@@ -563,3 +563,40 @@ never sent. The browser now marks the moment before each gesture:
 - A wait or check that could not finish after actions records `wait_timeout` or
   `read_interrupted`. A new Attempt must read before it acts.
 - A step that failed after that moment stays uncertain and locks the record.
+
+## Amendment on the Start Check, held cases and text-first grading (0.2.19)
+
+Every run spent a round on verifying the account, role and Agency by eye. An
+optional `[start_check]` names where the application shows them. The first
+planned call on a blank page opens that page, compares the visible labels and
+appends a `session` entry with its own counts. A match continues with the plan in
+the same call. A mismatch saves no plan. Until a check matches in this browser
+session, every planned call compares again. A new client of a Shared Browser starts
+over. Until then only `Prerequisite` Attempts, which are read-only, may run. An
+Attempt with any batch that ran before a match earns no verdict. The agent cannot
+choose a role or Agency inside the stopped run. An exception for that was tried, and
+it could save settings, strand protected cases and block later saves. It finishes the
+run, makes the choice under the usual rules and starts a new run. Checking once
+was not enough, because a resent call found a page that was no longer blank and ran
+as the wrong role. Activity on the start page stays open in the report like activity
+in a `Prerequisite` Attempt, except after a lost sign-in, because the page is opened
+again.
+Only visible text is read. Browser storage can hold tokens and can disagree with
+the screen. The entry leaves the account label out, and `start` cannot name one.
+
+A case that waits for approval is held as a whole. Its decision can store
+`resume`, an address and setup steps with lasting targets. Dokimos refuses an
+address that the application or the Source Map does not know, Refs, and private
+record IDs. A pattern is stored only as a last resort and never opened. The first
+batch after approval must begin with `goto` to that address, compared as the
+browser would open it from the current page. Every `goto` with an unfilled
+placeholder is refused before it is sent.
+
+Requiring the agent to open every screenshot put private screen content into the
+conversation and proved little when UI Checks already settled the claim. The
+screenshot is still taken, hashed and required for every verdict. The assessment
+now records whether the picture was opened. Unless it was, the final batch, and
+the first one of a transition, must end with a UI Check that Dokimos ran. A
+`visual` case or series always needs the picture and stays BLOCKED when its checked
+control is covered. Assessments from earlier releases have no such field and keep their
+verdicts.

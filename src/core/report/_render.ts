@@ -2,8 +2,8 @@ import { MAX_RUN } from "../files.ts";
 import { fence, fenceJson } from "../sanitize.ts";
 import { exceeded } from "../stability.ts";
 import type { Evaluation } from "./_outcomes.ts";
-import { activity } from "./_state.ts";
-import type { Batch, Entry, Observation } from "./_types.ts";
+import { activity, sessionActivity } from "./_state.ts";
+import type { Batch, Entry, Observation, Session } from "./_types.ts";
 
 function coverage({ results, s: { start } }: Evaluation) {
   const checked = new Set(results.filter((r) => r.verdict !== "BLOCKED").map((r) => r.c.id));
@@ -88,6 +88,15 @@ function describeComparison(o: Observation) {
   }
   return rows;
 }
+function beside(e: Observation | Session) {
+  const rows = [
+    ...(e.dialogs ?? []).map((text) => `Dialog ${text}`),
+    ...(e.tabs ?? []).map((text) => `Opened ${text}`),
+  ];
+  if (e.stop_screenshot) rows.push(fence(`Stop picture for the user only: ${e.stop_screenshot}`));
+  if (e.raw_console) rows.push("Private console evidence saved separately in console-raw.jsonl.");
+  return rows;
+}
 function observed(o: Observation) {
   const b = o.began.binding;
   const rows = [
@@ -98,12 +107,9 @@ function observed(o: Observation) {
   if (b.stability) rows.push(...describeStability(o));
   rows.push(...describeComparison(o));
   if (o.error) rows.push(fence(`Batch stopped (${o.error}). See skills/run/recovery.md.`));
-  if (o.dialogs?.length) rows.push(...o.dialogs.map((text) => `Dialog ${text}`));
-  if (o.tabs?.length) rows.push(...o.tabs.map((text) => `Opened ${text}`));
   if (o.covered === "frame") rows.push("A frame that could not be checked is covered in the screenshot.");
   if (o.covered === "proof") rows.push("The checked control is covered in the screenshot.");
-  if (o.stop_screenshot) rows.push(fence(`Stop picture for the user only: ${o.stop_screenshot}`));
-  if (o.raw_console) rows.push("Private console evidence saved separately in console-raw.jsonl.");
+  rows.push(...beside(o));
   if (o.generation) rows.push(`Independent generation ${o.generation}`);
   rows.push(
     fenceJson({
@@ -128,6 +134,21 @@ function observed(o: Observation) {
   );
   return rows.join("\n");
 }
+function opened(e: Session) {
+  const rows = [
+    `Start Check at ${e.route ?? "unknown Page"}`,
+    `matched ${e.matched.join(", ") || "nothing"}`,
+  ];
+  if (e.missing.length) rows.push(`differs ${e.missing.join(", ")}`);
+  for (const [name, label] of Object.entries(e.labels)) rows.push(`${name} ${label}`);
+  if (e.error) rows.push(e.error);
+  const { counts, diagnostics, dropped, errors_observed } = e;
+  return [
+    fence(rows.join(" · ")),
+    ...beside(e),
+    fenceJson({ counts, activity: sessionActivity(e), diagnostics, dropped, errors_observed }),
+  ].join("\n");
+}
 function event(e: Entry) {
   switch (e.kind) {
     case "observation":
@@ -150,6 +171,8 @@ function event(e: Entry) {
       });
     case "began":
       return `Began ${e.binding.batch}`;
+    case "session":
+      return opened(e);
     case "refresh-jira":
       return "Refreshed Jira criteria";
     default:
@@ -174,6 +197,8 @@ function caseLines({ c, attempts, verdict, confirmed }: Evaluation["results"][nu
         actual: assessment?.actual,
         explanation: assessment?.explanation,
         batch: assessment?.batch,
+        picture_opened: assessment?.viewed,
+        resume: decision.resume,
       }),
     );
   }
@@ -184,7 +209,10 @@ function caseLines({ c, attempts, verdict, confirmed }: Evaluation["results"][nu
       rows.push("Interrupted record. Never replay.");
     else if (c.transition && a.assessment?.conclusion === "match" && !a.proof.at(-1)?.diff_path)
       rows.push("Gap. No saved pixel comparison for this transition. Keep the original evidence.");
-    else rows.push("Verify the Page, screenshot, assessment, activity and deployment before grading.");
+    else
+      rows.push(
+        "Verify the Page, screenshot, assessment, activity, Start Check and deployment before grading.",
+      );
   }
   if (a?.decision.intermittent)
     rows.push(`${a.proof.length}/${a.decision.intermittent.threshold} independent observations`);

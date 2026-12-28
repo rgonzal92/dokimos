@@ -3,6 +3,7 @@ export { continuation, group, inputs, verifyChecks } from "./_checks.ts";
 export { type Evaluation, evaluate, scope } from "./_outcomes.ts";
 export { preview } from "./_preview.ts";
 export { render } from "./_render.ts";
+export { pendingResume, resumes, validateResume } from "./_resume.ts";
 export { dependent, review } from "./_review.ts";
 export { identifier, validateStart } from "./_scope.ts";
 export {
@@ -11,9 +12,11 @@ export {
   exact,
   isPassive,
   isRead,
+  mismatched,
   preparations,
   type State,
   selected,
+  sessionActivity,
   settings,
   validateSaved,
 } from "./_state.ts";

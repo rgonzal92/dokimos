@@ -92,6 +92,14 @@ auth_timeout_seconds = 5
 # role = "Dispatcher"  # Optional test role
 # allow = ["save", "create", "edit"]
 
+# Optional. Verify who is signed in at the start of every run. Give one to three labels.
+# Each selector must match one visible element with exactly this text.
+# [start_check]
+# path = "/home"  # Page that shows them, base_url by default
+# account = ["#account", "Sandbox"]
+# role = ["#role", "Dispatcher"]
+# agency = ["#agency", "Staging"]
+
 # Optional, one approved non-sensitive number input. See skills/test/verification.md.
 # Use exact data-testid values, one-based row position and a private 0600 settings file.
 # [field_state]

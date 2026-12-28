@@ -254,6 +254,7 @@ const stepResult = v.object({
   tabs: v.optional(v.array(text)),
   covered: v.optional(v.picklist(["frame", "proof"])),
   stop_screenshot: v.optional(text),
+  start_check: v.optional(text),
   query_keys: v.optional(v.array(text)),
   checks: v.optional(v.array(checkResult)),
   unattempted: v.optional(v.array(text)),

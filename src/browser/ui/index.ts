@@ -16,7 +16,7 @@ import { check, precheck } from "./_check.ts";
 import { Controls } from "./_control.ts";
 import { Field } from "./_field.ts";
 import { Guard } from "./_guard.ts";
-import { destination, navigate } from "./_navigate.ts";
+import { address, destination, navigate } from "./_navigate.ts";
 import { Checkpoint } from "./_paint.ts";
 import { evaluate } from "./_script.ts";
 export class View {
@@ -74,6 +74,14 @@ export class View {
     await this.#ready(cmd.steps[0]);
     await precheck(this.#controls, cmd.steps);
     await this.#guard.plan(cmd.steps);
+  }
+  address(step?: Step) {
+    return step?.op === "goto" ? address(this.#refs.page, step, this.#cfg) : undefined;
+  }
+  async open(target: string) {
+    const step = { op: "goto", target } as const;
+    await navigate(this.#refs.page, step, this.#cfg, this.#options, () => this.#guard.send());
+    this.#options.gesture?.("end");
   }
   async #ready(step?: Step) {
     if (step?.op === "goto") destination(this.#refs.page, step, this.#cfg);

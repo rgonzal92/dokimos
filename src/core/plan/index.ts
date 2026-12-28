@@ -37,6 +37,7 @@ export function forRun(plan: Plan, c: Planned) {
     prerequisites: c.prerequisites,
     transition: c.transition,
     protected: c.protected,
+    visual: c.visual,
     shared: c.shared,
     dependencies: c.dependencies,
     fix_components: c.fix_components,

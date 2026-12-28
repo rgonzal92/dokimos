@@ -2,6 +2,7 @@ import { closeSync, fstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { parse } from "smol-toml";
 import * as v from "valibot";
+import { unfilled } from "./endpoints.ts";
 import { openRegular, readBounded, readRegular, safeFile } from "./files.ts";
 import { evidenceText, isPrivate, mask, printable } from "./sanitize.ts";
 
@@ -203,6 +204,17 @@ const knowledge = v.strictObject({
   revision: v.literal(1),
   source_repo: blank,
 });
+export function pageLabel(value: string) {
+  return /^[\w.:/-]+(?: [\w.:/-]+)*$/.test(value) && value.length <= 80 && !isPrivate(value);
+}
+const startMarker = v.optional(v.strictTuple([selector, v.pipe(text, v.check(pageLabel))]));
+const startCheck = v.pipe(
+  v.strictObject({ path: v.optional(route), account: startMarker, role: startMarker, agency: startMarker }),
+  v.check(({ account, role, agency }) => {
+    const used = [account, role, agency].flatMap((marker) => (marker ? [marker[0]] : []));
+    return used.length > 0 && unique(used);
+  }),
+);
 const settings = v.strictObject({
   knowledge: v.optional(
     v.pipe(
@@ -219,6 +231,7 @@ const settings = v.strictObject({
   repos: v.optional(v.array(repo), () => []),
   standing_approval: v.nullish(standing, null),
   field_state: v.nullish(fieldRule, null),
+  start_check: v.nullish(startCheck, null),
   counted_controls: v.optional(controls, () => []),
   map: v.optional(map, () => ({})),
 });
@@ -242,6 +255,8 @@ function decode(raw: Buffer, diagnose: boolean) {
   if (!result.success) throw validationError(result.issues, diagnose);
   const cfg = result.output;
   validateApp(cfg.app);
+  const opening = cfg.start_check?.path;
+  if (opening && !startPage(cfg.app, opening)) throw problem("Check settings in start_check");
   if (cfg.field_state && !allowed(cfg.app, cfg.field_state.frame_origin)) throw problem();
   if (!uniqueIds(cfg.repos))
     throw new SettingsError(`Duplicate repository ID. Choose unique IDs ${location}`);
@@ -339,6 +354,11 @@ export function allowed(app: App, value: string, baseOnly = false) {
 export function signInUrl(app: App, value: string) {
   const login = /\/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)(?:\/|$)/i;
   return signingIn(app, value) || (allowed(app, value) && login.test(new URL(value).pathname));
+}
+
+function startPage(app: App, path: string) {
+  const url = new URL(path, app.base_url).href;
+  return allowed(app, url) && !signInUrl(app, url) && !unfilled(path);
 }
 
 function hintFor(issue: v.BaseIssue<unknown>, diagnose: boolean) {

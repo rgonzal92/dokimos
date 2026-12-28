@@ -3,7 +3,7 @@ import type * as v from "valibot";
 import type { act } from "../core/models.ts";
 import { type Batch, ensure, exact, type State, selected } from "../core/report/index.ts";
 import { openDatabase } from "./_open.ts";
-import { mappedRoute } from "./navigation.ts";
+import { mappedRoute, pageId } from "./navigation.ts";
 
 type Visit = NonNullable<Batch["visit"]>;
 function example(workspace: string, v: Visit, target: string) {
@@ -25,6 +25,17 @@ function example(workspace: string, v: Visit, target: string) {
     if (rows.length === 1 && rows[0] === v.frame) return saved;
   } finally {
     db.close();
+  }
+}
+export function knownPage(workspace: string, path: string, route: string) {
+  let db: ReturnType<typeof openDatabase> | undefined;
+  try {
+    db = openDatabase(join(workspace, ".dokimos/map.db"), true);
+    return !!(pageId(db, mappedRoute(db, path)) || pageId(db, route));
+  } catch {
+    return false;
+  } finally {
+    db?.close();
   }
 }
 function check(v: Visit, path: string, cmd: v.InferOutput<typeof act>) {

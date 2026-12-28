@@ -1,5 +1,6 @@
 import type { Page, Response } from "playwright-core";
 import { allowed, signInUrl } from "../../core/config.ts";
+import { unfilled } from "../../core/endpoints.ts";
 import type { Step } from "../types.ts";
 import { type Config, type Options, UiError } from "./_types.ts";
 
@@ -23,9 +24,14 @@ async function previous(page: Page) {
     await session.detach();
   }
 }
+export function address(page: Page, step: Step, cfg: Config) {
+  const base = allowed(cfg.app, page.url()) ? page.url() : cfg.app.base_url;
+  return URL.parse(step.target ?? "", base)?.href ?? "";
+}
 export function destination(page: Page, step: Step, cfg: Config) {
-  const base = page.url() === "about:blank" ? cfg.app.base_url : page.url();
-  const dest = URL.parse(step.target ?? "", base)?.href ?? "";
+  if (unfilled(step.target ?? ""))
+    throw new UiError("Fill in the record in this address first. A pattern cannot be opened.");
+  const dest = address(page, step, cfg);
   if (!allowed(cfg.app, dest)) throw new UiError(blocked);
   return dest;
 }

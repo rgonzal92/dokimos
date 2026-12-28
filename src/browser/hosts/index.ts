@@ -43,10 +43,11 @@ export async function control(
 }
 
 function describe(cfg: Config) {
-  if (cfg.browser.shared) return "mode=shared approval=none";
+  if (cfg.browser.shared) return `mode=shared approval=none${cfg.start_check ? " start_check=on" : ""}`;
   const text = cfg.standing_approval ? JSON.stringify(cfg.standing_approval) : "none";
   const approval = text.length <= 180 && evidenceText(text) === text ? text : "withheld";
-  return `mode=default approval=${approval} headless=${cfg.browser.headless}`;
+  const start = cfg.start_check ? " start_check=on" : "";
+  return `mode=default approval=${approval} headless=${cfg.browser.headless}${start}`;
 }
 
 const RESET = "Reset failed. Get approval before retrying browser_reset.";

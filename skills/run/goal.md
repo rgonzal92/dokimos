@@ -10,6 +10,9 @@ target, pattern or value, effect, time rule and cleanup. Cite the user's
 answer. State the same five parts when you ask. Leave out parts that do not
 apply. If the target or effect is unclear, hold the case for the end question.
 
+Begin each approved case again from its held decision's `resume`. Never expect a
+form from earlier in the run to still be open.
+
 It lasts until this run ends. Never carry it into a later run. It ends sooner
 when **Browser safety and evidence** in
 `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` discards approvals. A Shared

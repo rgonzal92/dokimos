@@ -85,3 +85,28 @@ export function matches(declared: string, path: string) {
     })
   );
 }
+
+const place = new RegExp(
+  [
+    String.raw`(?<=^|\/)(?::[a-z_][\w-]*|\{[^/{}]*\}|\[{1,2}(?:\.{3})?[a-z_]\w*\]{1,2})(?=$|[/?#])`,
+    String.raw`(?<=[?&][^=&#]*=)(?::[a-z_]\w*|\{[a-z_]\w*\})(?=$|[&#])`,
+  ].join("|"),
+  "gi",
+);
+function local(address: string) {
+  return address.replace(/^[a-z]+:\/\/[^/]+/i, "").replace(/%(?:3a|5b|5d|7b|7d)/gi, decodeURIComponent);
+}
+export function unfilled(address: string) {
+  return local(address).search(place) >= 0;
+}
+function encoded(address: string) {
+  const { pathname, search, hash } = new URL(address, "http://app.invalid");
+  return (pathname + search + hash).replace(/%[0-9a-f]{2}/gi, (code) => code.toUpperCase());
+}
+export function sameAddress(saved: string, address: string) {
+  const blank = "blank-to-fill";
+  const parts = encoded(unfilled(saved) ? local(saved).replace(place, blank) : saved)
+    .split(blank)
+    .map((part) => part.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"));
+  return new RegExp(`^${parts.join("[^/?#&]+")}$`).test(encoded(address));
+}

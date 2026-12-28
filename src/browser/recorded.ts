@@ -5,7 +5,15 @@ import { snapshot } from "../core/models.ts";
 import { isRead } from "../core/report/index.ts";
 import { type connectLedger, runLedger } from "../store/db.ts";
 import { requireUpgrade } from "../store/migrate.ts";
-import { allowUnrecorded, nextCheck, planBatch, prepareBatch, verifyChecks } from "../store/report.ts";
+import {
+  allowUnrecorded,
+  nextCheck,
+  planBatch,
+  prepareBatch,
+  recordSession,
+  startCheck,
+  verifyChecks,
+} from "../store/report.ts";
 import { ApprovalError, Approvals, authorizer } from "./approval.ts";
 import type { Binding, Observed } from "./binding.ts";
 import type { LivePage } from "./session.ts";
@@ -79,7 +87,7 @@ async function perform(live: LivePage, cmd: Act, p: Pending, workspace: string, 
   const extras: Record<string, unknown> = {};
   const bound = binding(workspace, p, cmd, extras, (ops) => {
     tried = true;
-    claimed = p.claim(ops, cmd);
+    claimed = p.claim(ops, cmd, live.address(cmd.steps[0]));
     return claimed;
   });
   const out = await live.executeRecorded(cmd, bound);
@@ -146,27 +154,63 @@ function reason(error: unknown) {
   const known = error instanceof ApprovalError || (error instanceof Error && !("code" in error));
   return known ? error.message : "Check setup and the active Run Report.";
 }
+const setup =
+  "Once the user corrects it, send the call again. To correct it yourself, finish this run first, then start a new one.";
+type Check = NonNullable<ReturnType<typeof startCheck>>;
+async function started(db: Ledger, live: LivePage, cmd: Act, p: Pending, check?: Check) {
+  const run = cmd.run_id;
+  if (!check || live.started(run, check)) return;
+  const reading = p.decision.rule === "Prerequisite",
+    opening = live.blank || cmd.steps[0]?.op === "goto";
+  if (reading && !opening) return;
+  const { missing, seen, result } = await live.start(cmd, check, opening);
+  const activity = recordSession(db, run, check, missing, result, seen);
+  const outcome = result.error
+    ? "not compared"
+    : missing.length
+      ? `differs: ${missing.join(", ")}`
+      : "matches";
+  const start_check = outcome + (activity.length ? `. Start page activity: ${activity.join(", ")}` : "");
+  if (!result.error && (reading || !missing.length)) return { start_check };
+  const error = [
+    result.error ?? `Start Check: ${missing.join(", ")} not as expected.`,
+    "No test step ran and the plan was not saved.",
+    ...(result.auth_expired ? [] : [setup]),
+  ].join(" ");
+  return { start_check, stopped: { text: "", error: "", result: { ...result, start_check, error } } };
+}
 async function planned(db: Ledger, workspace: string, live: LivePage, { plan, ...cmd }: Act) {
-  let p: Pending;
+  let p: Pending, start: Awaited<ReturnType<typeof started>>;
   try {
-    const turn = cmd.snapshot_id ?? "";
-    p = planBatch(db, workspace, cmd.run_id, {
-      data: plan,
-      turn,
-      authorize: authorizer(workspace, () => settings(workspace)),
-    });
-    if (!live.accepts(turn))
-      throw new Error("Copy snapshot_id from the newest reply, or take a fresh browser_snapshot.");
-    if (p.batch.checks.length) verifyChecks(p.batch, cmd);
-    else
-      p.check(
-        cmd.steps.map((s) => s.op),
-        cmd,
-      );
+    const check = startCheck(db, cmd.run_id, settings(workspace));
+    p = ready(db, workspace, live, cmd, plan);
+    start = await started(db, live, cmd, p, check);
+    if (start?.stopped) return start.stopped;
+    if (start) p = ready(db, workspace, live, cmd, plan);
   } catch (error) {
     return refusal(`${reason(error)} ${clean}`);
   }
-  return series(db, workspace, live, cmd, p);
+  const out = await series(db, workspace, live, cmd, p);
+  if (start && out.result) out.result.start_check = start.start_check;
+  return out;
+}
+function ready(db: Ledger, workspace: string, live: LivePage, cmd: Act, plan: unknown) {
+  const turn = cmd.snapshot_id ?? "";
+  const p = planBatch(db, workspace, cmd.run_id, {
+    data: plan,
+    turn,
+    authorize: authorizer(workspace, () => settings(workspace)),
+  });
+  if (!live.accepts(turn))
+    throw new Error("Copy snapshot_id from the newest reply, or take a fresh browser_snapshot.");
+  if (p.batch.checks.length) verifyChecks(p.batch, cmd);
+  else
+    p.check(
+      cmd.steps.map((s) => s.op),
+      cmd,
+      live.address(cmd.steps[0]),
+    );
+  return p;
 }
 export async function execute(live: LivePage, cmd: Act, workspace: string) {
   try {
@@ -176,6 +220,10 @@ export async function execute(live: LivePage, cmd: Act, workspace: string) {
       if (cmd.plan !== undefined) return await planned(db, workspace, live, cmd);
       if (cmd.run_id.startsWith("b.")) {
         const p = prepareBatch(db, workspace, cmd.run_id);
+        const run = p.batch.batch.slice(15),
+          check = startCheck(db, run, settings(workspace));
+        if (check && !live.started(run, check))
+          return refusal("Send a new Attempt as plan, so the Start Check can run first. Nothing was sent.");
         if (p.batch.checks.length) verifyChecks(p.batch, cmd);
         return await series(db, workspace, live, cmd, p);
       }

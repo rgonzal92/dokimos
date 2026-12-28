@@ -122,6 +122,7 @@ function assess(id: string) {
     actual: "Submit visible",
     decisive: true,
     conclusion: "match",
+    viewed: true,
   };
 }
 test("ticket PASS needs a decisive screenshot on the target Page, still available at review", async () => {
@@ -147,7 +148,7 @@ test("ticket PASS needs a decisive screenshot on the target Page, still availabl
   await expect(append({ ...decision, attempt: 2 })).rejects.toThrow(/closed/);
 });
 
-import { evaluateRun, nextCheck } from "../src/store/report.ts";
+import { evaluateRun, nextCheck, recordSession } from "../src/store/report.ts";
 
 const markers = {
   account: ["#who", "Account"],
@@ -178,25 +179,82 @@ const sample = {
 
 import { act } from "../src/core/models.ts";
 
-test("independent samples advance once to the declared threshold before grading", () => {
+test.each([
+  [undefined, true, "PASS"],
+  [undefined, false, "BLOCKED"],
+  [false, false, "PASS"],
+])(
+  "independent samples reach the declared threshold before grading, visual %s and opened %s",
+  (visual, viewed, verdict) => {
+    const { db, root } = workspace();
+    startRun(db, "trial", { ...start, cases: [{ ...order, intent: "REPRODUCE" }] }, root);
+    const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+    const plan = { ...sample, intermittent: { ...sample.intermittent, visual } };
+    const id = append([plan, { ...batch, snapshot_id: "s3" }]).batch;
+    const cmd = v.parse(act, { steps: [{ op: "check", target: "css:#status", value: "text=Ready" }] });
+    const trial = prepareBatch(db, root, id);
+    trial.claim(["check"], cmd);
+    trial.observe(result(shot(root)), { generation: 3, live_checked: true });
+    const second = nextCheck(db, root, id);
+    expect(second?.decision.attempt).toEqual(2);
+    if (!second) return;
+    second.claim(["check"], cmd);
+    second.observe(result(shot(root, "trial", "step2")), { generation: 4, live_checked: true });
+    expect(nextCheck(db, root, second.batch.batch)).toBeUndefined();
+    append({ ...assess(second.batch.batch), attempt: 2, viewed });
+    expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe(verdict);
+  },
+);
+
+test("a Start Check between two related entries strands neither a series nor a fault", () => {
   const { db, root } = workspace();
   startRun(db, "trial", { ...start, cases: [{ ...order, intent: "REPRODUCE" }] }, root);
   const append = (data: unknown) => record(db, "trial", data, { workspace: root });
-  const id = append([sample, { ...batch, snapshot_id: "s3" }]).batch;
-  const cmd = v.parse(act, { steps: [{ op: "check", target: "css:#status", value: "text=Ready" }] });
-  const trial = prepareBatch(db, root, id);
-  trial.claim(["check"], cmd);
-  trial.observe(result(shot(root)), { generation: 3, live_checked: true });
-  const second = nextCheck(db, root, id);
-  expect(second?.decision.attempt).toEqual(2);
-  if (!second) return;
-  second.claim(["check"], cmd);
-  second.observe(result(shot(root, "trial", "step2")), { generation: 4, live_checked: true });
-  expect(nextCheck(db, root, second.batch.batch)).toBeUndefined();
-  append({ ...assess(second.batch.batch), attempt: 2 });
-  expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe("PASS");
+  append(sample);
+  const seen = { details: [], dropped: 0, raw: false, dialogs: [], tabs: [] };
+  const check = {
+    path: "/",
+    fields: [{ name: "role" as const, marker: ["#role", "Viewer"] as [string, string] }],
+  };
+  recordSession(db, "trial", check, [], result(""), seen);
+  expect(append({ ...batch, snapshot_id: "s3" }).batch).toBeTruthy();
+  const fault = { kind: "fault", case: "C1", attempt: 1, basis: "browser interrupted", cause: "renderer" };
+  append({ ...fault, category: "unknown" });
+  recordSession(db, "trial", check, [], result(""), seen);
+  append({ ...fault, category: "automation", independent_evidence: "Browser log" });
 });
-
+test("only an Attempt that ran entirely after a matching Start Check earns a verdict", () => {
+  const { db, root } = workspace();
+  startRun(db, "trial", start, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const seen = { details: [], dropped: 0, raw: false, dialogs: [], tabs: [] };
+  const check = {
+    path: "/",
+    fields: [{ name: "role" as const, marker: ["#role", "Viewer"] as [string, string] }],
+  };
+  const compared = (missing: string[], more = {}) =>
+    recordSession(db, "trial", check, missing, result("", more), seen);
+  const step = (attempt: number, fresh = true) => {
+    const next = { ...batch, attempt };
+    const id = append(fresh ? [{ ...decision, attempt }, next] : next).batch;
+    const current = prepareBatch(db, root, id);
+    current.claim(["check"]);
+    current.observe(result(shot(root)));
+    return id;
+  };
+  const verdict = (attempt: number, id: string) => {
+    append({ ...assess(id), attempt });
+    return evaluateRun(db, "trial", root).results[0]?.verdict;
+  };
+  compared(["role"]);
+  expect(verdict(1, step(1))).toBe("BLOCKED");
+  compared([], { ok: false, error: "Start page unavailable" });
+  expect(verdict(2, step(2))).toBe("BLOCKED");
+  step(3);
+  compared([]);
+  expect(verdict(3, step(3, false))).toBe("BLOCKED");
+  expect(verdict(4, step(4))).toBe("PASS");
+});
 test("a correction reopens exactly one requirement and requires a fresh dependent decision", () => {
   const { db, root } = workspace();
   startRun(db, "trial", { ...start, gaps: ["Viewer policy"], requirements: { g1: "C1" } }, root);
@@ -697,6 +755,74 @@ test.each([
   current.observe(result(shot(root), { evidence: { ...counts, ...extra } }));
   append(assess(id));
   expect(completedCases(db, "trial", root)).toEqual(passed);
+});
+test.each([
+  ["check", {}, false, {}, ["C1"]],
+  ["check", {}, undefined, {}, ["C1"]],
+  ["wait", {}, false, {}, []],
+  ["wait", {}, true, {}, ["C1"]],
+  ["check", { visual: true }, false, {}, []],
+  ["check", { visual: true }, true, {}, ["C1"]],
+  ["check", { visual: true }, true, { covered: "proof" }, []],
+  ["check", { visual: true }, true, { covered: "frame" }, ["C1"]],
+  ["check", {}, false, { covered: "proof" }, ["C1"]],
+  ["wait", {}, true, { covered: "proof" }, []],
+  ["check click", {}, false, {}, []],
+  ["check wait", {}, false, {}, ["C1"]],
+  ["click check", {}, false, {}, ["C1"]],
+] as const)(
+  "a final %s with case %o and picture opened %s, covered %o",
+  (op, extra, viewed, seen, passed) => {
+    const { db, root } = workspace();
+    startRun(db, "trial", { ...start, cases: [{ ...order, ...extra }] }, root);
+    const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+    const id = append([decision, batch]).batch,
+      current = prepareBatch(db, root, id);
+    const ops = op.split(" ");
+    current.claim(ops);
+    current.observe(result(shot(root), { ...seen, steps_completed: ops.length }));
+    append({ ...assess(id), viewed });
+    expect(completedCases(db, "trial", root)).toEqual(passed);
+  },
+);
+test.each([
+  ["check", false, {}, {}, ["C1"]],
+  ["wait", false, {}, {}, []],
+  ["wait", true, {}, {}, ["C1"]],
+  ["check", true, { visual: true }, {}, ["C1"]],
+  ["check", true, { visual: true }, { covered: "proof" }, []],
+] as const)(
+  "a before-and-after case starting with a %s and pictures opened %s, %o, first picture %o",
+  (op, viewed, extra, seen, passed) => {
+    const { db, root } = workspace();
+    startRun(db, "trial", { ...start, cases: [{ ...order, transition: true, ...extra }] }, root);
+    const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+    const first = prepareBatch(db, root, append([decision, batch]).batch);
+    first.claim([op]);
+    first.observe(result(shot(root), seen));
+    const id = append(batch).batch,
+      last = prepareBatch(db, root, id);
+    last.claim(["check"]);
+    last.observe(result(white(root, "trial")));
+    append({ ...assess(id), viewed });
+    expect(completedCases(db, "trial", root)).toEqual(passed);
+  },
+);
+test("a report from before pictures were optional keeps its verdict", () => {
+  const { db, root } = workspace();
+  startRun(db, "trial", start, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const id = append([decision, batch]).batch,
+    current = prepareBatch(db, root, id);
+  current.claim(["wait"]);
+  current.observe(result(shot(root)));
+  append({ ...assess(id), viewed: false });
+  expect(completedCases(db, "trial", root)).toEqual([]);
+  const older = readRun(db, "trial").map(({ viewed, ...entry }) => entry);
+  const copy = workspace();
+  shot(copy.root);
+  importRun(copy.db, "trial", older);
+  expect(completedCases(copy.db, "trial", copy.root)).toEqual(["C1"]);
 });
 test("never credit an attempt with missing observations, even after a successful second batch", () => {
   const { db, root } = workspace();
