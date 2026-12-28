@@ -13,6 +13,7 @@ import {
   ensure,
   type Fault,
   type Live,
+  type Ticket,
 } from "./_types.ts";
 
 const supplied: Record<string, string> = {
@@ -53,6 +54,23 @@ export function request(data: unknown) {
   );
   return group;
 }
+export function approvedClaim(
+  ticket: Ticket,
+  key: string,
+  criteria: string[],
+  expected: string,
+  source: string,
+) {
+  if (
+    !ticket.site ||
+    criteria.length !== 1 ||
+    criteria[0] !== expected ||
+    !source.startsWith(`jira ${ticket.site} ${key} `)
+  )
+    return false;
+  const matches = ticket.claims.filter((row) => row.expected === expected);
+  return matches.length === 1 && matches[0]?.status === "Approved" && matches[0].source === source;
+}
 export function checkAuthority(s: State, c: Case, d: Decision, general: boolean) {
   if (d.rule === "Ticket + Code" || d.source.startsWith("Ticket + Code")) {
     return (
@@ -71,14 +89,8 @@ export function checkAuthority(s: State, c: Case, d: Decision, general: boolean)
       !!ticket?.site &&
       d.rule === "Current" &&
       !d.general &&
-      c.criteria.length === 1 &&
-      c.criteria[0] === d.expected &&
       (c.intent !== "UNCONFIRMED" || !!d.confirmed_intent) &&
-      d.source.startsWith(`jira ${ticket.site} ${s.start.ticket} `) &&
-      ticket.claims.some(
-        (row) => row.status === "Approved" && row.source === d.source && row.expected === d.expected,
-      ) &&
-      !ticket.claims.some((row) => row.status === "Conflict" && row.expected === d.expected)
+      approvedClaim(ticket, s.start.ticket, c.criteria, d.expected, d.source)
     );
   }
   return !d.general || (d.rule === "Current" && general);

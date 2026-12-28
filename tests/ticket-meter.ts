@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import cp from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import Database from "better-sqlite3";
-import { verifiedBinding } from "../src/store/_native.ts";
+import type Database from "better-sqlite3";
+import { connectLedger } from "../src/store/db.ts";
 
 assert(process.env.HOME && process.cwd() === `${process.env.HOME}/project`);
 const startupMs = performance.now();
@@ -25,7 +25,7 @@ const metrics = {
   remoteMs: 0,
   observationLosses: 0,
 };
-const db = new Database(":memory:", { nativeBinding: verifiedBinding() });
+const db = connectLedger(`${process.env.HOME}/meter.db`);
 const statement = Object.getPrototypeOf(db.prepare("SELECT 1"));
 db.close();
 for (const method of ["run", "get", "all", "iterate"]) {

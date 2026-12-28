@@ -3,6 +3,7 @@ import { type Plan, seed } from "../core/plan/index.ts";
 import type { Ticket } from "../core/report/index.ts";
 import { criteriaConfigured, readTicket } from "../jira/client.ts";
 import { savedTicket } from "./plan-input.ts";
+import { ticketSnapshot } from "./report/index.ts";
 
 type Case = Plan["cases"][number];
 type Fresh = NonNullable<ReturnType<typeof savedTicket>>;
@@ -77,12 +78,9 @@ export async function infer(plan: Plan, start: { criteria: string[]; gaps: strin
   const supported = !cfg.jira.strict_confirmation && plan.cases.some(eligible);
   if (!supported && !criteriaConfigured(plan.ticket, cfg.jira)) return { inferred, snapshot: empty };
   const t = readTicket(plan.ticket, cfg.jira);
-  if (t.partial || t.failed || !t.site) return { inferred, snapshot: empty };
-  const snapshot = {
-    site: t.site,
-    inferred,
-    claims: t.claims.filter((c) => c.status !== "Lead" && start.criteria.includes(c.expected)),
-  };
+  const snapshot = ticketSnapshot(start.criteria, t);
+  snapshot.inferred = inferred;
+  if (!snapshot.site) return { inferred, snapshot };
   if (!supported || !plan.cases.some((c) => eligible(c) && Object.hasOwn(t.prose, c.expected)))
     return { inferred, snapshot };
   const fresh = savedTicket(cfg, t);

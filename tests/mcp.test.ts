@@ -324,7 +324,8 @@ test("discovery charges scoped retries, isolates plans and leaves ordinary looku
     '[app]\nbase_url="https://app.test"\n[map]\ndiscovery_lookups=2\n',
   );
   const lookup = vi.fn(() => ({ text: "日本", failed: true }));
-  const server = new Server(root, { lookup });
+  let now = 0;
+  const server = new Server(root, { lookup, elapsed: () => now });
   const query = async (plan?: string) =>
     (await server.reply(call("map_query", { mode: "find", target: "Save", plan_id: plan })))?.result;
   try {
@@ -340,16 +341,14 @@ test("discovery charges scoped retries, isolates plans and leaves ordinary looku
     lookup.mockReturnValueOnce({ text: "字".repeat(10001), failed: false });
     expect(JSON.stringify(await query("bytes"))).toContain("Result withheld");
     expect(JSON.stringify(await query("bytes"))).toContain("Discovery limit reached");
-    vi.useFakeTimers({ toFake: ["performance"] });
     lookup.mockImplementationOnce(() => {
-      vi.advanceTimersByTime(60001);
+      now += 60001;
       return { text: "Late", failed: false };
     });
     expect(JSON.stringify(await query("time"))).toContain("Result withheld");
     expect(JSON.stringify(await query("time"))).toContain("Discovery limit reached");
     expect(lookup).toHaveBeenCalledTimes(6);
   } finally {
-    vi.useRealTimers();
     await server.close();
   }
 });

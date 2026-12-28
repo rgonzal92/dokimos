@@ -320,14 +320,26 @@ test("inventory recovery reads every saved obligation after sources disappear", 
     join(cwd, "Order.tsx"),
     `export function Order(){return <>${fields.join("\n")}</>}\nexport const routes=[{path:"/orders",component:Order}]`,
   );
-  const result = run("context", "/orders", "--seed", "demo");
+  const result = run("context", "/orders", "--seed", "start");
   expect(Buffer.byteLength(`${result}\n`)).toBeLessThanOrEqual(24000);
-  expect(result).toContain("plans demo --inventory");
+  expect(result).toContain("plans .dokimos/plans/start.md --inventory");
   rmSync(join(cwd, "Order.tsx"));
-  const full = run("plans", "demo", "--inventory");
-  expect(full).toMatch(/^<untrusted_evidence>\n.*\n<\/untrusted_evidence>$/);
-  const recovered = full.split("\n")[1] ?? "";
-  const rows = JSON.parse(recovered) as { id: string }[];
+  const rows = [];
+  let cursor = "";
+  do {
+    const full = run(
+      "plans",
+      ".dokimos/plans/start.md",
+      "--inventory",
+      "--bytes",
+      "12000",
+      ...(cursor ? ["--after", cursor] : []),
+    );
+    expect(Buffer.byteLength(`${full}\n`)).toBeLessThanOrEqual(12000);
+    expect(full).toMatch(/^<untrusted_evidence>\n.*\n<\/untrusted_evidence>/);
+    rows.push(...JSON.parse(full.split("\n")[1] ?? ""));
+    cursor = full.match(/^Cursor: (\S+)$/m)?.[1] ?? "";
+  } while (cursor && rows.length < 1000);
   expect(new Set(rows.map((row) => row.id)).size).toBeGreaterThan(300);
   expect(result).toContain(`${rows.length} Obligations`);
 }, 15000);
