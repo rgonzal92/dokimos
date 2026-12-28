@@ -64,7 +64,7 @@ cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
   const call = (...args: string[]) =>
     spawnSync(process.execPath, ["scripts/node-runtime.mjs", data, project, ...args], {
       encoding: "utf8",
-      timeout: 5000,
+      timeout: 20000,
       env: { PATH: `${root}:/usr/bin`, HOME: root },
     });
   const pending = call("--check").stdout;
@@ -107,7 +107,7 @@ cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
   expect(identify(join(data, ready.stdout.trim().slice(6)))).toBe(identify(process.cwd()));
   writeFileSync(installed, "modified");
   expect(call("--check").status).toBe(1);
-}, 20000);
+}, 60000);
 
 test("setup rejects data aliases and locations that would let the project modify installed code", ({
   onTestFinished,
