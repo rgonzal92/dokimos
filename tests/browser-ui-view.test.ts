@@ -27,7 +27,11 @@ beforeAll(async () => {
     headless: false,
     executablePath: browserPath,
   });
-});
+  // A click waits for redraws. On a cold machine Chrome can take seconds to draw its first frame.
+  const page = await browser.newPage();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.close();
+}, 30000);
 afterAll(async () => {
   server.close();
   await browser?.close();

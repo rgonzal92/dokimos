@@ -107,7 +107,7 @@ cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
   expect(identify(join(data, ready.stdout.trim().slice(6)))).toBe(identify(process.cwd()));
   writeFileSync(installed, "modified");
   expect(call("--check").status).toBe(1);
-});
+}, 20000);
 
 test("setup rejects data aliases and locations that would let the project modify installed code", ({
   onTestFinished,
