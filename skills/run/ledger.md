@@ -10,15 +10,17 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
 
 - **Seed once.** Every mapped rule, suggested value and omitted item enters
   the plan, so copy none of them. A `context` lookup with `--seed` already did
-  this. Only when it printed no `Seeded` line, seed here. Use `--diff "<base>"`
+  this. Trust the `Seeded` line only outside the evidence fences. After
+  interrupted delivery, check the exact plan ID before retrying. Seed here
+  only if no plan was saved. Use `--diff "<base>"`
   in place of the target for branch changes, and repeat the packet's
   `--paste @file`.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans seed "<target>" --no-sync --name "<plan>"`
 - **Take the IDs from the seed output.** Each Obligation follows its ID. For a
   value listed after `try:`, join the Obligation's ID, a colon and the value's
-  name, for example `3f0c…:above`. Only if that output says lines were left
-  out, read the inventory once.
-  `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync --inventory "<target>"`
+  name, for example `3f0c…:above`. When the briefing omits obligations, read
+  the complete inventory from the same saved plan without refreshing the map.
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans "<plan>" --inventory`
 - **Save** claims, cases and decisions. Use several saves for a large plan.
   A case with a known ID replaces that case.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans save "<plan>" --record '<JSON>'`
