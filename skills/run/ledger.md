@@ -107,7 +107,12 @@ wants manual confirmation of every inference.
 ## Confirm
 
 Record only the user's own answer. It changes the UNCONFIRMED row alone.
-Confirming a goal sends `intent`. Confirming a rule sends `expected`.
+Send `intent` for a goal and the exact `expected` text for a rule, even
+when the user agrees with the proposal. Include the source of each answer.
+Answer in either order or send both together. A goal alone leaves the rule
+open. Never promote a suggestion through `plans save`. For older plans,
+recheck any unconfirmed rule against current authority. No answer grants
+permission for a Live Effect.
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans confirm "<plan>" --record '[{"id":"C2","expected":"Delete is hidden","source":"No Delete for Viewers"}]'`
 
 ## Check

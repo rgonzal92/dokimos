@@ -2,7 +2,6 @@ import type * as v from "valibot";
 import { pageRoute } from "../endpoints.ts";
 import {
   answers,
-  checked,
   clean,
   digest,
   edit,
@@ -11,7 +10,22 @@ import {
   type Plan,
   type Planned,
   type Proof,
+  checked as parse,
 } from "./_model.ts";
+
+export function checked(value: unknown) {
+  const plan = parse(value);
+  let reconsider = false;
+  for (const c of plan.cases) {
+    if (c.status === "PLANNED" && (!c.rule_confirmed || c.intent === "UNCONFIRMED")) {
+      c.requested = true;
+      c.status = "UNCONFIRMED";
+      reconsider = true;
+    }
+  }
+  if (reconsider) settle(plan, clean(edit, {}), () => false);
+  return plan;
+}
 
 type Edits = v.InferOutput<typeof edit>;
 export function blocked(c: Planned) {
@@ -22,6 +36,24 @@ export function blocked(c: Planned) {
     return "Unsupported API proof.";
   return "";
 }
+function confirmed(item: Edits["cases"][number], known?: Planned) {
+  const planned = item.status === "PLANNED";
+  if (!known) return planned;
+  const sameRule = known.expected === item.expected && known.source === item.source;
+  insist(
+    item.intent === "UNCONFIRMED" || known.intent === item.intent,
+    "Save a changed intent as UNCONFIRMED and use plans confirm.",
+  );
+  if (planned)
+    insist(
+      known.status === "PLANNED" && sameRule && known.intent_basis === item.intent_basis,
+      "Save a changed case as UNCONFIRMED and use plans confirm.",
+    );
+  return (
+    planned ||
+    (item.status === "UNCONFIRMED" && sameRule && known.rule_confirmed && item.intent === "UNCONFIRMED")
+  );
+}
 function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
   const cases = new Map(plan.cases.map((c) => [c.id, c]));
   insist(new Set(changes.cases.map((c) => c.id)).size === changes.cases.length);
@@ -31,6 +63,8 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
         item.fix_components.every((id) => item.dependencies.includes(id)),
     );
     insist(item.status !== "BLOCKED" || item.reason.trim(), "Give the reason this case is blocked.");
+    const known = cases.get(item.id);
+    if (known && item.intent === known.intent && !item.intent_basis) item.intent_basis = known.intent_basis;
     if (plan.default_goal && !item.intent_basis) {
       insist(
         item.intent === plan.default_goal[0] || item.intent === "UNCONFIRMED",
@@ -38,9 +72,11 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
       );
       item.intent_basis = plan.default_goal[1];
     }
-    const known = cases.get(item.id);
     const c = {
       ...item,
+      rule_confirmed: confirmed(item, known),
+      requested:
+        item.status === "UNCONFIRMED" && !!known && (known.requested || known.status !== "UNCONFIRMED"),
       edited: plan.final || !!known?.edited,
       after_runs: plan.run_ids.length,
       deferred: "",
@@ -52,15 +88,18 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
       insist(!blocked(c) && c.intent !== "UNCONFIRMED", blocked(c) || "Confirm the case intent.");
     cases.set(c.id, c);
   }
+  plan.cases = merge(cases.values());
+}
+function merge(cases: Iterable<Planned>) {
   const unique = new Map<string, Planned>();
-  for (const c of cases.values()) {
+  for (const c of cases) {
     const { id, obligation_ids, after_runs, edited, ...key } = c;
     const match = digest(key);
     const prior = unique.get(match);
     if (!prior) unique.set(match, c);
     else prior.obligation_ids = [...new Set([...prior.obligation_ids, ...obligation_ids])];
   }
-  plan.cases = [...unique.values()];
+  return [...unique.values()];
 }
 function decide(row: Item, r: Edits["dispositions"][number], cases: Planned[], proof: Proof) {
   const { ids, ...fields } = r;
@@ -156,17 +195,29 @@ export function confirm(original: Plan, input: unknown) {
   for (const answer of edits) {
     const c = plan.cases.find((c) => c.id === answer.id);
     insist(c?.status === "UNCONFIRMED", "Confirm an unconfirmed case once.");
-    if (answer.intent) c.intent = answer.intent;
-    if (answer.expected) c.expected = answer.expected;
-    c.source = answer.source;
-    c.intent_basis = answer.source;
+    insist(
+      answer.intent !== "UNCONFIRMED" && (answer.intent || answer.expected.trim()),
+      "Supply an intent or an expected result.",
+    );
+    if (answer.intent) {
+      c.intent = answer.intent;
+      c.intent_basis = answer.source;
+    }
+    if (answer.expected.trim()) {
+      c.expected = answer.expected;
+      c.source = answer.source;
+      c.rule_confirmed = true;
+    }
     c.after_runs = plan.run_ids.length;
     c.edited = true;
     c.infer = false;
-    insist(c.intent !== "UNCONFIRMED" && !blocked(c), "Supply confirmed intent and expected result.");
+    if (c.intent === "UNCONFIRMED" || !c.rule_confirmed) continue;
+    insist(!blocked(c), blocked(c));
     checkPages(c, new Map(plan.obligations.map((o) => [o.id, o])));
     c.status = "PLANNED";
+    c.requested = false;
   }
+  plan.cases = merge(plan.cases);
   settle(plan, clean(edit, {}), () => false);
   return checked(plan);
 }

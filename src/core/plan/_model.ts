@@ -97,7 +97,14 @@ const fields = {
     }),
   ),
 };
-const planned = v.strictObject({ ...fields, deferred: blank, after_runs: v.optional(num, 0), edited: flag });
+const planned = v.strictObject({
+  ...fields,
+  rule_confirmed: flag,
+  requested: flag,
+  deferred: blank,
+  after_runs: v.optional(num, 0),
+  edited: flag,
+});
 const proposed = v.strictObject({
   case: required,
   value: blank,

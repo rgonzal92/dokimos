@@ -16,11 +16,13 @@ export function listPlans(db: Database) {
     .pluck()
     .all();
 }
+const storedDetails = new WeakMap<Plan, string>();
 export function readPlan(db: Database, id: string) {
   const row = db.prepare<[string], string>("SELECT details FROM plans WHERE plan_id=?").pluck().get(id);
   if (!row) throw new Error("Unknown plan. Check the saved plan name.");
   const plan = checked(JSON.parse(row));
   if (plan.plan_id !== id) throw new Error("Check the saved plan ID.");
+  storedDetails.set(plan, row);
   return plan;
 }
 export function savePlan(db: Database, plan: Plan, previous?: Plan) {
@@ -33,7 +35,7 @@ export function savePlan(db: Database, plan: Plan, previous?: Plan) {
     else {
       const count = db
         .prepare("UPDATE plans SET details=? WHERE plan_id=? AND details=?")
-        .run(raw, id, JSON.stringify(previous));
+        .run(raw, id, storedDetails.get(previous) ?? JSON.stringify(previous));
       if (!count.changes) throw new Error("The plan changed. Read it again.");
       db.prepare("DELETE FROM plan_obligations WHERE plan_id=?").run(id);
       db.prepare("DELETE FROM plan_cases WHERE plan_id=?").run(id);
