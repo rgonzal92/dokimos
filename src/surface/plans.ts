@@ -9,24 +9,26 @@ import { buildHash } from "../core/build.ts";
 import { knownId } from "../core/config.ts";
 import {
   checkPlan,
+  completeSelection,
   confirm,
   describe,
   forRun,
   type Plan,
+  prepareSelection,
   render,
   seed,
   select,
   update,
 } from "../core/plan/index.ts";
 import { privateFolder, publishText, runLock } from "../core/private.ts";
-import { validateStart } from "../core/report/index.ts";
+import { type Ticket, validateStart } from "../core/report/index.ts";
 import { fence, fenceJson, shown } from "../core/sanitize.ts";
 import { connectLedger, write } from "../store/db.ts";
 import { citations, hasPlan, linkPlan, listPlans, readPlan, savePlan } from "../store/plans.ts";
 import { readRun } from "../store/report.ts";
 import { requireOption as check, paths } from "./map-cli.ts";
 import { gather, intent } from "./plan-input.ts";
-import { completedCases, startPlan } from "./report/index.ts";
+import { completedCases, snapshot as snapshotForRun, startPlan } from "./report/index.ts";
 import { inventoryReply, seedBrief } from "./seed-brief.ts";
 
 const dir = () => resolve(".dokimos/plans");
@@ -206,16 +208,34 @@ function options(args: string[]) {
     } as const,
   };
 }
+function resolvedRules(plan: Plan, draft: ReturnType<typeof prepareSelection>, snapshot: Ticket) {
+  const resolved = new Set(Object.keys(snapshot.inferred));
+  if (!snapshot.site) return resolved;
+  for (const c of plan.cases) {
+    if (!c.requested || !c.source.startsWith(`jira ${snapshot.site} ${plan.ticket} `)) continue;
+    const criteria = draft.cases.find((row) => row.id === c.id)?.criteria;
+    if (criteria?.length !== 1 || criteria[0] !== c.expected) continue;
+    const matches = snapshot.claims.filter((claim) => claim.expected === c.expected);
+    if (matches.length === 1 && matches[0]?.status === "Approved" && matches[0].source === c.source)
+      resolved.add(c.id);
+  }
+  return resolved;
+}
 async function start(db: Database, plan: Plan, args: string[]) {
   const { choice, next, runs, run } = options(args);
   const link = run ? randomBytes(16).toString("hex") : "";
-  const opened = select(plan, { ...choice, link, done: next ? prior(db, plan, runs) : undefined });
-  const { plan_link, ...content } = opened;
-  if (!run) return fenceJson(content);
+  const opts = { ...choice, link, done: next ? prior(db, plan, runs) : undefined };
+  if (!run) {
+    const { plan_link, ...preview } = select(plan, opts);
+    return fenceJson(preview);
+  }
+  const draft = prepareSelection(plan, opts);
   const { inferred, snapshot } =
     choice.command === "test"
-      ? await (await import("./inference.ts")).infer(plan, opened)
-      : { inferred: {}, snapshot: undefined };
+      ? await (await import("./inference.ts")).infer(plan, draft)
+      : { inferred: {}, snapshot: snapshotForRun(process.cwd(), draft) };
+  const opened = completeSelection(draft, resolvedRules(plan, draft, snapshot));
+  const { plan_link, ...content } = opened;
   const linked = { ...plan, run_ids: [...plan.run_ids, run], run_links: [...plan.run_links, link] };
   const release = runLock(process.cwd());
   try {

@@ -69,7 +69,7 @@ function eligible(c: Case) {
     c.intent !== "UNCONFIRMED"
   );
 }
-export async function infer(plan: Plan, start: { criteria: string[]; gaps: string[]; questions: string[] }) {
+export async function infer(plan: Plan, start: { criteria: string[]; gaps: string[] }) {
   const inferred: Ticket["inferred"] = {};
   const empty: Ticket = { site: "", inferred, claims: [] };
   if (plan.pasted || !plan.ticket) return { inferred, snapshot: empty };
@@ -88,7 +88,6 @@ export async function infer(plan: Plan, start: { criteria: string[]; gaps: strin
   const fresh = savedTicket(cfg, t);
   if (!fresh) return { inferred, snapshot };
   await corroborate(plan, start.gaps, fresh, t.prose, inferred);
-  start.questions = start.questions.filter((q) => !Object.hasOwn(inferred, q.split(" ").at(-1) ?? ""));
   return { inferred, snapshot };
 }
 async function corroborate(
