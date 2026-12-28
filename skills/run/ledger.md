@@ -19,8 +19,11 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
 - **Take the IDs from the seed output.** Each Obligation follows its ID. For a
   value listed after `try:`, join the Obligation's ID, a colon and the value's
   name, for example `3f0c…:above`. When the briefing omits obligations, read
-  the complete inventory from the same saved plan without refreshing the map.
-  `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans "<plan>" --inventory`
+  the same saved plan without refreshing the map. Limit each reply with
+  `--bytes <remaining>` (256–30000, default 24000). Follow a trusted Cursor
+  with `--after <cursor>` only within the remaining discovery budget. Record
+  any unchecked rows as a Gap.
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans ".dokimos/plans/<plan>.md" --inventory`
 - **Save** claims, cases and decisions. Use several saves for a large plan.
   A case with a known ID replaces that case.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans save "<plan>" --record '<JSON>'`

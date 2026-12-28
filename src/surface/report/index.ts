@@ -20,21 +20,24 @@ import { type connectLedger, runLedger, write } from "../../store/db.ts";
 import { evaluateRun, finishRun, record, startRun } from "../../store/report.ts";
 import { environment, type Options } from "../../store/report-admission.ts";
 
+export function ticketSnapshot(criteria: string[], ticket?: ReturnType<typeof readTicket>): Ticket {
+  if (!ticket?.site || ticket.partial || ticket.failed) return { site: "", claims: [], inferred: {} };
+  return {
+    site: ticket.site,
+    claims: ticket.claims.filter((c) => c.status !== "Lead" && criteria.includes(c.expected)),
+    inferred: {},
+  };
+}
 export function snapshot(workspace: string, start: Pick<Start, "ticket" | "criteria">): Ticket {
-  const empty = { site: "", claims: [], inferred: {} };
-  if (!start.ticket) return empty;
-  try {
-    const { jira } = environment(workspace);
-    if (!criteriaConfigured(start.ticket, jira)) return empty;
-    const { site, claims } = readTicket(start.ticket, jira);
-    return {
-      site,
-      claims: claims.filter((c) => c.status !== "Lead" && start.criteria.includes(c.expected)),
-      inferred: {},
-    };
-  } catch {
-    return empty;
+  const jira = settings(workspace)?.jira;
+  if (jira && start.ticket && criteriaConfigured(start.ticket, jira)) {
+    try {
+      return ticketSnapshot(start.criteria, readTicket(start.ticket, jira));
+    } catch {
+      return ticketSnapshot([]);
+    }
   }
+  return ticketSnapshot([]);
 }
 function settings(workspace: string) {
   try {
@@ -50,15 +53,20 @@ function history(cfg: ReturnType<typeof settings>, read = fetchVersions) {
     return;
   }
 }
-export type StartServices = { build?: () => string; versions?: typeof fetchVersions };
+export type StartServices = { build?: () => string; now?: () => number; versions?: typeof fetchVersions };
 export function startContext(workspace: string, services: StartServices = {}) {
-  return { workspace, build: (services.build ?? buildHash)(), cfg: settings(workspace), services };
+  const now = services.now ?? Date.now;
+  const at = now();
+  const build = (services.build ?? buildHash)();
+  const cfg = settings(workspace);
+  const versions = history(cfg, services.versions);
+  return { workspace, build, cfg, services, at, now, versions };
 }
-function verify(context: ReturnType<typeof startContext>, start: Start, at: number) {
-  const now = Date.now();
-  const { cfg } = context;
+function verify(context: ReturnType<typeof startContext>, start: Start) {
+  const now = context.now();
+  const { cfg, build, services, workspace, at } = context;
   ensure(
-    isDeepStrictEqual(context, startContext(context.workspace, context.services)),
+    build === (services.build ?? buildHash)() && isDeepStrictEqual(cfg, settings(workspace)),
     "Settings or build changed during start.",
   );
   ensure(
@@ -80,16 +88,14 @@ export function startPlan(
   inferred: Record<string, [string, string]> = {},
   fresh?: Ticket,
 ) {
-  const start = validateStart(data),
-    at = Date.now();
-  const { workspace, cfg } = context;
-  const versions = history(cfg, context.services.versions);
+  const start = validateStart(data);
+  const { workspace, at, versions } = context;
   start.jira = { ...(fresh ?? snapshot(workspace, start)), inferred };
   start.versions = versions?.components ?? [];
   start.unrecorded = versions?.unrecorded ?? {};
   return (db: Database, run: string) =>
     write(db, () => {
-      verify(context, start, at);
+      verify(context, start);
       const opened = startRun(db, run, start, workspace, () => at);
       if (versions && start.cases.some((c) => start.selected.includes(c.id) && c.dependencies.length))
         record(

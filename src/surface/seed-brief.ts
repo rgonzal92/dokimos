@@ -1,7 +1,10 @@
+import { hash } from "node:crypto";
+import { parseArgs } from "node:util";
 import { changedLimits } from "../core/config.ts";
 import type { Plan } from "../core/plan/index.ts";
 import { evidenceText, fenceJson } from "../core/sanitize.ts";
 import { VERSION } from "../version.ts";
+import { requireOption as check } from "./map-cli.ts";
 import type { gather } from "./plan-input.ts";
 
 type Context = Awaited<ReturnType<typeof gather>>;
@@ -20,8 +23,38 @@ function evidence(plan: Plan, ticket: Context["ticket"]) {
   ] as const;
 }
 
-export function inventoryReply(plan: Plan) {
-  return fenceJson(plan.obligations.map(({ id, text, disposition }) => ({ id, text, disposition })));
+export function inventoryReply(plan: Plan, args: string[]) {
+  const { values } = parseArgs({ args, options: { after: { type: "string" }, bytes: { type: "string" } } });
+  const limit = Number(values.bytes ?? 24000);
+  check(Number.isSafeInteger(limit) && limit >= 256 && limit <= 30000, "Use --bytes from 256 to 30000.");
+  const revision = hash("sha256", JSON.stringify([plan.plan_id, plan.obligations])).slice(0, 16);
+  const index = values.after ? Number(values.after.split(".")[1]) : 0;
+  check(
+    !values.after ||
+      (Number.isSafeInteger(index) &&
+        index > 0 &&
+        index < plan.obligations.length &&
+        values.after === `${revision}.${index}`),
+    "The inventory changed or the cursor is invalid. Start again.",
+  );
+  const rows = [];
+  let bytes = Buffer.byteLength(`${fenceJson([])}\n`);
+  let i = index;
+  for (const { id, text, disposition } of plan.obligations.slice(index)) {
+    const row = { id, text, disposition };
+    bytes += Buffer.byteLength(fenceJson([row])) - Buffer.byteLength(fenceJson([])) + Number(rows.length > 0);
+    const next = i + 1 === plan.obligations.length ? "" : `\nCursor: ${revision}.${i + 1}`;
+    if (bytes + Buffer.byteLength(next) > limit) {
+      check(
+        rows.length,
+        "Gap: Inventory record exceeds the reply budget. Check the saved plan before continuing.",
+      );
+      return `${fenceJson(rows)}\nCursor: ${revision}.${i}`;
+    }
+    rows.push(row);
+    i++;
+  }
+  return fenceJson(rows);
 }
 
 function excerpt(value: string, room: number) {
@@ -39,7 +72,7 @@ export function seedBrief(plan: Plan, found: Context, path: string) {
   const root = found.cfg.repos.length === 1 && found.cfg.repos[0]?.root === "." ? " repo-root=." : "";
   const footer = `Discovery version=${VERSION} build=${plan.dokimos_build}${changedLimits(found.cfg.map)}${root}`;
   const gap = "Gap: Additional evidence omitted.";
-  const recover = ` Read saved obligations with plans ${plan.plan_id} --inventory.`;
+  const recover = ` Read saved obligations with plans .dokimos/plans/${plan.plan_id}.md --inventory.`;
   const body: Record<string, unknown> = {};
   const limit = 24000 - Buffer.byteLength(`${header}\n\n${gap}${recover}\n${footer}\n`);
   const fits = () => Buffer.byteLength(fenceJson(body)) <= limit;

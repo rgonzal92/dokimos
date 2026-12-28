@@ -12,7 +12,13 @@ export type BrowserPort = {
   info: () => string | Promise<string>;
   close: () => Promise<void>;
 };
-export type Options = { browser?: BrowserPort; lookup?: MapLookupFn; clock?: () => Date; plugin?: string };
+export type Options = {
+  browser?: BrowserPort;
+  lookup?: MapLookupFn;
+  clock?: () => Date;
+  elapsed?: () => number;
+  plugin?: string;
+};
 
 import { buildHash } from "../core/build.ts";
 import { modes, operations } from "../core/operations.ts";

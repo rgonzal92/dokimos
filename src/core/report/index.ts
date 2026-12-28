@@ -1,4 +1,4 @@
-export { actions, admit, checkAuthority } from "./_admission.ts";
+export { actions, admit, approvedClaim, checkAuthority } from "./_admission.ts";
 export { continuation, group, inputs, verifyChecks } from "./_checks.ts";
 export { type Evaluation, evaluate, scope } from "./_outcomes.ts";
 export { preview } from "./_preview.ts";

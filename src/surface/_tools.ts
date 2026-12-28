@@ -97,22 +97,21 @@ export class Dispatch {
       return content("Gap: Discovery limit reached. Stop and record unresolved work.", true);
     this.#usage.set(plan, used);
     used.calls++;
-    const start = performance.now();
+    const clock = this.#options.elapsed ?? (() => performance.now());
+    const start = clock();
     let result: ReturnType<typeof read>;
     try {
       result = read();
     } finally {
-      used.ms += performance.now() - start;
+      used.ms += clock() - start;
     }
-    const size = Buffer.byteLength(result.text);
-    if (used.bytes + size > 30000 || used.ms > 60000) {
-      used.bytes = 30000;
+    used.bytes += Buffer.byteLength(result.text);
+    if (used.bytes > 30000 || used.ms > 60000) {
       return content(
         "Gap: Discovery limit exceeded. Result withheld. Stop and record unresolved work.",
         true,
       );
     }
-    used.bytes += size;
     const meter = `MCP only: ${used.calls}/${limit} lookups, ${used.bytes}/30000 bytes, ${Math.ceil(used.ms)}/60000 ms`;
     return content(`${result.text}\n${meter}`, result.failed);
   }

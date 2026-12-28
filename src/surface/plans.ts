@@ -21,7 +21,7 @@ import {
   update,
 } from "../core/plan/index.ts";
 import { privateFolder, publishText, runLock } from "../core/private.ts";
-import { type Ticket, validateStart } from "../core/report/index.ts";
+import { approvedClaim, type Ticket, validateStart } from "../core/report/index.ts";
 import { fence, fenceJson, shown } from "../core/sanitize.ts";
 import { connectLedger, write } from "../store/db.ts";
 import { citations, hasPlan, linkPlan, listPlans, readPlan, savePlan } from "../store/plans.ts";
@@ -63,7 +63,9 @@ function fresh(target: string) {
   return `${slug && shown(slug) === slug ? slug : "plan"}-${randomBytes(4).toString("hex")}`;
 }
 function saved(id: string) {
-  return new Error(`Plan ${id} already saved. Verify with plans ${id} before continuing. Do not reseed.`);
+  return new Error(
+    `Plan ${id} already saved. Verify with plans .dokimos/plans/${id}.md before continuing. Do not reseed.`,
+  );
 }
 function checkNew(id: string) {
   const { ledger } = paths();
@@ -218,12 +220,9 @@ function resolvedRules(plan: Plan, draft: ReturnType<typeof prepareSelection>, s
   const resolved = new Set(Object.keys(snapshot.inferred));
   if (!snapshot.site) return resolved;
   for (const c of plan.cases) {
-    if (!c.requested || !c.source.startsWith(`jira ${snapshot.site} ${plan.ticket} `)) continue;
+    if (!c.requested) continue;
     const criteria = draft.cases.find((row) => row.id === c.id)?.criteria;
-    if (criteria?.length !== 1 || criteria[0] !== c.expected) continue;
-    const matches = snapshot.claims.filter((claim) => claim.expected === c.expected);
-    if (matches.length === 1 && matches[0]?.status === "Approved" && matches[0].source === c.source)
-      resolved.add(c.id);
+    if (criteria && approvedClaim(snapshot, plan.ticket, criteria, c.expected, c.source)) resolved.add(c.id);
   }
   return resolved;
 }
@@ -240,7 +239,10 @@ async function start(db: Database, plan: Plan, args: string[], services: StartSe
   const { inferred, snapshot } =
     choice.command === "test"
       ? await (await import("./inference.ts")).infer(plan, draft)
-      : { inferred: {}, snapshot: snapshotForRun(process.cwd(), draft) };
+      : {
+          inferred: {},
+          snapshot: snapshotForRun(process.cwd(), { ...draft, ticket: plan.pasted ? "" : draft.ticket }),
+        };
   const opened = completeSelection(draft, resolvedRules(plan, draft, snapshot));
   const { plan_link, ...content } = opened;
   const linked = { ...plan, run_ids: [...plan.run_ids, run], run_links: [...plan.run_links, link] };
@@ -266,7 +268,7 @@ function existing(db: Database, [op, ...args]: string[], services: StartServices
   const action = ["save", "confirm", "check", "start"].includes(op);
   const name = nameOf(action ? (args.shift() ?? "") : op);
   const plan = readPlan(db, name);
-  if (!action && args.length === 1 && args[0] === "--inventory") return inventoryReply(plan);
+  if (!action && args[0] === "--inventory") return inventoryReply(plan, args.slice(1));
   if (!action) {
     check(!args.length);
     return show(plan);

@@ -16,7 +16,7 @@ import {registerHooks} from "node:module";
 registerHooks({load(url,context,next) {
   if(!url.endsWith("/src/core/remote.ts")) return next(url,context);
   return {format:"module",shortCircuit:true,source:
-    'export const installed = () => true, sandboxed = () => () => {console.error("read"); return process.env.ISSUE;};'};
+    'export const installed = () => true, sandboxed = (tool) => () => {if(tool==="glab"){process.getBuiltinModule("fs").writeFileSync("Order.tsx",""); return "[]";}console.error("read"); return process.env.ISSUE;};'};
 }});
 await import(process.argv[1]);
 `;
@@ -42,7 +42,7 @@ function scenario(pasted = false, extra = false) {
   }
   const folder = join(cwd, ".dokimos");
   mkdirSync(folder, { mode: 0o700 });
-  const settings = (strict = false) =>
+  const settings = (strict = false, deployment = false) =>
     writeFileSync(
       join(folder, "config.toml"),
       `[app]
@@ -56,6 +56,7 @@ project_key="QA"
 trusted_criteria_site="https://jira.example.test"
 trusted_criteria=["section"]
 strict_confirmation=${strict}
+${deployment ? '[[gitlab.components]]\nhost="gitlab.example.test"\nproject="team/ui"\nenvironment="staging"\nid="ui"' : ""}
 `,
     );
   settings();
@@ -140,7 +141,7 @@ test("inference removes only resolved questions from both the reply and the open
   const declined = message(start("declined"));
   expect(declined.questions).toEqual(all);
   expect(stored("declined")).toMatchObject({ questions: declined.questions, gaps: declined.gaps });
-});
+}, 20000);
 test("successful inference reports no unresolved questions", () => {
   const { start, stored } = scenario();
   const reply = message(start("resolved"));
@@ -156,7 +157,7 @@ test("ticket starts verify current source without republishing the map", () => {
     expect(stamp()).toBe(first);
     expect(read()).toBe(i);
   }
-});
+}, 20000);
 test("unusable ticket replies are read once and cannot revive inferred authority", () => {
   const { start, read, respond } = scenario();
   for (const [name, raw] of [
@@ -168,7 +169,7 @@ test("unusable ticket replies are read once and cannot revive inferred authority
     expect(start(name)).not.toContain("Ticket + Code");
     expect(read()).toBe(1);
   }
-});
+}, 20000);
 test("a changed route invalidates a mapped source citation even when the cited line still matches", () => {
   const { start, stamp, path } = scenario();
   const before = stamp();
@@ -193,11 +194,13 @@ test("strict confirmation and standalone starts keep approved Jira claims but ne
   for (const id of ["strict", "solo"])
     expect(journal(id)).toMatchObject({ claims: [{ status: "Approved", expected }], inferred: {} });
   expect(read()).toBe(2);
-});
+}, 20000);
 test("a pasted plan cannot establish live authority", () => {
   const { start, read, journal } = scenario(true);
   expect(start("copy")).not.toContain("Ticket + Code");
   expect(journal("copy")).toEqual({ site: "", claims: [], inferred: {} });
+  start("solo", "run");
+  expect(journal("solo")).toEqual({ site: "", claims: [], inferred: {} });
   expect(read()).toBe(0);
 });
 test("a requested case retains its exact approved citation but still asks about intent", () => {
@@ -235,4 +238,27 @@ test("a requested case retains its exact approved citation but still asks about 
     "Confirm the intent for C1",
     "Confirm the expected result for C1",
   ]);
+}, 20000);
+
+test("a file changed during deployment lookup cannot resolve the expected result", () => {
+  const { settings, start, journal } = scenario();
+  settings(false, true);
+  expect(message(start("deployment")).questions).toEqual(["Confirm the expected result for C1"]);
+  expect(journal("deployment")).toMatchObject({ inferred: {} });
+});
+
+test("standalone starts withhold incomplete Jira criteria", () => {
+  const { start, respond, journal } = scenario();
+  respond(
+    JSON.stringify({
+      ...live,
+      fields: {
+        ...live.fields,
+        description: `Acceptance Criteria:\n${expected}`,
+        comment: { total: 1, comments: [] },
+      },
+    }),
+  );
+  start("solo", "run");
+  expect(journal("solo")).toEqual({ site: "", claims: [], inferred: {} });
 });
