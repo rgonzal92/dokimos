@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { previous } from "../src/store/codemap/publish.ts";
-import { connectLedger } from "../src/store/db.ts";
+import { connectLedger, write } from "../src/store/db.ts";
 import { readRun } from "../src/store/report.ts";
 
 const expected = "Show orders",
@@ -25,12 +25,15 @@ function scenario(pasted = false, extra = false) {
   onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
   let issue = JSON.stringify(live);
   let requests = 0;
-  function cli(...args: string[]) {
-    const reply = spawnSync(
+  function launch(...args: string[]) {
+    return spawnSync(
       process.execPath,
       ["--input-type=module", "-e", script, resolve("src/surface/cli.ts"), ...args],
       { cwd, env: { HOME: cwd, PATH: process.env.PATH, ISSUE: issue }, encoding: "utf8" },
     );
+  }
+  function cli(...args: string[]) {
+    const reply = launch(...args);
     expect(reply.status, reply.stderr).toBe(0);
     requests += reply.stderr.split("read\n").length - 1;
     return reply.stdout;
@@ -119,7 +122,7 @@ ${deployment ? '[[gitlab.components]]\nhost="gitlab.example.test"\nproject="team
   }
   const journal = (id: string) => stored(id)?.jira;
   const preview = () => cli("plans", "start", "demo", "--command", "test", "--emit-only");
-  return { start, read, stamp, path, settings, journal, respond, stored, preview, cli, row };
+  return { start, read, stamp, path, settings, journal, respond, stored, preview, cli, row, folder, launch };
 }
 function message(text: string) {
   return JSON.parse(text.trim().split("\n").at(-2) ?? "");
@@ -262,3 +265,17 @@ test("standalone starts withhold incomplete Jira criteria", () => {
   start("solo", "run");
   expect(journal("solo")).toEqual({ site: "", claims: [], inferred: {} });
 });
+
+test("a busy ledger requires a fresh start before accepting inferred evidence", () => {
+  const { folder, launch, start, stored } = scenario();
+  const db = connectLedger(join(folder, "ledger.db"));
+  try {
+    const result = write(db, () => launch("plans", "start", "demo", "--command", "test", "--run", "busy"));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Retry plans start to recheck the source");
+  } finally {
+    db.close();
+  }
+  expect(stored("busy")).toBeUndefined();
+  expect(start("busy")).toContain("Ticket + Code");
+}, 20000);
