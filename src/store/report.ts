@@ -42,7 +42,14 @@ export function readRun(db: Database, run: string): Record<string, unknown>[] {
   });
 }
 export function allowUnrecorded(db: Database) {
-  const active = db.prepare(`${activeRunsSql} LIMIT 1`).get();
+  const active = db
+    .prepare(
+      `SELECT 1 FROM runs r WHERE NOT EXISTS (
+        SELECT 1 FROM run_events e WHERE e.run_id=r.run_id AND json_extract(e.event,'$.kind')='finish'
+        AND coalesce(json_extract(e.event,'$.active'),0)=0
+      ) LIMIT 1`,
+    )
+    .get();
   ensure(!active, "An active Run Report requires an issued batch. Check report RUN.");
 }
 function configRevision(workspace: string) {
@@ -282,7 +289,8 @@ export function prepareBatch(db: Database, workspace: string, id: string) {
 
 import { readPng } from "../core/png.ts";
 import { evaluate } from "../core/report/index.ts";
-export function proofReader(workspace: string, run: string) {
+
+function proofReader(workspace: string, run: string) {
   const answers = new Map<string, string>();
   return (path: string, expected?: string) => {
     if (!runImage(run, path)) return false;
@@ -307,7 +315,6 @@ export function finishRun(db: Database, run: string) {
 }
 
 import { continuation, inputs } from "../core/report/index.ts";
-import { activeRunsSql } from "./usage.ts";
 
 export { verifyChecks } from "../core/report/index.ts";
 export function nextCheck(db: Database, workspace: string, id: string) {

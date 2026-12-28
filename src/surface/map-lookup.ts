@@ -4,7 +4,6 @@ import { buildHash } from "../core/build.ts";
 import { mapQuery } from "../core/models.ts";
 import { fence } from "../core/sanitize.ts";
 import { type Runner, runReader } from "../store/read-process.ts";
-import { recordUsage } from "../store/usage.ts";
 import { VERSION } from "../version.ts";
 import { emptyInventory } from "./context-packet.ts";
 import type { Answer, Request } from "./map-report.ts";
@@ -40,11 +39,10 @@ export function lookupMap(
   ledgerDbPath: string,
   query: v.InferInput<typeof schema>,
   {
-    surface = "cli",
     strict = false,
     clock = () => performance.now(),
     run = spawnSync,
-  }: { strict?: boolean; surface?: "cli" | "mcp"; clock?: () => number; run?: Runner } = {},
+  }: { strict?: boolean; clock?: () => number; run?: Runner } = {},
 ) {
   const start = clock();
   const result = answer(mapDbPath, ledgerDbPath, query, run);
@@ -53,14 +51,6 @@ export function lookupMap(
     result.text = emptyInventory(result.text);
   if (result.saved !== undefined)
     result.text += footer(result.saved, result.text, Math.round(clock() - start), query.mode === "context");
-  recordUsage(
-    mapDbPath,
-    surface,
-    query.mode,
-    result.outcome,
-    Buffer.byteLength(result.text),
-    Math.max(0, Math.round(clock() - start)),
-  );
   return result.text;
 }
 

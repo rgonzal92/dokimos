@@ -7,7 +7,6 @@ const readers = [
   "tests/store.test.ts",
   "tests/store-navigation.test.ts",
   "tests/sync-knowledge.test.ts",
-  "tests/telemetry.test.ts",
 ];
 const all = ["tests/**/*.{test,spec}.ts"];
 const browser = ["tests/browser-*.test.ts", "tests/e2e*.test.ts"];

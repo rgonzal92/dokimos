@@ -60,7 +60,7 @@ step 3 is ruled out or kept.
 - **Intended behavior**: the source or a guide requires it on purpose. Cite
   the rule and say what confused the agent.
 
-The redacted audit provides stored evidence. You did not replay the issue. Say "traced" and never call it reproduced.
+You did not replay the issue. Say "traced" and never call it reproduced.
 
 ## Give the builder the evidence
 

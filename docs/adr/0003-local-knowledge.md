@@ -28,7 +28,7 @@ global path closure, compiler installation or embedding index without a
 measured quality or cost problem. Compare exact indexed traversal with richer
 analysis using the same evidence and budgets. A future change to the schema
 needs a separate migration decision, exclusive maintenance, backup and restore
-testing including audit and browser clients.
+testing including browser clients.
 
 ## Amendment (2026-12-17)
 
@@ -48,8 +48,8 @@ Pages. Keep Pages with a source link, Intent Locator, Route Sample, Finding,
 navigation macro or learned Frame Chain. Trace uses the same declared route
 as the Page index. A repair records the changed identity and counters in one
 write. Once a repair loses an accessible name, later repairs preserve that
-flag. Audit counts the affected Intent Locators across the Workspace, while
-a Context Packet counts them on the Pages it covers.
+flag. A Context Packet counts the affected Intent Locators on the Pages it
+covers.
 
 ## Existing Tests (2026-12-18)
 
@@ -156,23 +156,6 @@ the database, private journals and images together and use a client that
 understands the status history before relying on an active defect list.
 
 
-## Map usage sidecar
-
-Map Lookups still read the Source Map through `db.snapshot()`. Both MCP
-`map_query` and CLI map commands can update `.dokimos/usage.json` as a narrow
-exception. It stores integer counts and timing and size totals under fixed
-surface, mode and outcome labels, with opaque keys for active runs. It holds
-no query text or run names. Writes use a nonblocking lock and a private
-regular file. Unavailable storage, unsafe files and lock contention leave
-the lookup result unchanged.
-
-Count each lookup once for the Workspace. Credit a run only when a complete
-scan finds one active ledger run with a committed start. Consult earlier
-markers only when there is no ledger. Skip empty journals.
-When the sidecar reaches its size cap, drop older run buckets before active
-ones so workspace counters keep updating. An unavailable run bucket reports
-`unrecorded`.
-
 ## TypeScript storage in 0.2
 
 Separate the rebuildable Source Map in `.dokimos/map.db` from the durable
@@ -185,7 +168,7 @@ Use a short-lived process for a read-only snapshot with a 250 ms default
 deadline. The pinned SQLite binary lacks a progress callback. A timer in
 the calling process can stop a blocked native query and report a Gap.
 Verify the database and its side files, disable trusted schemas and require
-query-only access. Keep the best-effort usage sidecar independent.
+query-only access.
 
 During setup preserve the original database, plans, journals and images.
 Check the earlier schema and integrity on a private copy. Commit plans,
@@ -212,10 +195,9 @@ Pages, retain browser-owned controls and preserve Route Samples without
 their query strings. Resolve server references within the same repository
 first. A link across repositories needs a unique frontend and backend pair.
 
-Run saved lookups with a read-only connection and a process deadline. Keep
-usage counters in the sidecar. A Context Packet can cite approved evidence
-and open Findings from the separate Ledger database. A declaration whose
-file digest changed needs review.
+Run saved lookups with a read-only connection and a process deadline. A
+Context Packet can cite approved evidence and open Findings from the separate
+Ledger database. A declaration whose file digest changed needs review.
 
 Compile the lookup and snapshot readers ahead of time. The 250 ms read
 deadline includes process startup. Ship the bundles and their license
@@ -246,3 +228,10 @@ and a unique server action can both explain a request. Resolve Zod
 bindings statically without loading the application. Store constraints
 and links in the disposable map. Increment the extraction revision when
 their meaning changes so cached files are reprocessed.
+
+## Usage counters removed (0.2.10)
+
+Map Lookups and `map sync` once counted calls, sizes and times in
+`.dokimos/usage.json`. Only `/dokimos:audit` and its redacted summary read them.
+Both were removed, so a Map Lookup now writes nothing. Dokimos ignores a
+`usage.json` left by an earlier version and it can be deleted.

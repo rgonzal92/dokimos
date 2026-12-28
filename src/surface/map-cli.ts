@@ -5,7 +5,6 @@ import { fence, isPrivate, shown } from "../core/sanitize.ts";
 import { readMap } from "../store/codemap/lookup.ts";
 import { declarations, publishDeclarations } from "../store/codemap/lookup-grants.ts";
 import { connectLedger } from "../store/db.ts";
-import { recordUsage } from "../store/usage.ts";
 import { lookupMap } from "./map-lookup.ts";
 
 export const paths = () => ({ map: resolve(".dokimos/map.db"), ledger: resolve(".dokimos/ledger.db") });
@@ -60,23 +59,6 @@ function warningReport({ sources, warnings }: Sync) {
   const heading = [...notes].slice(0, 20).map(([key, n]) => `${key}=${n}`);
   if (notes.size > 20) heading.push("Gap: Additional warning groups omitted. Use map unresolved --source.");
   return heading;
-}
-async function sync(full: boolean) {
-  const start = performance.now();
-  let text = "";
-  try {
-    text = await refresh(full, true);
-    return text;
-  } finally {
-    recordUsage(
-      paths().map,
-      "cli",
-      "sync",
-      text ? "ok" : "failed",
-      Buffer.byteLength(text),
-      Math.round(performance.now() - start),
-    );
-  }
 }
 export async function refresh(full = false, detailed = false) {
   const { map, ledger } = paths();
@@ -146,7 +128,7 @@ export async function mapping(cmd: string, args: string[]) {
   }
   if (cmd === "map" && args[0] === "sync") {
     requireOption(args.length === 1 || (args.length === 2 && args[1] === "--full"));
-    return sync(args.length === 2);
+    return refresh(args.length === 2, true);
   }
   const mode = cmd === "map" ? args.shift() : cmd;
   requireOption(

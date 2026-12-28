@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { syncMap } from "../src/codemap/sync.ts";
 import { connectLedger } from "../src/store/db.ts";
-import { readUsage } from "../src/store/usage.ts";
 import { lookupMap } from "../src/surface/map-lookup.ts";
 
 let dir: string, map: string, ledger: string, web: string;
@@ -63,8 +62,6 @@ test("knowledge replay keeps a focused trace local despite 1,000 unrelated defin
       expect(answer).toContain("/settings");
     }
   }
-  const summary = readUsage(join(dir, "usage.json"));
-  for (const { mode } of queries) expect(summary?.workspace[`cli/${mode}/ok`]?.max_ms).toBeGreaterThan(0);
 });
 
 test("a shared component suggests related Pages without moving unrelated rules across Pages", () => {

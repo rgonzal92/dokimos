@@ -37,7 +37,7 @@ test("marketplace, runtime, tools and version agree about the installed plugin",
     `node "${plugin}/dist/guard.mjs"`,
   );
   expect(skills.sort()).toEqual(
-    "audit bug-hunt debrief explain findings generate-regression generate-smoke impact login map run setup test".split(
+    "bug-hunt debrief explain findings generate-regression generate-smoke impact login map run setup test".split(
       " ",
     ),
   );
@@ -128,11 +128,12 @@ test("numbered instructions resolve to their owner and section, including refere
   ]);
 });
 
-test.each(["debrief", "audit"])("%s can request only redacted audit results", (name) => {
-  const skill = body(`${name}/SKILL`);
+test("debrief reads only the shipped source and cannot run commands", () => {
+  const skill = body("debrief/SKILL");
   const blocked = skill.match(/^disallowed-tools: (.+)$/m)?.[1]?.split(" ");
   expect(blocked).toEqual(
     expect.arrayContaining([
+      "Bash",
       "PowerShell",
       "Write",
       "Edit",
@@ -151,17 +152,11 @@ test.each(["debrief", "audit"])("%s can request only redacted audit results", (n
       "Read(~/.claude/projects/**)",
     ]),
   );
-  for (const allowed of ["Bash", "Read", "Grep", "Glob"]) expect(blocked).not.toContain(allowed);
-  for (const word of [
-    `${launcher} audit --detail`,
-    "--run <RUN>",
-    "docs/",
-    "GLOSSARY.md",
-    ".claude-plugin/plugin.json",
-  ])
-    expect(skill).toContain(word);
+  for (const allowed of ["Read", "Grep", "Glob"]) expect(blocked).not.toContain(allowed);
+  for (const word of ["docs/", "GLOSSARY.md", ".claude-plugin/plugin.json"]) expect(skill).toContain(word);
   expect(skill).not.toMatch(/!`|\.dokimos\/runs\/\*\.md/);
-  expect(read("README.md")).toContain(`/dokimos:${name}`);
+  expect(skill).not.toContain(launcher);
+  expect(read("README.md")).toContain("/dokimos:debrief");
 });
 
 test("plans keep glossary names, all coverage fields and the shared discovery limits", () => {
@@ -317,7 +312,6 @@ test("all documented launcher examples support help in another application direc
     }
   }
   expect([...seen].sort()).toEqual([
-    "audit",
     "auth status",
     "browser release",
     "context",
@@ -342,24 +336,6 @@ test("all documented launcher examples support help in another application direc
     "trace",
   ]);
 }, 20000);
-
-test("audit reviews all twelve groups before preparing the private prompt", () => {
-  expect(body("audit/SKILL")).toContain("skills/audit/checks.md");
-  expect([...body("audit/checks").matchAll(/^\d+\. ([\w ]+) —/gm)].map((m) => m[1])).toEqual([
-    "Database",
-    "Intent Locators",
-    "Mapper and impact",
-    "Token efficiency",
-    "Tool choice",
-    "Browser efficiency",
-    "Source exploration",
-    "Session use",
-    "Error recovery",
-    "Performance",
-    "Workflow and safety",
-    "Evidence",
-  ]);
-});
 
 test("setup refreshes available sources once, reports missing folders in order and reuses unchanged files", () => {
   const cwd = workspace();
@@ -412,8 +388,4 @@ role="tests"
   expect(restored).not.toContain("offline");
   expect(restored).not.toContain(generation);
   expect(restored).toContain("parsed=1 reused=1");
-  const audit = JSON.parse(run("audit", "--detail"));
-  expect(audit.database.counts).toMatchObject({ generation_present: 1, indexed_files: 2 });
-  expect(audit.usage.workspace["cli/sync/ok"].count).toBe(3);
-  expect(audit.database.warnings.unresolved).toMatchObject({ "Note: Git history unavailable": 3 });
 }, 30000);

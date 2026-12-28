@@ -144,10 +144,10 @@ export function citations(path: string) {
   const ledger = join(dirname(path), "ledger.db");
   const paths = new Map<string, Set<string>>();
   if (!existsSync(ledger)) return paths;
-  const result = snapshot(ledger, {
-    kind: "ledger",
-    sql: "SELECT DISTINCT repo_id,rel_path FROM evidence_declarations WHERE rel_path LIKE '%.md' LIMIT 257",
-  });
+  const result = snapshot(
+    ledger,
+    "SELECT DISTINCT repo_id,rel_path FROM evidence_declarations WHERE rel_path LIKE '%.md' LIMIT 257",
+  );
   if (!result.rows || result.rows.length > 256)
     throw new Error("Could not verify the cited source files. Retry map sync.");
   for (const { repo_id, rel_path } of result.rows) {
@@ -162,7 +162,7 @@ export function citations(path: string) {
 function citedPages(path: string) {
   const ledger = join(dirname(path), "ledger.db");
   if (!existsSync(ledger)) return [];
-  const result = snapshot(ledger, { kind: "ledger", sql: "SELECT DISTINCT route FROM finding_pages" });
+  const result = snapshot(ledger, "SELECT DISTINCT route FROM finding_pages");
   return result.rows?.map((r) => String(r.route));
 }
 

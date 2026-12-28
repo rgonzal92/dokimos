@@ -55,17 +55,10 @@ export function connectLedger(path: string, wait?: Wait) {
 }
 
 type Snapshot = { rows: Record<string, unknown>[]; gap?: never } | { gap: string; rows?: never };
-type SnapshotOptions = Pick<ReadRequest, "sql" | "params"> & { kind?: "map" | "ledger"; seconds?: number };
 
-export function snapshot(
-  path: string,
-  { seconds = 0.25, kind = "map", ...query }: SnapshotOptions = {},
-  run = spawnSync,
-): Snapshot {
-  const input = JSON.stringify({ path, kind, ...query });
-  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 60 || Buffer.byteLength(input) > 1048576)
-    return { gap: "Gap: Invalid read request." };
-  const result = runReader(run, "_reader", input, Math.ceil(seconds * 1000));
+export function snapshot(ledger: string, sql: string, seconds = 0.25): Snapshot {
+  const request: ReadRequest = { path: ledger, sql };
+  const result = runReader(spawnSync, "_reader", JSON.stringify(request), seconds * 1000);
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
     return { gap: "Gap: Read deadline exceeded." };
   if (result.status !== 0) return { gap: "Gap: Could not read the saved database." };

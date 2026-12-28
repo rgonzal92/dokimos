@@ -2,7 +2,6 @@ import { join } from "node:path";
 import * as v from "valibot";
 import type { Command, StepResult } from "../browser/types.ts";
 import { act, mapQuery, reset, snapshot } from "../core/models.ts";
-import { recordUsage } from "../store/usage.ts";
 import type { BrowserPort, Options } from "./_protocol.ts";
 import { buildInfo, content, error, hint, object, type Payload } from "./_protocol.ts";
 import { lookupMap } from "./map-lookup.ts";
@@ -79,10 +78,7 @@ export class Dispatch {
     return result.result ? compact(result.result, start) : measured(start, result.text);
   }
   #lookup(query: v.InferOutput<typeof mapQuery>, start: number) {
-    const lookup =
-      this.#options.lookup ??
-      ((map: string, ledger: string, query: v.InferOutput<typeof mapQuery>) =>
-        lookupMap(map, ledger, query, { surface: "mcp" }));
+    const lookup = this.#options.lookup ?? lookupMap;
     const answer = lookup(this.#map, join(this.#workspace, ".dokimos/ledger.db"), query);
     return typeof answer === "string" ? measured(start, answer) : measured(start, answer.text, answer.failed);
   }
@@ -100,12 +96,7 @@ export class Dispatch {
     }
     const parsed = v.safeParse(schemas[name as keyof typeof schemas], args);
     if (!parsed.success) {
-      const message = hint(name, parsed.issues[0]?.path?.map((p) => p.key) ?? []);
-      if (name === "map_query") {
-        const mode = object(args) && typeof args.mode === "string" ? args.mode : "unknown";
-        recordUsage(this.#map, "mcp", mode, "invalid", Buffer.byteLength(message), elapsed(start));
-      }
-      return error(-32602, message);
+      return error(-32602, hint(name, parsed.issues[0]?.path?.map((p) => p.key) ?? []));
     }
     const cmd = parsed.output;
     return { result: "mode" in cmd ? this.#lookup(cmd, start) : await this.#execute(cmd, start) };

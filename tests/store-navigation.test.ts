@@ -4,7 +4,7 @@ import { join } from "node:path";
 import * as v from "valibot";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { locator } from "../src/core/models.ts";
-import { connectMap, snapshot, write } from "../src/store/db.ts";
+import { connectMap, write } from "../src/store/db.ts";
 import * as nav from "../src/store/navigation.ts";
 
 let dir: string, path: string, db: ReturnType<typeof connectMap>;
@@ -88,7 +88,7 @@ test("a busy map retains known Pages without delaying browser work or overwritin
   }
 });
 
-test("a regression flag stays on the current identity across repairs and the audit counts it once", () => {
+test("a regression flag stays on the current identity across repairs", () => {
   const item = v.parse(locator, { page_id: nav.ensurePage(db, "/items"), intent: "save", test_id: "a" });
   nav.commitLocator(db, item, null);
   const repaired = { ...item, test_id: "b" };
@@ -98,11 +98,9 @@ test("a regression flag stays on the current identity across repairs and the aud
   nav.markRegressed(db, repaired);
   nav.recordHeal(db, { ...repaired, test_id: "c" });
   expect(nav.canRepair(db, repaired)).toBe(false);
-  expect(snapshot(path, { seconds: 0.25 })).toEqual({
-    rows: [{ files: 0, pages: 0, controls: 1, hits: 1, repairs: 2, a11y_regressed: 1 }],
-  });
-  db.exec("UPDATE locator_cache SET hit_count=-1");
-  expect(snapshot(path).gap).toMatch(/inventory/);
+  expect(db.prepare("SELECT hit_count,heal_count,a11y_regressed FROM locator_cache").all()).toEqual([
+    { hit_count: 1, heal_count: 2, a11y_regressed: 1 },
+  ]);
 });
 
 test("refresh removes only unused source evidence and keeps browser visits and cited Pages", () => {

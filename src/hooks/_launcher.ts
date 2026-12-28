@@ -10,7 +10,6 @@ const allowed = new Set([
   "trace",
   "impact",
   "doctor",
-  "audit",
   "finding",
   "plans",
 ]);

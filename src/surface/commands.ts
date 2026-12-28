@@ -2,7 +2,7 @@ import { mask } from "../core/sanitize.ts";
 import { buildInfo } from "./_protocol.ts";
 
 const help =
-  "Dokimos · init | doctor [--jira] | auth login [--no-verify] | auth status [--live] | browser release | map sync|unresolved | find | trace | impact | context | knowledge record | ticket | plans | report | finding | export spec ID [--case ID] [--out PATH] [--overwrite] | pdf-check | audit | debrief-check | mcp";
+  "Dokimos · init | doctor [--jira] | auth login [--no-verify] | auth status [--live] | browser release | map sync|unresolved | find | trace | impact | context | knowledge record | ticket | plans | report | finding | export spec ID [--case ID] [--out PATH] [--overwrite] | pdf-check | debrief-check | mcp";
 function valid(ok: unknown): asserts ok {
   if (!ok) throw new Error(help);
 }
@@ -46,7 +46,6 @@ async function workspace(cmd: string, args: string[]) {
   }
   if (cmd === "auth" || cmd === "browser") return browser(cmd, args);
   if (cmd === "ticket") return (await import("./ticket.ts")).ticket(args, "");
-  if (cmd === "audit") return (await import("./audit.ts")).audit(args);
   if (needsLedger(cmd, args)) (await import("../store/migrate.ts")).requireUpgrade(process.cwd());
   if (cmd === "plans" || cmd === "context") return (await import("./plans.ts")).plans(cmd, args);
   if (cmd === "report" || cmd === "finding") {
@@ -67,7 +66,7 @@ async function dispatch([cmd, ...args]: string[]) {
   if (cmd === "pdf-check") return (await import("./pdf-check.ts")).pdfCheck(args);
   if (cmd === "debrief-check") {
     valid(!args.length);
-    return (await import("./audit.ts")).debrief(await input());
+    return (await import("./debrief.ts")).debrief(await input());
   }
   return workspace(cmd, args);
 }

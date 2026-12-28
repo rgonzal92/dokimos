@@ -67,7 +67,7 @@ the following checks in order and stops on inspection failure.
      with no unquoted shell metacharacters or double-quoted `$`/backtick
      expansion, `project_dir` resolving to `cwd`, absolute `data_dir` outside
      `project_dir`, and only safe operational subcommands (`report`, `context`,
-     `ticket`, `find`, `trace`, `impact`, `doctor`, `audit`, `finding`, `plans`,
+     `ticket`, `find`, `trace`, `impact`, `doctor`, `finding`, `plans`,
      `map sync`, `map unresolved`, `auth status`, `auth status --live`).
    - High-trust or interactive commands (`--check`, `--install`, `init`,
      `auth login`, `browser release`, `knowledge`, `pdf-check`, `debrief-check`,
