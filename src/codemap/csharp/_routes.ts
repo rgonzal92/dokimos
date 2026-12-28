@@ -24,12 +24,30 @@ function* combinations(attrs: Attributes, prefixes: string[]) {
   }
 }
 
+function expander(controller: string, action: string) {
+  return (path: string) => path.replaceAll("[controller]", controller).replaceAll("[action]", action);
+}
+function trimmed(path: string) {
+  return path.replace(/^\/+|\/+$/g, "");
+}
+
+export function prefixed(item: CodeSymbol, parents: string[], controller: string, action: string) {
+  const [path = "", ...verb] = item.name.split(" ");
+  const expand = expander(controller, action);
+  return [...new Set(parents.map((parent) => trimmed(expand(parent))))].map((prefix) => ({
+    ...structuredClone(item),
+    name: [`/${[prefix, trimmed(path)].filter(Boolean).join("/")}`, ...verb].join(" "),
+    aliases: item.aliases.filter((alias) => alias !== path),
+    owner: prefix ? `/${prefix}` : "",
+  }));
+}
+
 export function endpoints(method: SgNode, controller: string, parents: Attributes, attrs: Attributes) {
   const name = nameOf(method);
   const action = attrs.find((a) => a.name === "ActionName")?.literal || name.replace(/Async$/, "");
-  const expand = (path: string) => path.replaceAll("[controller]", controller).replaceAll("[action]", action);
+  const expand = expander(controller, action);
   const prefixes = templates(parents)
-    .map((t) => expand(t).replace(/^\/+|\/+$/g, ""))
+    .map((t) => trimmed(expand(t)))
     .sort();
   const routes = new Map<string, CodeSymbol>();
   let count = 0;
@@ -39,14 +57,16 @@ export function endpoints(method: SgNode, controller: string, parents: Attribute
       break;
     }
     const tail = expand(suffix);
-    const path = `/${[/^~?\//.test(tail) ? "" : prefix, tail.replace(/^~?\/+|\/+$/g, "")].filter(Boolean).join("/")}`;
+    const absolute = /^~?\//.test(tail);
+    const path = `/${[absolute ? "" : prefix, tail.replace(/^~?\/+|\/+$/g, "")].filter(Boolean).join("/")}`;
     const key = `${verb} ${path}`;
     const owner = prefix ? `/${prefix}` : "";
     const item = routes.get(key);
     if (item) {
       if (item.owner !== owner) item.owner = [...new Set([item.owner, owner].flat())];
     } else {
-      const endpoint = symbol(method, "api", path, { aliases: [name], category: verb, owner });
+      const refs: CodeSymbol["refs"] = absolute ? [] : [["relative", action]];
+      const endpoint = symbol(method, "api", path, { aliases: [name], category: verb, owner, refs });
       endpoint.effects.push(
         v.parse(effect, { line: endpoint.line, action: "handles", subject: name, value: verb }),
       );

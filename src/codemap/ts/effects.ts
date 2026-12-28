@@ -1,5 +1,6 @@
 import ts from "typescript";
 import * as v from "valibot";
+import { urlPath } from "../../core/endpoints.ts";
 import { effect } from "../../core/models.ts";
 import { accessCheck, literal } from "../../core/rules.ts";
 import { isPrivate, shown } from "../../core/sanitize.ts";
@@ -66,28 +67,41 @@ export function emit(scope: Scope, node: ts.Node, action: string, subject: strin
   );
 }
 
-function pathParts(node: ts.Node, depth = 0): string {
+function constant(node: ts.Node, checker: ts.TypeChecker) {
+  const target = declaration(node, checker);
+  const fixed =
+    target &&
+    (ts.isPropertyAssignment(target) ||
+      (ts.isVariableDeclaration(target) && !!(target.parent.flags & ts.NodeFlags.Const)));
+  const value = fixed && target.initializer ? unwrap(target.initializer) : undefined;
+  return value && ts.isStringLiteralLike(value) ? value.text : undefined;
+}
+function pathParts(node: ts.Node, checker: ts.TypeChecker, depth = 0): string {
   if (depth >= 16) return "?";
+  const part = (item: ts.Node) => pathParts(item, checker, depth + 1);
   if (ts.isStringLiteralLike(node)) return node.text;
   if (ts.isTemplateExpression(node))
-    return (
-      node.head.text +
-      node.templateSpans.map((s) => pathParts(s.expression, depth + 1) + s.literal.text).join("")
-    );
+    return node.head.text + node.templateSpans.map((s) => part(s.expression) + s.literal.text).join("");
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken)
-    return pathParts(node.left, depth + 1) + pathParts(node.right, depth + 1);
+    return part(node.left) + part(node.right);
   if (
     ts.isCallExpression(node) &&
     ["String", "encodeURIComponent"].includes(node.expression.getText()) &&
     node.arguments[0]
   )
-    return pathParts(node.arguments[0], depth + 1);
+    return part(node.arguments[0]);
+  const known = constant(node, checker);
+  if (known !== undefined) return known;
   if (ts.isPropertyAccessExpression(node)) node = node.name;
-  return ts.isIdentifier(node) ? `{${node.text}}` : "{}";
+  return ts.isIdentifier(node) ? `{${node.text}}` : "{param}";
+}
+function address(node: ts.Node, checker: ts.TypeChecker) {
+  const text = pathParts(node, checker).replace(/^\{\w+\}(?=\/)/, "");
+  return urlPath(text);
 }
 function request(node: ts.CallExpression, method: string, scope: Scope) {
   const [url, options] = node.arguments;
-  const text = url ? pathParts(url).split(/[?#]/)[0] : "";
+  const text = url ? address(url, scope.checker) : "";
   const path =
     text &&
     text.length <= 98 &&

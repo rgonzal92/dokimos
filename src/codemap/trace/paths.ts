@@ -1,4 +1,4 @@
-import { declaredPageRoute } from "../../core/endpoints.ts";
+import { contractPath, declaredPageRoute } from "../../core/endpoints.ts";
 import { shown, shownPattern } from "../../core/sanitize.ts";
 import type { Edge, Lookup, Node, Page } from "../../store/codemap/lookup.ts";
 
@@ -12,6 +12,8 @@ export function key(n: Node) {
 
 export function label(n: Node) {
   if (n.kind === "route") return shownPattern(declaredPageRoute(n.name));
+  const path = n.kind === "contract" ? contractPath(n.name) : "";
+  if (path) return `${n.name.slice(0, -path.length)}${shownPattern(path)}`;
   if (n.kind === "api") return shownPattern(n.name.split(" ")[0] ?? "");
   return shown(n.name);
 }
@@ -118,7 +120,7 @@ function inputPath(path: Node[], root: Node) {
 }
 
 function relevant(e: Edge) {
-  return ["render", "store", "operation", "api", "inner", "call", "event"].includes(e.kind);
+  return ["render", "store", "operation", "request", "handles", "inner", "call", "event"].includes(e.kind);
 }
 
 function subgraph(groups: Reach[]) {
@@ -143,7 +145,8 @@ function subgraph(groups: Reach[]) {
 function siblings(map: Lookup, hits: Hit[], forward: Reach) {
   const leads = forward.nodes.filter(
     (n) =>
-      n.kind !== "route" && ["component", "function", "store", "operation", "api", "symbol"].includes(n.kind),
+      n.kind !== "route" &&
+      ["component", "function", "store", "operation", "contract", "symbol"].includes(n.kind),
   );
   if (!leads.length) return [];
   const reverse = walk(map, leads, { impact: true, business: true, back: true, depth: 6 });

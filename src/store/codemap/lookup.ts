@@ -193,7 +193,7 @@ class SavedMap {
   endpoints(path: string) {
     const found = this.#db
       .prepare<[], { id: number; name: string }>(
-        "SELECT node_id id,name FROM code_nodes WHERE kind='api' LIMIT 8001",
+        "SELECT node_id id,name FROM code_nodes WHERE kind IN ('api','contract') LIMIT 8001",
       )
       .all();
     if (found.length > 8000) this.gaps.add("Additional HTTP actions omitted.");

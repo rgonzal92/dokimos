@@ -109,11 +109,12 @@ function serviceFor(cls: SgNode) {
   const role = parent?.[1];
   const request = parent?.[2]?.split(".").at(-1) ?? name.replace(/Validator$/, "");
   const aliases = [request];
+  const refs: CodeSymbol["refs"] = [["request", parent?.[2] ?? request]];
   if (role === "IRequestHandler" || role === "INotificationHandler")
-    return symbol(cls, "handler", name, { aliases, refs: [["validator", request]] });
-  if (role && role !== "AbstractValidator") return symbol(cls, "consumer", name, { aliases });
+    return symbol(cls, "handler", name, { aliases, refs: [...refs, ["validator", request]] });
+  if (role && role !== "AbstractValidator") return symbol(cls, "consumer", name, { aliases, refs });
   if (/\b(?:BackgroundService|IHostedService|I(?:Scheduled)?Job)\b/.test(bases))
     return symbol(cls, "worker", name);
   if (role || name.endsWith("Validator"))
-    return symbol(cls, "validator", name, { aliases, rules: validation(cls) });
+    return symbol(cls, "validator", name, { aliases, refs, rules: validation(cls) });
 }

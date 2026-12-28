@@ -2,12 +2,14 @@ import type { SgNode } from "@ast-grep/napi";
 import type { CodeSymbol } from "../../store/codemap/types.ts";
 import { bound, settled } from "../_limits.ts";
 import { enumRefs } from "./_inputs.ts";
+import { serviceCalls } from "./_services.ts";
 import { type Attributes, attributes, children, compact, symbol } from "./_syntax.ts";
 
 const forks = new Set(["if_statement", "switch_statement", "lambda_expression", "local_function_statement"]);
 const refusal =
   /^return\s+(?:(?:Typed)?Results\.)?(?:(?:Forbid|Unauthorized|Challenge|BadRequest|ValidationProblem|Conflict|UnprocessableEntity|Problem|NotFound)\s*\(|StatusCode\s*\(\s*(?:\w+\.)*(?:Status)?[45]\d\d)/;
-const access = /^(?:(?:Check|Authorize|Require)\w*(?:Access|Permission|Policy|Role)\w*|Authorize[A-Z]\w*)$/;
+const permission =
+  /^(?:(?:Check|Authorize|Require)\w*(?:Access|Permission|Policy|Role)\w*|Authorize[A-Z]\w*)$/;
 
 function refuses(branch: SgNode | null) {
   const waiting = branch ? [branch] : [];
@@ -37,7 +39,7 @@ function guards(method: SgNode) {
   for (const awaited of method.findAll({ rule: { kind: "await_expression" } })) {
     const call = awaited.find({ rule: { kind: "invocation_expression" } });
     const name = call?.field("function")?.text().split(".").at(-1);
-    if (name && access.test(name))
+    if (name && permission.test(name))
       found.push(symbol(awaited, "guard", `tentative authorization call ${name}`));
   }
   return found;
@@ -49,9 +51,9 @@ function inputs(method: SgNode) {
   );
   const refs = enumRefs(params);
   const created = method.findAll({ rule: { kind: "object_creation_expression" } });
-  const names = new Set(
-    [...params, ...created].map((p) => p.field("type")?.text().replace(/\?$/, "").split(".").at(-1)),
-  );
+  const types = [...params, ...created].map((p) => p.field("type")?.text().replace(/\?$/, "") ?? "");
+  for (const text of new Set(types)) if (/^\w+(?:\.\w+)+$/.test(text)) refs.push(["type", text]);
+  const names = new Set(types.map((text) => text.split(".").at(-1)));
   for (const name of names) {
     if (!name || !/^\w+$/.test(name)) continue;
     for (const kind of ["handler", "consumer", "validator", "input"]) refs.push([kind, name]);
@@ -59,17 +61,24 @@ function inputs(method: SgNode) {
   return refs;
 }
 
-export function references(method: SgNode, targets: CodeSymbol[], attrs: Attributes) {
-  const auth = attrs.filter((a) => a.name === "Authorize");
-  const clauses: CodeSymbol["rules"] = [];
-  if (!attrs.some((a) => a.name === "AllowAnonymous") && auth.length) {
-    const args = auth.find((a) => a.arguments !== undefined)?.arguments;
-    clauses.push(["access", "authorize", args ?? "required"]);
-  }
-  clauses.push(...limits(method));
+export function access(attrs: Attributes): CodeSymbol["rules"] {
+  if (attrs.some((a) => a.name === "AllowAnonymous")) return [];
+  const all = attrs.filter((a) => a.name === "Authorize").map((a) => a.arguments || "required");
+  const named = all.filter((text) => text !== "required");
+  return [...new Set(named.length ? named : all)].map((text) => ["access", "authorize", text]);
+}
+
+export function references(
+  method: SgNode,
+  targets: CodeSymbol[],
+  attrs: Attributes,
+  known: ReadonlyMap<string, string>,
+) {
+  const clauses = [...access(attrs), ...limits(method)];
   const checks = guards(method);
   const refs: CodeSymbol["refs"] = checks.map((g) => ["guard", g.name]);
-  refs.push(...inputs(method));
+  refs.push(...inputs(method), ...serviceCalls(method, known));
+  if (attrs.some((a) => a.name === "AllowAnonymous")) refs.push(["anonymous", ""]);
   for (const item of targets) {
     item.rules.push(...clauses);
     item.refs.push(...refs);
