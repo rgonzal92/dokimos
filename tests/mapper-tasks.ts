@@ -12,6 +12,12 @@ export const tasks = {
   records: `<input aria-label="Filter" oninput="for(const row of document.querySelectorAll('tr')) row.hidden=row.cells[0].textContent!==this.value"><table>${rows}</table>`,
   rename: `<button data-testid="apply" onclick="fetch('/hit/'+this.innerText);this.textContent='Remove'">Apply</button>${extra}`,
 };
+export const checkoutPage = `<!doctype html><title>Checkout</title><link rel=icon href="data:,">
+<input aria-label="Search" oninput="fetch('/suggest').then(r=>r.text()).then(name=>{choice.textContent=name;choice.hidden=false;message.textContent='Required'})">
+<button hidden id="choice" onclick="entry.hidden=false;message.textContent='Ready'"></button>
+<p role=alert id=message></p>
+<div id=entry hidden>${form}
+<button onclick="fetch([...entry.querySelectorAll('input')].every(e=>e.value==='FictionalEntry')?'/hit/form':'/hit/wrong',{method:'POST'}).then(()=>message.textContent='Saved')">Submit</button></div>${extra}`;
 type Call = (tool: string, args: object, refused?: boolean) => Promise<string>;
 function ref(text: string, label: string) {
   const id = text.match(/snapshot=(s\d+)/)?.[1];
@@ -44,4 +50,39 @@ export async function task(call: Call, key: keyof typeof tasks, hits: string[]) 
     assert.match(await call("browser_snapshot", {}), /button Remove/);
     assert.deepEqual(hits, ["Apply"]);
   }
+}
+
+export async function checkout(call: Call, batch: boolean, hits: string[]) {
+  const act = async (steps: object[]) => {
+    const raw = await call("browser_act", { steps });
+    const response = JSON.parse(raw);
+    assert.equal(response.steps_completed, steps.length);
+    assert(!raw.includes("FictionalEntry"));
+    return response.snapshot as string;
+  };
+  const opened = await act([{ op: "goto", target: "/checkout" }]);
+  const lookup = performance.now();
+  let view = await act([{ op: "fill", target: ref(opened, "textbox Search"), value: "North" }]);
+  assert.match(view, /button Northville/);
+  assert.match(view, /Required/);
+  const lookupMs = performance.now() - lookup;
+  view = await act([{ op: "click", target: ref(view, "button Northville") }]);
+  assert.match(view, /Ready/);
+  let cursors = 0;
+  const pending = [];
+  for (const name of fields) {
+    if (!view.includes(`textbox ${name}`)) {
+      const cursor = view.match(/next=(s\d+:0)/)?.[1];
+      assert(cursor);
+      view = await call("browser_snapshot", { cursor });
+      assert(!view.includes("FictionalEntry"));
+      cursors++;
+    }
+    pending.push({ op: "fill", target: ref(view, `textbox ${name}`), value: "FictionalEntry" });
+    if (!batch || name === fields.at(-1)) view = await act(pending.splice(0));
+  }
+  const saved = await act([{ op: "click", target: "role:button:Submit" }]);
+  assert.match(saved, /Saved/);
+  assert.deepEqual(hits, ["form"]);
+  return { cursors, lookupMs };
 }

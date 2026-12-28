@@ -94,3 +94,57 @@ schema or remove source hints. Before reworking storage, measure larger
 repositories and whether both Ledger reads can safely share isolation
 without losing freshness. Retain the tests for historical coverage after
 interruption and withdrawal of stale declarations.
+
+## Ticket preparation and form entry (#620)
+
+Run both comparisons on the same Node 24 checkout with a local browser.
+
+```sh
+DOKIMOS_COMPACT=0 node tests/ticket-benchmark.ts 5 single form
+DOKIMOS_COMPACT=1 node tests/ticket-benchmark.ts 5 single form
+DOKIMOS_COMPACT=0 node tests/mapper-benchmark.ts 5 checkout
+DOKIMOS_COMPACT=1 node tests/mapper-benchmark.ts 5 checkout
+```
+
+With #608–#612 and #614–#616 on 0.2.22, the recorded form passed
+five times per setting with exactly one submission per run. Both used
+five CLI calls and four browser calls including readiness and two resets.
+Both returned a median 1,260 bytes of MCP result text with zero follow-up
+Snapshots. The action requested a screenshot, which keeps the full view.
+Median/p95 total times were 3,284/3,306 ms for full replies and 3,152/3,296 ms
+for automatic replies. This includes plan and report work.
+
+The separate checkout probe measures browser calls without a journal or
+screenshot. Each sample starts a fresh MCP host and dedicated profile.
+It checks readiness, resets, navigates and fills a search box. A loopback
+request with a 120 ms server delay reveals the autocomplete option and
+a validation message. Selecting the option must show readiness. Only the
+five independent fields can be batched. Each submission requires a fresh
+control check and exactly one correct server hit. Both variants keep
+ordinary per-step settling and the final reset. Order alternates each round.
+
+| Replies and field entry | Calls | Cursor reads | Bytes | Ready ms | Lookup ms | Cleanup ms | Total ms (median/p95) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full, sequential | 12 | 0 | 14,501 | 646 | 238 | 30 | 1,929/1,969 |
+| Full, batch | 8 | 0 | 8,211 | 629 | 234 | 30 | 2,022/2,101 |
+| Automatic, sequential | 16 | 4 | 12,234 | 620 | 239 | 31 | 1,946/1,992 |
+| Automatic, batch | 8 | 0 | 5,736 | 619 | 235 | 30 | 2,041/2,119 |
+
+Values are medians unless indicated. Each row has five observations, so
+nearest-rank p95 is the maximum. Calls include Cursor reads, the only
+follow-up Snapshots in this probe. Bytes include all MCP result text.
+Ready includes the Info-only Check and initial reset. Lookup includes the
+fill and wait for the delayed reply. The two settings ran separately under
+variable local load. Fewer calls and bytes did not yield faster median
+completion here. These small samples cannot establish staging performance
+or model usage.
+
+Keep full replies by default and retain separate readiness and reset calls.
+The run must start between them before opening the browser. A managed-tab
+swap can leave saved authentication intact. Keep identity and permission
+checks in place on every run. Batch only independently verified inputs.
+Preserve the stop on expired authentication and protect unrelated shared
+tabs. Run the browser host lifecycle, MCP, approval, picture and recorded
+rounds suites alongside this probe for shared ownership, failed actions,
+masked pixels and interrupted replay protection. A rollout still needs the
+separate model comparison and safety checks.
