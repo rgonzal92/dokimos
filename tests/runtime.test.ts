@@ -61,17 +61,12 @@ cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
 `,
   );
   chmodSync(npm, 0o700);
-  const steps: [string, number][] = [];
-  const call = (...args: string[]) => {
-    const t = Date.now();
-    const r = spawnSync(process.execPath, ["scripts/node-runtime.mjs", data, project, ...args], {
+  const call = (...args: string[]) =>
+    spawnSync(process.execPath, ["scripts/node-runtime.mjs", data, project, ...args], {
       encoding: "utf8",
-      timeout: 90000,
+      timeout: 20000,
       env: { PATH: `${root}:/usr/bin`, HOME: root },
     });
-    steps.push([args[0] ?? "", Date.now() - t]);
-    return r;
-  };
   const pending = call("--check").stdout;
   const hash = pending.trim().split(" ")[1] ?? "";
   expect(call("--install", hash).status).toBe(1);
@@ -93,7 +88,6 @@ cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
     const path = join("node_modules", binary);
     cpSync(path, join(root, path), { recursive: true });
   }
-  steps.push(["copy", 0]);
   writeFileSync(npm, '#!/bin/sh\ncp -r "$(dirname "$0")/node_modules" .\n');
   const ready = call("--install", hash);
   expect(ready.stdout).toMatch(/^READY /);
@@ -113,8 +107,7 @@ cp "${process.cwd()}/$p/linux-${process.arch}.node" "$p/"
   expect(identify(join(data, ready.stdout.trim().slice(6)))).toBe(identify(process.cwd()));
   writeFileSync(installed, "modified");
   expect(call("--check").status).toBe(1);
-  console.log(`[DEBUG-step] ${JSON.stringify(steps)}`);
-}, 200000);
+}, 60000);
 
 test("setup rejects data aliases and locations that would let the project modify installed code", ({
   onTestFinished,
