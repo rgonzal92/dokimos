@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { openDirectory, verifiedRead } from "./files.ts";
 import { createDirectoryAt, flock, openAt } from "./linux.ts";
 
-function folder(path: string, create: boolean) {
+export function privateDirectory(path: string, create = false) {
   if (create) {
     const parent = openDirectory(dirname(path));
     try {
@@ -22,7 +22,7 @@ function folder(path: string, create: boolean) {
   return fd;
 }
 export function privateFolder(path: string, create = false) {
-  closeSync(folder(path, create));
+  closeSync(privateDirectory(path, create));
 }
 function prior(dir: number, name: string) {
   let fd: number;
@@ -49,7 +49,7 @@ function generated(bytes: Buffer) {
   return !!match && hash("sha256", content.slice(0, match.index)) === match[1];
 }
 export function publishText(path: string, text: string) {
-  const fd = folder(dirname(path), false);
+  const fd = privateDirectory(dirname(path), false);
   const name = basename(path),
     root = `/proc/self/fd/${fd}/`,
     draft = `.${randomUUID()}`;
@@ -80,7 +80,7 @@ export function publishText(path: string, text: string) {
 }
 
 export function runLock(workspace: string) {
-  const fd = folder(join(workspace, ".dokimos/runs"), true);
+  const fd = privateDirectory(join(workspace, ".dokimos/runs"), true);
   try {
     flock(fd, { nonblocking: true });
     return () => closeSync(fd);

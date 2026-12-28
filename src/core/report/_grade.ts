@@ -5,7 +5,7 @@ import { type Attempt, activity, type State } from "./_state.ts";
 import type { Assessment, Batch, Case, Decision, Observation, Start } from "./_types.ts";
 
 export type Verdict = "PASS" | "FAIL" | "BLOCKED";
-export type ReadImage = (path: string) => boolean;
+export type ReadImage = (path: string, expected?: string) => boolean;
 export const background = (key: string) =>
   ["unassigned_graphql", "unassigned_http", "unassigned_console", "unassigned_page"].includes(key);
 export const incomplete = (key: string) => ["graphql_incomplete", "frame_load_incomplete"].includes(key);
@@ -169,6 +169,10 @@ function consistent(s: State, c: Case, attempt: Attempt, a: Assessment, last: Ba
   }
   return true;
 }
+function transition(first: Observation, last: Observation, a: Assessment) {
+  if (!first.screenshot || first.screenshot === last.screenshot || !read(first)) return false;
+  return a.conclusion !== "match" || !!(last.diff_path && last.changed_pixels);
+}
 function decisive(c: Case, d: Decision, first: Observation, last: Observation, a: Assessment) {
   if (
     c.blocked ||
@@ -178,8 +182,7 @@ function decisive(c: Case, d: Decision, first: Observation, last: Observation, a
     !d.authorized
   )
     return false;
-  if (c.transition && (!first.screenshot || first.screenshot === last.screenshot || !read(first)))
-    return false;
+  if (c.transition && !transition(first, last, a)) return false;
   if (d.rule === "Suggestion") {
     const { revision, build } = last.began.binding;
     return isDeepStrictEqual(a.confirmation, {
@@ -211,7 +214,19 @@ export function grade(s: State, c: Case, attempt: Attempt): Verdict {
   return a.conclusion === "contradiction" ? "FAIL" : passive(c, proof);
 }
 export function images(proof: Observation[], readImage: ReadImage) {
-  return proof.every(
-    (o) => (!o.screenshot || readImage(o.screenshot)) && (!o.last_clean || readImage(o.last_clean[1])),
-  );
+  const before = proof[0]?.screenshot;
+  return proof.every((o) => {
+    if (o.visual_gap || o.dimension_mismatch) return false;
+    if (o.screenshot && !readImage(o.screenshot, o.after_sha256 ?? o.before_sha256)) return false;
+    if (o.last_clean && !readImage(o.last_clean[1])) return false;
+    if (!o.diff_path) return true;
+    return !!(
+      before &&
+      o.before_sha256 &&
+      o.after_sha256 &&
+      o.diff_sha256 &&
+      readImage(before, o.before_sha256) &&
+      readImage(o.diff_path, o.diff_sha256)
+    );
+  });
 }

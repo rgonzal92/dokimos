@@ -267,6 +267,7 @@ const scan = v.strictObject({
   rules: v.optional(v.array(result), () => []),
 });
 const summary = v.record(text, num);
+const fingerprint = v.optional(v.pipe(text, v.regex(/^[a-f0-9]{64}$/)));
 const observation = v.strictObject({
   kind: v.literal("observation"),
   began,
@@ -275,6 +276,15 @@ const observation = v.strictObject({
   route: v.nullable(text),
   counts: v.nullable(summary),
   screenshot: v.nullable(text),
+  diff_path: v.optional(text),
+  changed_pixels: v.optional(num),
+  total_pixels: v.optional(positive),
+  changed_bbox: v.nullish(v.strictObject({ x: num, y: num, width: positive, height: positive })),
+  before_sha256: fingerprint,
+  after_sha256: fingerprint,
+  diff_sha256: fingerprint,
+  dimension_mismatch: v.optional(v.literal(true)),
+  visual_gap: v.optional(v.literal(true)),
   error: v.nullable(text),
   errors_observed: list,
   live_checked: flag,

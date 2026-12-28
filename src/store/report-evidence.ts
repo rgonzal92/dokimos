@@ -11,6 +11,7 @@ import {
   type Start,
   scope,
 } from "../core/report/index.ts";
+import { runImage } from "../core/visual.ts";
 import type { CaseEvidence } from "./findings.ts";
 import { evaluateRun, readRun } from "./report.ts";
 
@@ -22,10 +23,7 @@ function images(run: string, workspace: string, a: Attempt) {
   for (const o of a.proof)
     for (const path of [o.screenshot, o.last_clean?.[1]]) {
       if (!path) continue;
-      ensure(
-        path.startsWith(`.dokimos/runs/${run}/`) && !path.slice(run.length + 15).includes("/"),
-        "Use original report images.",
-      );
+      ensure(runImage(run, path), "Use original report images.");
       const bytes = readPng(join(workspace, path), { private: true, limit: remaining });
       remaining -= bytes.length;
       digests.push(hash("sha256", bytes));

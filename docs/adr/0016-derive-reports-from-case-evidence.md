@@ -488,3 +488,23 @@ batch and commit Began before the browser acts. Only the owner of the live
 page records its observation. A client disconnect cannot make that batch
 available again. Render the report from committed records. Imported
 runs remain sealed and may carry a separate outstanding finish marker.
+
+## Visual comparisons for transitions
+
+When a transition Attempt records another screenshot, compare it with
+the initial read-only checkpoint in that Attempt. Keep all three images
+in the private run directory. Validate the two original PNGs before
+decoding either with pngjs. Bound the combined RGBA buffers to 256 MiB.
+Record a Gap for a size mismatch or an unsafe comparison. Never stretch,
+crop or overwrite a checkpoint to make the dimensions agree.
+
+Use pixelmatch at threshold 0.1. Store the count, total, bounding
+rectangle, relative diff path and image digests on the Observation.
+Coordinates start at the top left and use pixels. A zero count has no
+rectangle. A match requires a positive count, the same saved images and
+the usual review of both states. A visual change alone grants no verdict.
+An unchanged image can still support a reviewed contradiction.
+
+Migration 004 leaves earlier entries intact. A transition match with no
+saved comparison stays BLOCKED when regraded. Preserve the journal and
+never replay a recorded action to fill a gap.

@@ -76,6 +76,13 @@ function observed(o: Observation) {
       `Batch ${b.batch} · ${application(b)} · ${o.completed}/${o.began.ops.length} · ${o.duration_ms} ms`,
     ),
   ];
+  if (o.dimension_mismatch) rows.push("Gap. Transition screenshots have different dimensions.");
+  if (o.visual_gap) rows.push("Gap. The transition screenshots could not be compared safely.");
+  if (o.diff_path) {
+    rows.push(`Visual comparison changed ${o.changed_pixels} of ${o.total_pixels} pixels.`);
+    if (!o.changed_pixels)
+      rows.push("Checkpoint result — no visual change observed between transition checkpoints.");
+  }
   if (o.error) rows.push(fence(`Batch stopped (${o.error}). See skills/run/recovery.md.`));
   if (o.raw_console) rows.push("Private console evidence saved separately in console-raw.jsonl.");
   if (o.generation) rows.push(`Independent generation ${o.generation}`);
@@ -85,6 +92,11 @@ function observed(o: Observation) {
       ops: o.began.ops,
       counts: o.counts,
       screenshot: o.screenshot,
+      diff_path: o.diff_path,
+      changed_pixels: o.changed_pixels,
+      total_pixels: o.total_pixels,
+      changed_bbox: o.changed_bbox,
+      dimension_mismatch: o.dimension_mismatch,
       last_clean: o.last_clean,
       api: o.api,
       scan: o.scan,
@@ -149,6 +161,8 @@ function caseLines({ c, attempts, verdict, confirmed }: Evaluation["results"][nu
     const claim = a.claims.at(-1);
     if (claim && claim.binding.batch !== a.proof.at(-1)?.began.binding.batch)
       rows.push("Interrupted record. Never replay.");
+    else if (c.transition && a.assessment?.conclusion === "match" && !a.proof.at(-1)?.diff_path)
+      rows.push("Gap. No saved pixel comparison for this transition. Keep the original evidence.");
     else rows.push("Verify the Page, screenshot, assessment, activity and deployment before grading.");
   }
   if (a?.decision.intermittent)

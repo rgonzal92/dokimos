@@ -257,7 +257,10 @@ individual **Test Case** verdicts and an overall ticket verdict.
 
 **Case Evidence**: A PASS or FAIL needs the expected and actual results, a
 complete PNG screenshot of the decisive browser state and passive error
-counts. _Avoid_: proof (except as the plan column name)
+counts. A transition also needs two checkpoints on the same record.
+The **Visual Comparison** reports how many pixels changed, the rectangle
+containing them and the private diff image. Review both original states.
+_Avoid_: proof (except as the plan column name)
 
 **Finding**: A local record of one confirmed defect that may affect several
 **Pages** and **Test Cases**, each with its own evidence. Discovery during

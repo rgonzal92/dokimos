@@ -379,7 +379,10 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Recheck the start even if another case established it. Then make the planned change,
    e.g. choose a different interval or navigate away and back. Check and
    capture the final state.
-   Inspect both images. If either is missing, mark the case BLOCKED.
+   Inspect both original images. The report includes a highlighted diff,
+   changed pixel count and bounding box. Verify the intended change yourself.
+   An unchanged image cannot support PASS. A dimension mismatch or missing
+   comparison leaves a Gap. If either original is missing, mark the case BLOCKED.
    Never replay the trigger to replace evidence.
 
    When the rule includes keeping a filter or typed value, verify the
