@@ -1,16 +1,20 @@
 import { hash } from "node:crypto";
-import { parse } from "graphql";
 import type { ConsoleMessage, Request } from "playwright-core";
 import { fence, isPrivate, mask } from "../../core/sanitize.ts";
+import type { Traffic } from "./_background.ts";
+import { object, operations } from "./_operations.ts";
 
 export type Detail = Record<string, string | number>;
 export type State = {
   graph: boolean;
   fetch: boolean;
+  load: boolean;
   assigned: boolean;
   status: number;
   started: number;
   phase: string;
+  traffic: Traffic;
+  noted?: boolean;
 };
 const withheld = "[withheld]";
 const words = new Set(
@@ -49,26 +53,10 @@ function filename(url: string) {
   return match ? `${label(match[1] ?? "")}.${match[2]}` : "";
 }
 function operation(req: Request) {
-  try {
-    const data = req.postDataBuffer();
-    const post: unknown = data && data.length <= 262144 ? JSON.parse(data.toString()) : null;
-    if (object(post)) {
-      const { operationName: name, query } = post;
-      if (typeof query === "string" && query.length <= 16384) {
-        const definitions = parse(query, { maxTokens: 2000 }).definitions.filter(
-          (node) => node.kind === "OperationDefinition" && (!name || node.name?.value === name),
-        );
-        const node = definitions[0];
-        if (node?.kind === "OperationDefinition" && definitions.length === 1)
-          return {
-            operation: node.name ? label(node.name.value) : "anonymous",
-            operation_kind: node.operation,
-          };
-      }
-      if (typeof name === "string") return { operation: label(name), operation_kind: "unknown" };
-    }
-  } catch {}
-  return { operation: "", operation_kind: "unknown" };
+  const [found, ...rest] = operations(req);
+  if (!found || rest.length || (!found.name && found.kind === "unknown"))
+    return { operation: "", operation_kind: "unknown" };
+  return { operation: found.name ? label(found.name) : "anonymous", operation_kind: found.kind };
 }
 export class Events {
   readonly counts: Record<string, number> = {
@@ -153,9 +141,13 @@ export class Events {
   raw() {
     return this.#raw.map(([row, fields]) => ({ ...row, ...fields }));
   }
+  background(kind: "incomplete" | "failed", graph = false) {
+    this.add(`background_${kind}`);
+    if (graph) this.add("graphql_incomplete", "", -1);
+  }
   network(req: Request, state: State, at: number, reason: string, detail = "") {
     const type = state.graph ? "graphql" : "http",
-      kind = state.assigned ? type : `unassigned_${type}`;
+      kind = state.traffic.quiet ? "background" : state.assigned ? type : `unassigned_${type}`;
     const path = new URL(req.url()).pathname
       .split("/")
       .slice(0, 10)
@@ -181,9 +173,6 @@ export function endpoint(req: Request) {
   const url = new URL(req.url());
   const key = JSON.stringify([req.method(), url.protocol, url.hostname, url.port, url.pathname]);
   return `endpoint ${hash("sha256", key).slice(0, 12)}`;
-}
-function object(item: unknown): item is Record<string, unknown> {
-  return typeof item === "object" && !!item && !Array.isArray(item);
 }
 export function graph(body: unknown) {
   const rows = Array.isArray(body) ? body : [body];

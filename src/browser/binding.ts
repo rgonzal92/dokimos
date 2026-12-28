@@ -237,7 +237,7 @@ export class DispatchGuard {
     if (binding.change) sameGrants(binding.change);
     binding.claimed = binding.claim(cmd.steps.map((s) => s.op));
     ensure(binding.claimed, "This batch has already started. Never replay.");
-    this.#monitor.begin(cmd.run_id.slice(15), cmd.run_id);
+    this.#monitor.begin(cmd.run_id.slice(15), cmd.run_id, binding.checks?.batch.graphql_required);
     this.#view.spend(cmd.steps);
     return route;
   }

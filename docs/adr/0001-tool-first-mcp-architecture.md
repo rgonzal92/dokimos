@@ -111,3 +111,36 @@ Keep request monitoring passive. Never intercept a request, perform
 independent API reads, expose a debugging port or record trace archives.
 If a requested check fails, retain the private viewport image when the
 session and location are still safe. Withhold credit for obscured proof.
+
+## Amendment on relevant requests (0.2.16)
+
+Every fetch that started during a batch used to count against it. A poll, a
+telemetry call or a query slower than two seconds then left an incomplete count
+that nothing could clear. Settling now waits up to ten seconds by default for
+the requests that matter, and once for each request that stays stuck. A quiet
+page still returns after 50 milliseconds.
+
+These requests stay out of the case and get `background_` counts:
+
+- an operation named in `[app] background_operations`, also when it fails
+- a GraphQL subscription
+- a query or REST `GET` that the page sends on its own, once it has sent the
+  same one on its own at least twice
+
+A request counts as sent on its own when no gesture is in progress and it starts
+at least one second after the last gesture and after the last request tied to a
+gesture. Every other request is tied to the gesture and always counts, even when
+it looks exactly like a known poll, because an application often refetches the
+polled list after a save. Two requests match on their operation, text and
+variables. Current times, page cursors and trace IDs are ignored. Two requests
+at the same delay after separate gestures count once, because a timer can start
+a refetch.
+
+Counting repeats alone was rejected for the same reason. Mutations and
+operations of unknown kind, such as persisted queries sent without their text,
+count unless they are listed. A batch with `graphql_required` ignores the
+automatic rule. Bodies are compared in memory and never saved.
+
+A poll that starts within a second of a gesture can still block when it never
+finishes. So can polls beside a long-polling request that is always open. List
+the operation or add the address to `ignore_noise`.

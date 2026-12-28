@@ -40,15 +40,17 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${addr.port}`;
   browser = await chromium.launch({ executablePath: browserPath, headless: false });
 }, 20000);
-function config(extra = "") {
+function config(extra = "", app = "") {
   const path = join(root, ".dokimos/config.toml");
   writeFileSync(
     path,
     `[app]
 base_url="${base}"
 graphql_paths=["/gql"]
-ignore_noise=["/noise/*"]
+ignore_noise=["/noise/*","127.0.0.1/metrics/**"]
+${app}
 [browser]
+settle_timeout_seconds=2
 ${extra}
 `,
     { mode: 0o600 },
@@ -78,6 +80,7 @@ afterAll(async () => {
 test("a quiet batch counts REST errors, GraphQL errors and dismissed dialogs without exposing values", async () => {
   serve("/bad", "private", 403);
   serve("/noise/report", "private", 500);
+  serve("/metrics/send", "private", 500);
   serve(
     "/gql",
     JSON.stringify({ errors: [{ message: "private 1234" }] }),
@@ -87,7 +90,7 @@ test("a quiet batch counts REST errors, GraphQL errors and dismissed dialogs wit
   await page.goto(base);
   await page.evaluate(async () => {
     alert("unknown dialog text");
-    await Promise.all(["/bad?query=hidden", "/noise/report", "/gql"].map((p) => fetch(p)));
+    await Promise.all(["/bad?query=hidden", "/noise/report", "/metrics/send", "/gql"].map((p) => fetch(p)));
   });
   await monitor.settle();
   const first = monitor.take();
@@ -449,6 +452,265 @@ test("network details distinguish unfinished from unreadable GraphQL", async () 
   expect(monitor.checkpoint()).toEqual({});
 });
 
+function touch() {
+  monitor.gesture(true);
+  monitor.gesture(false);
+}
+const alerts = "query Alerts($after:String,$at:String,$region:String){alerts{id}}";
+type Query = { query?: string; operationName?: string; variables?: Record<string, unknown> };
+async function polling(settings = "") {
+  let ahead = 0;
+  const now = () => Date.now() + ahead;
+  await monitor.close();
+  monitor = new Monitor(page, config("", settings), root, now);
+  await page.goto(base);
+  const answer = () => serve("/graphql", '{"data":{"ok":true}}', 200, "application/json");
+  answer();
+  const send = async (body: Query, { wait = 5000, act = false, hang = false, keep = false } = {}) => {
+    ahead += wait;
+    if (act) touch();
+    if (hang && !keep) routes.set("/graphql", () => {});
+    const variables = { at: new Date(now()).toISOString(), ...body.variables };
+    const seen = page.waitForRequest(`${base}/graphql`);
+    const done = page.evaluate(
+      (data) => {
+        const reply = fetch("/graphql", { method: "POST", body: JSON.stringify(data) }).then((r) => r.text());
+        return Reflect.get(data, "hang") ? undefined : reply;
+      },
+      { ...body, variables, hang },
+    );
+    await Promise.all([seen, done]);
+    if (!hang) await monitor.settle();
+  };
+  const skip = (ms: number) => {
+    ahead += ms;
+  };
+  return { send, skip };
+}
+test.each([
+  ["between calls", false, [5000, 5000]],
+  ["only during quick back-to-back calls", true, [1200, 1900]],
+] as const)("a poll seen %s stays out of the case, whatever its time and cursor", async (_, busy, waits) => {
+  const { send } = await polling();
+  for (const [i, wait] of waits.entries()) {
+    if (busy) {
+      monitor.begin("orders");
+      touch();
+    }
+    await send({ query: alerts, variables: { after: `page${i}` } }, { wait });
+    if (busy) monitor.take();
+  }
+  monitor.begin("orders");
+  await send({ query: alerts, variables: { after: "c" } }, { hang: true });
+  const start = Date.now();
+  await monitor.settle();
+  expect(Date.now() - start).toBeLessThan(1000);
+  const { counts } = monitor.take();
+  expect(counts).toMatchObject({ background_incomplete: 1, graphql_incomplete: 0 });
+  expect(counts).not.toHaveProperty("incomplete_pending");
+  monitor.begin("orders");
+  await send({ query: alerts }, { hang: true });
+  await page.goto(base);
+  const left = monitor.take().counts;
+  expect(left).toMatchObject({ background_incomplete: 1, graphql_incomplete: 0 });
+  expect(left).not.toHaveProperty("incomplete_failed");
+});
+test.each([
+  ["a mutation", { query: "mutation Ping{ping}" }, {}, false],
+  ["a query with a new filter", { query: alerts, variables: { region: "west" } }, {}, false],
+  ["the next page right after a click", { query: alerts, variables: { after: "z" } }, { act: true }, false],
+  ["a persisted query of unknown kind", { operationName: "Alerts" }, {}, false],
+  ["a poll in a batch that requires GraphQL", { query: alerts }, {}, true],
+] as [string, Query, { act?: boolean }, boolean][])(
+  "%s still counts when unfinished",
+  async (_, body, options, required) => {
+    const { send } = await polling();
+    const { query = "", operationName } = body;
+    for (let i = 0; i < 3; i++)
+      await send(query.startsWith("mutation") || operationName ? body : { query: alerts });
+    monitor.begin("orders", "orders", required);
+    await send(body, { ...options, hang: true });
+    await monitor.settle();
+    const { counts } = monitor.take();
+    expect(counts).toMatchObject({ graphql_incomplete: 1, incomplete_pending: 1 });
+    expect(counts).not.toHaveProperty("background_incomplete");
+  },
+);
+type Send = Awaited<ReturnType<typeof polling>>["send"];
+const known = async (send: Send) => {
+  for (let i = 0; i < 3; i++) await send({ query: alerts });
+};
+test.each<[string, (send: Send) => Promise<void>, (send: Send) => Promise<void>]>([
+  [
+    "a refetch right after every action",
+    async (send) => {
+      for (let i = 0; i < 4; i++) await send({ query: alerts }, { act: true });
+    },
+    (send) => send({ query: alerts }, { act: true, hang: true }),
+  ],
+  [
+    "a refetch on a timer after every action",
+    async (send) => {
+      for (let i = 0; i < 4; i++) {
+        touch();
+        await send({ query: alerts }, { wait: 1300 });
+      }
+    },
+    (send) => {
+      touch();
+      return send({ query: alerts }, { wait: 1300, hang: true });
+    },
+  ],
+  [
+    "a refetch that looks like a known poll",
+    known,
+    (send) => send({ query: alerts }, { act: true, hang: true }),
+  ],
+  [
+    "a request sent while a click still waits for its button",
+    known,
+    (send) => {
+      monitor.gesture(true);
+      return send({ query: alerts }, { wait: 1500, hang: true });
+    },
+  ],
+])("%s still counts when unfinished", async (_, before, final) => {
+  const { send } = await polling();
+  await before(send);
+  monitor.begin("orders");
+  await final(send);
+  await monitor.settle();
+  expect(monitor.take().counts).toMatchObject({ graphql_incomplete: 1, incomplete_pending: 1 });
+});
+test("loading every page after one click stays tied to that click", async () => {
+  await polling();
+  let served = 0;
+  routes.set("/graphql", (res) => {
+    if (++served < 5)
+      setTimeout(
+        () => res.writeHead(200, { "content-type": "application/json" }).end('{"data":{"a":1}}'),
+        400,
+      );
+  });
+  monitor.begin("orders");
+  touch();
+  await page.evaluate((query) => {
+    void (async () => {
+      for (let after = 0; after < 5; after++) {
+        await fetch("/graphql", { method: "POST", body: JSON.stringify({ query, variables: { after } }) });
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+    })();
+  }, alerts);
+  await expect.poll(() => served, { timeout: 5000 }).toBe(5);
+  await monitor.settle();
+  expect(monitor.take().counts).toMatchObject({ graphql_incomplete: 1, graphql_checked: 4 });
+}, 10000);
+test("a REST poll is matched on every repeated parameter", async () => {
+  const { skip } = await polling();
+  serve("/orders", "[]");
+  const load = async (query: string) => {
+    skip(5000);
+    await Promise.all([
+      page.waitForRequest((r) => r.url().includes("/orders?")),
+      page.evaluate((path) => void fetch(path), `/orders?${query}`),
+    ]);
+    await monitor.settle();
+  };
+  for (let i = 0; i < 2; i++) await load("status=open&status=late");
+  routes.set("/orders", () => {});
+  monitor.begin("orders");
+  await load("status=open&status=late");
+  await load("status=paid&status=late");
+  expect(monitor.take().counts).toMatchObject({ background_incomplete: 1, incomplete_requests: 1 });
+}, 10000);
+test("a poll with an unreadable stream keeps its reason next to its count", async () => {
+  const { send } = await polling();
+  await known(send);
+  routes.set("/graphql", (res) => {
+    res.writeHead(200, { "content-type": "multipart/mixed" }).write("part");
+  });
+  monitor.begin("orders");
+  await Promise.all([
+    page.waitForResponse(`${base}/graphql`),
+    send({ query: alerts, variables: { after: "z" } }, { hang: true, keep: true }),
+  ]);
+  await monitor.settle();
+  const { counts } = monitor.take();
+  expect(counts).toMatchObject({ graphql_incomplete: 1, incomplete_unsupported_content: 1 });
+  expect(counts).not.toHaveProperty("background_incomplete");
+});
+test("queries that follow or run beside a slow save are tied to it, not taken for polls", async () => {
+  const { send } = await polling();
+  const save = { query: "mutation Save{save}" };
+  for (let i = 0; i < 2; i++) {
+    routes.set("/graphql", (res) => setTimeout(() => res.end("{}"), 1100));
+    touch();
+    await Promise.all([
+      page.waitForEvent("requestfinished"),
+      page.evaluate((body) => void fetch("/graphql", { method: "POST", body }), JSON.stringify(save)),
+    ]);
+    serve("/graphql", '{"data":{"ok":true}}', 200, "application/json");
+    await send({ query: alerts }, { wait: 0 });
+  }
+  await send(save, { act: true, hang: true });
+  serve("/graphql", '{"data":{"ok":true}}', 200, "application/json");
+  for (let i = 0; i < 2; i++) await send({ query: alerts });
+  monitor.begin("orders");
+  await send({ query: alerts }, { hang: true });
+  await monitor.settle();
+  expect(monitor.take().counts).toMatchObject({ graphql_incomplete: 1 });
+}, 15000);
+test("listed operations and subscriptions never block, even unfinished, failed or in a required batch", async () => {
+  const { send } = await polling('background_operations=["Audit*"]');
+  monitor.begin("orders", "orders", true);
+  await send({ query: "mutation AuditView{log}" }, { act: true, hang: true });
+  await send({ query: "subscription Live{alert}" }, { act: true, hang: true });
+  const start = Date.now();
+  await monitor.settle();
+  expect(Date.now() - start).toBeLessThan(1000);
+  routes.set("/graphql", (res) => {
+    res.writeHead(500, { "content-length": 100 }).write("denied");
+    setTimeout(() => res.destroy(), 50);
+  });
+  await Promise.all([
+    page.waitForEvent("requestfailed"),
+    send({ operationName: "AuditClick" }, { act: true, hang: true, keep: true }),
+  ]);
+  const { counts, errors } = monitor.take();
+  expect(counts).toMatchObject({
+    background_incomplete: 2,
+    background_failed: 1,
+    graphql_incomplete: 0,
+    http: 0,
+  });
+  expect(errors).toEqual([]);
+});
+test("a slow response is awaited to its end, and a stuck one only once", async () => {
+  await monitor.close();
+  const patient = config();
+  monitor = new Monitor(
+    page,
+    { ...patient, browser: { ...patient.browser, settle_timeout_seconds: 10 } },
+    root,
+  );
+  await page.goto(base);
+  routes.set("/slow", (res) => setTimeout(() => res.end("done"), 2500));
+  monitor.begin("orders");
+  await page.evaluate(() => void fetch("/slow"));
+  await monitor.settle();
+  expect(monitor.take().counts).not.toHaveProperty("incomplete_requests");
+  await monitor.close();
+  monitor = new Monitor(page, config(), root);
+  routes.set("/stuck", () => {});
+  monitor.begin("orders");
+  await page.evaluate(() => void fetch("/stuck"));
+  await monitor.settle();
+  const start = Date.now();
+  await monitor.settle();
+  expect(Date.now() - start).toBeLessThan(500);
+  expect(monitor.take().counts).toMatchObject({ incomplete_requests: 1 });
+}, 15000);
 test("verification fails closed for an empty unauthorized reply and a sign-in redirect chain", async () => {
   serve("/", "", 401);
   await expect(verifyPage(page, config())).resolves.toBe("EXPIRED");

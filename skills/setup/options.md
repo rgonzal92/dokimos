@@ -14,8 +14,18 @@ review. Never edit knowledge.allow. No rule permits a Live Effect.
 
 Omit `settle_timeout_seconds` and `wait_timeout_seconds` in `[browser]` unless staging is slow.
 When runs keep stopping on `incomplete_requests`, `graphql_incomplete` or wait timeouts that
-finish moments later, propose the lowest value that covers them (2 to 10 and 4 to 15). They
+finish moments later, propose the lowest value that covers them (2 to 30 and 4 to 15). They
 apply after `browser_reset`, or after release for a Shared Browser.
+
+## Background requests
+
+Dokimos leaves out GraphQL subscriptions and queries that the page has repeated on its own. When
+a report still stops on `graphql_incomplete` and its diagnostics name a poll or telemetry
+operation, ask the user whether that operation can ever decide a test. Only then propose its name
+for `background_operations` in `[app]`, with at most one `*`, such as `Track*`. A listed operation
+never blocks, even when it fails, so never list one that saves or loads tested data. For other
+addresses propose `ignore_noise` with a path such as `/health/*` or a host such as
+`telemetry.example.test/**`.
 
 ## Console errors
 

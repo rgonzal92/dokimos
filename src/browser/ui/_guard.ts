@@ -80,6 +80,10 @@ export class Guard {
   #records = new Records();
   #plans: Plan[] = [];
   sent = false;
+  send() {
+    this.sent = true;
+    this.#options.gesture?.(true);
+  }
   constructor(refs: Refs, controls: Controls, options: Options, limit: number) {
     this.#options = options;
     this.#limit = limit;
@@ -189,7 +193,7 @@ export class Guard {
       const confirm = await this.#refs.edit(step);
       await this.#options.check();
       const value = step.value ?? "";
-      this.sent = true;
+      this.send();
       if (step.op === "fill") {
         await this.edits.fill(node, value, !!guarded, this.#limit);
         confirm?.(value);
@@ -223,7 +227,7 @@ export class Guard {
   }
   async press(step: Step) {
     if (tabs(step)) this.#hold();
-    this.sent = true;
+    this.send();
     await this.#refs.page.keyboard.press(step.value ?? "");
   }
   async close() {
