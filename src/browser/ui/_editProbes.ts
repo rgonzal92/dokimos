@@ -1,3 +1,9 @@
+import { interactive } from "./_probes.ts";
+
+const usable = `el => (${interactive})(el) && !el.matches(':disabled') &&
+    !el.closest('[aria-disabled=true i]') &&
+    el.checkVisibility({visibilityProperty:true, opacityProperty:true}) &&
+    el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0`;
 export const listens = `path => {
     let el = document;
     for (const i of path) {
@@ -10,7 +16,39 @@ export const listens = `path => {
     }
     return false;
 }`;
-export const move = String.raw`async (el, [value, planning]) => {
+const editable = `el => (${usable})(el) && !el.matches('[readonly]') &&
+    !el.closest('[aria-readonly=true i]') && (el.matches('input,textarea') || el.isContentEditable)`;
+export const inputKind = `(el, value) => {
+    const direct = ['color','date','time','datetime-local','month','range','week'].includes(el.type);
+    const text = ['email','number','password','search','tel','text','url','textarea'].includes(el.type);
+    if (!direct && !text && !el.isContentEditable) return "rejected";
+    if (el.type === "number" && isNaN(Number(value))) return "rejected";
+    if (direct) {
+        const probe = el.cloneNode(false);
+        probe.value = value.trim();
+        if (probe.value !== value.trim()) return "rejected";
+    }
+    return direct ? 'direct' : 'text';
+}`;
+const assign = `(el, value) => {
+    el.value = value.trim();
+    if (el.value !== value.trim()) return "rejected";
+    el.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
+    el.dispatchEvent(new Event('change', {bubbles:true}));
+    return true;
+}`;
+const selectAll = `el => {
+    if (el.isContentEditable) el.ownerDocument.getSelection().selectAllChildren(el);
+    else el.select();
+}`;
+const selected = `el => {
+    const selection = el.ownerDocument.getSelection();
+    if (el.isContentEditable) return selection?.anchorNode === el && selection.focusNode === el &&
+        selection.anchorOffset === 0 && selection.focusOffset === el.childNodes.length;
+    if (el.selectionStart == null) return selection?.toString() === el.value;
+    return el.selectionStart === 0 && el.selectionEnd === el.value.length;
+}`;
+const move = String.raw`async (el, value, current, start) => {
     const root = el.getRootNode(), parent = el.parentNode, previous = el.previousElementSibling;
     const headings = () => {
         const seen = [];
@@ -28,41 +66,30 @@ export const move = String.raw`async (el, [value, planning]) => {
         ...(el.getAttribute('aria-labelledby') || '').split(/\s+/)
             .map(id => root.getElementById(id)?.textContent)
     ]);
-    const editable = () => el.isConnected && !el.matches(':disabled,[readonly]') &&
-        !el.closest('[inert],[aria-disabled=true],[aria-readonly=true]') &&
-        el.checkVisibility({visibilityProperty:true}) && el.getClientRects().length;
     const before = identity();
-    const same = () => editable() && root.activeElement === el && el.parentNode === parent &&
+    const same = selection => current(true, selection) && el.parentNode === parent &&
         el.previousElementSibling === previous && identity() === before;
-    const direct = ['color','date','time','datetime-local','month','range','week'].includes(el.type);
-    const text = ['email','number','password','search','tel','text','url','textarea'].includes(el.type);
-    if (!direct && !text && !el.isContentEditable) return "rejected";
-    if (el.type === "number" && isNaN(Number(value))) return "rejected";
-    if (direct) {
-        const probe = el.cloneNode(false);
-        probe.value = value.trim();
-        if (probe.value !== value.trim()) return "rejected";
-    }
-    if (planning) return true;
-    if (!editable()) return false;
-    el.focus();
+    const kind = (${inputKind})(el, value);
+    if (kind === "rejected") return kind;
+    const active = current(true);
+    if (active === null) return false;
+    if (!active) el.focus();
     await Promise.resolve();
     if (!same()) return false;
-    if (direct) {
-        el.value = value.trim();
-        if (el.value !== value.trim()) return "rejected";
-        el.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
-        el.dispatchEvent(new Event('change', {bubbles:true}));
-        return true;
-    }
-    if (el.isContentEditable) document.getSelection().selectAllChildren(el);
-    else el.select();
+    if (kind === 'text') (${selectAll})(el);
+    if (!same(kind === 'text')) return false;
+    start(true);
+    // Playwright awaits the signal, then Chromium reports it before the input dialog (browser-input.test.ts).
+    await Promise.resolve();
+    await Promise.resolve();
+    if (!same(kind === 'text')) return false;
+    if (kind === 'direct') return (${assign})(el, value);
     const allowed = el.dispatchEvent(new InputEvent("beforeinput", {
         bubbles:true, composed:true, cancelable:true, data:value || null,
         inputType:value ? 'insertText' : 'deleteContentForward'
     }));
     if (!allowed) return "rejected";
-    if (!same()) return false;
+    if (!same(true)) return false;
     if (!document.execCommand('insertText', false, value)) return "rejected";
     return el.isContentEditable || !el.isConnected || el.value === value || "rejected";
 }`;
@@ -136,15 +163,46 @@ export const pin = `rule => {
     return {field, valid, sample, close: () => observer.disconnect()};
 }`;
 export const sampleRaf = `pin => new Promise(done => requestAnimationFrame(() => { const a = pin.sample(); requestAnimationFrame(() => { const b = pin.sample(); if (a && b && a.group_end !== b.group_end) b.group_end = 'unknown'; done(a && b); }); }))`;
-export const focused = `el => {
-    for (let at = el; at?.isConnected;) {
-        const root = at.getRootNode(), now = root.activeElement;
-        if (!now || !at.contains(now)) return false;
+export const focused = `(el, owner) => {
+    if (!(${usable})(el) || (!owner && el.matches('body,html,iframe,frame'))) return null;
+    if (el.shadowRoot?.activeElement || !el.ownerDocument.hasFocus()) return false;
+    for (let at = el, depth = 0; at && depth < 128; depth++) {
+        const root = at.getRootNode();
+        if (root.activeElement !== at) return false;
+        if (root === el.ownerDocument) return true;
         at = root.host;
-        if (!at) try { at = root.defaultView.frameElement; } catch { return true; }
-        if (!at) return true;
     }
     return false;
+}`;
+export const watch = `el => {
+    const form = el.form, root = el.getRootNode(), type = el.type;
+    let start;
+    const started = new Promise(resolve => { start = resolve; });
+    let lost = false;
+    const blur = () => { lost = true; };
+    el.addEventListener('blur', blur, {once:true, capture:true});
+    const current = (edit, selection) => {
+        if (lost || el.form !== form || el.getRootNode() !== root || type !== el.type) return null;
+        if (edit && !(${editable})(el)) return null;
+        if (selection && !(${selected})(el)) return null;
+        return (${focused})(el);
+    };
+    return {
+        current, started,
+        guarded: async value => {
+            try { return await (${move})(el, value, current, start); }
+            finally { start(false); }
+        },
+        position: async ({focus, edit}) => {
+            const active = current(edit);
+            if (active === null) return;
+            if (focus && !active) el.focus();
+            await Promise.resolve();
+            if (edit === 'text' && current(edit)) (${selectAll})(el);
+        },
+        assign: value => current(true) && (${inputKind})(el, value) === 'direct' && (${assign})(el, value),
+        stop: () => { start(false); el.removeEventListener('blur', blur, true); }
+    };
 }`;
 export const select = String.raw`(el, wanted) => {
     const live = () => el.matches('select') ? el : el.closest('label')?.control;

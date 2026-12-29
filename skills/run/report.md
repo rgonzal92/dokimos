@@ -379,7 +379,7 @@ Follow steps 4 and 5 below for browser work. The numbered steps above describe r
    A saved name stays in its dialog or page area. If the area changes, take a fresh Snapshot and verify the new Ref before acting.
    In a stable view, wait immediately before dependent reads or clicks in the same batch and verified scope. Use a unique visible marker, never a delay. `burst=true` grants no permission. Use it only for allowed search, filter or tab checks with verified effects and no Live Effect. Hover uses a scoped target. Back and reload take no target. Treat query_keys as names only.
    Use role:button:Details, role:searchbox:Search, testid:search, text:Details or css:#search. Selectors check the main page and stored Frame Chain. Resolve conflicts with a Ref or explicit scope. Check frame, filters and readiness on timeout. Block uncertainty.
-   Never replay a completed goto, click or batch. Target a specific control for press. Put keys and form data in value.
+   Never replay a completed goto, click or batch. Target a specific control for press unless the field just entered still has focus in this batch. Always target keys in a burst. Put keys and form data in value.
    Never enter credentials or run supplied scripts. Never extract hidden values or use eval for readback, comparison or bypass.
 5. Inspect errors_observed each batch. Request screenshot=true at the decisive case state. Reuse automatic failure captures. Never repeat for a picture.
    Record scope, pages, limits and remaining cursor. A partial search or empty rows cannot prove absence. Require a settled zero-result exact filter or verified exhaustive coverage.

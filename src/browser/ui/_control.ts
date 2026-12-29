@@ -46,6 +46,19 @@ function inFrame(page: Page, chain: string) {
   if (chain) for (const selector of chain.split(" >> ")) root = root.frameLocator(selector);
   return root;
 }
+async function labelled(root: Root, label: Locator, value: string) {
+  const field = root.getByLabel(value, { exact: true });
+  if ((await label.count()) !== 1 || (await field.count()) !== 1) return label;
+  const node = await field.elementHandle({ timeout: 150 });
+  try {
+    const linked = await label.evaluate((el, node) => el.closest("label")?.control === node, node, {
+      timeout: 150,
+    });
+    return linked ? field : label;
+  } finally {
+    await node.dispose();
+  }
+}
 async function explicit(root: Root, target: string, step: Step) {
   const value = target.slice(target.indexOf(":") + 1);
   if (target.startsWith("css:")) return root.locator(value);
@@ -54,6 +67,7 @@ async function explicit(root: Root, target: string, step: Step) {
   const el = role
     ? root.getByRole(role.role, { name: role.name, exact: true })
     : root.getByText(value, { exact: true });
+  if (step.op === "fill" && !role) return labelled(root, el, value);
   if (step.op !== "check") return el;
   const qualified = `:is(${fields})`;
   const allowed = role
