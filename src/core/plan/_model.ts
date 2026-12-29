@@ -57,6 +57,7 @@ const obligation = v.strictObject({
   also: list,
   parent: blank,
   kept_for_confirmation: flag,
+  manual_partial: v.optional(v.literal(true)),
 });
 const fields = {
   id,
