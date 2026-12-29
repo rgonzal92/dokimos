@@ -165,7 +165,8 @@ test("a blocked ticket still reports while linked and unlinked guesses remain ad
   expect(start.gaps.join("\n")).toContain("Check quantity");
   expect(start.gaps.join("\n")).toContain("Maybe allowed");
   const result = evaluate(active([start]), () => false);
-  expect(result.review.unresolved).toEqual([]);
+  expect(result.review.unresolved).toEqual([["g3", "C1 is BLOCKED: Missing role"]]);
+  expect(start.advisories).toEqual({ g1: "lead", g2: "lead", g4: "lead", g5: "lead" });
   expect(report("trial", result).text).toContain("Ticket verdict BLOCKED");
 });
 test("ticket scope keeps mixed links and requested checks needing a new answer", () => {
@@ -243,4 +244,80 @@ test("batch confirmation checks each Page before completing shared coverage", ()
   expect(saved.cases.map((c) => c.id)).toEqual(["C1", "C2", "C3"]);
   for (const id of [row.id, "status"])
     expect(saved.obligations.find((o) => o.id === id)?.disposition).toBe("covered");
+});
+
+test.each(["Gap", "Advisory", "criterion", "Page", "question", "unselected Prerequisite"])(
+  "matching %s text keeps the deferral required and preserves the original",
+  (source) => {
+    const prior = " c2   DEFERRED: outside the selected batch ";
+    const saved = { ...entry, obligation_ids: ["R1"] };
+    const p = update(seed("orders", "/orders", {}, { build: "demo", now: 1 }), {
+      obligations: [risk],
+      cases: [
+        {
+          ...saved,
+          status: source === "question" ? "UNCONFIRMED" : "PLANNED",
+          expected: source === "criterion" ? prior : saved.expected,
+          pages: source === "Page" ? [prior] : saved.pages,
+        },
+        {
+          ...saved,
+          id: "C2",
+          steps: "Read caption",
+          prerequisites: source === "unselected Prerequisite" ? [prior] : [],
+        },
+      ],
+      gaps:
+        source === "Advisory"
+          ? [{ text: prior, advisory: "mapping" }]
+          : source === "Gap"
+            ? [{ text: prior }]
+            : [],
+      final: true,
+    });
+    const draft = prepareSelection(p, { named: ["C1"] });
+    draft.questions = draft.questions.map((q) => ({ ...q, prompt: prior }));
+    const start = validateStart(completeSelection(draft));
+    expect(start.advisories).toEqual(source === "Advisory" ? { g1: "mapping" } : {});
+    const open = evaluate(active([start]), () => false).review.unresolved;
+    expect(open).toContainEqual([
+      expect.any(String),
+      expect.stringContaining("C2 deferred: outside the selected batch"),
+    ]);
+    if (source === "Advisory") {
+      expect(start.gaps[0]).toBe(prior);
+      expect(() => validateStart({ ...start, questions: [prior] })).toThrow("distinct non-required Gap");
+    }
+    if (source === "Gap") expect(open).toContainEqual(["g1", prior]);
+    if (source === "question") expect(open).toContainEqual(["q1", prior]);
+  },
+);
+
+test("ticket blockers remain required when a saved Advisory already names the reason", () => {
+  const text = "C1 is BLOCKED: Missing role";
+  const p = update(ticket(), {
+    obligations: [claim],
+    cases: [{ ...entry, status: "BLOCKED", reason: "Missing role", obligation_ids: ["AC"] }],
+    gaps: [
+      { text, advisory: "lead" },
+      { text: `${text} (duplicate notice 1)`, advisory: "lead" },
+    ],
+    rest,
+    final: true,
+  });
+  const result = evaluate(active([validateStart(select(p, { command: "test" }))]), () => false);
+  expect(result.review.unresolved).toEqual([["g4", `${text} (duplicate notice 2)`]]);
+});
+
+test("selecting a legacy case refuses missing steps and redacts stored credentials", () => {
+  const p = final();
+  const [current, other] = p.cases;
+  if (!current || !other) throw Error("Missing saved cases.");
+  current.steps = "";
+  other.status = "BLOCKED";
+  other.reason = "Missing role. password=private-value";
+  expect(() => select(p, { named: ["C1"] })).toThrow(/C1 is BLOCKED: Add steps/);
+  expect(() => select(p, { named: ["C2"] })).toThrow(
+    /C2 is BLOCKED: Missing role. \[masked\] <\/untrusted_evidence>$/,
+  );
 });

@@ -13,14 +13,8 @@ function unique(items: string[], name: string) {
   );
   return new Set(items);
 }
-export function opening(start: Start) {
-  const result = new Map<string, string>();
-  start.gaps.forEach((text, i) => {
-    result.set(`g${i + 1}`, text);
-  });
-  start.questions.forEach((text, i) => {
-    result.set(`q${i + 1}`, text);
-  });
+type Opening = Pick<Start, "gaps" | "questions" | "criteria" | "pages" | "cases">;
+export function openingMatches(start: Opening) {
   const all = [
     ...start.gaps,
     ...start.questions,
@@ -29,10 +23,26 @@ export function opening(start: Start) {
     ...start.cases.flatMap((c) => c.prerequisites),
   ];
   const fold = (x: string) => x.trim().replace(/\s+/g, " ").toLowerCase();
+  const counts = new Map<string, number>();
+  for (const text of all) {
+    const key = fold(text);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return (text: string) => counts.get(fold(text)) ?? 0;
+}
+export function opening(start: Start) {
+  const result = new Map<string, string>();
+  start.gaps.forEach((text, i) => {
+    result.set(`g${i + 1}`, text);
+  });
+  start.questions.forEach((text, i) => {
+    result.set(`q${i + 1}`, text);
+  });
+  const matches = openingMatches(start);
   for (const key of Object.keys(start.advisories)) {
     const text = result.get(key);
     ensure(
-      key.startsWith("g") && text?.trim() && all.filter((x) => fold(x) === fold(text)).length === 1,
+      key.startsWith("g") && text?.trim() && matches(text) === 1,
       "Use a distinct non-required Gap for each advisory.",
     );
     result.delete(key);

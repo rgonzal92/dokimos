@@ -193,16 +193,24 @@ Choose a batch and record its start in one command.
   The default `regression` takes up to 20 through P2. Use `--mode=comprehensive`
   for up to 20 through P3, or name specific minor risks with `--cases`.
   `--batch-size 0` keeps the mode default. A positive size can split P0,
-  as can either 20-case limit. Review deferred IDs in Gaps before continuing.
+  as can either 20-case limit. Automatic batches keep deferred cases as
+  required Gaps. Review those IDs before continuing.
 - `--next-batch` continues after the cases with a live PASS or FAIL in this
   plan's runs. BLOCKED and automated cases stay in line, and so does a case
   whose steps, expected result, required evidence (`proof`), links or claim
   text changed since.
-- `--cases C1 C3` runs exactly those IDs.
+- `--cases C1 C3` runs exactly those IDs in that order. Name each once.
+  Resolve a named blocker before starting. Other deferred and blocked
+  cases remain visible as Advisory leads. Required Gaps, partial coverage
+  and unanswered questions still block PASS. Review a duplicate notice
+  as a required Gap when it matches other opening text.
 - `--command test` verifies the full Ticket Scope at every priority, even
   when all cases are BLOCKED. Omit `--cases` and `--next-batch`.
   Link at least one case to an in-scope Jira claim before starting. If none
   exists, stop without opening a run. Keep requested checks mandatory.
+  Each selected blocker stays in the opening Gaps with its reason. Only
+  read-only Prerequisite checks may run for it. Even after reviewing its
+  Gap, start a new run once the blocker is resolved to earn a verdict.
   Extra unconfirmed AI risks and mapped suggestions stay in the plan as
   Advisory leads and earn no verdict.
 - `--emit-only` in place of `--run` prints the start for changes such as
@@ -210,4 +218,4 @@ Choose a batch and record its start in one command.
   `--prior-runs` when you continue the plan.
 
 The output holds the selected cases, Gaps, questions, notes and Outside-Browser
-Checks. Deferred cases are already Gaps in the start.
+Checks.

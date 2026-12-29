@@ -5,7 +5,7 @@ export { preview } from "./_preview.ts";
 export { render } from "./_render.ts";
 export { pendingResume, resumes, validateResume } from "./_resume.ts";
 export { dependent, review } from "./_review.ts";
-export { identifier, validateStart } from "./_scope.ts";
+export { identifier, openingMatches, validateStart } from "./_scope.ts";
 export {
   type Attempt,
   active,
