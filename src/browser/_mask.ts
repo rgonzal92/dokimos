@@ -1,13 +1,13 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Frame, Page } from "playwright-core";
 import { PNG } from "pngjs";
-import { placed } from "./_frames.ts";
-import { bounded } from "./_timeout.ts";
+import { placed, type Remaining, readFrame } from "./_frames.ts";
 
 const personal = ["input[type=password]", "[data-pii]", '[autocomplete*="cc-" i]'];
 const inputs = ["input", "textarea", "select", "[contenteditable]"];
 export type Box = { left: number; top: number; right: number; bottom: number };
-type Shot = { extra: readonly string[]; everyField?: boolean; timeout?: number; patience?: number };
+type Deadline = { remaining: Remaining; signal: AbortSignal };
+type Shot = { extra: readonly string[]; everyField?: boolean; deadline?: Deadline; patience?: number };
 
 type Area = Box | null;
 
@@ -151,41 +151,48 @@ function shrink(box: Box, edge: Box): Area {
     bottom = Math.min(box.bottom, edge.bottom);
   return right > left && bottom > top ? { left, top, right, bottom } : null;
 }
-async function project(frame: Frame, inner?: Area[]) {
-  let areas = inner;
+async function project(frame: Frame, inner?: Area[], remaining?: Remaining) {
+  let areas = inner,
+    hidden = !inner;
   for (let at = frame, parent = at.parentFrame(); parent; at = parent, parent = at.parentFrame()) {
     try {
-      const { owner, flat, map } = await placed(at);
-      const [edge] = await bounded(owner.evaluate(measure), 1000);
-      if (!edge) return areas?.map(() => null) ?? [null];
+      const { owner, flat, map } = await placed(at, remaining);
+      const [edge] = await readFrame(() => owner.evaluate(measure), remaining);
+      if (!edge) return { areas: areas?.map(() => null) ?? [null], hidden };
       const move = (area: Area) => {
         if (!area) return null;
         const start = map({ x: area.left, y: area.top }),
           end = map({ x: area.right, y: area.bottom });
         return shrink({ left: start.x, top: start.y, right: end.x, bottom: end.y }, edge);
       };
-      areas = areas && flat ? areas.map(move) : [edge];
+      if (areas && flat) areas = areas.map(move);
+      else {
+        areas = [edge];
+        hidden = true;
+      }
     } catch (error) {
+      remaining?.();
       if (!parent.parentFrame()) throw error;
       areas = undefined;
     }
   }
-  return areas ?? [];
+  return { areas: areas ?? [], hidden };
 }
-async function survey(page: Page, selector: string, whole: boolean) {
+async function survey(page: Page, selector: string, whole: boolean, remaining?: Remaining) {
+  remaining?.();
   const main = page.mainFrame();
-  const search = (frame: Frame, ms: number) => bounded(frame.locator(selector).evaluateAll(measure), ms);
-  let hidden = false;
-  const child = async (frame: Frame) => {
+  const search = (frame: Frame, ms: number) =>
+    readFrame(() => frame.locator(selector).evaluateAll(measure), remaining, ms);
+  const inspect = async (frame: Frame) => {
+    if (frame === main) return { areas: await search(main, 2000), hidden: false };
     const inner = whole ? undefined : await search(frame, 300).catch(() => undefined);
-    if ((inner && !inner.some(Boolean)) || frame.isDetached()) return [];
-    hidden ||= !inner;
-    return project(frame, inner);
+    remaining?.();
+    if ((inner && !inner.some(Boolean)) || frame.isDetached()) return { areas: [], hidden: false };
+    return project(frame, inner, remaining);
   };
-  const found = await Promise.all(
-    page.frames().map((frame) => (frame === main ? search(main, 2000) : child(frame))),
-  );
-  return { areas: found.flat(), hidden };
+  const found = await Promise.all(page.frames().map(inspect));
+  remaining?.();
+  return { areas: found.flatMap(({ areas }) => areas), hidden: found.some((frame) => frame.hidden) };
 }
 const same = (a: Area[], b: Area[]) => JSON.stringify(a) === JSON.stringify(b);
 function sweep(all: Area[][]) {
@@ -226,8 +233,10 @@ function paint(bytes: Buffer, boxes: Box[], width: number) {
   }
   return PNG.sync.write(image);
 }
-type Look = { selector: string; whole: boolean; patience: number; timeout?: number | undefined };
-async function attempt(page: Page, { selector, whole, patience, timeout }: Look) {
+const sampleDelay = 40;
+const canSample = (deadline?: Deadline) => !deadline || deadline.remaining() > sampleDelay;
+type Look = { selector: string; whole: boolean; patience: number; deadline?: Deadline };
+async function attempt(page: Page, { selector, whole, patience, deadline }: Look) {
   let changed = false;
   const main = page.mainFrame();
   const navigated = (frame: Frame) => {
@@ -236,30 +245,37 @@ async function attempt(page: Page, { selector, whole, patience, timeout }: Look)
   const listed = (frame: Frame) => {
     changed ||= !whole || frame.parentFrame() === main;
   };
-  const look = () => survey(page, selector, whole);
+  const look = () => survey(page, selector, whole, deadline?.remaining);
+  const detach = () =>
+    page.off("framenavigated", navigated).off("frameattached", listed).off("framedetached", listed);
+  deadline?.signal.addEventListener("abort", detach, { once: true });
   page.on("framenavigated", navigated).on("frameattached", listed).on("framedetached", listed);
   try {
     const end = performance.now() + patience;
     let prior = await look(),
       latest = prior;
     do {
-      await sleep(40);
+      if (!canSample(deadline)) return;
+      await sleep(sampleDelay);
       [prior, latest] = [latest, await look()];
     } while (!same(prior.areas, latest.areas) && performance.now() < end);
-    const bytes = await page.screenshot({ type: "png", timeout });
-    const after = [await look(), await look()];
-    const boxes = changed ? undefined : sweep([prior, latest, ...after].map(({ areas }) => areas));
+    const bytes = await page.screenshot({ type: "png", timeout: deadline?.remaining(1200) });
+    const samples = [prior, latest, await look(), await look()];
+    deadline?.remaining();
+    const boxes = changed ? undefined : sweep(samples.map(({ areas }) => areas));
     if (!boxes) return;
-    const width = main.evaluate(() => innerWidth);
-    return { bytes: paint(bytes, boxes, await bounded(width, 1000)), boxes, hidden: latest.hidden };
+    const width = await readFrame(() => main.evaluate(() => innerWidth), deadline?.remaining);
+    return { bytes: paint(bytes, boxes, width), boxes, hidden: samples.some((sample) => sample.hidden) };
   } finally {
-    page.off("framenavigated", navigated).off("frameattached", listed).off("framedetached", listed);
+    deadline?.signal.removeEventListener("abort", detach);
+    if (!deadline?.signal.aborted) detach();
   }
 }
-export async function shoot(page: Page, { extra, everyField, timeout, patience = 1000 }: Shot) {
+export async function shoot(page: Page, { extra, everyField, deadline, patience = 1000 }: Shot) {
   const selector = [...personal, ...extra, ...(everyField ? inputs : [])].join(",");
   for (const whole of [false, true, true]) {
-    const shot = await attempt(page, { selector, whole, patience, timeout }).catch(() => undefined);
+    if (!canSample(deadline)) break;
+    const shot = await attempt(page, { selector, whole, patience, deadline }).catch(() => undefined);
     if (shot) return shot;
   }
   throw new Error("The page changed during every picture.");

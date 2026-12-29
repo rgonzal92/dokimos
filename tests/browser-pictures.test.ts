@@ -1,12 +1,13 @@
-import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { type EventEmitter, once } from "node:events";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Browser, chromium } from "playwright-core";
+import { setImmediate } from "node:timers/promises";
+import { type Browser, chromium, type Page } from "playwright-core";
 import { PNG } from "pngjs";
 import * as v from "valibot";
-import { afterAll, beforeAll, expect, onTestFinished, test } from "vitest";
+import { afterAll, beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import { LivePage } from "../src/browser/session.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { act } from "../src/core/models.ts";
@@ -84,7 +85,7 @@ async function live() {
     }
     return { red, green };
   };
-  return { page, run, pixel, colors, leaks: (file: string) => colors(file).red > 0 };
+  return { page, run, pixel, colors, root, leaks: (file: string) => colors(file).red > 0 };
 }
 const covered = "255,0,255",
   green = "0,160,0";
@@ -498,3 +499,158 @@ test("a closed window stops without a picture", async () => {
   expect(stopped.ok).toBe(false);
   expect(stopped.stop_screenshot).toBeUndefined();
 });
+
+function stallPicture(page: Page) {
+  const pending = Promise.withResolvers<Buffer>();
+  const listeners = () =>
+    ["framenavigated", "frameattached", "framedetached"].flatMap((event) =>
+      (page as Page & EventEmitter).listeners(event),
+    );
+  const before = listeners();
+  const main = page.mainFrame();
+  const locator = main.locator.bind(main);
+  const late: string[] = [];
+  let released = false;
+  let started = false;
+  main.locator = (...args) => {
+    if (released) late.push("read");
+    return locator(...args);
+  };
+  page.screenshot = () => {
+    started = true;
+    if (released) late.push("screenshot");
+    return pending.promise;
+  };
+  return async (outcome: "success" | "failure") => {
+    const remaining = listeners().filter((listener) => !before.includes(listener));
+    released = true;
+    expect(started).toBe(true);
+    if (outcome === "success") pending.resolve(PNG.sync.write(new PNG({ width: 400, height: 300 })));
+    else pending.reject(new Error("late failure"));
+    await setImmediate();
+    expect(late).toEqual([]);
+    expect(remaining).toEqual([]);
+  };
+}
+
+test.each([
+  ["stop", "success"],
+  ["stop", "failure"],
+  ["tab", "success"],
+  ["tab", "failure"],
+] as const)(
+  "an expired %s picture releases its listeners and stops work after a late %s",
+  async (kind, outcome) => {
+    const { page, run, root } = await live();
+    pages.set("/tabs", shell('<script>window.open("/help")</script>'));
+    let finish: ReturnType<typeof stallPicture> | undefined;
+    if (kind === "stop") finish = stallPicture(page);
+    else
+      page.once("popup", (tab) => {
+        finish = stallPicture(tab);
+      });
+    const target = kind === "stop" ? "/expired" : "/tabs";
+    const seen = await run([{ op: "goto", target }], { screenshot: false, snapshot: false });
+    if (!finish) throw new Error("No diagnostic page");
+    await finish(outcome);
+    expect(seen.stop_screenshot).toBeUndefined();
+    if (kind === "tab") expect(seen.tabs?.join()).toMatch(/^tab \/help 200$/m);
+    expect(
+      readdirSync(join(root, ".dokimos"), { recursive: true, encoding: "utf8" }).filter((name) =>
+        name.endsWith(".png"),
+      ),
+    ).toEqual([]);
+  },
+  10000,
+);
+
+test.each(["finding", "placing"])(
+  "a stop picture that expires while %s a frame reads no more of it",
+  async (stage) => {
+    const { page, run } = await live();
+    pages.set("/login", shell(frame("/child")));
+    pages.set("/child", shell(block("data-pii")));
+    let expired = false;
+    let late = 0;
+    function expire() {
+      vi.advanceTimersByTime(1500);
+      expired = true;
+    }
+    page.once("frameattached", (child) => {
+      const element = child.frameElement.bind(child);
+      child.frameElement = async () => {
+        const owner = await element();
+        if (stage === "finding") expire();
+        owner.evaluate = new Proxy(owner.evaluate, {
+          apply(target, self, args) {
+            if (expired) late++;
+            else expire();
+            return Reflect.apply(target, self, args);
+          },
+        });
+        return owner;
+      };
+    });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      const seen = await run([{ op: "goto", target: "/expired" }]);
+      expect(expired).toBe(true);
+      expect(seen.stop_screenshot).toBeUndefined();
+      expect(late).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(["lettering", "a mirror transform"])(
+  "a frame covered in full after the picture because of %s is reported",
+  async (reason) => {
+    const { page, run, pixel } = await live();
+    pages.set(
+      "/child",
+      shell('<b data-pii style="display:block;width:180px;height:60px;background:red"></b>'),
+    );
+    pages.set("/host", shell(frame("/child") + block("")));
+    await run([{ op: "goto", target: "/host" }], { screenshot: false });
+    const take = page.screenshot.bind(page);
+    page.screenshot = async (options) => {
+      const bytes = await take(options);
+      if (reason === "lettering")
+        await page.frames()[1]?.addStyleTag({ content: "b::after {content:'Label'}" });
+      else await page.addStyleTag({ content: "iframe {transform:scaleX(-1)}" });
+      return bytes;
+    };
+    const seen = await run([{ op: "wait", target: "css:html" }]);
+    expect(seen).toMatchObject({ ok: true, covered: "frame" });
+    expect(pixel(seen.screenshot_path, 190, 70)).toBe(covered);
+  },
+);
+
+test.each([
+  [900, [1200, 600]],
+  [1490, [1200]],
+] as const)(
+  "a failed stop picture after %i ms may retry only with time for the next sample",
+  async (elapsed, expected) => {
+    const { page, run, pixel } = await live();
+    pages.set("/login", shell('<input style="width:100px;height:40px">'));
+    const take = page.screenshot.bind(page);
+    const timeouts: (number | undefined)[] = [];
+    page.screenshot = async (options) => {
+      timeouts.push(options?.timeout);
+      if (timeouts.length > 1) return take(options);
+      vi.advanceTimersByTime(elapsed);
+      throw new Error("slow failure");
+    };
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      const seen = await run([{ op: "goto", target: "/expired" }]);
+      expect(timeouts).toEqual(expected);
+      if (elapsed === 900) expect(pixel(seen.stop_screenshot, 60, 20)).toBe(covered);
+      else expect(seen.stop_screenshot).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

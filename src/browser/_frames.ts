@@ -24,9 +24,16 @@ function describe(owner: Element) {
     flat,
   };
 }
-export async function placed(frame: Frame) {
-  const owner = await bounded(frame.frameElement(), 1000);
-  const { x, y, sx, sy, flat } = await bounded(owner.evaluate(describe), 1000);
+export type Remaining = (max?: number) => number;
+export async function readFrame<T>(read: () => Promise<T>, remaining?: Remaining, ms = 1000) {
+  const timeout = remaining?.(ms) ?? ms;
+  const value = await bounded(read(), timeout);
+  remaining?.();
+  return value;
+}
+export async function placed(frame: Frame, remaining?: Remaining) {
+  const owner = await readFrame(() => frame.frameElement(), remaining);
+  const { x, y, sx, sy, flat } = await readFrame(() => owner.evaluate(describe), remaining);
   const map = (point: Point) => ({ x: x + point.x * sx, y: y + point.y * sy });
   return { owner, flat, map };
 }
