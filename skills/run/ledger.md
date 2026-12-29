@@ -95,9 +95,12 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   `${CLAUDE_PLUGIN_ROOT}/skills/run/preview.md`. Dokimos opens the test and
   refuses a citation that is not current or is on another Page. It opens 20
   files per save and lists the rest. `automated` never supplies a live verdict.
-- **rest** leaves every other `unknown` mapped rule open for one honest reason.
-  Limit it with `kinds` or `pages`. It cannot decide a ticket claim or claim
-  coverage.
+- **rest** applies to remaining `unknown` mapped rows, including reopened
+  values. Limit it with `kinds` or `pages`. When a rule receives `uncovered`,
+  `deferred` or `blocked`, its untouched suggestions get the same decision
+  and reason. Case links and individual decisions from this or earlier saves
+  take precedence. Reopened values must match directly. This cannot decide
+  ticket claims or AI risks or grant coverage.
 - **gaps** need an `advisory` kind only under the advisory rules in
   `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`.
 

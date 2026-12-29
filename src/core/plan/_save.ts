@@ -144,6 +144,35 @@ function casesByObligation(cases: Planned[]) {
     }
   return links;
 }
+function applyRest(rows: Item[], rest: Edits["rest"], links: Map<string, Planned[]>, prior?: Set<string>) {
+  if (!rest.length) return;
+  const swept = new Map<string, Pick<Item, "disposition" | "reason">>();
+  for (const row of rows) {
+    if (row.disposition !== "unknown" || row.origin !== "map") continue;
+    const sweep = rest.find(
+      (s) =>
+        (!s.kinds.length || s.kinds.includes(row.kind ?? "")) &&
+        (!s.pages.length || [row.page, ...row.also].some((p) => s.pages.includes(p))),
+    );
+    if (!sweep) continue;
+    const decision = { disposition: sweep.disposition, reason: sweep.reason };
+    Object.assign(row, decision);
+    if (!row.parent && sweep.disposition !== "needs_confirmation") swept.set(row.id, decision);
+  }
+  for (const row of rows) {
+    const decision = swept.get(row.parent);
+    if (
+      decision &&
+      row.origin === "map" &&
+      row.disposition === "needs_confirmation" &&
+      !row.reason &&
+      !links.has(row.id) &&
+      !prior?.has(row.id)
+    )
+      Object.assign(row, decision);
+  }
+}
+
 function settle(plan: Plan, changes: Edits, proof: Proof, prior?: Set<string>) {
   const decisions = new Map<string, Edits["dispositions"][number]>();
   for (const d of changes.dispositions)
@@ -158,14 +187,8 @@ function settle(plan: Plan, changes: Edits, proof: Proof, prior?: Set<string>) {
     coverage(row, linked, d?.disposition === "covered", prior?.has(row.id));
     if (d) decide(row, d, linked, proof);
     decisions.delete(row.id);
-    if (row.disposition !== "unknown" || row.origin !== "map") continue;
-    const sweep = changes.rest.find(
-      (s) =>
-        (!s.kinds.length || s.kinds.includes(row.kind ?? "")) &&
-        (!s.pages.length || [row.page, ...row.also].some((p) => s.pages.includes(p))),
-    );
-    if (sweep) Object.assign(row, { disposition: sweep.disposition, reason: sweep.reason });
   }
+  applyRest(plan.obligations, changes.rest, links, prior);
   insist(!decisions.size);
   const open = plan.obligations.filter((o) => o.disposition === "unknown");
   insist(
