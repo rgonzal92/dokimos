@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { readRun } from "../src/store/report.ts";
+import { evaluateRun, readRun } from "../src/store/report.ts";
 import { recordedRun } from "./run-client.ts";
 
 const html = `<!doctype html><link rel=icon href="data:,">
@@ -27,6 +27,30 @@ const response = [
 ];
 
 test.each([false, true])(
+  "a goto-only startup query stays separate in the journal with graphql_required=%s",
+  async (graphql_required) => {
+    const { db, workspace, reset, send, decision, batch } = await recordedRun(
+      (req, res) => {
+        if (req.url === "/graphql")
+          res.writeHead(200, { "content-type": "application/json" }).end('{"data":{"total":3}}');
+        else res.writeHead(200, { "content-type": "text/html" }).end('<script>fetch("/graphql")</script>');
+      },
+      { pages: ["/items"] },
+    );
+    const result = await send(
+      await reset(),
+      [{ op: "goto", target: "/items" }],
+      [decision(), { ...batch(), graphql_required }],
+    );
+    const counts = { graphql_checked: 1, graphql_during_load: 1, graphql_incomplete: 0 };
+    expect(result).toMatchObject({ ok: true, evidence: counts });
+    expect(readRun(db, "trial").at(-1)).toMatchObject({ kind: "observation", counts });
+    const { pending } = evaluateRun(db, "trial", workspace).review;
+    expect([...pending]).toEqual(graphql_required ? [expect.stringMatching(/^graphql_incomplete in /)] : []);
+  },
+);
+
+test.each([false, true])(
   "page and batched GraphQL errors keep only safe names and previews with keep_raw_console=%s",
   async (raw) => {
     const { db, workspace, reset, send, decision, batch } = await recordedRun(
@@ -39,7 +63,14 @@ test.each([false, true])(
     );
     const result = await send(await reset(), [{ op: "goto", target: "/items" }], [decision(), batch()]);
     const saved = readRun(db, "trial");
-    const counts = { console: 1, page: 2, graphql_checked: 1, graphql_errors: 5, graphql_incomplete: 0 };
+    const counts = {
+      console: 1,
+      page: 2,
+      graphql_checked: 1,
+      graphql_during_load: 1,
+      graphql_errors: 5,
+      graphql_incomplete: 0,
+    };
     expect(result).toMatchObject({ ok: true, evidence: counts });
     expect(saved.at(-1)).toMatchObject({
       kind: "observation",

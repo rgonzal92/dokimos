@@ -47,8 +47,8 @@ starts Git or contacts Jira. Ticket and diff requests stay on the CLI.
 
 The browser is observed, never intercepted. The Passive Monitor listens to
 browser events and never routes or changes requests. After an action, the
-browser waits for a short quiet period on those events, with a fixed cap,
-instead of a fixed sleep. The wait lasts at most two seconds. Each batch reports
+browser waits for a short quiet period on those events, up to the configured
+settling limit. Each batch reports
 its unfinished REST fetch and XHR requests as `incomplete_requests` and REST
 transport failures as `http_failed`, excluding normal browser cancellations.
 GraphQL keeps its own incomplete counts and reasons. Late REST transport
@@ -80,18 +80,33 @@ Passive Monitor counts. When a tree is needed, `snapshot=true` accepts the same
 ## Amendment on frame startup
 
 During a batch the monitor waits for allowed child documents and their
-load event within the existing two-second settling deadline. An async
-script can start a query after DOMContentLoaded. Ending observation there
+load event within the settling deadline. An async script can start a query
+after DOMContentLoaded. Ending observation there
 can leave that query unassigned during the next Snapshot. Waiting for load
 also includes slow frame resources in the same deadline. An
 unfinished load, even during screenshot capture, records
 `frame_load_incomplete` and blocks that attempt. A history update without
 a document request leaves the current frame ready.
-GraphQL requests during startup still receive the usual response checks.
-The `graphql_during_load` count marks those starts so even a successful
-background poll cannot satisfy a required operation. Verify the intended
-operation independently. Requests that started outside the batch stay
-unassigned. No later check can repair missing evidence.
+
+An observed first-party document starts a loading interval for the main
+page or a child, even when its address is ignored for diagnostics. Foreign
+frames and history updates cannot start one. The interval ends when the page
+goes quiet, the wait expires or the batch records its evidence. A late
+completion or redirect cannot reopen it. Mark each assigned
+GraphQL request when it starts. Only a checked reply from one of those
+startup requests adds to `graphql_during_load`. A `goto`-only batch cannot
+satisfy `graphql_required` with startup traffic. Verify the intended operation
+independently. Requests started outside the batch stay unassigned.
+
+Count each complete GraphQL reply once. A single request, including a bare
+GET or a named persisted operation, needs a single result. A batch needs an
+array with one result per request, even for a one-item batch. An invalid or
+unsupported request or reply stays incomplete. Keep known errors and filtered
+messages from inspectable partial replies without giving checked credit.
+Parse the request once and retain only its shape, startup classification and
+safe operation labels for response checks and diagnostics. A reply completed
+before collection can count after a wait expires. Later replies cannot change
+the collected evidence or earn credit in a new batch.
 
 ## Amendment on original browser screenshots
 
@@ -122,12 +137,16 @@ that nothing could clear. Settling now waits up to ten seconds by default for
 the requests that matter, and once for each request that stays stuck. A quiet
 page still returns after 50 milliseconds.
 
-These requests stay out of the case and get `background_` counts:
+Subscriptions and operations listed in `[app] background_operations`,
+including listed mutations, stay exempt even in a required batch. They get
+neither checked nor startup credit. Failures and unfinished work have
+`background_` counts. A mixed batch remains subject to checks unless every
+operation is exempt.
 
-- an operation named in `[app] background_operations`, also when it fails
-- a GraphQL subscription
-- a query or REST `GET` that the page sends on its own, once it has sent the
-  same one on its own at least twice
+After a page sends the same query or REST `GET` on its own at least twice,
+the monitor can skip waiting for that poll and count unfinished work as
+`background_incomplete`. Observed HTTP failures, GraphQL errors and unreadable
+replies still count against the case.
 
 A request counts as sent on its own when no gesture is in progress and it starts
 at least one second after the last gesture and after the last request tied to a
@@ -140,8 +159,8 @@ a refetch.
 
 Counting repeats alone was rejected for the same reason. Mutations and
 operations of unknown kind, such as persisted queries sent without their text,
-count unless they are listed. A batch with `graphql_required` ignores the
-automatic rule. Bodies are compared in memory and never saved.
+count unless they are listed. A batch with `graphql_required` disables the
+automatic poll exemption. Bodies are compared in memory and never saved.
 
 A poll that starts within a second of a gesture can still block when it never
 finishes. So can polls beside a long-polling request that is always open. List

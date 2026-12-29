@@ -2,7 +2,7 @@ import { hash } from "node:crypto";
 import { matchesGlob } from "node:path";
 import type { Request } from "playwright-core";
 import type { loadConfig } from "../../core/config.ts";
-import { object, operations } from "./_operations.ts";
+import { type Operations, object } from "./_operations.ts";
 
 type App = ReturnType<typeof loadConfig>["app"];
 export function noise(app: App, address: string) {
@@ -55,10 +55,11 @@ export class Background {
     this.#acting = active;
     this.#acted = this.#now();
   }
-  #sign(request: Request, graph: boolean, found: ReturnType<typeof operations>) {
+  #sign(request: Request, graph: Operations | undefined) {
     const url = new URL(request.url());
+    const found = graph?.entries;
     let parts: unknown;
-    if (graph && found.length && found.every((o) => o.kind === "query"))
+    if (found?.length && found.every((o) => o.kind === "query"))
       parts = found.map(({ name, text, variables }) => [name, text.replace(/\s+/g, " "), variables]);
     else if (!graph && request.method() === "GET")
       parts = [...url.searchParams].map(([name, value]) => ({ [name]: value }));
@@ -70,11 +71,11 @@ export class Background {
       return "";
     }
   }
-  start(request: Request, graph: boolean, waiting: boolean): Traffic {
-    const found = graph ? operations(request) : [];
+  start(request: Request, graph: Operations | undefined, waiting: boolean): Traffic {
+    const found = graph?.entries ?? [];
     const listed = ({ name }: { name: string }) =>
       this.#app.background_operations.some((pattern) => matchesGlob(name, pattern));
-    const key = this.#sign(request, graph, found);
+    const key = this.#sign(request, graph);
     const after = this.#now() - this.#acted;
     const alone = !this.#acting && !waiting && after >= quiet && this.#now() - this.#ended >= quiet;
     if (alone && key) this.#learn(key, after);

@@ -20,7 +20,8 @@ export { HealthError, verifyPage } from "./_health.ts";
 import { clock } from "../_timeout.ts";
 import type { PointerGate } from "../types.ts";
 import { Dialogs } from "./_dialogs.ts";
-import { Events, endpoint, graph, type State } from "./_events.ts";
+import { Events, endpoint, graphReply, graphRequest, type State } from "./_events.ts";
+import { operations } from "./_operations.ts";
 
 type Config = ReturnType<typeof loadConfig>;
 type Photo = (tab: Page, run: string) => Promise<() => string>;
@@ -98,6 +99,7 @@ export class Monitor {
   readonly #notices: Notices;
   #batch = "";
   #loading = false;
+  #navigations?: WeakSet<Request>;
   #run = "";
   #last = 0;
   readonly #idle = new Set<Request>();
@@ -110,7 +112,6 @@ export class Monitor {
   readonly #frames = new Set<Frame>();
   readonly #documents = new Set<Request>();
   #owned = new WeakSet<Request>();
-  #opening = false;
   get activity() {
     return (
       this.#busy ||
@@ -222,13 +223,12 @@ export class Monitor {
     if (this.#frames.size || this.#documents.size) this.#events.add("frame_load_incomplete");
     this.#frames.clear();
     this.#documents.clear();
-    this.#opening = false;
     this.#owned = new WeakSet();
     for (const [request, state] of this.#pending()) this.#unfinished(request, state);
     for (const state of this.#active.values()) state.assigned = false;
     this.#reading.clear();
     this.#notices.drain();
-    this.#loading = false;
+    this.#endStartup();
     const { counts, errors, details, dropped } = this.#events;
     const raw =
       this.#cfg.browser.keep_raw_console &&
@@ -249,7 +249,7 @@ export class Monitor {
   #unfinished(request: Request, state: State) {
     const reading = this.#reading.has(request);
     if (this.#spare(state) && !state.noted) {
-      this.#events.background("incomplete", state.graph && !state.traffic.quiet);
+      this.#events.background("incomplete", !!state.graph && !state.traffic.quiet);
       this.#network(request, state, "background at cutoff");
       return;
     }
@@ -261,17 +261,24 @@ export class Monitor {
   #start = (request: Request) => {
     const fetch = ["fetch", "xhr"].includes(request.resourceType());
     if (fetch) this.#live.add(request);
-    if (noise(this.#cfg.app, request.url())) return;
-    const query = this.#query(request);
     const before = request.redirectedFrom();
+    const document = request.resourceType() === "document";
+    const appDocument = document && allowed(this.#cfg.app, request.url());
+    if (document && this.#run && (!before || this.#navigations?.has(before))) {
+      this.#navigations ??= new WeakSet();
+      this.#navigations.add(request);
+      this.#loading ||= appDocument;
+    }
+    if (noise(this.#cfg.app, request.url())) return;
+    const query = fetch ? this.#query(request) : undefined;
     const assigned = !!this.#run && (!before || this.#owned.has(before));
     const traffic = this.#polls.start(request, query, this.#waiting());
-    if (assigned) this.#assign(request, query);
+    if (assigned) this.#assign(request, appDocument);
     else if (fetch && !traffic.quiet) this.#idle.add(request);
     const state = {
       fetch,
       load: fetch || ["document", "script", "stylesheet"].includes(request.resourceType()),
-      graph: query,
+      graph: query && graphRequest(query, assigned && !traffic.quiet && this.#loading),
       assigned,
       status: 0,
       started: this.#now(),
@@ -288,20 +295,18 @@ export class Monitor {
     return false;
   }
   #query(request: Request) {
-    const { app } = this.#cfg,
-      path = new URL(request.url()).pathname;
-    return (
-      ["fetch", "xhr"].includes(request.resourceType()) &&
-      request.method() !== "OPTIONS" &&
-      allowed(app, request.url()) &&
-      (/graphql/i.test(path) || app.graphql_paths.includes(path))
-    );
+    const { app } = this.#cfg;
+    if (request.method() === "OPTIONS" || !allowed(app, request.url())) return;
+    const path = new URL(request.url()).pathname;
+    if (/graphql/i.test(path) || app.graphql_paths.includes(path)) return operations(request);
   }
-  #assign(req: Request, query: boolean) {
+  #endStartup() {
+    this.#loading = false;
+    this.#navigations = undefined;
+  }
+  #assign(req: Request, appDocument: boolean) {
     this.#owned.add(req);
-    if (req.resourceType() === "document") this.#loading = true;
-    if (query && (this.#opening || this.#documents.size)) this.#events.add("graphql_during_load");
-    if (req.resourceType() !== "document" || !allowed(this.#cfg.app, req.url())) return;
+    if (!appDocument) return;
     try {
       if (req.frame() === this.#page.mainFrame()) return;
     } catch {}
@@ -318,7 +323,6 @@ export class Monitor {
     if (!state) return;
     if (state.load) this.#polls.end(state.traffic);
     if (this.#documents.delete(request) && !request.failure() && !request.redirectedTo()) {
-      this.#opening = true;
       try {
         this.#frames.add(request.frame());
       } catch {
@@ -374,22 +378,23 @@ export class Monitor {
     try {
       const outcome = await this.#responseData(response, events, state);
       if (this.#events !== events || outcome === undefined) return;
-      if (!outcome) {
-        events.add("incomplete_unexpected_shape");
-        this.#network(response.request(), state, "unexpected_shape");
-        return;
-      }
-      const { errors, detail } = outcome;
-      if (errors || state.status >= 400)
-        this.#network(response.request(), state, errors ? "errors" : "response", detail);
-      events.add("graphql_incomplete", "", -1);
-      events.add("graphql_checked");
+      const { valid, errors, detail } = outcome;
       if (errors)
         events.add(
           "graphql_errors",
           `GraphQL HTTP ${response.status()} ${endpoint(response.request())} (${errors} errors)`,
           errors,
         );
+      if (!valid) {
+        events.add("incomplete_unexpected_shape");
+        this.#network(response.request(), state, "unexpected_shape", detail);
+        return;
+      }
+      if (errors || state.status >= 400)
+        this.#network(response.request(), state, errors ? "errors" : "response", detail);
+      events.add("graphql_incomplete", "", -1);
+      events.add("graphql_checked");
+      if (state.graph?.startup) events.add("graphql_during_load");
     } catch {
       if (this.#events === events) {
         events.add("incomplete_unreadable_json");
@@ -408,7 +413,7 @@ export class Monitor {
       this.#network(response.request(), state, "oversized");
       return;
     }
-    return graph(JSON.parse(body.toString())) ?? null;
+    return graphReply(JSON.parse(body.toString()), state.graph);
   }
   async stability(action: () => Promise<void>, verify?: () => Promise<void>) {
     const initial = this.#page.url();
@@ -470,12 +475,13 @@ export class Monitor {
       const quiet = 50 - (now - Math.max(start, this.#last));
       const busy = this.#busy;
       if (!busy && quiet <= 0) {
-        this.#opening = this.#loading = false;
+        this.#endStartup();
         await this.#notices.finish(deadline - this.#now());
         return;
       }
       await wait(Math.min(20, busy ? 20 : quiet, deadline - now));
     }
+    this.#endStartup();
     for (const request of [...this.#pending().keys(), ...this.#documents]) this.#overdue.add(request);
   }
 }

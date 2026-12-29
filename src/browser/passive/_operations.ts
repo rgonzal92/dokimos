@@ -1,7 +1,8 @@
 import { parse } from "graphql";
 import type { Request } from "playwright-core";
 
-export type Operation = { name: string; kind: string; text: string; variables: unknown };
+type Operation = { name: string; kind: string; text: string; variables: unknown };
+export type Operations = { batch: boolean; entries: Operation[] };
 export function object(item: unknown): item is Record<string, unknown> {
   return typeof item === "object" && !!item && !Array.isArray(item);
 }
@@ -15,27 +16,61 @@ function find(text: string, name: string) {
     if (node?.kind === "OperationDefinition" && found.length === 1) return node;
   } catch {}
 }
-function describe(entry: unknown): Operation {
-  const { operationName, query, variables } = object(entry) ? entry : {};
-  const name = typeof operationName === "string" ? operationName : "";
-  const text = typeof query === "string" ? query : "";
-  const node = find(text, name);
-  return { name: node?.name?.value ?? name, kind: node?.operation ?? "unknown", text, variables };
+function persisted(id: unknown) {
+  return (
+    object(id) &&
+    id.version === 1 &&
+    typeof id.sha256Hash === "string" &&
+    /^[\da-f]{64}$/i.test(id.sha256Hash)
+  );
+}
+function describe(entry: unknown, get: boolean): Operation | undefined {
+  if (!object(entry)) return;
+  const { operationName, query, variables, extensions } = entry;
+  if (variables != null && !object(variables)) return;
+  if (extensions != null && !object(extensions)) return;
+  const id = extensions?.persistedQuery;
+  if (id !== undefined && !persisted(id)) return;
+  const name = operationName ?? "";
+  if (typeof name !== "string" || (name && !/^[_A-Za-z]\w*$/.test(name))) return;
+  if (query == null) {
+    if (get || name || id) return { name, kind: "unknown", text: "", variables };
+    return;
+  }
+  if (typeof query !== "string") return;
+  const node = find(query, name);
+  if (node) return { name: node.name?.value ?? name, kind: node.operation, text: query, variables };
 }
 function payload(req: Request): unknown {
-  if (req.method() !== "GET") {
+  if (req.method() === "POST") {
     const data = req.postDataBuffer();
     return data && data.length <= 262144 ? JSON.parse(data.toString()) : null;
   }
-  const { variables, ...fields } = Object.fromEntries(new URL(req.url()).searchParams);
-  return { ...fields, variables: variables && JSON.parse(variables) };
+  if (req.method() !== "GET" || req.url().length > 262144) return;
+  const params = new URL(req.url()).searchParams;
+  if (["query", "operationName", "variables", "extensions"].some((key) => params.getAll(key).length > 1))
+    return;
+  const { variables, extensions, ...fields } = Object.fromEntries(params);
+  return {
+    ...fields,
+    variables: variables && JSON.parse(variables),
+    extensions: extensions && JSON.parse(extensions),
+  };
 }
-export function operations(req: Request): Operation[] {
+export function operations(req: Request): Operations {
+  const unsupported = { batch: false, entries: [] };
   try {
     const body = payload(req);
-    const entries = Array.isArray(body) ? body : [body];
-    return entries.length <= 100 ? entries.map(describe) : [];
+    const rows = Array.isArray(body) ? body : [body];
+    if (rows.length > 100) return unsupported;
+    const entries = [];
+    for (const row of rows) {
+      const entry = describe(row, req.method() === "GET");
+      if (!entry) return unsupported;
+      entries.push(entry);
+    }
+    return { batch: Array.isArray(body), entries };
   } catch {
-    return [];
+    return unsupported;
   }
 }

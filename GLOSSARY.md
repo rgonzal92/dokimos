@@ -369,11 +369,14 @@ browser
 
 **Passive Monitor**: A listener that records browser errors, failed or pending
 requests, dialogs with masked text and tabs the page opened, without changing
-traffic. Late HTTP errors stay separate from the next Test Case. Polls, subscriptions
-and operations listed in `background_operations` get separate counts that never
-block a case. On a non-redirect
-HTTP 401, Dokimos verifies whether sign-in expired before ending the browser
-session.
+traffic. Late HTTP errors stay separate from the next Test Case. Only complete
+GraphQL replies count as checked. Startup replies cannot prove a required
+operation. Subscriptions and operations listed in `background_operations`
+are exempt even when GraphQL is required. Otherwise the monitor can also skip
+waiting for a recognized poll. Its unfinished work gets a separate background
+count, while observed failures and unreadable replies still need review.
+On a non-redirect HTTP 401, Dokimos verifies whether sign-in expired before
+ending the browser session.
 
 ## Safety and approval
 
