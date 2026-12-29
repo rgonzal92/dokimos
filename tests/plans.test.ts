@@ -197,3 +197,50 @@ test("resolving a rule by case keeps its intent question regardless of punctuati
   const start = validateStart(completeSelection(draft, new Set(["C1"])));
   expect(start.questions).toEqual(["Confirm the intent for C1?"]);
 });
+
+test("replacing repeated links clears old coverage and preserves automated decisions", () => {
+  const citation = {
+    page: "/orders",
+    file: "orders.ts",
+    line: 4,
+    declaration: 2,
+    revision: "abc",
+    check: "A",
+  };
+  const obligation_ids = ["limit:below", "status", "limit:below"];
+  const saved = update(
+    plan(),
+    {
+      cases: [{ ...entry, obligation_ids }],
+      dispositions: [{ ids: ["status"], disposition: "automated", citation }],
+    },
+    () => true,
+  );
+  expect(saved.cases[0]?.obligation_ids).toEqual(obligation_ids);
+  expect(saved.obligations.find((o) => o.id === "limit:below")?.disposition).toBe("covered");
+  const next = update(saved, { cases: [{ ...entry, obligation_ids: ["status", "status:valid:A"] }] });
+  expect(next.obligations.find((o) => o.id === "limit:below")?.disposition).toBe("unknown");
+  expect(next.obligations.find((o) => o.id === "status")).toMatchObject({
+    disposition: "automated",
+    citation,
+  });
+  expect(next.obligations.find((o) => o.id === "status:valid:A")?.disposition).toBe("covered");
+});
+
+test("batch confirmation checks each Page before completing shared coverage", () => {
+  const p = plan();
+  const row = p.obligations.find((o) => o.id === "limit:below");
+  if (!row) throw Error("seed missing");
+  row.also.push("/copy");
+  const pending = { ...entry, status: "UNCONFIRMED" };
+  const copy = { ...pending, id: "C2", pages: ["/copy"] };
+  const other = { ...pending, id: "C3", obligation_ids: ["status"] };
+  const draft = update(p, { cases: [entry, copy, { ...other, pages: ["/wrong"] }] });
+  expect(draft.obligations.find((o) => o.id === row.id)?.disposition).toBe("partial");
+  const answers = ["C2", "C3"].map((id) => ({ id, expected: "Visible", source: "User" }));
+  expect(() => confirm(draft, answers)).toThrow(/Page/);
+  const saved = confirm(update(draft, { cases: [other] }), answers);
+  expect(saved.cases.map((c) => c.id)).toEqual(["C1", "C2", "C3"]);
+  for (const id of [row.id, "status"])
+    expect(saved.obligations.find((o) => o.id === id)?.disposition).toBe("covered");
+});

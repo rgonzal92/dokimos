@@ -132,6 +132,16 @@ function decide(row: Item, r: Edits["dispositions"][number], cases: Planned[], p
   }
   Object.assign(row, fields);
 }
+function casesByObligation(cases: Planned[]) {
+  const links = new Map<string, Planned[]>();
+  for (const c of cases)
+    for (const id of new Set(c.obligation_ids)) {
+      const linked = links.get(id);
+      if (linked) linked.push(c);
+      else links.set(id, [c]);
+    }
+  return links;
+}
 function settle(plan: Plan, changes: Edits, proof: Proof) {
   const decisions = new Map<string, Edits["dispositions"][number]>();
   for (const d of changes.dispositions)
@@ -139,8 +149,9 @@ function settle(plan: Plan, changes: Edits, proof: Proof) {
       insist(!decisions.has(id));
       decisions.set(id, d);
     }
+  const links = casesByObligation(plan.cases);
   for (const row of plan.obligations) {
-    const linked = plan.cases.filter((c) => c.obligation_ids.includes(row.id));
+    const linked = links.get(row.id) ?? [];
     coverage(row, linked);
     const d = decisions.get(row.id);
     if (d?.disposition === "covered" && row.disposition === "partial") {
@@ -200,6 +211,7 @@ export function update(original: Plan, input: unknown, proof: Proof = () => fals
 export function confirm(original: Plan, input: unknown, merges?: Merges) {
   const edits = clean(answers, input),
     plan = structuredClone(original);
+  const rows = new Map(plan.obligations.map((o) => [o.id, o]));
   for (const answer of edits) {
     const c = plan.cases.find((c) => c.id === answer.id);
     insist(c?.status === "UNCONFIRMED", "Confirm an unconfirmed case once.");
@@ -221,7 +233,7 @@ export function confirm(original: Plan, input: unknown, merges?: Merges) {
     c.infer = false;
     if (c.intent === "UNCONFIRMED" || !c.rule_confirmed) continue;
     insist(!blocked(c), blocked(c));
-    checkPages(c, new Map(plan.obligations.map((o) => [o.id, o])));
+    checkPages(c, rows);
     c.status = "PLANNED";
     c.requested = false;
   }
