@@ -29,6 +29,7 @@ function changes(step: Step) {
   return interaction(step.op) || scripted(step);
 }
 const tabs = (step: Step) => step.op === "press" && step.value?.split("+").at(-1) === "Tab";
+const keyFields = new Set([...fields, "slider"]);
 const alone = (step: Step) => step.op === "press" && !step.target;
 function remaining(end: number) {
   const ms = Math.ceil(end - performance.now());
@@ -76,7 +77,7 @@ function advance(step: Step, found: string, at: Progress, records?: Records) {
     if (alone(step)) {
       const single = at.held?.step.op === "fill" && at.held.step.value?.length === 1;
       const field = at.held?.name.split(":", 1)[0];
-      if (!at.held || (field && !fields.has(field)) || (single && step.value?.length === 1))
+      if (!at.held || (field && !keyFields.has(field)) || (single && step.value?.length === 1))
         throw new UiError(
           "Give this key a target in a fresh Snapshot or use the field just entered in this batch.",
         );
