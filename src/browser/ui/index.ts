@@ -5,7 +5,7 @@ import { isPassive } from "../../core/report/index.ts";
 import type { Box } from "../_mask.ts";
 import type { Act, MapDb as Database, Snapshot, Step } from "../types.ts";
 import { verifyArea } from "./_area.ts";
-import { Refs } from "./_snapshot.ts";
+import { pinAddress, Refs } from "./_snapshot.ts";
 import { type Config, type Options, type StepObservation, UiError } from "./_types.ts";
 
 export { StaleError, type StepObservation, UiError } from "./_types.ts";
@@ -82,6 +82,9 @@ export class View {
     await this.#checkpoint.clear();
     validateAct(cmd);
     await this.#refs.begin(cmd);
+    const first = cmd.steps[0];
+    if (first?.op === "field_state") await this.#field.precheck(this.root(first.target ?? ""));
+    await this.#guard.checkFrames(cmd.steps);
     await this.#ready(cmd.steps[0]);
     await precheck(this.#controls, cmd.steps);
     await this.#guard.plan(cmd.steps);
@@ -154,15 +157,7 @@ export class View {
     if (step.op === "field_state") {
       return this.#field.check(this.root(step.target ?? ""));
     }
-    if (step.op === "scroll") {
-      this.#guard.send();
-      await this.#refs.scroll(step.scope ?? "");
-      return {};
-    }
-    if (step.op === "eval") {
-      this.#guard.send();
-      return evaluate(this.#refs.root(step.scope, true), step.value ?? step.target ?? "");
-    }
+    if (step.op === "scroll" || step.op === "eval") return this.#scoped(step);
     if (["goto", "back", "reload"].includes(step.op)) return this.#navigate(step, journey);
     if (step.op === "check") {
       return check(
@@ -179,6 +174,20 @@ export class View {
       return {};
     }
     return this.#act(step, pin, journey);
+  }
+  async #scoped(step: Step) {
+    const root = this.#refs.root(step.scope, step.op === "eval");
+    const node = "elementHandle" in root ? await root.elementHandle() : undefined;
+    try {
+      if (node) await pinAddress(node, this.#cfg.app);
+      this.#guard.send();
+      if (step.op === "eval") return await evaluate(node ?? this.#refs.page, step.value ?? step.target ?? "");
+      if (!node) throw new UiError("Use a scoped scroll.");
+      await this.#refs.scroll(node);
+      return {};
+    } finally {
+      await node?.dispose();
+    }
   }
   async #act(step: Step, pin: Awaited<ReturnType<Guard["admit"]>>, journey?: JourneyStep[]) {
     const item = await this.#controls.control(step);

@@ -88,3 +88,11 @@ can therefore require several additional Cursor calls. Prefer a permitted
 batch or verified Intent Locators. Never carry an old Ref forward. Measure
 complete conversations, including recovery and rediscovery, before
 changing the default. Reply bytes alone cannot establish a token saving.
+
+## Repeated keys on a native field
+
+A native key can change the accessible text that identifies its own Ref.
+Accept that change only for the same field when the browser reports a
+trusted input event and the resulting value still matches. Keep the focus,
+form, record, Frame Chain and Page checks. A script replacing the value
+cannot renew the Ref. Keep the value out of Snapshots and Run Reports.

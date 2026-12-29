@@ -19,7 +19,8 @@
    View tools per setup, including `field_state` in the `browser_act`
    operation list. Stop on uncertainty or continued mismatch. Use an approved
    reset only to reload changed settings.
-4. Use a current delivered spinbutton ref. Send only one step, for example
+4. The capability flag alone does not enable the private rule. Skip this
+   check when the rule is absent. Use a current delivered spinbutton Ref. Send only one step, for example
    `{"steps":[{"op":"field_state","target":"f2e4"}],"snapshot_id":"s7"}`,
    without screenshot or Intent Locator. Never use scripts for readback. This
    call returns no image even on failure. Ordinary snapshots and pictures can

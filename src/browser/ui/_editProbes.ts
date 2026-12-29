@@ -119,10 +119,11 @@ const move = `async (el, value, current, start, valid) => {
     if (!document.execCommand('insertText', false, value)) return "rejected";
     return el.isContentEditable || !el.isConnected || el.value === value || "rejected";
 }`;
+const nativeField = "textarea,input:is([type=text],[type=search],[type=number],:not([type]))";
 export const fillProbe = `(el, [value, pattern]) => {
     const sensitive = new RegExp(pattern, 'i');
     const eligible = () => el.isConnected &&
-        el.matches('textarea,input:is([type=text],[type=search],[type=number],:not([type]))') &&
+        el.matches('${nativeField}') &&
         !el.closest('[data-private],[data-sensitive]') &&
         !sensitive.test([el.id, el.name, el.placeholder, el.getAttribute('aria-label'),
             el.getAttribute('data-testid'), ...Array.from(el.labels || [], label => label.textContent)]
@@ -203,7 +204,13 @@ export const focused = `(el, owner) => {
 }`;
 const delivery = `(el, current, text, valid) => {
     const win = el.ownerDocument.defaultView, stop = new AbortController();
-    let pending, redirected = false;
+    let pending, redirected = false, typed;
+    if (!text && el.matches('${nativeField}')) {
+        win.addEventListener('input', event => {
+            if (event.isTrusted && event.composedPath()[0] === el && current(true, false))
+                typed = el.value;
+        }, {capture:true, signal:stop.signal});
+    }
     const cancel = () => {
         if (pending?.eventPhase) {
             redirected = true;
@@ -223,7 +230,9 @@ const delivery = `(el, current, text, valid) => {
         el.addEventListener(type, check, {signal:stop.signal});
         win.addEventListener(type, check, {signal:stop.signal});
     }
-    return {cancel, finish: () => { stop.abort(); return !redirected; }};
+    const matches = value => typed !== undefined && typed === el.value &&
+        typed.trim().replace(/\\s+/g, ' ') === value && current(true, false);
+    return {cancel, matches, finish: () => { stop.abort(); return !redirected; }};
 }`;
 export const watch = `(el, boundary) => {
     const form = el.form, root = el.getRootNode(), type = el.type, intact = (${identity})(el, boundary);
@@ -247,6 +256,7 @@ export const watch = `(el, boundary) => {
             return true;
         },
         finish: () => sending.finish(),
+        matches: value => sending?.matches(value),
         inspect: !el.shadowRoot && !el.matches('input,textarea,button,select,a'),
         guarded: async ({value, end}) => {
             try { return !boundary && await (${move})(el, value, current, start, () => before(end)); }

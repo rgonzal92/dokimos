@@ -206,6 +206,30 @@ export class Guard {
       return "";
     }
   }
+  async checkFrames(steps: Step[]) {
+    if (this.#refs.page.frames().length === 1) return;
+    for (const step of steps) {
+      if (["goto", "back", "reload"].includes(step.op)) break;
+      if (step.scope && (interaction(step.op) || step.op === "scroll" || step.op === "eval")) {
+        const root = this.#refs.root(step.scope, step.op === "eval");
+        if ("elementHandle" in root) await this.#checkFrame(root);
+      }
+      if (step.target && interaction(step.op)) {
+        const item =
+          this.#refs.resolve(step.target) ??
+          (await this.#controls.resolve(step, true).catch(() => undefined));
+        if (item && (await item.element.count()) === 1) await this.#checkFrame(item.element);
+      }
+    }
+  }
+  async #checkFrame(element: Locator) {
+    const node = await element.elementHandle({ timeout: 500 });
+    try {
+      await pinAddress(node, this.#app);
+    } finally {
+      await node.dispose();
+    }
+  }
   async plan(steps: Step[]) {
     this.end();
     if (!this.#entered && !steps.some((step) => enters(step) || alone(step))) return;
@@ -299,7 +323,7 @@ export class Guard {
     return guarded ? plan : undefined;
   }
   async #gate(step: Step, item: Control, node: ElementHandle<Element>, guarded?: Plan) {
-    const address = await pinAddress(node);
+    const address = await pinAddress(node, this.#app);
     const scope = item.anchor?.area ?? (await area(node));
     const checkLabel = await this.#controls.pinLabel(step, item);
     const verify = async (action = step, name = guarded?.name) => {
@@ -379,18 +403,19 @@ export class Guard {
       const select =
         !this.#held && tabs(step) && (await node.evaluate((el) => el instanceof HTMLSelectElement));
       if (!select) {
-        await verify();
+        const confirm = await verify();
         await this.#ensureHeld(step, guarded);
-        return this.press(step);
+        return this.press(step, confirm);
       }
     }
     const native = step.op === "press" || !guarded;
-    const target = await observe(node, address, native ? this.#app : undefined, this.#clock);
+    const target = await observe(node, address, native, this.#clock);
     this.#recipient = target;
     try {
       if (step.op === "press") {
-        await this.#focus(target, verify);
+        const confirm = await this.#focus(target, verify);
         await this.#native(step, target);
+        confirm?.(target.matches);
       } else await this.#fill(step, target, verify, !!guarded);
       if (this.#recipient !== target) throw new UiError(moved);
       this.#hold(tabs(step) ? undefined : { ...target, verify });
@@ -431,9 +456,10 @@ export class Guard {
       return text && value ? keyboard.insertText(value) : keyboard.press(text ? "Delete" : value);
     });
   }
-  async press(step: Step) {
+  async press(step: Step, confirm?: ReturnType<Refs["edit"]>) {
     if (!this.#held) throw new UiError(moved);
     await this.#native(step, this.#held);
+    confirm?.(this.#held.matches);
     if (tabs(step)) this.#hold();
   }
   async close() {
