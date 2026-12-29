@@ -1,9 +1,10 @@
 import { currentSourceLine, loadConfig } from "../core/config.ts";
+import { emptyTicket } from "../core/jira-notice.ts";
 import { type Plan, seed } from "../core/plan/index.ts";
 import type { Ticket } from "../core/report/index.ts";
 import { criteriaConfigured, readTicket } from "../jira/client.ts";
 import { savedTicket } from "./plan-input.ts";
-import { emptyTicket, ticketSnapshot } from "./report/index.ts";
+import { ticketSnapshot } from "./report/index.ts";
 
 type Case = Plan["cases"][number];
 type Fresh = NonNullable<ReturnType<typeof savedTicket>>;

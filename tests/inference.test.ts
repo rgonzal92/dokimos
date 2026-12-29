@@ -276,19 +276,24 @@ test("a file changed during deployment lookup cannot resolve the expected result
   expect(journal("deployment")).toMatchObject({ inferred: {} });
 });
 
-test("standalone starts withhold incomplete Jira criteria", () => {
-  const { start, respond, journal } = scenario();
+test.each([
+  { total: 1, comments: [] },
+  { startAt: 5, total: 1, comments: [{ id: 6, body: "last" }] },
+  { startAt: 5, comments: [{ id: 6, body: "last" }] },
+])("standalone starts withhold incomplete Jira criteria (%j)", (comment) => {
+  const { start, respond, journal, read } = scenario();
   respond(
     JSON.stringify({
       ...live,
       fields: {
         ...live.fields,
         description: `Acceptance Criteria:\n${expected}`,
-        comment: { total: 1, comments: [] },
+        comment,
       },
     }),
   );
   start("solo", "run");
+  expect(read()).toBe(1);
   expect(journal("solo")).toEqual({ site: "", claims: [], inferred: {} });
 });
 

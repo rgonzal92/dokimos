@@ -1,4 +1,5 @@
 import { hash } from "node:crypto";
+import { jiraCitation } from "../core/jira-claims.ts";
 import { capLines, evidenceText, mask } from "../core/sanitize.ts";
 import { field, grants, hasGrant, type Jira } from "./_auth.ts";
 import { flatten, section, validContent } from "./_content.ts";
@@ -28,7 +29,7 @@ function claims(site: string, key: string, sources: Source[], matched: Set<strin
   const { rules, revision } = collect(sources, matched);
   const disputed = conflicts(rules.filter((r) => r.approved).map((r) => r.expected));
   return rules.map(({ expected, labels, approved }) => {
-    const source = `jira ${site} ${key} ${labels.join("+")}${approved ? ` ${revision}` : ""}`;
+    const source = jiraCitation(site, key, labels, approved ? revision : undefined);
     return {
       status: approved ? (disputed.has(expected) ? "Conflict" : "Approved") : "Lead",
       source,

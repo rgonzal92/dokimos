@@ -7,8 +7,7 @@ import { conflicts } from "./_lines.ts";
 type Row = { id: string; body: string };
 type Comments = { rows: Row[]; total: number; invalid: boolean; changed: boolean };
 function parse(data: unknown): Comments {
-  const total = object(data) ? data.total : undefined,
-    values = object(data) ? data.comments : data;
+  const values = object(data) ? data.comments : data;
   if (!Array.isArray(values)) return { rows: [], total: 0, invalid: true, changed: false };
   const seen = new Map<string, string>();
   const rows: Row[] = [];
@@ -28,11 +27,20 @@ function parse(data: unknown): Comments {
     seen.set(id, body);
     rows.push({ id, body });
   }
-  return counted(rows, total, invalid, changed);
+  return counted(rows, object(data) ? data : {}, values.length, invalid, changed);
 }
-function counted(rows: Row[], total: unknown, invalid: boolean, changed: boolean): Comments {
-  const count = total === undefined ? rows.length : total;
-  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < rows.length)
+function counted(
+  rows: Row[],
+  { startAt = 0, total }: Record<string, unknown>,
+  length: number,
+  invalid: boolean,
+  changed: boolean,
+): Comments {
+  if (typeof startAt !== "number" || !Number.isSafeInteger(startAt) || startAt < 0)
+    return { rows, total: rows.length, invalid: true, changed };
+  const end = startAt + length;
+  const count = total === undefined ? end : total;
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < end)
     return { rows, total: rows.length, invalid: true, changed };
   return { rows, total: count, invalid, changed };
 }

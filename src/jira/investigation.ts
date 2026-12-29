@@ -2,7 +2,7 @@ import { hash, randomBytes } from "node:crypto";
 import type { Runner } from "../core/remote.ts";
 import { evidenceText, fence } from "../core/sanitize.ts";
 import type { Jira } from "./_auth.ts";
-import { Gap, type Publication, type Session, sessions } from "./_sessions.ts";
+import { Gap, type Publication, type Retry, type Session, sessions } from "./_sessions.ts";
 import type { Ticket } from "./client.ts";
 import { readTicket } from "./client.ts";
 
@@ -50,6 +50,7 @@ export function ticketPage(ticket: Ticket, page: number) {
 type Request = { key: string; question: string; page: number; after?: string; done?: boolean };
 export type Ports = {
   publication?: Publication;
+  retry?: Retry;
   run?: Runner;
   workspace?: string;
   now?: () => number;
@@ -133,6 +134,7 @@ export function investigate(request: Request, jira: Jira, ports: Ports) {
     },
     after,
     ports.publication,
+    ports.retry,
   );
   if (typeof work === "string") return work;
   const clock = ports.clock ?? (() => performance.now());
@@ -166,5 +168,6 @@ export function investigate(request: Request, jira: Jira, ports: Ports) {
     },
     after,
     ports.publication,
+    ports.retry,
   );
 }

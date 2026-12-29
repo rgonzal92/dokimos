@@ -74,6 +74,9 @@ test("only the confirmed live issue supplies an approved citation, and a local c
   const fields = { ...response.fields, comment: { total: 1, comments: [] } };
   for (const change of [
     { self: undefined },
+    { self: `https://a..test/rest/api/3/issue/${key}` },
+    { self: `https://-.test/rest/api/3/issue/${key}` },
+    { self: `https://${Array(4).fill("a".repeat(63)).join(".")}/rest/api/3/issue/${key}` },
     { key: "PROJ-2" },
     { self: `${site}/rest/api/3/issue/999` },
     { self: "http://jira.example.test/rest/api/3/issue/123" },
@@ -273,7 +276,7 @@ test("a non-approved source cannot dispute an approved expectation", () => {
 test("a paginated list recovers older comments and preserves conflicting IDs as a Gap", () => {
   const last = { id: "20", body: "Show cost" };
   const response = issue("Show date", "", {
-    comment: { total: 2, comments: [last] },
+    comment: { startAt: 1, total: 2, comments: [last] },
     issuelinks: [
       { inwardIssue: { key: "TEA-2", fields: { summary: "Linked" } } },
       { outwardIssue: { key: "NOT VALID" } },
@@ -288,7 +291,7 @@ test("a paginated list recovers older comments and preserves conflicting IDs as 
         return JSON.stringify(args[2] === "view" ? response : rows);
       },
     });
-  const recovered = fetch([{ id: "10", body: "Hide cost" }, last]);
+  const recovered = fetch({ startAt: 0, comments: [{ id: "10", body: "Hide cost" }, last] });
   expect(requests[1]).toEqual(["jira", "workitem", "comment", "list", "--key", key, "--json", "--paginate"]);
   expect(requests).toHaveLength(2);
   expect(recovered.partial).toBe(false);
@@ -348,7 +351,7 @@ test.each([
   "Site: jira.example.test\nSite: other.example.test",
 ])("status without one usable Jira site cannot report grant matches (%#)", (reply) => {
   expect(authStatus(true, jira, () => reply)).toBe(
-    "WARN  acli status succeeded but did not identify a single valid Jira site. Issue access unchecked.",
+    "WARN  acli status succeeded but did not identify a single valid Jira site. Issue access unchecked. Run ticket <KEY> to check access.",
   );
 });
 test("a reported site does not establish issue access or approve criteria on a denied read", () => {

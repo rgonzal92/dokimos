@@ -6,6 +6,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { personalStorage } from "../src/core/files.ts";
 import { flock } from "../src/core/linux.ts";
 import { ticket } from "../src/surface/ticket.ts";
+import { after } from "./ticket-cursor.ts";
 
 const jira = {
   project_key: "QA",
@@ -28,7 +29,6 @@ const reply = (key: string) =>
       issuelinks: ["QA-2", "QA-3"].map((key) => ({ outwardIssue: { key } })),
     },
   });
-const after = (text: string) => ["--after", /Use --after (v2-[0-9a-f]{24})/.exec(text)?.[1] ?? ""];
 function options(workspace: string) {
   return { workspace, jira, now: () => 1000, run: vi.fn((args: string[]) => reply(args[3] ?? "")) };
 }

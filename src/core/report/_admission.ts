@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { knownId } from "../config.ts";
+import { uniqueClaim } from "../jira-claims.ts";
 import { interaction, snapshotId } from "../operations.ts";
 import { isPrivate, printable } from "../sanitize.ts";
 import { exact, isRead, recovery, type State, same, selected, stops } from "./_state.ts";
@@ -68,8 +69,8 @@ export function approvedClaim(
     !source.startsWith(`jira ${ticket.site} ${key} `)
   )
     return false;
-  const matches = ticket.claims.filter((row) => row.expected === expected);
-  return matches.length === 1 && matches[0]?.status === "Approved" && matches[0].source === source;
+  const claim = uniqueClaim(ticket, expected);
+  return claim?.status === "Approved" && claim.source === source;
 }
 export function checkAuthority(s: State, c: Case, d: Decision, general: boolean) {
   if (d.rule === "Ticket + Code" || d.source.startsWith("Ticket + Code")) {

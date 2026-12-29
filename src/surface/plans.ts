@@ -7,7 +7,7 @@ type Database = ReturnType<typeof connectLedger>;
 
 import { buildHash } from "../core/build.ts";
 import { knownId } from "../core/config.ts";
-import { jiraNotice } from "../core/jira-notice.ts";
+import { emptyTicket, jiraNotice } from "../core/jira-notice.ts";
 import {
   checkPlan,
   completeSelection,
@@ -31,7 +31,6 @@ import { requireOption as check, paths } from "./map-cli.ts";
 import { gather, intent } from "./plan-input.ts";
 import {
   completedCases,
-  emptyTicket,
   type StartServices,
   snapshot as snapshotForRun,
   startContext,
