@@ -89,9 +89,21 @@ export class View {
     return step?.op === "goto" ? address(this.#refs.page, step, this.#cfg) : undefined;
   }
   async open(target: string) {
-    const step = { op: "goto", target } as const;
-    await navigate(this.#refs.page, step, this.#cfg, this.#options, () => this.#guard.send());
+    await this.#navigate({ op: "goto", target });
     this.#options.gesture?.("end");
+  }
+  async #navigate(step: Step, journey?: JourneyStep[]) {
+    const direct = await navigate(
+      this.#refs.page,
+      step,
+      this.#cfg,
+      this.#options,
+      () => this.#guard.send(),
+      this.#guard.recheck,
+    );
+    const entry = journey && direct && captureStep(step, this.#controls.location()[0], null, this.#steps);
+    if (entry) journey?.push(entry);
+    return {};
   }
   async #ready(step?: Step) {
     if (step?.op === "goto") destination(this.#refs.page, step, this.#cfg);
@@ -107,7 +119,7 @@ export class View {
     if (count !== 1)
       throw new UiError(count ? "Several controls match. Use a fresh Ref." : "Control not found.");
   }
-  async withBinding(recheck: (step: Step) => Promise<unknown>, action: () => Promise<void>) {
+  async withBinding(recheck: NonNullable<Guard["recheck"]>, action: () => Promise<void>) {
     this.#guard.recheck = recheck;
     try {
       await action();
@@ -127,6 +139,7 @@ export class View {
   async #perform(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
     const pin = await this.#guard.admit(step, this.#steps.slice(this.#at));
     this.#at++;
+    if (["field_state", "scroll", "eval", "check"].includes(step.op)) await this.#guard.recheck?.(step);
     if (step.op === "field_state") {
       return this.#field.check(this.root(step.target ?? ""));
     }
@@ -139,16 +152,8 @@ export class View {
       this.#guard.send();
       return evaluate(this.#refs.root(step.scope, true), step.value ?? step.target ?? "");
     }
-    if (["goto", "back", "reload"].includes(step.op)) {
-      const direct = await navigate(this.#refs.page, step, this.#cfg, this.#options, () =>
-        this.#guard.send(),
-      );
-      const entry = journey && direct && captureStep(step, this.#controls.location()[0], null, this.#steps);
-      if (entry) journey?.push(entry);
-      return {};
-    }
+    if (["goto", "back", "reload"].includes(step.op)) return this.#navigate(step, journey);
     if (step.op === "check") {
-      await this.#guard.recheck?.(step);
       return check(
         this.#controls,
         step,
@@ -177,6 +182,7 @@ export class View {
           "Wait unavailable. Check readiness, scope and duplicate controls. Take a fresh Snapshot.",
         );
       }
+      await this.#guard.recheck?.(step);
       if (this.#at === this.#proof) await this.#checkpoint.reveal(this.#refs, item.element, step);
       await verifyArea(item.element, item.anchor?.area);
       if (journey) await this.#controls.recordWait(journey, step, item.element, item.anchor);

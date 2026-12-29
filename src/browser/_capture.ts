@@ -54,9 +54,13 @@ function save(workspace: string, run: string, bytes: Buffer, prefix = "") {
   return path;
 }
 
-export function pageAddress(cfg: ReturnType<typeof loadConfig>, page: Page) {
-  if (!allowed(cfg.app, page.url())) return "";
-  const url = new URL(page.url());
+export function routeHash(hash: string) {
+  return hash.startsWith("#/") ? hash : "";
+}
+export function pageAddress(cfg: ReturnType<typeof loadConfig>, page: Page | string) {
+  const value = typeof page === "string" ? page : page.url();
+  if (!allowed(cfg.app, value)) return "";
+  const url = new URL(value);
   return mask(url.origin + url.pathname);
 }
 export function location(cfg: ReturnType<typeof loadConfig>, map: MapDb, page: Page, result: StepResult) {
@@ -72,9 +76,19 @@ export function location(cfg: ReturnType<typeof loadConfig>, map: MapDb, page: P
   result.current_url = address;
   result.matched_route = mappedRoute(map, result.current_url);
 }
-type Target = { page: Page; workspace: string; run: string; selectors: readonly string[] };
+type Target = {
+  active: () => boolean;
+  page: Page;
+  workspace: string;
+  run: string;
+  selectors: readonly string[];
+};
 type Proof = { verify: () => Promise<boolean>; hides: (boxes: Box[]) => Promise<boolean> };
-export async function capture({ page, workspace, run, selectors }: Target, result: StepResult, proof: Proof) {
+export async function capture(
+  { page, workspace, run, selectors, active }: Target,
+  result: StepResult,
+  proof: Proof,
+) {
   const url = page.url();
   const certain = !result.error || !!result.check_failed;
   const shot = await shoot(page, { extra: selectors }).catch(() => undefined);
@@ -90,16 +104,18 @@ export async function capture({ page, workspace, run, selectors }: Target, resul
   if (!shot) return;
   if (await proof.hides(shot.boxes)) result.covered = "proof";
   else if (shot.hidden) result.covered = "frame";
+  if (!active()) return;
   result.screenshot_path = save(workspace, run, shot.bytes, result.error ? "fail-" : "");
 }
-export async function tabPicture({ page, workspace, run, selectors }: Target) {
+export async function tabPicture({ page, workspace, run, selectors, active }: Target) {
   const { bytes } = await bounded(shoot(page, { extra: selectors, timeout: 1200, patience: 300 }), 2500);
-  return () => save(workspace, run, bytes, "tab-");
+  return () => (active() ? save(workspace, run, bytes, "tab-") : "");
 }
-export async function stopPicture({ page, workspace, run, selectors }: Target) {
+export async function stopPicture({ page, workspace, run, selectors, active }: Target) {
   try {
     const shot = shoot(page, { extra: selectors, everyField: true, timeout: 1200, patience: 200 });
-    return save(workspace, run, (await bounded(shot, 1500)).bytes, "stop-");
+    const { bytes } = await bounded(shot, 1500);
+    if (active()) return save(workspace, run, bytes, "stop-");
   } catch {
     return;
   }

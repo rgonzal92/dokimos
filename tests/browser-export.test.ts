@@ -62,12 +62,12 @@ beforeAll(async () => {
   };
 });
 
-async function run(steps: unknown[], snapshot_id?: string, burst = false) {
+async function run(steps: unknown[], snapshot_id?: string, burst = false, pages = ["/orders", "/result"]) {
   const id = "b.aabbccddeeff.demo";
   let evidence: JourneyStep[] = [];
   const out = await live.executeRecorded(v.parse(act, { steps, snapshot_id, run_id: id, burst }), {
     id,
-    pages: ["/orders", "/result"],
+    pages,
     claim: () => true,
     recorded: (journey) => {
       evidence = journey;
@@ -223,7 +223,7 @@ test("a text check keeps its result without attributing it to a replacement elem
 
 test("redirects and reflected form values leave no exportable steps", async () => {
   await live.execute(v.parse(act, { steps: [{ op: "goto", target: "/orders" }] }));
-  const first = await run([{ op: "goto", target: "/moved" }]);
+  const first = await run([{ op: "goto", target: "/moved" }], undefined, false, ["/orders", "/moved"]);
   expect(first.result?.ok, JSON.stringify(first)).toBe(true);
   expect(first.evidence).toEqual([]);
   const second = await run([

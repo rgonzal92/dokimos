@@ -1,6 +1,7 @@
 import type { JourneyStep } from "../../core/journey.ts";
 import { interaction } from "../../core/operations.ts";
 import { placed } from "../_frames.ts";
+import { clock, dispatchWindow } from "../_timeout.ts";
 import type { Step } from "../types.ts";
 import { area } from "./_area.ts";
 import type { Control, Controls } from "./_control.ts";
@@ -31,11 +32,6 @@ function changes(step: Step) {
 const tabs = (step: Step) => step.op === "press" && step.value?.split("+").at(-1) === "Tab";
 const keyFields = new Set([...fields, "slider"]);
 const alone = (step: Step) => step.op === "press" && !step.target;
-function remaining(end: number) {
-  const ms = Math.ceil(end - performance.now());
-  if (ms <= 0) throw new UiError("Control not ready. Take a fresh Snapshot.");
-  return ms;
-}
 async function same(element: Locator, node: ElementHandle) {
   return (
     (await element.count()) === 1 &&
@@ -101,7 +97,6 @@ function advance(step: Step, found: string, at: Progress, records?: Records) {
   return plan;
 }
 
-import { setTimeout as wait } from "node:timers/promises";
 import type { ElementHandle, JSHandle, Locator } from "playwright-core";
 import { checkInput, choose, Edits, observe, retained, validateInput } from "./_edit.ts";
 import { pressed, reachable } from "./_probes.ts";
@@ -111,14 +106,21 @@ export class Guard {
   readonly edits = new Edits();
   readonly #options: Options;
   readonly #limit: number;
+  readonly #clock: typeof clock;
+  #remaining(end: number) {
+    const ms = Math.ceil(end - this.#clock.now());
+    if (ms <= 0) throw new UiError("Control not ready. Take a fresh Snapshot.");
+    return ms;
+  }
   #held?: Held;
+  #recipient?: Recipient;
   #index = 0;
   readonly #refs: Refs;
   readonly #controls: Controls;
   #entered = false;
   #records = new Records();
   #plans: Plan[] = [];
-  recheck?: (step: Step) => Promise<unknown>;
+  recheck?: (step: Step, destination?: string) => Promise<unknown>;
   sent = false;
   send(state: "waiting" | "start" = "start") {
     this.sent = true;
@@ -136,15 +138,15 @@ export class Guard {
         .evaluate((p) => p.arrived)
         .then((seen) => {
           if (!seen || !pressTimer || stop.signal.aborted) return;
-          clearTimeout(pressTimer);
+          this.#clock.clearTimeout(pressTimer);
           this.#options.gesture?.("start");
         })
         .catch(() => {});
       await verify();
-      pressTimer = setTimeout(() => stop.abort(), Math.min(250, remaining(end)));
-      await node.click({ signal: stop.signal });
+      pressTimer = this.#clock.setTimeout(() => stop.abort(), Math.min(dispatchWindow, this.#remaining(end)));
+      await node.click({ steps: 0, signal: stop.signal });
     } finally {
-      clearTimeout(pressTimer);
+      this.#clock.clearTimeout(pressTimer);
       pressTimer = undefined;
       await press.evaluate((p) => p.stop()).catch(() => {});
       await press.dispose().catch(() => {});
@@ -155,20 +157,23 @@ export class Guard {
     this.#options.gesture?.("withdrawn");
   }
   async #ready(node: ElementHandle, click: boolean, end: number) {
-    await node.waitForElementState(click ? "enabled" : "visible", { timeout: remaining(end) });
-    await node.waitForElementState("stable", { timeout: remaining(end) });
-    await node.scrollIntoViewIfNeeded({ timeout: remaining(end) });
+    await node.waitForElementState(click ? "enabled" : "visible", { timeout: this.#remaining(end) });
+    await node.waitForElementState("stable", { timeout: this.#remaining(end) });
+    await this.#options.check();
+    await node.scrollIntoViewIfNeeded({ timeout: this.#remaining(end) });
     for (let i = 0; !(await uncovered(node)); i++) {
-      if (performance.now() >= end) throw new UiError("Another element covers this control.");
+      await this.#options.check();
+      if (this.#clock.now() >= end) throw new UiError("Another element covers this control.");
       const side = (["center", "end", "start"] as const)[i % 3] ?? "center";
       await node.evaluate((el, side) => {
         if (el instanceof Element) el.scrollIntoView({ block: side, inline: side, behavior: "instant" });
       }, side);
-      await wait(50);
+      await this.#clock.sleep(50);
     }
   }
   constructor(refs: Refs, controls: Controls, options: Options, limit: number) {
     this.#options = options;
+    this.#clock = { ...clock, ...options.clock };
     this.#limit = limit;
     this.#refs = refs;
     this.#controls = controls;
@@ -224,6 +229,8 @@ export class Guard {
   end() {
     for (const { node } of new Set(this.#plans)) if (node) void node.dispose().catch(() => {});
     this.#hold();
+    this.#recipient?.stop();
+    this.#recipient = undefined;
     this.#plans = [];
     this.#index = 0;
   }
@@ -308,10 +315,10 @@ export class Guard {
     };
   }
   async #pointer(node: ElementHandle, click: boolean, verify: () => Promise<unknown>) {
-    const end = performance.now() + this.#limit;
+    const end = this.#clock.now() + this.#limit;
     await this.#ready(node, click, end);
     await verify();
-    const timeout = Math.min(250, remaining(end));
+    const timeout = Math.min(dispatchWindow, this.#remaining(end));
     this.send("waiting");
     await node.hover({ timeout });
     if (!click) return;
@@ -338,7 +345,14 @@ export class Guard {
       }
       if (step.op === "click" || step.op === "hover") await this.#pointer(node, step.op === "click", verify);
       else if (step.op === "select")
-        await choose(node, value, this.#limit, verify, (active) => (active ? this.send() : this.#withdraw()));
+        await choose(
+          node,
+          value,
+          this.#limit,
+          verify,
+          (active) => (active ? this.send() : this.#withdraw()),
+          this.#clock,
+        );
       else await this.#enter(step, node, verify, guarded);
     } finally {
       if (node !== this.#held?.node) await node.dispose().catch(() => {});
@@ -354,16 +368,18 @@ export class Guard {
         return this.press(step);
       }
     }
-    const target = await observe(node);
+    const target = await observe(node, this.#clock);
+    this.#recipient = target;
     try {
       if (step.op === "press") {
         await this.#focus(target, verify);
-        this.send();
-        await this.#refs.page.keyboard.press(step.value ?? "");
+        await this.#native(step, target);
       } else await this.#fill(step, target, verify, !!guarded);
+      if (this.#recipient !== target) throw new UiError(moved);
       this.#hold(tabs(step) ? undefined : { ...target, verify });
     } finally {
-      if (this.#held?.node !== node) target.stop();
+      if (this.#recipient === target && this.#held?.node !== node) target.stop();
+      this.#recipient = undefined;
     }
   }
   async #fill(step: Step, target: Recipient, verify: Verify, guarded: boolean) {
@@ -377,22 +393,30 @@ export class Guard {
     } else {
       const kind = await validateInput(target.node, value);
       const confirm = await this.#focus(target, verify, kind);
-      this.send();
-      if (kind === "direct") await target.assign(value);
-      else if (value) await this.#refs.page.keyboard.insertText(value);
-      else await this.#refs.page.keyboard.press("Delete");
+      if (kind === "direct") {
+        this.send();
+        await target.assign(value);
+      } else await this.#native(step, target);
       confirm?.(value);
     }
-    await this.edits.remember(target.node, value);
+    if (this.#recipient === target) await this.edits.remember(target.node, value);
   }
   async #checkIdentity(node: ElementHandle, name: string) {
     const raw = this.#records.refs.get(name);
     if (!raw || !(await same(this.#refs.page.getByRef(raw), node))) throw new UiError(moved);
   }
+  async #native(step: Step, target: Recipient) {
+    const text = step.op === "fill",
+      value = step.value ?? "";
+    const keyboard = this.#refs.page.keyboard;
+    await target.deliver(text, () => {
+      this.send();
+      return text && value ? keyboard.insertText(value) : keyboard.press(text ? "Delete" : value);
+    });
+  }
   async press(step: Step) {
     if (!this.#held) throw new UiError(moved);
-    this.send();
-    await this.#refs.page.keyboard.press(step.value ?? "");
+    await this.#native(step, this.#held);
     if (tabs(step)) this.#hold();
   }
   async close() {

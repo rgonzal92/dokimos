@@ -1,6 +1,6 @@
-import { setTimeout as wait } from "node:timers/promises";
 import type { ElementHandle, Frame, JSHandle, Locator } from "playwright-core";
 import { isPrivate, mask } from "../../core/sanitize.ts";
+import { clock, dispatchWindow } from "../_timeout.ts";
 import { askProbes, fillProbe, focused, inputKind, listens, locate, select, watch } from "./_editProbes.ts";
 import { interactive, pathOf } from "./_probes.ts";
 import { moved } from "./_records.ts";
@@ -9,21 +9,55 @@ import { UiError } from "./_types.ts";
 
 const reject = "The field did not accept the edit. Check the value before continuing.";
 type Preparation = { focus: boolean; edit?: string };
+type Entry = { value: string; end: number };
 type Watch = JSHandle<{
   inspect: boolean;
+  listen: (options: { text: boolean; end: number }) => boolean;
+  finish: () => boolean;
   current: (edit: boolean, selection: boolean) => boolean | null;
-  position: (options: Preparation) => Promise<void>;
-  assign: (value: string) => boolean;
+  position: (options: Preparation & { end: number }) => Promise<boolean>;
+  assign: (entry: Entry) => boolean;
   started: Promise<boolean>;
-  guarded: (value: string) => Promise<boolean | "rejected">;
+  guarded: (entry: Entry) => Promise<boolean | "rejected">;
   stop: () => void;
 }>;
-export async function observe(node: ElementHandle<Element>) {
+async function deliver(
+  node: ElementHandle,
+  seen: Watch,
+  text: boolean,
+  act: () => Promise<void>,
+  deadline: () => number,
+) {
+  const frame = await node.ownerFrame();
+  if (!frame || !(await seen.evaluate((w, p) => w.listen(p), { text, end: deadline() })))
+    throw new UiError(moved);
+  let navigated = false,
+    intact = false;
+  const changed = (owner: Frame) => {
+    if (owner === frame) navigated = true;
+  };
+  const page = frame.page();
+  page.on("framenavigated", changed);
+  try {
+    await act();
+  } finally {
+    intact = await seen.evaluate((w) => w.finish()).catch(() => navigated);
+    page.off("framenavigated", changed);
+  }
+  if (!intact)
+    throw new UiError("The control changed during input. Inspect the current state. Never replay.");
+}
+export async function observe(node: ElementHandle<Element>, time = clock) {
+  const end = () => time.now() + dispatchWindow;
   const seen = (await retained(node, watch)) as Watch;
   return {
     node,
+    deliver: (text: boolean, act: () => Promise<void>) => deliver(node, seen, text, act, end),
     active: (edit = false, selection = false) => active(node, seen, edit, selection),
-    position: (options: Preparation) => seen.evaluate((w, options) => w.position(options), options),
+    async position(options: Preparation) {
+      if (!(await seen.evaluate((w, p) => w.position(p), { ...options, end: end() })))
+        throw new UiError(moved);
+    },
     async guarded(value: string, limit: number, arm?: () => void) {
       let listening = true;
       try {
@@ -34,7 +68,7 @@ export async function observe(node: ElementHandle<Element>) {
             .then((started) => {
               if (listening && started) arm();
             });
-        const edit = seen.evaluate((w, value) => w.guarded(value), value);
+        const edit = seen.evaluate((w, p) => w.guarded(p), { value, end: end() });
         const [result] = await bounded(limit, Promise.all([edit, signal]));
         if (result !== true) throw new UiError(result === "rejected" ? reject : moved);
       } finally {
@@ -42,7 +76,8 @@ export async function observe(node: ElementHandle<Element>) {
       }
     },
     async assign(value: string) {
-      if ((await seen.evaluate((w, value) => w.assign(value), value)) !== true) throw new UiError(reject);
+      if ((await seen.evaluate((w, p) => w.assign(p), { value, end: end() })) !== true)
+        throw new UiError(reject);
     },
     stop() {
       void seen
@@ -135,17 +170,18 @@ export async function choose(
   limit: number,
   verify: () => Promise<((value: string) => void) | undefined>,
   attempt: (active: boolean) => void,
+  time = clock,
 ) {
   const apply = await retained(node, select.replace("INTERACTIVE", interactive), value);
   try {
-    const deadline = performance.now() + limit;
-    while (performance.now() < deadline) {
+    const deadline = time.now() + limit;
+    while (time.now() < deadline) {
       const run = (look: boolean) =>
         apply.evaluate((fn, look) => (typeof fn === "function" ? fn(look) : null), look);
       let result = await run(true);
       if (result === "ready") {
         const confirm = await verify();
-        if (performance.now() >= deadline) break;
+        if (time.now() >= deadline) break;
         attempt(true);
         result = await run(false);
         if (Array.isArray(result) && typeof result[0] === "string") return confirm?.(result[0]);
@@ -156,7 +192,7 @@ export async function choose(
       if (result === "custom")
         throw new UiError("Not a native select. Click it and select an option by Ref.");
       if (result !== "missing" && result !== "waiting") break;
-      await wait(50);
+      await time.sleep(50);
     }
     throw new UiError("Cannot verify the selection. Check the field and available choices.");
   } finally {

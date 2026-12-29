@@ -1,3 +1,4 @@
+import { routeHash } from "../_capture.ts";
 import { interactive } from "./_probes.ts";
 
 const usable = `el => (${interactive})(el) && !el.matches(':disabled') &&
@@ -53,31 +54,45 @@ const selected = `el => {
     if (el.selectionStart == null) return selection?.toString() === el.value;
     return el.selectionStart === 0 && el.selectionEnd === el.value.length;
 }`;
-const move = String.raw`async (el, value, current, start) => {
-    const root = el.getRootNode(), parent = el.parentNode, previous = el.previousElementSibling;
-    const headings = () => {
-        const seen = [];
-        for (let node=el; node && seen.length<=128; node=node.parentElement) {
-            const title = node.parentElement?.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6,[role=heading])');
-            seen.push([node.getAttribute('aria-label'), title?.textContent]);
+const identity = String.raw`el => {
+    const checks = [], ancestors = [];
+    const address = doc => doc.location.origin + doc.location.pathname + (${routeHash})(doc.location.hash);
+    for (let at=el; at;) {
+        if (ancestors.length >= 128) return () => false;
+        const node = at, parent = node.parentNode, previous = node.previousElementSibling;
+        const root = node.getRootNode();
+        ancestors.push(node);
+        checks.push(() => node.parentNode === parent && node.previousElementSibling === previous);
+        if (node.parentElement || root.host) at = node.parentElement || root.host;
+        else {
+            const owner = node.ownerDocument, win = owner.defaultView, path = address(owner);
+            if (!win || (win !== win.top && !win.frameElement)) return () => false;
+            at = win.frameElement;
+            checks.push(() => win.document === owner && address(owner) === path);
         }
-        return seen;
+    }
+    const describe = node => {
+        const refs = node.getAttribute('aria-labelledby')?.trim().split(/\s+/) || [];
+        const titles = node.parentElement?.querySelectorAll(':scope > :is(h1,h2,h3,h4,h5,h6,[role=heading])');
+        if (refs.length > 8 || titles?.length > 128 || node.labels?.length > 128) throw new Error();
+        return [
+            ...['role','type','id','name','aria-label','aria-labelledby','placeholder','title','data-testid']
+                .map(key => node.getAttribute(key)),
+            ...Array.from(node.labels || [], label => label.textContent),
+            ...refs.map(id => node.getRootNode().getElementById(id)?.textContent),
+            ...Array.from(titles || [], heading => heading.textContent)
+        ];
     };
-    const identity = () => JSON.stringify([
-        headings(),
-        ...['role','type','id','name','aria-label','aria-labelledby','placeholder','title']
-            .map(key => el.getAttribute(key)),
-        ...Array.from(el.labels || [], label => label.textContent),
-        ...(el.getAttribute('aria-labelledby') || '').split(/\s+/)
-            .map(id => root.getElementById(id)?.textContent)
-    ]);
-    const before = identity();
-    const same = selection => current(true, selection) && el.parentNode === parent &&
-        el.previousElementSibling === previous && identity() === before;
+    const signature = () => JSON.stringify(ancestors.map(describe));
+    const before = signature();
+    return () => checks.every(test => test()) && signature() === before;
+}`;
+const move = `async (el, value, current, start, valid) => {
+    const same = selection => current(true, selection) && valid();
     const kind = (${inputKind})(el, value);
     if (kind === "rejected") return kind;
     const active = current(true);
-    if (active === null) return false;
+    if (active === null || !valid()) return false;
     if (!active) el.focus();
     await Promise.resolve();
     if (!same()) return false;
@@ -94,6 +109,7 @@ const move = String.raw`async (el, value, current, start) => {
         inputType:value ? 'insertText' : 'deleteContentForward'
     }));
     if (!allowed) return "rejected";
+    await Promise.resolve();
     if (!same(true)) return false;
     if (!document.execCommand('insertText', false, value)) return "rejected";
     return el.isContentEditable || !el.isConnected || el.value === value || "rejected";
@@ -179,35 +195,69 @@ export const focused = `(el, owner) => {
     }
     return false;
 }`;
+const delivery = `(el, current, text, valid) => {
+    const win = el.ownerDocument.defaultView, stop = new AbortController();
+    let pending, redirected = false;
+    const cancel = () => {
+        if (pending?.eventPhase) {
+            redirected = true;
+            pending.preventDefault();
+        }
+    };
+    const check = event => {
+        if (!event.isTrusted || !event.cancelable) return;
+        pending = event;
+        try {
+            if (!redirected && event.composedPath()[0] === el && current(text, text) && valid()) return;
+        } catch {}
+        cancel();
+    };
+    for (const type of ['keydown','keypress','beforeinput']) {
+        win.addEventListener(type, check, {capture:true, signal:stop.signal});
+        el.addEventListener(type, check, {signal:stop.signal});
+        win.addEventListener(type, check, {signal:stop.signal});
+    }
+    return {cancel, finish: () => { stop.abort(); return !redirected; }};
+}`;
 export const watch = `el => {
-    const form = el.form, root = el.getRootNode(), type = el.type;
+    const form = el.form, root = el.getRootNode(), type = el.type, intact = (${identity})(el);
+    const before = end => performance.timeOrigin + performance.now() < end;
     let start;
     const started = new Promise(resolve => { start = resolve; });
-    let lost = false;
-    const blur = () => { lost = true; };
+    let lost = false, sending;
+    const blur = () => { lost = true; sending?.cancel(); };
     el.addEventListener('blur', blur, {once:true, capture:true});
     const current = (edit, selection) => {
-        if (lost || el.form !== form || el.getRootNode() !== root || type !== el.type) return null;
+        if (lost || el.form !== form || el.getRootNode() !== root || type !== el.type || !intact()) return null;
         if (edit && !(${editable})(el)) return null;
         if (selection && !(${selected})(el)) return null;
         return (${focused})(el);
     };
     return {
         current, started,
+        listen: ({text, end}) => {
+            if (!current(text, text) || !before(end)) return false;
+            sending = (${delivery})(el, current, text, () => before(end));
+            return true;
+        },
+        finish: () => sending.finish(),
         inspect: !el.shadowRoot && !el.matches('input,textarea,button,select,a'),
-        guarded: async value => {
-            try { return await (${move})(el, value, current, start); }
+        guarded: async ({value, end}) => {
+            try { return await (${move})(el, value, current, start, () => before(end)); }
             finally { start(false); }
         },
-        position: async ({focus, edit}) => {
+        position: async ({focus, edit, end}) => {
             const active = current(edit);
-            if (active === null) return;
+            if (active === null || !before(end)) return false;
             if (focus && !active) el.focus();
             await Promise.resolve();
-            if (edit === 'text' && current(edit)) (${selectAll})(el);
+            if (!current(edit) || !before(end)) return false;
+            if (edit === 'text') (${selectAll})(el);
+            return before(end);
         },
-        assign: value => current(true) && (${inputKind})(el, value) === 'direct' && (${assign})(el, value),
-        stop: () => { start(false); el.removeEventListener('blur', blur, true); }
+        assign: ({value,end}) => current(true) && (${inputKind})(el, value) === 'direct' &&
+            before(end) && (${assign})(el, value),
+        stop: () => { start(false); sending?.finish(); el.removeEventListener('blur', blur, true); }
     };
 }`;
 export const select = String.raw`(el, wanted) => {

@@ -17,6 +17,7 @@ import { saveRaw } from "./_raw.ts";
 
 export { HealthError, verifyPage } from "./_health.ts";
 
+import { clock } from "../_timeout.ts";
 import { Dialogs } from "./_dialogs.ts";
 import { Events, endpoint, graph, type State } from "./_events.ts";
 
@@ -37,13 +38,21 @@ export class Monitor {
   get expired() {
     return this.#health.expired;
   }
+  get undrained() {
+    return this.#dialogs.undrained;
+  }
+  during<T>(work: () => Promise<T>) {
+    return this.#dialogs.during(work);
+  }
   async check() {
+    this.#dialogs.requireReady();
     if (this.#closed) throw new HealthError("Browser closed. Call browser_reset.");
     await this.#health.check();
-    if (this.pendingDialogs) {
-      await this.pendingDialogs;
+    if (this.#dialogs.pending) {
+      await this.#dialogs.pending;
       await this.#health.check();
     }
+    this.#dialogs.requireReady();
     if (this.blockedByDialog) throw new HealthError(this.dialogError);
   }
   advance(phase: string, op?: string) {
@@ -139,12 +148,13 @@ export class Monitor {
     this.#dialogs.expect(rule);
   }
   get pendingDialogs() {
-    return this.#dialogs.pending;
+    return this.#dialogs.settling;
   }
   get blockedByDialog() {
     return this.#dialogs.issue === "idle";
   }
   get dialogError() {
+    if (this.undrained) return this.undrained;
     if (this.blockedByDialog)
       return "A dialog answer between calls was unconfirmed. Inspect the current state before browser_reset. Never replay.";
     if (!this.#dialogs.issue) return "";
@@ -156,16 +166,18 @@ export class Monitor {
     if (await this.#dialogs.appeared()) await this.settle();
     return this.#dialogs.finish();
   }
-  constructor(page: Page, cfg: Config, workspace: string, now = Date.now, photo?: Photo) {
+  constructor(page: Page, cfg: Config, workspace: string, now = Date.now, photo?: Photo, time = clock) {
     this.#page = page;
     this.#cfg = cfg;
     this.#now = now;
     this.#workspace = workspace;
     this.#events = new Events(now());
     this.#dialogs = new Dialogs(
+      page,
       cfg.browser.wait_timeout_seconds * 1000,
       (kind, text) => this.#events.add(kind, text),
       () => !this.#run,
+      time,
     );
     this.#polls = new Background(cfg.app, now);
     this.#notices = new Notices(page, cfg.app);
@@ -217,6 +229,7 @@ export class Monitor {
     const { counts, errors, details, dropped } = this.#events;
     const raw =
       this.#cfg.browser.keep_raw_console &&
+      !this.undrained &&
       !this.stopped &&
       !this.expired &&
       !this.unverified &&
