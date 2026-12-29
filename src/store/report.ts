@@ -309,34 +309,42 @@ function reservation(
       return true;
     });
   }
+  function currentClaim() {
+    const [latest, issued] = db
+      .prepare<[string], string>("SELECT event FROM run_events WHERE run_id=? ORDER BY event_no DESC LIMIT 2")
+      .pluck()
+      .all(run);
+    ensure(
+      began &&
+        latest === JSON.stringify(began) &&
+        issued &&
+        isDeepStrictEqual(decode(JSON.parse(issued)), began.binding) &&
+        atRunPosition(db, run, s.events.length + 1),
+      "Interrupted attempt. Never replay.",
+    );
+    return began;
+  }
   function observe(result: Result, extras: Record<string, unknown> = {}, capture?: Capture | null) {
-    return write(db, () => {
-      ensure(began && isDeepStrictEqual(saved(db, run).at(-1), began), "Interrupted attempt. Never replay.");
-      const { safety, interrupted, ...proof } = extras;
-      const base = decision.general?.application.replace(/\/+$/, "");
-      const mismatch = base && !`${result.current_url}/`.startsWith(`${base}/`);
-      const reason = safety
-        ? "safety"
-        : interrupted
-          ? "execution"
-          : mismatch
-            ? "application mismatch"
-            : undefined;
-      const { journey, ...rest } = proof;
-      let item = observation(began, result, proof, reason);
-      if (
-        journey &&
-        (Buffer.byteLength(JSON.stringify(journey)) > 8192 ||
-          Buffer.byteLength(JSON.stringify(item)) > 65536 - 1024)
-      )
-        item = observation(began, result, rest, reason);
-      const entries: unknown[] = [
-        bindImage(workspace, run, item, result, capture, transition ? prior : undefined),
-      ];
-      if (safety) entries.push(safetyFault(began));
-      persist(db, run, entries);
-      return item;
+    const current = currentClaim();
+    const { safety, interrupted, ...proof } = extras;
+    const base = decision.general?.application.replace(/\/+$/, "");
+    const mismatch = base && !`${result.current_url}/`.startsWith(`${base}/`);
+    const stop = safety ? "safety" : interrupted ? "execution" : undefined;
+    const reason = stop ?? (mismatch ? "application mismatch" : undefined);
+    const { journey, ...rest } = proof;
+    let item = observation(current, result, proof, reason);
+    if (
+      journey &&
+      (Buffer.byteLength(JSON.stringify(journey)) > 8192 ||
+        Buffer.byteLength(JSON.stringify(item)) > 65536 - 1024)
+    )
+      item = observation(current, result, rest, reason);
+    const receipt = bindImage(workspace, run, item, result, capture, transition ? prior : undefined);
+    write(db, () => {
+      currentClaim();
+      persist(db, run, safety ? [receipt, safetyFault(current)] : [receipt]);
     });
+    return item;
   }
   function refusal(r: Result, category: "safety" | "preflight" | "execution", ops: string[]) {
     return write(db, () => {

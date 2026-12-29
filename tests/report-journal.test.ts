@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   truncateSync,
@@ -17,8 +18,8 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { flock } from "../src/core/linux.ts";
 import { readPng } from "../src/core/png.ts";
 import { active, decode, review } from "../src/core/report/index.ts";
-import { connectLedger, runLedger } from "../src/store/db.ts";
-import { allowUnrecorded, readRun, startRun } from "../src/store/report.ts";
+import { connectLedger, runLedger, write } from "../src/store/db.ts";
+import { allowUnrecorded, finishRun, readRun, startRun } from "../src/store/report.ts";
 
 const order = {
   id: "C1",
@@ -143,14 +144,18 @@ function assess(id: string) {
     viewed: true,
   };
 }
-function pendingPlan() {
-  const { root, db } = workspace();
-  startRun(db, "trial", start, root);
-  const pending = planBatch(db, root, "trial", { data: [decision, batch], turn: "s1" });
+function secondWriter(root: string) {
   const writer = connectLedger(join(root, ".dokimos/ledger.db"));
   onTestFinished(() => {
     writer.close();
   });
+  return writer;
+}
+function pendingPlan() {
+  const { root, db } = workspace();
+  startRun(db, "trial", start, root);
+  const pending = planBatch(db, root, "trial", { data: [decision, batch], turn: "s1" });
+  const writer = secondWriter(root);
   const refused = result("", { ok: false, steps_completed: 0 });
   const refuse = () => pending.refusal(refused, "preflight", ["click"]);
   return { root, db, writer, pending, refuse };
@@ -1374,7 +1379,7 @@ test.each([
   expect([...review.pending]).toContain("Invalid saved review at entry 2");
 });
 
-function transition(kind: string) {
+function pendingTransition(kind = "changed") {
   const { db, root } = workspace(),
     run = "trial";
   startRun(db, run, { ...start, cases: [{ ...order, transition: true }] }, root);
@@ -1385,24 +1390,18 @@ function transition(kind: string) {
   first.observe(result(before));
   const second = append(batch);
   const next = prepareBatch(db, root, second);
+  if (kind === "edited") next.batch.record = "item2";
   next.claim(["click"]);
   const after = kind === "unchanged" ? shot(root, run, "next") : white(root, run, kind === "resize" ? 2 : 1);
   if (kind === "swapped") writeFileSync(join(root, before), readFileSync(join(root, after)));
   if (kind === "safety") writeFileSync(join(root, before), "invalid");
   if (kind === "damaged") writeFileSync(join(root, before), "not an image");
-  next.observe(
-    result(after),
-    kind === "safety"
-      ? { safety: true }
-      : kind === "large"
-        ? { safety: true, diagnostics: [{ text: "x".repeat(64300) }] }
-        : {},
-  );
   return {
     root,
     db,
     before,
     after,
+    next,
     assess: (conclusion = "match") => append({ ...assess(second), conclusion }),
     last: () =>
       readRun(db, run)
@@ -1411,6 +1410,105 @@ function transition(kind: string) {
     render: () => report([run], "", root),
   };
 }
+function transition(kind: string) {
+  const trial = pendingTransition(kind);
+  const { next, after } = trial;
+  next.observe(
+    result(after),
+    kind === "safety"
+      ? { safety: true }
+      : kind === "large"
+        ? { safety: true, diagnostics: [{ text: "x".repeat(64300) }] }
+        : {},
+  );
+  return trial;
+}
+test.each(["other", "trial"])("run %s can finish while preparing a Visual Comparison for trial", (run) => {
+  const { db, root, after, next, last } = pendingTransition();
+  const writer = secondWriter(root);
+  startRun(db, "other", start, root);
+  const live = result(after);
+  const observe = () =>
+    next.observe(
+      live,
+      { safety: run === "trial" },
+      {
+        result: live,
+        get path() {
+          write(writer, () => finishRun(writer, run), 0);
+          return after;
+        },
+        digest: hash("sha256", readPng(join(root, after))),
+      },
+    );
+  if (run === "trial") {
+    expect(observe).toThrow(/Never replay/);
+    expect(readRun(db, run).slice(-2)).toMatchObject([{ kind: "began" }, { kind: "finish" }]);
+  } else {
+    observe();
+    expect(readRun(db, run).at(-1)).toMatchObject({ kind: "finish" });
+    expect(last()).toMatchObject({ changed_pixels: 1, total_pixels: 1 });
+  }
+});
+test.each(["edited", "closed", "duplicate", "moved", "gap"])(
+  "reject a stale claim (%s) before saving an observation or publishing a diff",
+  (kind) => {
+    const { db, root, next, after } = pendingTransition(kind);
+    const writer = secondWriter(root);
+    const observe = () => next.observe(result(after));
+    if (kind === "closed") write(writer, () => finishRun(writer, "trial"), 0);
+    if (kind === "duplicate") observe();
+    if (kind === "gap")
+      db.exec("CREATE TEMP VIEW run_events AS SELECT * FROM main.run_events WHERE event_no<>2");
+    if (kind === "moved") {
+      const history = readRun(writer, "trial");
+      const append = writer.prepare("INSERT INTO run_events VALUES('trial',?,?)");
+      for (const [i, row] of history.slice(-2).entries())
+        append.run(history.length + i + 1, JSON.stringify(row));
+    }
+    const prior = readRun(writer, "trial");
+    expect(observe).toThrow(/Never replay/);
+    expect(readRun(writer, "trial")).toEqual(prior);
+    const files = readdirSync(join(root, ".dokimos/runs/trial"));
+    expect(files.filter((name) => name.startsWith("diff-"))).toHaveLength(kind === "duplicate" ? 1 : 0);
+  },
+);
+test("interrupting a safety Fault preserves only the claim and the private images", () => {
+  const { db, root, next, after } = pendingTransition();
+  const writer = secondWriter(root);
+  const claimed = readRun(writer, "trial");
+  db.exec(`CREATE TEMP TRIGGER interrupt BEFORE INSERT ON main.run_events
+    WHEN json_extract(new.event,'$.kind')='fault' BEGIN
+      SELECT RAISE(ABORT, 'Interrupted fault');
+    END`);
+  expect(() => next.observe(result(after), { safety: true })).toThrow(/Interrupted fault/);
+  expect(readRun(writer, "trial")).toEqual(claimed);
+  expect(() => prepareBatch(writer, root, next.batch.batch)).toThrow(/Never replay/);
+  expect(readdirSync(join(root, ".dokimos/runs/trial")).sort()).toEqual([
+    expect.stringMatching(/^diff-.*\.png$/),
+    "next.png",
+    "proof.png",
+  ]);
+});
+test.each(["missing image", "read-only directory"])(
+  "a failed comparison (%s) keeps the Gap and safety Fault together",
+  (failure) => {
+    const { db, root, next, after } = pendingTransition();
+    const folder = join(root, ".dokimos/runs/trial");
+    const path = failure === "missing image" ? ".dokimos/runs/trial/missing.png" : after;
+    if (failure === "read-only directory") chmodSync(folder, 0o500);
+    try {
+      next.observe(result(path), { safety: true });
+    } finally {
+      chmodSync(folder, 0o700);
+    }
+    expect(readRun(db, "trial").slice(-2)).toMatchObject([
+      { kind: "observation", error: "safety", screenshot: path, visual_gap: true },
+      { kind: "fault", category: "safety" },
+    ]);
+    expect(readdirSync(folder).sort()).toEqual(["next.png", "proof.png"]);
+  },
+);
 test("only reviewed changed transition evidence passes, and replacement of any image blocks the case", async () => {
   const { root, db, before, after, assess, last, render } = transition("changed");
   const current = last();
