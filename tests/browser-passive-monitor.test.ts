@@ -704,6 +704,7 @@ test.each<[string, unknown, unknown]>([
   ["malformed persisted query", { operationName: "Inventory", extensions: { persistedQuery: {} } }, failure],
   ["malformed first result", [query, query], [null, failure]],
   ["malformed last result", [query, query], [failure, {}]],
+  ["incremental batch member", [query, query], [data, { ...failure, hasNext: true }]],
   ["invalid data beside an error", query, { ...failure, data: [] }],
   ["invalid extensions beside an error", query, { ...failure, extensions: [] }],
   ["invalid error beside a known one", query, { errors: [null, ...failure.errors] }],
@@ -727,6 +728,10 @@ test.each<[string, unknown]>([
   ["invalid message", { data: {}, errors: [{ message: 5 }] }],
   ["invalid error", { errors: [null] }],
   ["empty error list", { data: {}, errors: [] }],
+  ["hasNext false", { ...data, hasNext: false }],
+  ["pending entries", { ...data, pending: [{ id: "0", path: ["items"] }] }],
+  ["incremental entries", { ...data, incremental: [{ items: [{}] }] }],
+  ["completed entries", { ...data, completed: [{ id: "0" }] }],
   ["empty batch", []],
   ["too many rows", [failure, ...Array(10000).fill(data)]],
 ])("GraphQL reply with %s earns no check or guessed errors", async (_, response) => {
@@ -749,6 +754,49 @@ test.each<[string, unknown, unknown]>([
 ])("GraphQL %s earns one check per complete reply", async (_, request, response) => {
   const { counts } = await exchange(request, response);
   expect(counts).toMatchObject({ graphql_checked: 1, graphql_incomplete: 0, graphql_errors: 0 });
+});
+
+test.each([
+  {
+    name: "supported",
+    metadata: {
+      path: ["privateField", 0, "_code"],
+      locations: [{ line: 1, column: 42 }],
+      extensions: { pending: true, privateLabel: "secret" },
+      extra: "customText",
+    },
+    checked: 1,
+  },
+  { name: "non-list path", metadata: { path: 3 } },
+  { name: "non-field name", metadata: { path: ["bad-name"] } },
+  { name: "negative index", metadata: { path: ["privateField", -1] } },
+  { name: "unsafe index", metadata: { path: ["privateField", Number.MAX_SAFE_INTEGER + 1] } },
+  { name: "non-list locations", metadata: { locations: {} } },
+  { name: "zero line", metadata: { locations: [{ line: 0, column: 42 }] } },
+  { name: "fractional column", metadata: { locations: [{ line: 1, column: 0.5 }] } },
+  { name: "invalid extensions", metadata: { extensions: [] } },
+])("GraphQL $name error metadata preserves both filtered messages", async ({ metadata, checked = 0 }) => {
+  const row = {
+    ...data,
+    extra: "customText",
+    errors: [{ message: "network failed", ...metadata }, ...failure.errors],
+  };
+  const seen = await exchange([query, query], [data, row]);
+  expect(seen.counts).toMatchObject({
+    graphql_checked: checked,
+    graphql_incomplete: 1 - checked,
+    graphql_errors: 2,
+  });
+  expect(seen.details).toMatchObject([
+    {
+      kind: "graphql",
+      reason: checked ? "errors" : "unexpected_shape",
+      message: "network failed | failed for [withheld]",
+    },
+  ]);
+  expect(JSON.stringify(seen)).not.toMatch(
+    /violet|sparrow|privateField|privateLabel|secret|customText|_code|column|locations/,
+  );
 });
 
 test("two GET query parameters cannot share one GraphQL result", async () => {

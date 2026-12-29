@@ -253,7 +253,8 @@ export class DispatchGuard {
   }
   async run(cmd: Act, binding: Binding, execute: () => Promise<void>, unsent: () => boolean) {
     const initial = this.#page.url();
-    const route = await this.#admit(cmd, binding);
+    const admit = () => this.#admit(cmd, binding);
+    const route = binding.api ? admit : await admit();
     const action = (dispatch?: PointerGate) =>
       this.#view.withBinding(
         (step, dest) => this.#verify(cmd, binding, step, false, dest),

@@ -1,14 +1,18 @@
-import { once } from "node:events";
+import { type EventEmitter, once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { type Browser, type CDPSession, chromium } from "playwright-core";
 import * as v from "valibot";
 import { beforeAll, expect, onTestFinished, test } from "vitest";
-import { Monitor } from "../src/browser/passive/index.ts";
+import { DispatchGuard } from "../src/browser/binding.ts";
+import { type ApiResult, Monitor } from "../src/browser/passive/index.ts";
+import { View } from "../src/browser/ui/index.ts";
 import { loadConfig } from "../src/core/config.ts";
-import { snapshot } from "../src/core/models.ts";
+import { act, snapshot } from "../src/core/models.ts";
+import { connectMap } from "../src/store/db.ts";
 import { readRun } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
 import { idOf, recordedRun } from "./run-client.ts";
@@ -30,7 +34,11 @@ function adapter<T extends object>(original: T, override: Partial<T>): T {
     },
   });
 }
-async function fixture(path = "/api/order", health?: Promise<void>) {
+async function fixture(
+  path = "/api/order",
+  health?: Promise<void>,
+  time?: ConstructorParameters<typeof Monitor>[5],
+) {
   const received: string[] = [];
   const pending = Promise.withResolvers<ServerResponse>();
   const server = createServer((req, res) => {
@@ -64,7 +72,14 @@ async function fixture(path = "/api/order", health?: Promise<void>) {
     return page.context().newCDPSession(page);
   };
   const context = adapter(page.context(), { newCDPSession: () => sessions.next?.() ?? connect() });
-  const monitor = new Monitor(adapter(page, { context: () => context }), loadConfig(config), root);
+  const monitor = new Monitor(
+    adapter(page, { context: () => context }),
+    loadConfig(config),
+    root,
+    undefined,
+    undefined,
+    time,
+  );
   onTestFinished(async () => {
     await monitor.close();
     await page.context().close();
@@ -75,8 +90,93 @@ async function fixture(path = "/api/order", health?: Promise<void>) {
   await page.goto(base + route);
   const api = { method: "PATCH", path, status: 200 } as const;
   const observe = () => monitor.observeApi(api, route, () => page.locator("button").click());
-  return { page, monitor, observe, received, pending: pending.promise, sessions, connect };
+  return { page, monitor, observe, received, pending: pending.promise, sessions, connect, api, config, root };
 }
+
+async function admitted(path: string, stage: string) {
+  const { page, monitor, received, api, config, root } = await fixture(path);
+  const db = connectMap(join(root, "map.db"));
+  const view = new View(page, loadConfig(config), db, () => 1, {
+    check: () => monitor.check(),
+    settle: () => monitor.settle(),
+    config: () => loadConfig(config),
+  });
+  onTestFinished(async () => {
+    await view.close();
+    db.close();
+  });
+  const shot = await view.snapshot(v.parse(snapshot, {}));
+  const target = `s1:${shot.match(/(e\d+) button Save/)?.[1]}`;
+  const id = "b.001122334455.demo";
+  const cmd = v.parse(act, { run_id: id, snapshot_id: "s1", steps: [{ op: "click", target }] });
+  await view.begin(cmd);
+  let inspected = false;
+  const controlled = adapter(view, {
+    async inspect(step) {
+      const info = await view.inspect(step);
+      if (!inspected) {
+        inspected = true;
+        if (stage === "moved") await page.evaluate(() => history.pushState({}, "", "?changed"));
+        else {
+          const addr = stage === "other" ? "/other" : path;
+          const done = page.waitForEvent("requestfinished", (r) => r.url().endsWith(addr));
+          await page.evaluate((url) => fetch(url, { method: "PATCH" }).then((r) => r.text()), addr);
+          await done;
+        }
+      }
+      return { ...info, main: stage !== "refused" };
+    },
+  });
+  const guard = new DispatchGuard(page, controlled, monitor, () => route);
+  const claims: boolean[] = [];
+  const statuses: ApiResult[] = [];
+  const binding = {
+    id,
+    pages: [route],
+    api,
+    claim: () => {
+      claims.push(inspected && view.accepts("s1"));
+      return true;
+    },
+    status: (result: ApiResult) => statuses.push(result),
+  };
+  const listeners = () =>
+    ["request", "response", "requestfinished", "framenavigated"].map((event) =>
+      (page as typeof page & EventEmitter).listenerCount(event),
+    );
+  const before = listeners();
+  const work = guard.run(
+    cmd,
+    binding,
+    async () => {
+      for (const step of cmd.steps) await view.step(step);
+    },
+    () => !view.sent,
+  );
+  if (stage === "refused") await expect(work).rejects.toThrow(/main-frame/);
+  else await work;
+  expect(listeners()).toEqual(before);
+  expect(view.accepts("s1")).toBe(stage === "refused");
+  expect(claims).toEqual(stage === "refused" ? [] : [true]);
+  expect(await page.title()).toBe(stage === "other" ? "clicked" : "");
+  return { received, statuses };
+}
+
+test.each([
+  ["/api/order", "matching"],
+  ["/noise/order", "matching"],
+  ["/api/order", "other"],
+  ["/api/order", "moved"],
+  ["/api/order", "refused"],
+])("Save respects %s traffic and a %s control during admission", async (path, stage) => {
+  const { received, statuses } = await admitted(path, stage);
+  expect(received).toEqual(
+    stage === "other" ? ["PATCH /other", "PATCH /api/order"] : stage === "moved" ? [] : [`PATCH ${path}`],
+  );
+  expect(statuses).toEqual(
+    stage === "other" ? [{ status: 200 }] : stage === "refused" ? [] : [{ gap: "ambiguous" }],
+  );
+});
 
 test.each([
   ["/api/order", "fetch"],
@@ -117,6 +217,84 @@ test.each([
   expect(await observe()).toEqual({ status: 200 });
   expect(received).toEqual([`GET ${path}?early`, `PATCH ${path}`]);
   expect(await page.title()).toBe("clicked");
+});
+
+test("excess live requests block Save until all unknown requests end, even during admission", async () => {
+  const { page, monitor, received, observe, api } = await fixture();
+  const traffic = createServer((_, res) =>
+    res.writeHead(200, { "access-control-allow-origin": "*" }).write("pending"),
+  );
+  traffic.listen(0, "127.0.0.1");
+  await once(traffic, "listening");
+  onTestFinished(() => {
+    traffic.closeAllConnections();
+    traffic.close();
+  });
+  const address = traffic.address();
+  if (!address || typeof address === "string") throw Error();
+  const url = `http://127.0.0.1:${address.port}/noise/other?`;
+  const flood = async () => {
+    let count = 0;
+    const started = page.waitForEvent("request", (r) => r.url().startsWith(url) && ++count === 501);
+    const controllers = await page.evaluateHandle((url) => {
+      performance.setResourceTimingBufferSize(2000);
+      return Array.from({ length: 501 }, (_, i) => {
+        const controller = new AbortController();
+        void fetch(url + i, { signal: controller.signal })
+          .then((r) => r.text())
+          .catch(() => {});
+        return controller;
+      });
+    }, url);
+    await started;
+    return async (remaining: number) => {
+      const done = page.waitForEvent(
+        "requestfailed",
+        (r) => r.url().startsWith(url) && --count === remaining,
+      );
+      await controllers.evaluate((items, remaining) => {
+        for (const item of items.slice(0, items.length - remaining)) item.abort();
+      }, remaining);
+      await done;
+    };
+  };
+  const abort = await flood();
+  expect(await observe()).toEqual({ gap: "ambiguous" });
+  monitor.take();
+  await abort(500);
+  expect(await observe()).toEqual({ gap: "ambiguous" });
+  await abort(0);
+  const result = await monitor.observeApi(
+    api,
+    async () => {
+      await (await flood())(0);
+      return route;
+    },
+    () => page.locator("button").click(),
+  );
+  expect(result).toEqual({ gap: "ambiguous" });
+  expect(received).toEqual([]);
+  expect(await observe()).toEqual({ status: 200 });
+  expect(received).toEqual(["PATCH /api/order"]);
+}, 20000);
+
+test("an interrupted observer cannot authorize a delayed Save after cleanup", async () => {
+  const { monitor, page, api, received, observe } = await fixture();
+  const delayed = Promise.withResolvers<() => Promise<void>>();
+  const action = monitor.observeApi(api, route, {
+    guarded: async (dispatch) => {
+      delayed.resolve(async () => {
+        if (dispatch("click")) await page.locator("button").click();
+      });
+      throw Error("Interrupted");
+    },
+  });
+  await expect(action).rejects.toThrow("Interrupted");
+  await (await delayed.promise)();
+  expect(await page.title()).toBe("");
+  expect(received).toEqual([]);
+  expect(await observe()).toEqual({ status: 200 });
+  expect(received).toEqual(["PATCH /api/order"]);
 });
 
 test("a failed API observer withholds Save and leaves the next check usable", async () => {
@@ -271,7 +449,19 @@ test.each([
 test.each(["shutdown", "failure", "timeout"])(
   "a %s during observer setup leaves no click listeners or delayed Save",
   async (stop) => {
-    const { page, monitor, observe, sessions, connect, received } = await fixture();
+    let expire: (() => void) | undefined;
+    const timer = new Proxy(setTimeout, {
+      apply(target, self, args) {
+        if (args[1] === 2000) expire = args[0];
+        return Reflect.apply(target, self, args);
+      },
+    });
+    const { page, monitor, observe, sessions, connect, received } = await fixture(undefined, undefined, {
+      now: Date.now,
+      sleep,
+      setTimeout: timer,
+      clearTimeout,
+    });
     const release = Promise.withResolvers<void>();
     let listeners: unknown;
     sessions.next = async () => {
@@ -290,7 +480,10 @@ test.each(["shutdown", "failure", "timeout"])(
             contextId = params.contextId;
             if (stop === "shutdown") await monitor.close();
             if (stop === "failure") throw Error("Lost reply");
-            if (stop === "timeout") await release.promise;
+            if (stop === "timeout" && expire) {
+              expire();
+              await release.promise;
+            }
           }
           return response;
         },

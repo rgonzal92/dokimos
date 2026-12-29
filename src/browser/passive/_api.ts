@@ -1,7 +1,8 @@
-import type { Page, Request, Response } from "playwright-core";
+import type { Frame, Page, Request, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
 import { normalizeRoute, pageRoute, recordId } from "../../core/endpoints.ts";
 import { isPrivate } from "../../core/sanitize.ts";
+import type { clock } from "../_timeout.ts";
 import type { PointerGate } from "../types.ts";
 import { evaluate, observe, world } from "./_observe.ts";
 
@@ -55,34 +56,62 @@ export function restriction(check: ApiCheck) {
   )
     return "Unsupported API check.";
 }
-function target(cfg: Config, url: string, path: string, route: string) {
+function target(cfg: Config, url: string, path: string) {
   if (!allowed(cfg.app, url, true) || signInUrl(cfg.app, url)) return;
   if (!/^\/[A-Za-z][a-zA-Z_-]{0,39}(?:\/(?:[a-zA-Z][a-zA-Z_-]{0,39}|:id)){0,5}$/.test(path)) return;
   if (isPrivate(path) || /graphql/i.test(path) || signInUrl(cfg.app, new URL(path, url).href)) return;
-  if (pageRoute(route) !== normalizeRoute(url)) return;
   if (path.includes(":id")) {
-    const id = recordId(pageRoute(route), new URL(url).pathname);
+    const id = recordId(normalizeRoute(url), new URL(url).pathname);
     if (!id || path.indexOf(":id") !== path.lastIndexOf(":id")) return;
     path = path.replace(":id", id);
   }
   if (!cfg.app.graphql_paths.includes(path)) return new URL(path, url);
 }
 
+export class LiveRequests {
+  readonly #known = new Set<Request>();
+  #excess = new WeakSet<Request>();
+  #count = 0;
+  #closed = false;
+  add(req: Request) {
+    if (this.#closed) return;
+    if (this.#known.size < 500) this.#known.add(req);
+    else {
+      this.#excess.add(req);
+      this.#count++;
+    }
+  }
+  delete(req: Request) {
+    this.#known.delete(req);
+    if (this.#excess.delete(req)) this.#count--;
+  }
+  get incomplete() {
+    return this.#closed || this.#count > 0;
+  }
+  conflicts(matches: (req: Request) => boolean) {
+    for (const req of this.#known) if (matches(req)) return true;
+    return this.incomplete;
+  }
+  close() {
+    this.#closed = true;
+    this.#known.clear();
+    this.#excess = new WeakSet();
+    this.#count = 0;
+  }
+}
+
 class Traffic {
+  readonly #live: LiveRequests;
   readonly #url: URL;
   #request?: Request;
   #ambiguous = false;
   #dispatched = false;
   #finished = false;
   #status = 0;
-  constructor(url: URL, live: ReadonlySet<Request>) {
+  constructor(url: URL, live: LiveRequests) {
     this.#url = url;
-    for (const req of live) {
-      if (this.#matches(req)) {
-        this.#ambiguous = true;
-        break;
-      }
-    }
+    this.#live = live;
+    this.#ambiguous = live.conflicts((req) => this.#matches(req));
   }
   #matches(req: Request) {
     if (!["fetch", "xhr"].includes(req.resourceType())) return false;
@@ -90,9 +119,10 @@ class Traffic {
     return this.#url.pathname === url.pathname && this.#url.origin === url.origin;
   }
   #start = (req: Request) => {
-    if (!this.#matches(req)) return;
+    if (!this.#dispatched && this.#live.incomplete) this.#ambiguous = true;
+    if (this.#ambiguous || !this.#matches(req)) return;
     if (this.#request || !this.#dispatched) this.#ambiguous = true;
-    this.#request = req;
+    else this.#request = req;
   };
   #response = (reply: Response) => {
     if (reply.request() === this.#request && !reply.fromServiceWorker()) this.#status = reply.status();
@@ -103,17 +133,29 @@ class Traffic {
   get ambiguous() {
     return this.#ambiguous;
   }
-  dispatch: PointerGate = (phase) => {
-    if (this.#ambiguous) return false;
-    if (phase === "click") this.#dispatched = true;
-    return true;
-  };
-  async watch(page: Page, work: () => Promise<ApiResult>): Promise<ApiResult> {
+  async act(click: (dispatch: PointerGate) => Promise<void>) {
+    let open = true;
     try {
+      await click((phase) => {
+        if (!open || this.#dispatched || this.#ambiguous || this.#live.incomplete) return false;
+        if (phase === "click") this.#dispatched = true;
+        return true;
+      });
+    } finally {
+      open = false;
+    }
+  }
+  async watch(page: Page, work: () => Promise<ApiResult>): Promise<ApiResult> {
+    const moved = (frame: Frame) => {
+      if (!this.#dispatched && frame === page.mainFrame()) this.#ambiguous = true;
+    };
+    try {
+      page.on("framenavigated", moved);
       page.on("request", this.#start).on("response", this.#response).on("requestfinished", this.#end);
       const result = await work();
       return this.#ambiguous ? { gap: "ambiguous" } : result;
     } finally {
+      page.off("framenavigated", moved);
       page.off("request", this.#start).off("response", this.#response).off("requestfinished", this.#end);
     }
   }
@@ -133,23 +175,33 @@ class Traffic {
 export async function api(
   page: Page,
   cfg: Config,
-  active: ReadonlySet<Request>,
+  active: LiveRequests,
   check: ApiCheck,
-  route: string,
-  action: { verify: () => Promise<void>; click: (dispatch: PointerGate) => Promise<void> },
+  route: string | (() => Promise<string>),
+  action: {
+    time: typeof clock;
+    verify: () => Promise<void>;
+    click: (dispatch: PointerGate) => Promise<void>;
+  },
 ): Promise<ApiResult> {
   const initial = page.url();
-  const url = target(cfg, initial, check.path, route);
-  if (!url) return { gap: "Unsupported API path. Open the selected Page on the application origin." };
+  const url = target(cfg, initial, check.path);
+  const unsupported = { gap: "Unsupported API path. Open the selected Page on the application origin." };
+  if (!url) {
+    if (typeof route === "function") await route();
+    return unsupported;
+  }
   const traffic = new Traffic(url, active);
   return traffic.watch(page, async () => {
+    const selected = typeof route === "string" ? route : await route();
+    if (pageRoute(selected) !== normalizeRoute(initial)) return unsupported;
     await action.verify();
-    if (traffic.ambiguous) return { gap: "ambiguous" };
+    if (traffic.ambiguous || initial !== page.url()) return { gap: "ambiguous" };
     const act = async (ready: boolean) => {
       if (!ready) return;
       await action.verify();
       if (traffic.ambiguous || initial !== page.url()) return;
-      await action.click(traffic.dispatch);
+      await traffic.act(action.click);
     };
     return observe<ApiResult>(
       page,
@@ -165,6 +217,7 @@ export async function api(
         };
       },
       () => ({ gap: "unavailable" }),
+      action.time,
     );
   });
 }

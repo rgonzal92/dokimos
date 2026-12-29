@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { PNG } from "pngjs";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { flock } from "../src/core/linux.ts";
+import { active, decode, review } from "../src/core/report/index.ts";
 import { connectLedger, runLedger } from "../src/store/db.ts";
 import { allowUnrecorded, readRun, startRun } from "../src/store/report.ts";
 
@@ -488,7 +489,16 @@ test("an opening review needs a passing observation, exact batch and actual resu
   };
   expect(() => append({ ...answer, evidence: "Other" })).toThrow(/exact/);
   const first = append(answer);
-  const correction = append(reopen(answer.item, first.entry));
+  const change = decode(reopen(answer.item, first.entry));
+  if (change.kind !== "review") throw new Error();
+  const state = active(readRun(db, "trial").map(decode), "trial");
+  review("trial", state, change, {
+    rule: () => false,
+    read: () => {
+      throw new Error("Correcting a previous answer must not read its proof.");
+    },
+  });
+  const correction = append(change);
   expect(completedCases(db, "trial", root)).toEqual(["C1"]);
   const revised = { ...answer, after: correction.entry };
   writeFileSync(join(root, path), "damaged");
@@ -1475,19 +1485,19 @@ const stable = {
   roles: ["region"],
   gap: "",
 };
-function reviewed(expected: "Render" | "Interact" | "Withhold") {
+function reviewed(expected: "Render" | "Interact" | "Withhold", opening = {}) {
   const { root, db } = workspace(false);
   const { general, source } = reviewGeneral(root, expected);
   const criteria = [expected];
   startRun(
     db,
     "trial",
-    { ...start, criteria, cases: [{ ...order, criteria, prerequisites: general.prerequisites }] },
+    { ...start, ...opening, criteria, cases: [{ ...order, criteria, prerequisites: general.prerequisites }] },
     root,
   );
   const append = (data: unknown) => record(db, "trial", data, { workspace: root }).batch;
   append({ ...decision, expected, source, general });
-  return { db, root, general, append };
+  return { db, root, general, source, append };
 }
 
 test.each([
@@ -1845,30 +1855,34 @@ test.each(["duplicate", "extra text", "before the activity"])(
   },
 );
 
-test.each(["wrong final batch", "wrong attempt", "assessment too early", "different current attempt"])(
-  "a saved activity review needs the matching final assessment (%s)",
-  (mode) => {
-    const t = retries();
-    t.append(decision);
-    const key = `console in ${t.observe(1, { console: 1 })}`;
-    const reference = t.observe(1);
-    if (mode === "wrong final batch") t.observe(1);
-    const evidence = `Explains ${key}`;
-    const entries = readRun(t.db, "trial");
-    const a = {
-      ...assess(reference),
-      independent_evidence: evidence,
-      attempt: mode === "wrong attempt" ? 2 : 1,
-    };
-    entries.splice(mode === "assessment too early" ? 5 : entries.length, 0, a);
-    if (mode === "different current attempt") entries.push({ ...decision, attempt: 2 });
-    entries.push({ kind: "review", source: "observation", reference, evidence, resolved: [key] });
-    const copy = workspace();
-    importRun(copy.db, "trial", entries);
-    const pending = evaluateRun(copy.db, "trial", copy.root).review.pending;
-    expect([...pending]).toEqual([key, `Invalid saved review at entry ${entries.length}`]);
-  },
-);
+test.each([
+  "wrong final batch",
+  "wrong attempt",
+  "assessment too early",
+  "duplicate assessment",
+  "different current attempt",
+])("a saved activity review needs the matching final assessment (%s)", (mode) => {
+  const t = retries();
+  t.append(decision);
+  const key = `console in ${t.observe(1, { console: 1 })}`;
+  const reference = t.observe(1);
+  if (mode === "wrong final batch") t.observe(1);
+  const evidence = `Explains ${key}`;
+  const entries = readRun(t.db, "trial");
+  const a = {
+    ...assess(reference),
+    independent_evidence: evidence,
+    attempt: mode === "wrong attempt" ? 2 : 1,
+  };
+  entries.splice(mode === "assessment too early" ? 5 : entries.length, 0, a);
+  if (mode === "duplicate assessment") entries.splice(2, 0, a);
+  if (mode === "different current attempt") entries.push({ ...decision, attempt: 2 });
+  entries.push({ kind: "review", source: "observation", reference, evidence, resolved: [key] });
+  const copy = workspace();
+  importRun(copy.db, "trial", entries);
+  const pending = evaluateRun(copy.db, "trial", copy.root).review.pending;
+  expect([...pending]).toEqual([key, `Invalid saved review at entry ${entries.length}`]);
+});
 
 test.each(["confirmed failure", "fault", "incomplete claim", "wrong page", "unknown deployment"])(
   "a clean read cannot supersede a warning without a supported original match (%s)",
@@ -1919,3 +1933,246 @@ test("an unscoped report preserves its case credit and original review labels", 
   expect(grade.review.unresolved).toEqual([]);
   expect([...grade.review.pending]).toEqual([key]);
 });
+
+function replay(entries: Record<string, unknown>[], missing = "") {
+  const { db, root } = workspace();
+  importRun(db, "trial", entries);
+  for (const e of entries)
+    if (e.kind === "batch" && e.batch !== missing) shot(root, "trial", String(e.batch));
+  return evaluateRun(db, "trial", root);
+}
+
+test.each([1, 2])("a premature assessment of read %d cannot supersede a warning", (attempt) => {
+  const t = retries();
+  const key = `console in ${t.check(1, { console: 1 })}`;
+  t.check(2);
+  const entries = readRun(t.db, "trial");
+  const index = (kind: string) => entries.findIndex((e) => e.kind === kind && e.attempt === attempt);
+  const moved = entries.splice(index("assessment"), 1);
+  entries.splice(index("batch"), 0, ...moved);
+  const result = replay(entries);
+  expect([...result.review.pending]).toEqual([key]);
+  expect(result.results.map((r) => [...r.assessed.values()])).toEqual([["BLOCKED", "BLOCKED"]]);
+  expect(completed(result)).toEqual([]);
+});
+
+const visible = { gaps: ["Visible?"], observations: { g1: "C1" } };
+function observationAnswer(reference: string) {
+  return {
+    kind: "review",
+    item: "g1",
+    source: "observation",
+    evidence: "Submit visible",
+    reference,
+    resolved: visible.gaps,
+  };
+}
+
+test.each(["other record", "wrong final batch", "missing screenshot"])(
+  "a later pass cannot validate a saved opening answer with %s",
+  (reason) => {
+    const t = retries(visible);
+    const first = t.check(1, { console: 1 });
+    t.append({ ...decision, attempt: 2 });
+    const second = t.observe(2, {}, ["check"], { record: reason === "other record" ? "item2" : "item1" });
+    t.append({ ...assess(second), attempt: 2 });
+    const answer = observationAnswer(reason === "wrong final batch" ? first : second);
+    const missing = reason === "missing screenshot" ? second : "";
+    if (missing) writeFileSync(join(t.root, ".dokimos/runs/trial", `${missing}.png`), "damaged");
+    expect(() => t.append(answer)).toThrow(/passing observation|exact batch/);
+    const at = readRun(t.db, "trial").length;
+    t.check(3);
+    const entries = readRun(t.db, "trial");
+    entries.splice(at, 0, answer);
+    const { results, review } = replay(entries, missing);
+    expect(results[0]?.verdict).toBe("PASS");
+    expect([...review.pending]).toEqual([`Invalid saved review at entry ${at + 1}`]);
+    expect(review.unresolved).toEqual([["g1", "Visible?"]]);
+  },
+);
+
+test.each(["missing", "duplicate", "mixed", "reference", "resolved", "before"])(
+  "a %s acknowledgement leaves a visible Gap on replay",
+  (issue) => {
+    const t = retries();
+    t.append({ ...decision, rule: "Prerequisite" });
+    const batch = t.observe(1, { console: 1, unassigned_http: 1 }, ["goto"]);
+    const key = `console in ${batch}`;
+    const note = { kind: "review", acknowledged: [key], evidence: "Investigating" };
+    t.append({ ...note, source: "user" });
+    t.append({ ...note, acknowledged: [`unassigned_http in ${batch}`] });
+    const accepted = {
+      kind: "review",
+      source: "user",
+      resolved: [key],
+      evidence: "Opening",
+      reference: "Confirmed",
+    };
+    const answered = t.append(accepted);
+    if (issue !== "resolved") {
+      t.append(reopen("", answered.entry));
+      t.append(note);
+    }
+    expect([...t.grade().review.pending]).toEqual(issue === "resolved" ? [] : [key]);
+    const invalid = {
+      ...note,
+      acknowledged: issue === "duplicate" ? [key, key] : issue === "missing" ? [`page in ${batch}`] : [key],
+      resolved: issue === "mixed" ? [`unassigned_http in ${batch}`] : [],
+      reference: issue === "reference" ? "Counter" : "",
+    };
+    if (issue !== "before") expect(() => t.append(invalid)).toThrow();
+    const entries = readRun(t.db, "trial");
+    if (issue === "before") entries.splice(5);
+    const at = issue === "before" ? 1 : entries.length;
+    entries.splice(at, 0, invalid);
+    const { review } = replay(entries);
+    expect([...review.pending]).toContain(`Invalid saved review at entry ${at + 1}`);
+  },
+);
+
+const requirement = { gaps: ["Visible?"], requirements: { g1: "C1" } };
+
+test.each(["user", "withdrawn before", "withdrawn after"])(
+  "an opening rule needs approval at the entry (%s)",
+  (when) => {
+    const site = "https://jira.example.test";
+    const source = when === "user" ? decision.source : `jira ${site} ABC-1 section 0123456789abcdef`;
+    const jira = { site, claims: [{ source, expected: decision.expected, status: "Approved" }] };
+    const t = retries({ ...requirement, jira });
+    t.append({ ...decision, source });
+    const answer = { ...observationAnswer(source), source: "rule" };
+    if (when === "withdrawn before") t.append({ kind: "refresh-jira" });
+    if (when === "withdrawn after") {
+      t.append(answer);
+      t.append({ kind: "refresh-jira" });
+      expect(replay(readRun(t.db, "trial")).review.unresolved).toEqual([]);
+      return;
+    }
+    expect(() => t.append(answer)).toThrow(/approved rule/);
+    const entries = [...readRun(t.db, "trial"), answer];
+    const { review } = replay(entries);
+    expect([...review.pending]).toEqual([`Invalid saved review at entry ${entries.length}`]);
+    expect(review.unresolved).toEqual([["g1", "Visible?"]]);
+  },
+);
+
+test("adding General QA details to a console rule cannot hide a warning", () => {
+  const t = retries();
+  const expected = "Submit visible with console warning";
+  t.append({ ...decision, expected });
+  const id = t.observe(1, { console: 1 });
+  t.append(assess(id));
+  const key = `console in ${id}`;
+  const answer = {
+    kind: "review",
+    resolved: [key],
+    source: "rule",
+    reference: decision.source,
+    evidence: expected,
+  };
+  expect(() => t.append(answer)).toThrow(/approved rule/);
+  const entries = readRun(t.db, "trial");
+  const general = { application: "https://app.test", build: "abc", role: "Viewer", prerequisites: ["Ready"] };
+  for (const e of entries) if (e.kind === "decision" || e.kind === "assessment") e.general = general;
+  const { review, results } = replay([...entries, answer]);
+  expect([...review.pending]).toEqual([key, `Invalid saved review at entry ${entries.length + 1}`]);
+  expect(results[0]?.verdict).toBe("BLOCKED");
+});
+
+test("a verified General QA opening rule remains valid in a workspace without the original map", () => {
+  const { db, source, append } = reviewed("Render", requirement);
+  append({ ...observationAnswer(source), source: "rule", evidence: "Render" });
+  const { review } = replay(readRun(db, "trial"));
+  expect(review.unresolved).toEqual([]);
+  expect([...review.pending]).toEqual([]);
+});
+
+test.each([
+  { problem: "grant", source: "User this run" },
+  { problem: "application", scope: { application: "app" } },
+  { problem: "role", scope: { role: "" } },
+  { problem: "build", scope: { build: "" } },
+  { problem: "prerequisites", scope: { prerequisites: [] } },
+  { problem: "checkpoint", expected: "console" },
+  { problem: "transition", expected: "Persist" },
+  { problem: "intent", intent: "UNCONFIRMED" },
+  { problem: "Page", pages: ["/items", "/orders"] },
+  { problem: "criterion", criteria: ["Render", "Withhold"] },
+])(
+  "a General QA object cannot cover a missing or unsupported $problem",
+  ({
+    source = "a".repeat(64),
+    scope,
+    expected = "Render",
+    intent = "CHECK BEHAVIOR",
+    pages = order.pages,
+    criteria = [expected],
+  }) => {
+    const general = {
+      application: "https://app.test",
+      build: "abc",
+      role: "Viewer",
+      prerequisites: ["Ready"],
+      ...scope,
+    };
+    const t = retries({ ...requirement, criteria, pages, cases: [{ ...order, criteria, pages, intent }] });
+    const rule = { ...decision, expected, general, source };
+    const answer = { ...observationAnswer(source), source: "rule", evidence: expected };
+    t.append(rule);
+    expect(() => t.append(answer)).toThrow(/approved rule/);
+    const entries = readRun(t.db, "trial");
+    const { review } = replay([...entries.slice(0, 1), rule, answer]);
+    expect(review.unresolved).toEqual([["g1", "Visible?"]]);
+    expect([...review.pending]).toEqual(["Invalid saved review at entry 3"]);
+  },
+);
+
+test.each([true, false])("a reviewed activity with identical opening text respects scoped=%s", (scoped) => {
+  const t = retries(visible);
+  t.append({ ...decision, rule: "Prerequisite" });
+  const key = `console in ${t.observe(1, { console: 1 }, ["goto"])}`;
+  t.append({ kind: "review", source: "user", resolved: [key], reference: "Confirmed", evidence: "Opening" });
+  const entries = readRun(t.db, "trial").map((e) => (e.kind === "start" ? { ...e, scoped, gaps: [key] } : e));
+  const { review } = replay(entries);
+  expect([...review.pending]).toEqual([]);
+  expect(review.unresolved).toEqual(scoped ? [["g1", key]] : []);
+});
+
+test.each(["before", "corrected", "reaccepted", "after"])(
+  "an opening observation uses only explanations current at that entry (%s)",
+  (timing) => {
+    const t = retries(visible);
+    t.append(decision);
+    const key = `console in ${t.observe(1, { console: 1 })}`;
+    const reference = t.observe(1);
+    const evidence = `Independent check explains ${key}`;
+    t.append({ ...assess(reference), independent_evidence: evidence });
+    const explanation = { kind: "review", resolved: [key], source: "observation", reference, evidence };
+    const answer = observationAnswer(reference);
+    if (timing !== "before") {
+      const first = t.append(explanation);
+      if (timing === "after") {
+        t.append(answer);
+        t.append(reopen("", first.entry));
+        const { review } = replay(readRun(t.db, "trial"));
+        expect(review.unresolved).toEqual([]);
+        expect([...review.pending]).toEqual([key]);
+        return;
+      }
+      t.append(reopen("", first.entry));
+    }
+    if (timing === "reaccepted") {
+      t.append(explanation);
+      t.append(answer);
+      const { review } = replay(readRun(t.db, "trial"));
+      expect(review.unresolved).toEqual([]);
+      expect([...review.pending]).toEqual([]);
+      return;
+    }
+    expect(() => t.append(answer)).toThrow(/passing observation/);
+    const entries = readRun(t.db, "trial");
+    const { review } = replay([...entries, answer, explanation]);
+    expect(review.unresolved).toEqual([["g1", "Visible?"]]);
+    expect([...review.pending]).toEqual([`Invalid saved review at entry ${entries.length + 1}`]);
+  },
+);

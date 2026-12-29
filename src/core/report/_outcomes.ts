@@ -8,6 +8,7 @@ import {
   activity,
   isRead,
   isSetup,
+  prefixes,
   type State,
   same,
   sameTarget,
@@ -15,7 +16,7 @@ import {
   sessionActivity,
   settings,
 } from "./_state.ts";
-import type { Batch, Case, Review, Rollout } from "./_types.ts";
+import type { Batch, Case, Entry, Review, Rollout } from "./_types.ts";
 
 function legacyAnswer(
   items: Map<string, string>,
@@ -30,24 +31,42 @@ function accept(accepted: Map<string, number>, e: Review, entry: number) {
     for (const [key, pos] of accepted) if (pos === e.after) accepted.delete(key);
   } else if (e.source) for (const key of e.resolved) accepted.set(key, entry);
 }
-export function reviews(s: State) {
+type Facts = { answers: Map<string, number>; pending: Set<string>; accepted: Map<string, number> };
+export function observationProblem(s: State, id: string, e: Review, read: ReadImage, facts: Facts) {
+  const { verdict, attempts } = outcome(s, id, read, facts);
+  if (verdict !== "PASS") return "Use a bound passing observation.";
+  const claim = attempts.at(-1)?.assessment;
+  if (!claim?.decisive || claim.batch !== e.reference || claim.actual !== e.evidence)
+    return "Copy the exact batch and actual result.";
+}
+function activityKeys(s: State, i: number, e: Entry, pending: Set<string>, incidental: Set<string>) {
+  if (e.kind === "observation")
+    for (const k of activity(e))
+      (s.start.scoped && background(k) ? incidental : pending).add(`${k} in ${e.began.binding.batch}`);
+  if (e.kind === "session")
+    for (const k of sessionActivity(e))
+      (background(k) || e.auth_expired ? incidental : pending).add(`${k} in start-check.${i + 1}`);
+}
+export function reviews(s: State, read: ReadImage = () => true) {
   const items = opening(s.start),
     answers = new Map<string, number>();
   const accepted = new Map<string, number>();
   const pending = new Set<string>(),
     incidental = new Set<string>();
-  for (const o of s.observed.values()) {
-    const b = o.began.binding;
-    for (const k of activity(o))
-      (s.start.scoped && background(k) ? incidental : pending).add(`${k} in ${b.batch}`);
-  }
-  const book = { items, answers, accepted, resets: new Set<string>() };
+  const facts = { answers, accepted, pending };
+  const book = {
+    items,
+    ...facts,
+    incidental,
+    resets: new Set<string>(),
+    before: prefixes(s),
+    passing: (prior: State, id: string, e: Review) => !observationProblem(prior, id, e, read, facts),
+  };
   s.events.forEach((e, i) => {
-    for (const k of sessionActivity(e))
-      (background(k) || (e.kind === "session" && e.auth_expired) ? incidental : pending).add(
-        `${k} in start-check.${i + 1}`,
-      );
-    if (e.kind !== "review") return;
+    if (e.kind !== "review") {
+      activityKeys(s, i, e, pending, incidental);
+      return;
+    }
     if (!supportedReview(s, e, i, book)) {
       pending.add(`Invalid saved review at entry ${i + 1}`);
       return;
@@ -58,7 +77,7 @@ export function reviews(s: State) {
     }
     if (Object.keys(e.counts).length && !e.evidence.trim())
       pending.add(`Unexplained reset activity at entry ${i + 1}`);
-    legacyAnswer(items, answers, e.resolved, i + 1);
+    if (!s.start.scoped) legacyAnswer(items, answers, e.resolved, i + 1);
     accept(accepted, e, i + 1);
   });
   for (const key of accepted.keys()) {
@@ -182,9 +201,9 @@ function fixed(s: State, c: Case, old: Attempt, now: Attempt) {
     before.revision !== checked.revision
   );
 }
-function clear(s: State, c: Case, a: Attempt, { answers }: ReturnType<typeof reviews>) {
+function clear(s: State, c: Case, a: Attempt, { answers }: Facts) {
   const b = a.proof.at(-1)?.began.binding;
-  if (!b || !settings(s, c, a.decision, b)) return false;
+  if (a.disordered || !b || !settings(s, c, a.decision, b)) return false;
   if (corrected(s, c.id, answers) > s.events.indexOf(a.decision)) return false;
   return true;
 }
@@ -237,7 +256,7 @@ function matching(c: Case, old: Attempt, later: Attempt) {
     isDeepStrictEqual(identity(c, old), identity(c, later))
   );
 }
-function history(s: State, c: Case, { pending }: ReturnType<typeof reviews>) {
+function history(s: State, c: Case, { pending, accepted }: Facts) {
   const warnings: string[] = [],
     superseded: string[] = [];
   let blocked = false,
@@ -248,7 +267,7 @@ function history(s: State, c: Case, { pending }: ReturnType<typeof reviews>) {
     for (const o of a.proof)
       for (const kind of activity(o)) {
         const key = `${kind} in ${o.began.binding.batch}`;
-        if (!pending.has(key)) continue;
+        if (!pending.has(key) || accepted.has(key)) continue;
         if (kind !== "console") blocked = true;
         else warnings.push(key);
       }
@@ -265,7 +284,7 @@ function history(s: State, c: Case, { pending }: ReturnType<typeof reviews>) {
   }
   return { check, superseded };
 }
-export function outcome(s: State, id: string, read: ReadImage, review = reviews(s)) {
+export function outcome(s: State, id: string, read: ReadImage, review: Facts = reviews(s, read)) {
   const c = selected(s.start, id),
     attempts = s.attempts.get(id) ?? [];
   const failures: Attempt[] = [];
@@ -301,7 +320,7 @@ export function outcome(s: State, id: string, read: ReadImage, review = reviews(
   return { verdict, confirmed, assessed, c, attempts, superseded: prior.superseded };
 }
 export function evaluate(s: State, read: ReadImage) {
-  const review = reviews(s);
+  const review = reviews(s, read);
   const results = s.start.selected.map((id) => {
     const { superseded, ...result } = outcome(s, id, read, review);
     for (const key of superseded) {

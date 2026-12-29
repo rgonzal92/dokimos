@@ -50,16 +50,7 @@ export function environment(workspace: string) {
 }
 function generalAuthority(c: Case, d: Decision, workspace: string) {
   const g = d.general;
-  if (
-    !g ||
-    (c.intent === "UNCONFIRMED" && !d.confirmed_intent) ||
-    d.rule !== "Current" ||
-    c.criteria.length !== 1 ||
-    c.criteria[0] !== d.expected ||
-    c.pages.length !== 1 ||
-    (d.expected === "Persist" && !c.transition)
-  )
-    return false;
+  if (!g) return false;
   const path = join(workspace, ".dokimos");
   try {
     return (
@@ -276,13 +267,7 @@ export function supply(run: string, s: State, e: Entry, o: Options, continuing =
   if (e.kind === "review")
     review(run, s, e, {
       read: o.read ?? (() => false),
-      rule: (d) => {
-        const c = selected(s.start, d.case);
-        return (
-          !!(d.general || /\bjira\b/i.test(d.source)) &&
-          checkAuthority(s, c, d, generalAuthority(c, d, o.workspace))
-        );
-      },
+      rule: (d) => !d.general || generalAuthority(selected(s.start, d.case), d, o.workspace),
     });
   if (e.kind === "batch") dependent(s, exact(s, e).decision);
   admit(s, e, o.read);
