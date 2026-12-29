@@ -109,6 +109,7 @@ function merge(cases: Iterable<Planned>, merges?: Merges) {
   }
   return [...unique.values()];
 }
+const pageWarning = "Some Pages remain unchecked.";
 function decide(row: Item, r: Edits["dispositions"][number], cases: Planned[], proof: Proof) {
   const { ids, ...fields } = r;
   const { disposition: d, citation } = fields;
@@ -131,6 +132,7 @@ function decide(row: Item, r: Edits["dispositions"][number], cases: Planned[], p
     insist((d === "outside_browser") === !!r.outside);
   }
   Object.assign(row, fields);
+  row.manual_partial = d === "partial" && r.reason === pageWarning ? true : undefined;
 }
 function casesByObligation(cases: Planned[]) {
   const links = new Map<string, Planned[]>();
@@ -142,7 +144,7 @@ function casesByObligation(cases: Planned[]) {
     }
   return links;
 }
-function settle(plan: Plan, changes: Edits, proof: Proof) {
+function settle(plan: Plan, changes: Edits, proof: Proof, prior?: Set<string>) {
   const decisions = new Map<string, Edits["dispositions"][number]>();
   for (const d of changes.dispositions)
     for (const id of d.ids) {
@@ -152,12 +154,8 @@ function settle(plan: Plan, changes: Edits, proof: Proof) {
   const links = casesByObligation(plan.cases);
   for (const row of plan.obligations) {
     const linked = links.get(row.id) ?? [];
-    coverage(row, linked);
     const d = decisions.get(row.id);
-    if (d?.disposition === "covered" && row.disposition === "partial") {
-      row.reason = "";
-      coverage(row, linked);
-    }
+    coverage(row, linked, d?.disposition === "covered", prior?.has(row.id));
     if (d) decide(row, d, linked, proof);
     decisions.delete(row.id);
     if (row.disposition !== "unknown" || row.origin !== "map") continue;
@@ -205,7 +203,7 @@ export function update(original: Plan, input: unknown, proof: Proof = () => fals
   plan.gaps.push(...changes.gaps);
   plan.notes = [...new Set([...plan.notes, ...changes.notes])];
   plan.final = changes.final;
-  settle(plan, changes, proof);
+  settle(plan, changes, proof, new Set(original.cases.flatMap((c) => c.obligation_ids)));
   return checked(plan);
 }
 export function confirm(original: Plan, input: unknown, merges?: Merges) {
@@ -242,12 +240,14 @@ export function confirm(original: Plan, input: unknown, merges?: Merges) {
   return checked(plan);
 }
 
-function coverage(row: Item, linked: Planned[]) {
+function coverage(row: Item, linked: Planned[], release: boolean, wasLinked?: boolean) {
   if (linked.length && row.disposition !== "automated") {
+    row.outside = "";
+    if (!release && row.disposition === "partial" && (row.manual_partial || row.reason !== pageWarning))
+      return;
     const ready = linked.filter((c) => c.status === "PLANNED" && !blocked(c));
     const pages = new Set(ready.flatMap((c) => c.pages.map(pageRoute)));
     const checked = ready.length > 0;
-    if (checked && row.disposition === "partial" && row.reason !== "Some Pages remain unchecked.") return;
     const complete = [row.page, ...row.also].every((p) => !p || pages.has(pageRoute(p)));
     row.disposition = checked
       ? complete
@@ -256,8 +256,17 @@ function coverage(row: Item, linked: Planned[]) {
       : linked.some((c) => c.status === "UNCONFIRMED")
         ? "needs_confirmation"
         : "blocked";
-    if (!complete && checked) row.reason = "Some Pages remain unchecked.";
-  } else if (!linked.length && ["covered", "partial"].includes(row.disposition)) row.disposition = "unknown";
+    row.reason = !complete && checked ? pageWarning : "";
+  } else if (
+    !linked.length &&
+    (["covered", "partial"].includes(row.disposition) ||
+      (wasLinked && ["blocked", "needs_confirmation"].includes(row.disposition)))
+  ) {
+    row.disposition = "unknown";
+    row.reason = "";
+    row.outside = "";
+    row.manual_partial = undefined;
+  }
 }
 
 function checkPages(c: Planned, rows: Map<string, Item>) {

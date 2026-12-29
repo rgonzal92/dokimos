@@ -85,7 +85,11 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   the evidence), `outside_browser` (with `outside` set to `unit`, `API` or
   `manual`), `uncovered`, `deferred`, `blocked` or `needs_confirmation`. For a
   linked Obligation the case decides. Use `partial` with a reason when the
-  case checks only part of it.
+  case checks only part of it. That decision stays in place on later edits.
+  To release it, save `{"ids":["AC1"],"disposition":"covered"}` in
+  `dispositions` once ready PLANNED cases check every Page of the Obligation.
+  Moving the last linked case reopens its old Obligation. Link another case
+  or give it a new decision before saving a final plan.
 - `automated` needs a `citation` with `page` (`app:/route`), `file`
   (`repo:path`), `line`, `revision`, `declaration` and `check`, as in
   `${CLAUDE_PLUGIN_ROOT}/skills/run/preview.md`. Dokimos opens the test and
