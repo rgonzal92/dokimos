@@ -3,9 +3,13 @@ import { fence } from "../core/sanitize.ts";
 import { citationStatus } from "../store/plans.ts";
 import type { gather } from "./plan-input.ts";
 
-export function freshness(plan: Plan, { data, ticket }: Awaited<ReturnType<typeof gather>>) {
+export function freshness(plan: Plan, { data, ticket, lookupFailed }: Awaited<ReturnType<typeof gather>>) {
   const incomplete = !ticket || ticket.failed || ticket.partial;
-  const { changed, unchecked, added, gaps } = compareInventory(plan, data, !!plan.ticket && incomplete);
+  const { changed, unchecked, affected, added, gaps } = compareInventory(
+    plan,
+    data,
+    lookupFailed || (!!plan.ticket && incomplete),
+  );
   const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
   const current =
     ticket && normalize([ticket.description, ticket.criteria, ticket.comments, ticket.summary].join("\n"));
@@ -20,8 +24,6 @@ export function freshness(plan: Plan, { data, ticket }: Awaited<ReturnType<typeo
     if (incomplete) unchecked.add(o.id);
     else if (!current?.includes(normalize(o.text))) changed.add(o.id);
   }
-  const affected = (ids: Set<string>) =>
-    plan.cases.filter((c) => c.obligation_ids.some((k) => ids.has(k))).map((c) => c.id);
   return report(plan.plan_id, {
     "Stale Cases": affected(changed),
     Changed: [...changed],

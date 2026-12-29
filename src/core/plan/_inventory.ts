@@ -84,7 +84,7 @@ function fromInventory(name: string, target: string, input: unknown, opts: Optio
   return { plan, enumIds };
 }
 function routes(item: Item) {
-  return [...new Set([item.page, ...item.also].filter(Boolean))].sort();
+  return new Set([item.page, ...item.also].filter(Boolean));
 }
 export function compareInventory(plan: Plan, input: unknown, incomplete: boolean) {
   const { plan: current, enumIds } = fromInventory(plan.plan_id, plan.target, input, {
@@ -98,18 +98,21 @@ export function compareInventory(plan: Plan, input: unknown, incomplete: boolean
     if (row.origin !== "map") continue;
     const found = remaining.get(row.id);
     remaining.delete(row.id);
-    if (!found && incomplete) unchecked.add(row.id);
-    else if (!found || found.digest !== row.digest || digest(routes(row)) !== digest(routes(found)))
+    const before = routes(row);
+    const after = found ? [...routes(found)] : [];
+    if (found && (found.digest !== row.digest || after.some((route) => !before.has(route))))
       changed.add(row.id);
+    else if (!found || before.size !== after.length) (incomplete ? unchecked : changed).add(row.id);
   }
   for (const row of plan.obligations)
     if (row.parent && changed.has(row.parent) && !enumIds.has(row.id)) changed.add(row.id);
-  return { changed, unchecked, added: [...remaining.keys()], gaps: current.gaps };
+  const affected = (ids: Set<string>) =>
+    plan.cases.filter((c) => c.obligation_ids.some((k) => ids.has(k))).map((c) => c.id);
+  return { changed, unchecked, affected, added: [...remaining.keys()], gaps: current.gaps };
 }
 export function checkPlan(plan: Plan, input: unknown, proof: Proof = () => false) {
-  const { changed, added, gaps } = compareInventory(plan, input, false);
+  const { changed, affected, added, gaps } = compareInventory(plan, input, false);
   for (const row of plan.obligations)
     if (row.disposition === "automated" && (!row.citation || !proof(row.citation))) changed.add(row.id);
-  const stale = plan.cases.filter((c) => c.obligation_ids.some((k) => changed.has(k))).map((c) => c.id);
-  return { changed: [...changed], stale, added, gaps };
+  return { changed: [...changed], stale: affected(changed), added, gaps };
 }

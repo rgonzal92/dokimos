@@ -61,10 +61,17 @@ export async function gather(
       { mode: "context", target: o.target, details: true },
       { strict: true, gaps: scope.gaps, run },
     );
-    return { data: reconcile([], scope.gaps), display: () => text, key, ticket, cfg };
+    return { data: reconcile([], scope.gaps), display: () => text, key, ticket, cfg, lookupFailed: true };
   }
   if (plain && !o.inventory)
-    return { data: reconcile([], scope.gaps), display: () => plainContext(input, run), key, ticket, cfg };
+    return {
+      data: reconcile([], scope.gaps),
+      display: () => plainContext(input, run),
+      key,
+      ticket,
+      cfg,
+      lookupFailed: true,
+    };
   const jobs = inventoryJobs(input);
   const rows = jobs.length > 1 ? await readInventories(jobs, read) : serial(jobs, run);
   return lookup(input, rows, run);
@@ -183,7 +190,7 @@ function lookup(input: Inputs, rows: Answer[], run?: Runner) {
     data.generation = input.synced ?? answer(map, ledger, "generation", run).generation ?? "";
   }
   const display = () => fenceJson({ schema_version: 1, ...data });
-  return { data, display, key, ticket, cfg };
+  return { data, display, key, ticket, cfg, lookupFailed: parts.length < items.length };
 }
 function requestedGoal(goal?: string) {
   requireOption(
