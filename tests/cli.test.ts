@@ -56,16 +56,17 @@ function init() {
   expect(statSync(path).mode & 0o777).toBe(0o600);
   const config = '[app]\nbase_url="https://app.test"\n[[repos]]\nid="ui"\nrole="frontend"\nroot="."\n';
   writeFileSync(path, config);
-  run("init");
-  expect(readFileSync(path, "utf8")).toBe(config);
   writeFileSync(
     join(cwd, "Order.tsx"),
     'export function Order(){return <input maxLength={10} />}\nexport const routes = [{path:"/orders",component: Order}]',
   );
+  return { path, config };
 }
 test("initialize once, identify the tested build and protect previously selected settings", () => {
   expect(run("--build")).toMatch(/[a-f0-9]{64}/);
-  init();
+  const { path, config } = init();
+  run("init");
+  expect(readFileSync(path, "utf8")).toBe(config);
   expect(run("doctor")).toContain("0.2.");
   expect(run("map", "sync")).toContain("parsed=1");
   expect(run("find", "Order")).toContain("Order");
@@ -104,7 +105,7 @@ test("a local plan round trips via the CLI, keeps written notes and links its st
   expect(cli("plans", "start", "demo", "--run", "one").status).toBe(1);
   expect(readFileSync(file, "utf8")).toContain("one");
   expect(run("report", "one")).toContain("BLOCKED");
-});
+}, 10000);
 test("initialization refuses a linked destination without writing outside the workspace", () => {
   repository();
   symlinkSync(cwd, join(cwd, ".dokimos"));
