@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process";
 import * as v from "valibot";
 import { buildHash } from "../core/build.ts";
 import { mapQuery } from "../core/models.ts";
-import { fence } from "../core/sanitize.ts";
+import { dossier } from "../core/plan/index.ts";
+import { fence, fenceJson } from "../core/sanitize.ts";
 import { type Runner, runReader } from "../store/read-process.ts";
 import { VERSION } from "../version.ts";
 import { emptyInventory } from "./context-packet.ts";
@@ -34,21 +35,38 @@ export function answer(
   return error ? { text: error, outcome: "invalid" } : guarded({ map, ledger, q }, run);
 }
 
+type Options = { strict?: boolean; clock?: () => number; run?: Runner; gaps?: string[] };
 export function lookupMap(
+  map: string,
+  ledger: string,
+  query: v.InferInput<typeof schema>,
+  options: Options = {},
+) {
+  const result = mapReply(map, ledger, query, options);
+  if (typeof result === "string") return result;
+  if (options.strict) throw new Error(result.text);
+  return result.text;
+}
+
+export function mapReply(
   mapDbPath: string,
   ledgerDbPath: string,
   query: v.InferInput<typeof schema>,
-  {
-    strict = false,
-    clock = () => performance.now(),
-    run = spawnSync,
-  }: { strict?: boolean; clock?: () => number; run?: Runner } = {},
+  { gaps = [], clock = () => performance.now(), run = spawnSync }: Options = {},
 ) {
   const start = clock();
   const result = answer(mapDbPath, ledgerDbPath, query, run);
-  if (strict && result.outcome === "invalid") throw new Error(result.text);
-  if (query.mode === "context" && (query.details || query.inventory) && result.outcome !== "ok")
-    result.text = emptyInventory(result.text);
+  if (result.outcome === "invalid")
+    return { text: result.text, failed: query.mode === "context" && !!query.details };
+  if (query.mode === "context" && (query.details || query.inventory)) {
+    if (result.outcome !== "ok") return emptyInventory([...new Set([...gaps, result.text])]);
+    if (query.details) {
+      const data = v.safeParse(dossier, result.data);
+      if (!data.success) return emptyInventory([...gaps, failed.text]);
+      return fenceJson({ ...data.output, gaps: [...new Set([...gaps, ...data.output.gaps])] });
+    }
+  }
+  if (result.outcome === "timeout") return fence(result.text);
   if (result.saved !== undefined)
     result.text += footer(result.saved, result.text, Math.round(clock() - start), query.mode === "context");
   return result.text;
@@ -115,6 +133,10 @@ function footer(ms: number, text: string, elapsed: number, context: boolean) {
   return `\nmap saved freshness=unchecked bytes=${Buffer.byteLength(text)} ms=${elapsed} saved=${saved} version=${VERSION} build=${build}`;
 }
 
+const failed = {
+  text: "Gap: Could not read the saved map. Check permissions and run /dokimos:map.",
+  outcome: "failed" as const,
+};
 function guarded(request: Request, run: Runner): Answer {
   const input = JSON.stringify(request);
   if (Buffer.byteLength(input) > 1048576) return { text: "Shorten this Map Lookup.", outcome: "invalid" };
@@ -122,15 +144,20 @@ function guarded(request: Request, run: Runner): Answer {
   const result = runReader(run, "map-report", input, timeout);
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
     return {
-      text: fence(
-        `Gap: Read deadline exceeded. Lookup stopped (${timeout} ms deadline). Paths remaining unknown.`,
-      ),
+      text: `Gap: Read deadline exceeded. Lookup stopped (${timeout} ms deadline). Paths remaining unknown.`,
       outcome: "timeout",
     };
-  if (result.status !== 0)
-    return {
-      text: "Gap: Could not read the saved map. Check permissions and run /dokimos:map.",
-      outcome: "failed",
-    };
-  return JSON.parse(result.stdout);
+  if (result.status !== 0) return failed;
+  try {
+    const row: Answer = JSON.parse(result.stdout);
+    if (
+      request.q.mode === "context" &&
+      request.q.details &&
+      (row.outcome !== "ok" || typeof row.text !== "string")
+    )
+      return failed;
+    return row;
+  } catch {
+    return failed;
+  }
 }

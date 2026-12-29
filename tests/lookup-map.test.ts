@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { personalStorage } from "../src/core/files.ts";
 import { EXTRACTION_REVISION } from "../src/store/codemap/types.ts";
@@ -351,7 +351,7 @@ test("node and subprocess deadlines report unknown paths", () => {
   const stalled = lookupMap(map, ledger, query, {
     run: (command, _args, options) => spawnSync(command, ["-e", "setTimeout(()=>{},1000)"], options),
   });
-  expect(stalled).toContain("250 ms deadline");
+  expect(stalled).toMatch(/^<untrusted_evidence>\nGap: .*250 ms deadline.*\n<\/untrusted_evidence>$/);
 });
 
 test("personal approval is scoped to the complete reviewed rule and checked again after revocation", () => {
@@ -473,4 +473,77 @@ test("stale or missing local declarations withdraw reviewed rules immediately", 
   expect(answer()).not.toContain("SeatRule");
   rmSync(file);
   expect(answer()).not.toContain("SeatRule");
+});
+
+test.each([
+  ["deadline", "", "250 ms deadline"],
+  ["invalid JSON", "{private", "Could not read"],
+  ["missing Page fields", '{"outcome":"ok","text":"private","data":{"pages":[{}]}}', "Could not read"],
+  ["unexpected failure", '{"outcome":"failed","text":"private"}', "Could not read"],
+])("Page details return one JSON Gap on %s", (_, stdout, message) => {
+  const result = lookupMap(
+    map,
+    ledger,
+    { mode: "context", target: "/orders", details: true },
+    {
+      run: () => ({
+        pid: 1,
+        output: [],
+        stderr: "",
+        stdout,
+        signal: null,
+        status: stdout ? 0 : null,
+        error: stdout ? undefined : Object.assign(new Error("private"), { code: "ETIMEDOUT" }),
+      }),
+    },
+  );
+  expect(result).toMatch(/^<untrusted_evidence>\n\{.*\}\n<\/untrusted_evidence>$/);
+  expect(result).not.toMatch(/private|&lt;\/?untrusted_evidence/);
+  expect(JSON.parse(result.split("\n")[1] ?? "")).toEqual({
+    schema_version: 1,
+    generation: "",
+    pages: [],
+    general: [],
+    omitted_routes: [],
+    omitted: { pages: 0, obligations: {}, tests: 0, findings: 0 },
+    gaps: [expect.stringContaining(message)],
+  });
+});
+
+test("invalid Page details stay distinct from unavailable evidence", () => {
+  const query = { mode: "context", target: "Symbol", details: true } as const;
+  expect(lookupMap(map, ledger, query)).toMatch(/^Context needs/);
+  expect(() => lookupMap(map, ledger, query, { strict: true })).toThrow("Use details with a route");
+});
+
+test("the CLI keeps masked frames, linked tests, Findings and per-kind omissions", () => {
+  review();
+  const db = connectMap(map);
+  db.exec("UPDATE pages SET frame_chain='private-token'");
+  const rules = Array.from({ length: 170 }, (_, i) => [`value${i}`, "max", "5"]);
+  db.prepare("UPDATE code_nodes SET attrs=? WHERE node_id=2").run(JSON.stringify({ rules }));
+  db.close();
+  const target = "/orders/:id";
+  const saved = inventory(target, true);
+  const cli = spawnSync(
+    process.execPath,
+    [resolve("src/surface/cli.ts"), "context", "--no-sync", "--details", target],
+    {
+      cwd: dir,
+      encoding: "utf8",
+      env: { HOME: process.env.HOME, PATH: process.env.PATH },
+    },
+  );
+  expect(cli.status, cli.stderr).toBe(0);
+  expect(cli.stdout.match(/<\/?untrusted_evidence>/g)).toHaveLength(2);
+  expect(cli.stdout).not.toContain("private-token");
+  expect(JSON.parse(cli.stdout.split("\n")[1] ?? "")).toEqual(saved);
+  expect(saved.pages[0]).toMatchObject({
+    samples: ["/orders/42"],
+    controls: [expect.stringContaining("submitOrder")],
+    frame: "[withheld]",
+    tests: [{ revision: "aa", checks: ["toBeVisible(Pay)"] }],
+    findings: [{ title: "Duplicate order" }],
+  });
+  expect(saved.omitted.obligations.rule).toBeGreaterThan(0);
 });

@@ -197,6 +197,9 @@ test("plans keep glossary names, all coverage fields and the shared discovery li
   ]);
   for (const key of ["discovery_lookups", "discovery_excerpts", "discovery_excerpt_lines"])
     expect(section(body("test/verification"), "Shared discovery budget")).toContain(`\x60${key}\x60`);
+  expect(section(body("test/verification"), "Shared discovery budget")).toContain(
+    `${launcher} context --no-sync --details "/orders"`,
+  );
   const cases = body("run/ledger").split("- **cases**")[1]?.split("- **dispositions**")[0] ?? "";
   for (const field of ['"shared":["setting-id"]', '"fix_components":["web"]']) expect(cases).toContain(field);
 });

@@ -18,6 +18,9 @@ import { join, resolve } from "node:path";
 import { beforeEach, expect, test } from "vitest";
 
 import { flock } from "../src/core/linux.ts";
+import { readMap } from "../src/store/codemap/lookup.ts";
+import { connectLedger } from "../src/store/db.ts";
+import { Server } from "../src/surface/mcp.ts";
 
 let cwd: string;
 beforeEach(() => {
@@ -358,4 +361,86 @@ test("a committed seed survives failed Markdown publication without repeating di
   }
   expect(cli("context", "DEMO-7", "--paste", "@missing", "--seed", "demo").error).toContain("already saved");
   expect(run("plans", "demo")).toContain("demo.md");
+});
+
+async function savedDetails() {
+  const server = new Server(cwd);
+  try {
+    const saved = run("context", "--no-sync", "--details", "/orders");
+    expect(saved).toMatch(/^<untrusted_evidence>\n\{.*\}\n<\/untrusted_evidence>$/);
+    const request = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "map_query",
+        arguments: { mode: "context", target: "/orders", details: true, plan_id: "review" },
+      },
+    };
+    const response = await server.reply(JSON.stringify(request));
+    expect(response?.result).toMatchObject({
+      isError: false,
+      content: [{ text: expect.stringContaining(saved) }],
+    });
+    return JSON.parse(saved.split("\n")[1] ?? "");
+  } finally {
+    await server.close();
+  }
+}
+
+test("saved Page details agree with scoped MCP until the next refresh", async () => {
+  init();
+  const order = (limit: number) =>
+    writeFileSync(
+      join(cwd, "Order.tsx"),
+      `export function Order(){return <input name="seats" data-testid="seats" type="number" max={${limit}} />}
+    export const routes = [{path:"/orders",component: Order}]`,
+    );
+  order(5);
+  writeFileSync(
+    join(cwd, "order.spec.ts"),
+    "test('check seats',async({page})=>{await page.goto('/orders')})",
+  );
+  run("map", "sync");
+  const stamp = () => readMap(join(cwd, ".dokimos/map.db"), 100, undefined, (map) => map.meta("refresh"));
+  const ledger = connectLedger(join(cwd, ".dokimos/ledger.db"));
+  try {
+    const before = stamp();
+    expect(before).toEqual(expect.any(String));
+    const version = ledger.pragma("data_version", { simple: true });
+    order(9);
+    writeFileSync(
+      join(cwd, ".dokimos/config.toml"),
+      '\n[[knowledge]]\nid="rule"\nrepo="ui"\nfile="missing.json"\npurpose="requirement"\nrevision=1\n',
+      { flag: "a" },
+    );
+    const data = await savedDetails();
+    expect(data.pages[0]).toMatchObject({
+      controls: [expect.stringContaining("seats")],
+      samples: expect.any(Array),
+      frame: "",
+      tests: [{ revision: expect.stringMatching(/^[a-f0-9]{64}$/) }],
+      obligations: expect.arrayContaining([expect.objectContaining({ text: "seats max 5" })]),
+    });
+    expect(stamp()).toBe(before);
+    expect(ledger.pragma("data_version", { simple: true })).toBe(version);
+    const changed = run("context", "--details", "/orders");
+    expect(changed).toContain("seats max 9");
+    expect(changed).toContain("Missing or stale declaration");
+    expect(stamp()).not.toBe(before);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("missing saved Page details are the same empty evidence on both interfaces", async () => {
+  init();
+  const data = await savedDetails();
+  expect(data).toMatchObject({
+    pages: [],
+    generation: "",
+    omitted: { obligations: {} },
+    gaps: [expect.stringContaining("Gap:")],
+  });
+  expect(existsSync(join(cwd, ".dokimos/map.db"))).toBe(false);
 });

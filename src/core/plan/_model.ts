@@ -139,6 +139,47 @@ export const inventory = v.object({
   omitted_routes: list,
   omitted: v.optional(v.record(text, v.union([num, v.record(text, num)])), () => ({})),
 });
+const detailsFacts = v.array(
+  v.strictObject({
+    ...fact.entries,
+    source: text,
+    also: v.optional(items),
+    seeds: v.optional(v.array(proposed)),
+  }),
+);
+const existingTests = v.array(
+  v.strictObject({
+    file: text,
+    title: text,
+    line,
+    revision: text,
+    checks: items,
+    link: v.optional(text),
+  }),
+);
+const activeFindings = v.array(v.strictObject({ id: text, title: text, severity: text, status: text }));
+const detailPage = v.strictObject({
+  route: required,
+  component: text,
+  location: v.optional(text),
+  reason: text,
+  views: items,
+  tests: existingTests,
+  findings: activeFindings,
+  obligations: detailsFacts,
+  samples: items,
+  controls: items,
+  frame: text,
+});
+export const dossier = v.strictObject({
+  schema_version: v.literal(1),
+  generation: required,
+  pages: v.pipe(v.array(detailPage), v.maxLength(1)),
+  general: detailsFacts,
+  gaps: items,
+  omitted_routes: items,
+  omitted: v.strictObject({ pages: num, obligations: v.record(text, num), tests: num, findings: num }),
+});
 const schema = v.strictObject({
   schema_version: v.literal(1),
   plan_id: id,
