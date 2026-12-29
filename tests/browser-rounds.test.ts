@@ -38,6 +38,7 @@ const html = `<!doctype html><title>Items</title><link rel=icon href="data:,"><h
 <button onclick="records.hidden=false">Show</button><ul id=records hidden><li><button onclick="this.textContent='Second'">First</button></li></ul>
 <div role=alert id=message hidden>Required</div>
 <button onclick="console.error('failed')">Fail</button>
+<button onmousemove="this.textContent='Archive';fetch('/approach')" onclick="fetch('/wrong')">Review</button>
 <button onclick="modal.showModal()">Inspect</button><dialog id=modal>Inspect item</dialog>`;
 let hits: string[] = [];
 const app = createServer((req, res) => {
@@ -443,6 +444,37 @@ test("a sent step that fails keeps the record locked, while an unfinished wait o
   expect((await send(later, add, { plan: [decision(4), batch(4)] })).error).toContain("Record locked");
   expect(added()).toBe(1);
 }, 40000);
+
+test.each([false, true])(
+  "a changed button after pointer movement preserves prior progress and locks replay (burst %s)",
+  async (burst) => {
+    const { next } = await open();
+    const steps: Act["steps"] = [
+      ...add,
+      { op: "click", target: "role:button:Review", save_as: "review" },
+      ...add,
+    ];
+    const stopped = await send(next, steps, { burst });
+    expect(stopped).toMatchObject({ ok: false, steps_completed: 1, cache: [] });
+    expect(stopped.halted).toBeUndefined();
+    expect(stopped.error).toContain("Never replay");
+    expect(hits).toContain("/approach");
+    expect(hits).not.toContain("/wrong");
+    const saved = readRun(db, "trial");
+    expect(saved.slice(-3)).toMatchObject([
+      { kind: "batch" },
+      { kind: "began" },
+      { kind: "observation", error: "execution", completed: 1 },
+    ]);
+    expect((await send(next, steps)).error).toContain("already ran");
+    expect(readRun(db, "trial")).toEqual(saved);
+    expect((await send(idOf(stopped.snapshot), add, { plan: [decision(2), batch(2)] })).error).toContain(
+      "Record locked",
+    );
+    expect(added()).toBe(1);
+  },
+  30000,
+);
 
 test("a halted round counts toward PASS only when a later round completes the case", async () => {
   const { next, goto } = await open();

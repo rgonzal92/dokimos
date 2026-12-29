@@ -3,24 +3,33 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
+import { setTimeout as wait } from "node:timers/promises";
+import { chromium, type Page } from "playwright-core";
 import * as v from "valibot";
 import { beforeAll, expect, test } from "vitest";
 import { Approvals, type Preparation } from "../src/browser/approval.ts";
 import { LivePage } from "../src/browser/session.ts";
 import { loadConfig } from "../src/core/config.ts";
+import { personalStorage } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { readPng } from "../src/core/png.ts";
+import { decode } from "../src/core/report/index.ts";
 import { connectMap } from "../src/store/db.ts";
 import { browserPath } from "./browser-path.ts";
 
 const html = `<html><body><h1>Orders</h1><button onclick="count.textContent=String(+count.textContent+1)">Add</button><div id="count">0</div><span class="agency">North</span><span class="agency">South</span><div id="agency">North</div><div id="role">Manager</div><div id="account">Sandbox</div><table><tr><td id="sample">Sample</td><td id="state">Draft</td><td><button onclick="state.textContent='Pending'">Save</button></td></tr></table><button onclick="fetch('/api/orders',{method:'POST'})">Submit</button><div data-testid="items"><div data-testid="item"><input type="number" aria-label="Count" data-testid="qty" value="8231"></div></div><button onclick="console.error('error unprinted')">Warn</button></body></html>`;
 let live: LivePage,
+  page: Page,
   root: string,
   hits = 0;
 beforeAll(async () => {
-  const app = createServer((_req, res) => {
+  const app = createServer(async (req, res) => {
     hits++;
+    if (req.url === "/review") {
+      await wait(450);
+      res.writeHead(200, { "content-type": "text/html" }).end("<h1>Review loaded</h1>");
+      return;
+    }
     res.writeHead(200, { "content-type": "text/html" });
     res.end(html);
   });
@@ -42,7 +51,8 @@ beforeAll(async () => {
   });
   const db = connectMap(join(root, ".dokimos/map.db"));
   let id = 0;
-  live = new LivePage(await browser.newPage(), loadConfig(config), db, () => ++id, root, { temporary: true });
+  page = await browser.newPage();
+  live = new LivePage(page, loadConfig(config), db, () => ++id, root, { temporary: true });
   return async () => {
     await live.close();
     await browser.close();
@@ -121,7 +131,62 @@ async function order() {
   const snapshot_id = image.match(/snapshot=(s\d+)/)?.[1] ?? "";
   return { image, snapshot_id, run_id: "b.001122334455.demo" };
 }
-test("a change verifies the selected row, Agency and resulting state on screen", async () => {
+test("a slow navigation after the press records the destination and its Snapshot", async () => {
+  await order();
+  await page.setContent('<a href="/review">Next</a>');
+  const { result } = await live.execute(v.parse(act, { steps: [{ op: "click", target: "role:link:Next" }] }));
+  expect(result).toMatchObject({ ok: true, steps_completed: 1, matched_route: "/review" });
+  expect(result?.snapshot).toContain("Review loaded");
+});
+
+async function afterClaim(
+  execute: (claim: () => boolean) => ReturnType<LivePage["executeRecorded"]>,
+  release: () => Promise<void>,
+) {
+  const began = Promise.withResolvers<void>();
+  let claims = 0;
+  const action = execute(() => {
+    began.resolve();
+    return ++claims === 1;
+  });
+  expect(await Promise.race([began.promise, action])).toBeUndefined();
+  await wait(240);
+  await release();
+  const { result } = await action;
+  expect(claims).toBe(1);
+  return result;
+}
+
+test.each(["role:combobox:Colour", "css:#colour", "Ref", "unchanged"])(
+  "a pending choice checks %s again when its option arrives",
+  async (selector) => {
+    const { run_id } = await order();
+    await page.setContent(
+      '<select id=colour aria-label=Colour onchange="document.title+=1"><option>Red</option></select>',
+    );
+    const view = await live.execute(v.parse(snapshot, {}));
+    const target = selector === "Ref" ? view.text.match(/((?:f\d+)?e\d+) combobox Colour/)?.[1] : selector;
+    const steps = [
+      { op: "select", target: selector === "unchanged" ? "role:combobox:Colour" : target, value: "Blue" },
+    ];
+    const cmd = v.parse(act, { run_id, snapshot_id: live.newest, steps });
+    const result = await afterClaim(
+      (claim) => live.executeRecorded(cmd, { id: run_id, pages: ["/orders"], claim }),
+      () =>
+        page.locator("select").evaluate((select, changed) => {
+          if (changed) select.setAttribute("aria-label", "Size");
+          (select as HTMLSelectElement).add(new Option("Blue"));
+        }, selector !== "unchanged"),
+    );
+    expect(await page.title()).toBe(selector === "unchanged" ? "1" : "");
+    expect(result).toMatchObject(
+      selector === "unchanged"
+        ? { ok: true, steps_completed: 1 }
+        : { ok: false, steps_completed: 0, halted: "unsent" },
+    );
+  },
+);
+async function preparation() {
   const { image, snapshot_id, run_id } = await order();
   const token = image.match(/((?:f\d+)?e\d+) row\b/)?.[1];
   expect(token, image).toBeDefined();
@@ -157,18 +222,23 @@ test("a change verifies the selected row, Agency and resulting state on screen",
     snapshot_id,
     steps: [{ op: "click", scope: token, target: "role:button:Save" }],
   });
-  let attempts = 0;
-  const execute = () => {
-    const file = join(process.env.HOME ?? "", ".local/share/dokimos");
-    mkdirSync(file, { recursive: true, mode: 0o700 });
-    writeFileSync(join(file, "effects.allow"), authority.key(target, "save"), { mode: 0o600 });
+  const execute = (claim: () => boolean) => {
+    writeFileSync(join(personalStorage(true), "effects.allow"), authority.key(target, "save"), {
+      mode: 0o600,
+    });
     return live.executeRecorded(command, {
       id: run_id,
       pages: ["/orders"],
-      claim: () => ++attempts === 1,
+      claim,
       change: { target, authority, grants: authority.authorize(target) },
     });
   };
+  return { target, execute };
+}
+test("a change verifies the selected row, Agency and resulting state on screen", async () => {
+  const { target, execute: perform } = await preparation();
+  let attempts = 0;
+  const execute = () => perform(() => ++attempts === 1);
   expect((await execute()).result?.ok).toBe(false);
   expect(attempts).toBe(0);
   target.live.agency[1] = "North";
@@ -181,6 +251,99 @@ test("a change verifies the selected row, Agency and resulting state on screen",
   expect(attempts).toBe(1);
   expect((await live.execute(v.parse(snapshot, {}))).text).toContain("Pending");
 });
+test.each(["agency", "role", "sample", "grant", "unchanged"])(
+  "a covered Save rechecks %s against its one original approval",
+  async (which) => {
+    const { target, execute } = await preparation();
+    target.live.agency[1] = "North";
+    await page.evaluate(() => {
+      const cover = document.createElement("div");
+      cover.style.cssText = "position:fixed;inset:0";
+      cover.id = "cover";
+      document.body.append(cover);
+      document.querySelector("tr button")?.addEventListener("click", () => {
+        document.title += "saved";
+      });
+    });
+    const result = await afterClaim(execute, async () => {
+      if (which === "grant") writeFileSync(join(personalStorage(true), "effects.allow"), "");
+      await page.evaluate((id) => {
+        const marker = document.getElementById(id);
+        if (marker) marker.textContent = "Other";
+        document.getElementById("cover")?.remove();
+      }, which);
+    });
+    const stable = which === "unchanged";
+    expect(await page.title()).toBe(stable ? "saved" : "");
+    expect(result).toMatchObject({ ok: stable, steps_completed: Number(stable) });
+  },
+);
+test.each(["route", "form", "Agency", "unchanged"])(
+  "a recorded button without a Ref rechecks %s after pointer movement",
+  async (which) => {
+    const { run_id } = await order();
+    const target = "role:button:Review";
+    await page.evaluate((which) => {
+      const button = document.createElement("button");
+      button.textContent = "Review";
+      button.addEventListener("click", () => {
+        document.title += "pressed";
+      });
+      const form = document.createElement("form");
+      form.id = "send";
+      form.onsubmit = () => false;
+      button.onmousemove = () => {
+        document.title = "reached";
+        if (which === "route") history.pushState(null, "", "/elsewhere");
+        if (which === "form") button.setAttribute("form", "send");
+        const agency = document.getElementById("agency");
+        if (which === "Agency" && agency) agency.textContent = "Other";
+      };
+      document.body.append(button, form);
+    }, which);
+    await live.execute(v.parse(snapshot, {}));
+    const current = { case: "C1", attempt: 1 };
+    const navigation =
+      which === "form" || which === "unchanged"
+        ? { path: "/orders", op: "click", target, code: { file: "app.ts", line: 1, text: "toggle()" } }
+        : undefined;
+    const batch = decode({
+      kind: "batch",
+      ...current,
+      record: "sample",
+      revision: "abc",
+      navigation,
+      snapshot_id: live.newest,
+    });
+    const markers = {
+      route: "/orders",
+      account: ["#account", "Sandbox"],
+      agency: ["#agency", "North"],
+      role: ["#role", "Manager"],
+      ready: ["h1", "Orders"],
+    };
+    const decision = decode({
+      kind: "decision",
+      ...current,
+      rule: navigation ? "Suggestion" : "Current",
+      note: "Confirmed",
+      live: which === "Agency" ? markers : undefined,
+    });
+    if (batch.kind !== "batch" || decision.kind !== "decision") throw Error();
+    const action = await live.executeRecorded(
+      v.parse(act, { run_id, snapshot_id: live.newest, steps: [{ op: "click", target }] }),
+      {
+        id: run_id,
+        pages: ["/orders"],
+        claim: () => true,
+        checks: { batch, decision, transitionRead: false },
+      },
+    );
+    const stable = which === "unchanged";
+    expect(await page.title()).toBe(stable ? "reachedpressed" : "reached");
+    expect(action.result).toMatchObject({ ok: stable, steps_completed: Number(stable) });
+  },
+);
 test("recorded API evidence observes a real submit, readback requests stop before dispatch", async () => {
   const { image, snapshot_id, run_id } = await order();
   const target = image.match(/((?:f\d+)?e\d+) button Submit/)?.[1];

@@ -184,7 +184,7 @@ export const pressed = `el => {
     const page = el.ownerDocument.defaultView;
     let stop;
     const arrived = new Promise(resolve => {
-        const seen = event => { if (event.composedPath().includes(target)) resolve(true); };
+        const seen = event => { if (event.isTrusted && event.composedPath().includes(target)) resolve(true); };
         page.addEventListener('pointerdown', seen, true);
         stop = () => { page.removeEventListener('pointerdown', seen, true); resolve(false); };
     });

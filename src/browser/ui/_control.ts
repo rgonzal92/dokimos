@@ -11,7 +11,7 @@ import type { MapDb as Database, Step } from "../types.ts";
 import { area, dialogOpen, verifyArea } from "./_area.ts";
 import { framePath, ownerChain } from "./_frame-path.ts";
 import { attributes, learn, rows } from "./_learn.ts";
-import type { Refs } from "./_snapshot.ts";
+import { type Refs, ref } from "./_snapshot.ts";
 import type { Tree } from "./_tree.ts";
 import { type Config, type Options, type StepObservation, UiError } from "./_types.ts";
 import { absent, identity, named } from "./_validate.ts";
@@ -263,6 +263,19 @@ export class Controls {
   async label(step: Step, limit: number) {
     const { element } = await this.resolve(step, true);
     return describe(this.#page, element.locator(owner), limit);
+  }
+  async pinLabel(step: Step, { element, cached }: Control) {
+    const target = step.target ?? "";
+    if (named(target) || ref.test(target) || (cached?.aria_role && cached.aria_name)) return;
+    const parent = element.locator(owner);
+    const label = (await parent.count()) === 1 ? parent : element;
+    const before = await describe(this.#page, label);
+    if (!before) return;
+    return async () => {
+      const current = await describe(this.#page, label);
+      if (current?.role !== before.role || current.name !== before.name)
+        throw new UiError("Control changed. Take a fresh Snapshot.");
+    };
   }
   async control(step: Step): Promise<Control> {
     const location = this.location();

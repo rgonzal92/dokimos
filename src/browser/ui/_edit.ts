@@ -44,6 +44,7 @@ export async function choose(
   node: ElementHandle,
   value: string,
   limit: number,
+  verify: () => Promise<((value: string) => void) | undefined>,
   attempt: (active: boolean) => void,
 ) {
   const apply = await retained(node, select.replace("INTERACTIVE", interactive), value);
@@ -54,9 +55,11 @@ export async function choose(
         apply.evaluate((fn, look) => (typeof fn === "function" ? fn(look) : null), look);
       let result = await run(true);
       if (result === "ready") {
+        const confirm = await verify();
+        if (performance.now() >= deadline) break;
         attempt(true);
         result = await run(false);
-        if (Array.isArray(result) && typeof result[0] === "string") return result[0];
+        if (Array.isArray(result) && typeof result[0] === "string") return confirm?.(result[0]);
         attempt(false);
       }
       if (result === "ambiguous")

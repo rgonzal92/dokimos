@@ -107,6 +107,14 @@ export class View {
     if (count !== 1)
       throw new UiError(count ? "Several controls match. Use a fresh Ref." : "Control not found.");
   }
+  async withBinding(recheck: (step: Step) => Promise<unknown>, action: () => Promise<void>) {
+    this.#guard.recheck = recheck;
+    try {
+      await action();
+    } finally {
+      this.#guard.recheck = undefined;
+    }
+  }
   async step(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
     this.#guard.sent = false;
     try {
@@ -140,6 +148,7 @@ export class View {
       return {};
     }
     if (step.op === "check") {
+      await this.#guard.recheck?.(step);
       return check(
         this.#controls,
         step,
@@ -188,8 +197,8 @@ export class View {
     if (!token) throw new UiError("Use a listed Snapshot Ref.");
     return token.element;
   }
-  validate(ref: string) {
-    return this.#refs.validate([{ op: "wait", target: ref }]);
+  async validate(ref: string) {
+    await this.#refs.validate([{ op: "wait", target: ref }]);
   }
   verified() {
     return this.#checkpoint.verified();

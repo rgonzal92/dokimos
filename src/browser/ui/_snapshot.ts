@@ -12,6 +12,17 @@ function address(frame: Frame) {
   const url = URL.parse(frame.url());
   return url ? url.origin + url.pathname + (url.hash.startsWith("#/") ? url.hash : "") : "";
 }
+export async function pinAddress(node: ElementHandle) {
+  const paths = new Map<Frame, string>();
+  for (let frame = await node.ownerFrame(); frame; frame = frame.parentFrame()) {
+    if (paths.size > 8) throw new UiError("Too many nested frames. Take a fresh Snapshot.");
+    paths.set(frame, address(frame));
+  }
+  return () => {
+    if (!paths.size || [...paths].some(([frame, path]) => frame.isDetached() || address(frame) !== path))
+      throw new StaleError("Page changed. Take a fresh Snapshot.");
+  };
+}
 function qualifyScope(cmd: Snapshot) {
   const { scope, snapshot_id: id } = cmd;
   if (!scope) return scope;
@@ -185,13 +196,10 @@ export class Refs {
     identities(whole);
     return whole;
   }
-  async edit(step: Step) {
+  edit(step: Step, checked: Awaited<ReturnType<Refs["validate"]>>) {
     const token = this.#refs.get(step.target ?? "");
-    if (!token || !["fill", "select"].includes(step.op)) return;
-    const tree = (await this.page.ariaSnapshotJSON({ mode: "ai" })) as Tree;
-    const before = identities(tree);
-    if (before.get(token.raw) !== this.#ids.get(token.raw))
-      throw new UiError("Control changed before entry.");
+    if (!token || !checked || !["fill", "select"].includes(step.op)) return;
+    const { tree, seen: before } = checked;
     return (value: string) => {
       const predicted = entered(tree, token.raw, value);
       if (!predicted) return;
@@ -225,7 +233,8 @@ export class Refs {
     }
     if (!required.size) return;
     this.#sameAddress([...required.keys()]);
-    const seen = identities((await this.page.ariaSnapshotJSON({ mode: "ai" })) as Tree);
+    const tree = (await this.page.ariaSnapshotJSON({ mode: "ai" })) as Tree;
+    const seen = identities(tree);
     this.#confirm(seen);
     await this.documents.check();
     for (const [token, needed] of required) {
@@ -236,6 +245,7 @@ export class Refs {
       )
         throw new StaleError("Stale reference (changed). Take a fresh Snapshot.");
     }
+    return { tree, seen };
   }
   #sameAddress(tokens: string[]) {
     const framed = tokens.some((token) => token.includes(":f"));

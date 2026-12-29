@@ -2,10 +2,11 @@ import type { JourneyStep } from "../../core/journey.ts";
 import { interaction } from "../../core/operations.ts";
 import { placed } from "../_frames.ts";
 import type { Step } from "../types.ts";
-import { verifyArea } from "./_area.ts";
+import { area } from "./_area.ts";
 import type { Control, Controls } from "./_control.ts";
+import { verifyLearning } from "./_learn.ts";
 import { key, NotShown, Records } from "./_records.ts";
-import { type Refs, ref } from "./_snapshot.ts";
+import { pinAddress, type Refs, ref } from "./_snapshot.ts";
 import { UiError } from "./_types.ts";
 import { named } from "./_validate.ts";
 
@@ -28,12 +29,27 @@ function changes(step: Step) {
 }
 const tabs = (step: Step) => step.op === "press" && step.value?.split("+").at(-1) === "Tab";
 const alone = (step: Step) => step.op === "press" && !step.target;
+function remaining(end: number) {
+  const ms = Math.ceil(end - performance.now());
+  if (ms <= 0) throw new UiError("Control not ready. Take a fresh Snapshot.");
+  return ms;
+}
+async function same(element: Locator, node: ElementHandle) {
+  return (
+    (await element.count()) === 1 &&
+    element.evaluate((el, held) => el === held && el.isConnected, node, { timeout: 150 }).catch(() => false)
+  );
+}
 async function uncovered(node: ElementHandle) {
   let point = await node.evaluate(reachable, null);
   for (let frame = await node.ownerFrame(); point && frame?.parentFrame(); frame = frame.parentFrame()) {
     if (point.x === undefined || point.y === undefined) return true;
     const { owner, map } = await placed(frame);
-    point = await owner.evaluate(reachable, map({ x: point.x, y: point.y }));
+    try {
+      point = await owner.evaluate(reachable, map({ x: point.x, y: point.y }));
+    } finally {
+      await owner.dispose();
+    }
   }
   return !!point;
 }
@@ -74,7 +90,7 @@ function advance(step: Step, found: string, at: Progress, records: Records, lock
 }
 
 import { setTimeout as wait } from "node:timers/promises";
-import type { ElementHandle, JSHandle } from "playwright-core";
+import type { ElementHandle, JSHandle, Locator } from "playwright-core";
 import { checkInput, choose, Edits, retained } from "./_edit.ts";
 import { focused as focus } from "./_editProbes.ts";
 import { pressed, reachable } from "./_probes.ts";
@@ -92,28 +108,34 @@ export class Guard {
   #entered = false;
   #records = new Records();
   #plans: Plan[] = [];
+  recheck?: (step: Step) => Promise<unknown>;
   sent = false;
   send(state: "waiting" | "start" = "start") {
     this.sent = true;
     this.#options.gesture?.(state);
   }
-  async #click(node: ElementHandle, dialog: boolean) {
-    if (!dialog) {
-      this.send();
-      return node.click();
-    }
+  async #click(node: ElementHandle, end: number, verify: () => Promise<unknown>) {
     const press = (await retained(node, pressed)) as JSHandle<{
       arrived: Promise<boolean>;
       stop: () => void;
     }>;
-    void press
-      .evaluate((p) => p.arrived)
-      .then((seen) => seen && this.#options.gesture?.("start"))
-      .catch(() => {});
-    this.send("waiting");
+    const stop = new AbortController();
+    let pressTimer: NodeJS.Timeout | undefined;
     try {
-      await node.click();
+      void press
+        .evaluate((p) => p.arrived)
+        .then((seen) => {
+          if (!seen || !pressTimer || stop.signal.aborted) return;
+          clearTimeout(pressTimer);
+          this.#options.gesture?.("start");
+        })
+        .catch(() => {});
+      await verify();
+      pressTimer = setTimeout(() => stop.abort(), Math.min(250, remaining(end)));
+      await node.click({ signal: stop.signal });
     } finally {
+      clearTimeout(pressTimer);
+      pressTimer = undefined;
       await press.evaluate((p) => p.stop()).catch(() => {});
       await press.dispose().catch(() => {});
     }
@@ -122,17 +144,10 @@ export class Guard {
     this.sent = false;
     this.#options.gesture?.("withdrawn");
   }
-  async #ready(step: Step, node: ElementHandle, pinned: boolean) {
-    const timeout = this.#limit;
-    if (step.op === "fill" && !pinned) {
-      await node.waitForElementState("visible", { timeout });
-      await node.waitForElementState("editable", { timeout });
-    }
-    if (step.op !== "click" && step.op !== "hover") return;
-    const end = performance.now() + timeout;
-    await node.waitForElementState(step.op === "click" ? "enabled" : "visible", { timeout });
-    await node.waitForElementState("stable", { timeout });
-    await node.scrollIntoViewIfNeeded({ timeout });
+  async #ready(node: ElementHandle, click: boolean, end: number) {
+    await node.waitForElementState(click ? "enabled" : "visible", { timeout: remaining(end) });
+    await node.waitForElementState("stable", { timeout: remaining(end) });
+    await node.scrollIntoViewIfNeeded({ timeout: remaining(end) });
     for (let i = 0; !(await uncovered(node)); i++) {
       if (performance.now() >= end) throw new UiError("Another element covers this control.");
       const side = (["center", "end", "start"] as const)[i % 3] ?? "center";
@@ -243,28 +258,70 @@ export class Guard {
     if ((step.op === "fill" || step.op === "press") && !tabs(step)) this.#hold(node);
     else if (step.op !== "hover") this.#hold();
   }
+  async #gate(step: Step, item: Control, node: ElementHandle<Element>, guarded?: Plan) {
+    const address = await pinAddress(node);
+    const scope = item.anchor?.area ?? (await area(node));
+    const checkLabel = await this.#controls.pinLabel(step, item);
+    return async () => {
+      await this.#options.check();
+      await this.recheck?.(step);
+      const checked = await this.#refs.validate([step]);
+      if (guarded) {
+        this.#records.note(checked?.tree ?? (await this.#refs.read()));
+        this.#records.require(guarded.name);
+        await this.#checkIdentity(step, node, guarded);
+      }
+      const current =
+        item.cached || ref.test(step.target ?? "") ? item : await this.#controls.resolve(step, true);
+      if (!(await same(current.element, node))) throw new UiError("Control changed. Take a fresh Snapshot.");
+      await checkLabel?.();
+      await verifyLearning(node, item.anchor, item.frame?.[1]);
+      if ((await area(node)) !== scope) throw new UiError("Control area changed. Take a fresh Snapshot.");
+      await this.#options.check();
+      address();
+      return this.#refs.edit(step, checked);
+    };
+  }
+  async #pointer(node: ElementHandle, click: boolean, verify: () => Promise<unknown>) {
+    const end = performance.now() + this.#limit;
+    await this.#ready(node, click, end);
+    await verify();
+    const timeout = Math.min(250, remaining(end));
+    this.send("waiting");
+    await node.hover({ timeout });
+    if (!click) return;
+    try {
+      if (!(await node.isVisible()) || !(await node.isEnabled()) || !(await uncovered(node)))
+        await this.#ready(node, true, end);
+      await this.#click(node, end, verify);
+    } catch (error) {
+      if (error instanceof UiError)
+        throw new UiError(`${error.message} Moving the pointer may have changed the page. Never replay.`);
+      throw error;
+    }
+  }
   async dispatch(step: Step, item: Control, guarded?: Plan, journey?: JourneyStep[]) {
     const node = await item.element.elementHandle();
     try {
+      const verify = await this.#gate(step, item, node, guarded);
       if (journey) await this.#controls.record(journey, step, node, item.anchor);
-      if (guarded) await this.#checkIdentity(step, node, guarded);
-      const confirm = await this.#refs.edit(step);
       await this.#options.check();
       const value = step.value ?? "";
-      await this.#ready(step, node, !!guarded);
-      await verifyArea(node, item.anchor?.area);
-      if (step.op !== "select" && step.op !== "click") this.send();
-      if (step.op === "fill") {
-        await this.edits.fill(node, value, !!guarded, this.#limit);
-        confirm?.(value);
-      } else if (step.op === "press") await node.press(value);
-      else if (step.op === "select") {
-        const selected = await choose(node, value, this.#limit, (active) =>
-          active ? this.send() : this.#withdraw(),
-        );
-        confirm?.(selected);
-      } else if (step.op === "click") await this.#click(node, !!step.dialog);
-      else if (step.op === "hover") await node.hover();
+      if (step.op === "fill" && !guarded) {
+        await node.waitForElementState("visible", { timeout: this.#limit });
+        await node.waitForElementState("editable", { timeout: this.#limit });
+      }
+      if (step.op === "click" || step.op === "hover") await this.#pointer(node, step.op === "click", verify);
+      else if (step.op === "select")
+        await choose(node, value, this.#limit, verify, (active) => (active ? this.send() : this.#withdraw()));
+      else {
+        const confirm = await verify();
+        this.send();
+        if (step.op === "fill") {
+          await this.edits.fill(node, value, !!guarded, this.#limit);
+          confirm?.(value);
+        } else if (step.op === "press") await node.press(value);
+      }
       this.#after(step, node);
     } finally {
       if (node !== this.#held) await node.dispose().catch(() => {});
@@ -272,11 +329,7 @@ export class Guard {
   }
   async #checkIdentity(step: Step, node: ElementHandle, plan: Plan) {
     const raw = this.#records.refs.get(plan.name);
-    if (
-      !raw ||
-      !(await this.#refs.page.getByRef(raw).evaluate((el, held) => el === held, node, { timeout: 500 }))
-    )
-      throw new UiError(moved);
+    if (!raw || !(await same(this.#refs.page.getByRef(raw), node))) throw new UiError(moved);
     if (
       step.op === "press" &&
       !(await read(node, focus)) &&

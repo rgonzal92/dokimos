@@ -838,6 +838,95 @@ test("a second matching control after readiness prevents dispatch", async () => 
   view.end();
 });
 
+test.each(["role:button:Review", "testid:review", "css:#review", "Ref"])(
+  "a %s button renamed as the pointer arrives is never pressed or learned",
+  async (selector) => {
+    const { page, db, run, shot } = await live(
+      `<button id="review" data-testid="review" onmousemove="this.textContent='Archive';document.title='reached'" onclick="document.title='pressed'">Review</button>`,
+    );
+    const target = selector === "Ref" ? `s1:${token(await shot(), "button Review")}` : selector;
+    await expect(run([{ op: "click", target, save_as: "review" }])).rejects.toThrow(/Snapshot/);
+    expect(await page.title()).toBe("reached");
+    expect(getLocator(db, locate(db, page.url())[1], "review")).toBeUndefined();
+  },
+);
+
+test.each([true, false])(
+  "a button covered on approach remains guarded until clear (changed %s)",
+  async (changed) => {
+    const { run, page } = await live(`<button id=button onclick="document.title+='pressed'">Review</button>
+    <div id=cover hidden style="position:fixed;inset:0"></div>
+    <script>button.addEventListener("mousemove", () => {
+      cover.hidden=false;
+      document.title="reached";
+      setTimeout(() => {
+        if (${changed}) button.textContent="Archive";
+        cover.hidden=true;
+      }, 420);
+    }, {once:true})</script>`);
+    const click = run([{ op: "click", target: "role:button:Review" }]);
+    if (changed) await expect(click).rejects.toThrow(/Snapshot/);
+    else await click;
+    expect(await page.title()).toBe(changed ? "reached" : "reachedpressed");
+  },
+);
+test.each(["heading", "area", "route", "query"])(
+  "a click after an entry checks the current %s when the pointer reaches the button",
+  async (change) => {
+    const { page, run } = await live(`<h2>North</h2><input aria-label=Town>
+      <main><button onclick="document.title+='pressed'">Save</button></main><nav></nav>`);
+    await page.locator("button").evaluate((button, change) => {
+      button.addEventListener(
+        "mousemove",
+        () => {
+          document.title = "reached";
+          if (change === "heading") document.querySelector("h2")?.replaceChildren("South");
+          if (change === "area") document.querySelector("nav")?.append(button);
+          if (change === "route") history.pushState(null, "", "#/other");
+          if (change === "query") history.pushState(null, "", "?sort=asc");
+        },
+        { once: true },
+      );
+    }, change);
+    const action = run([
+      { op: "fill", target: "role:textbox:Town", value: "Bristol" },
+      { op: "click", target: "role:button:Save" },
+    ]);
+    if (change === "query") await action;
+    else await expect(action).rejects.toThrow(/Snapshot/);
+    expect(await page.title()).toBe(change === "query" ? "reachedpressed" : "reached");
+  },
+);
+test("changing an opener's panel during a pending click does not select either equal label", async () => {
+  const { page, shot, run } = await live(`<button id=openPanel aria-controls=first>Open</button>
+    <aside id=first><button onmousemove="openPanel.setAttribute('aria-controls','second')" onclick="document.title=1">Done</button></aside>
+    <aside id=second><button onclick="document.title=2">Done</button></aside>`);
+  const scope = `s1:${token(await shot(), "button Open")}`;
+  await expect(run([{ op: "click", target: "role:button:Done", scope }])).rejects.toThrow(/Snapshot/);
+  expect(await page.title()).toBe("");
+});
+test.each(["frame", "control", "unchanged"])(
+  "a scoped frame checks the %s before pressing and learning its button",
+  async (change) => {
+    const { page, shot, run, db } = await live(`<button onclick="document.title=1">Done</button>
+      <iframe id=orders srcdoc="<button id=save onclick='parent.document.title+=2'>Done</button>"></iframe>`);
+    await page
+      .frameLocator("iframe")
+      .locator("button")
+      .evaluate((button, change) => {
+        button.addEventListener("mousemove", () => {
+          if (change === "frame" && window.frameElement) window.frameElement.id = "newOrders";
+          if (change === "control") button.id = "newSave";
+        });
+      }, change);
+    const frame = (await shot()).match(/(f\d+) iframe/)?.[1];
+    const action = run([{ op: "click", target: "role:button:Done", scope: `s1:${frame}`, save_as: "done" }]);
+    if (change === "unchanged") await action;
+    else await expect(action).rejects.toThrow(/Snapshot/);
+    expect(await page.title()).toBe(change === "unchanged" ? "2" : "");
+    expect(!!getLocator(db, locate(db, page.url())[1], "done")).toBe(change === "unchanged");
+  },
+);
 test("a large page lists only the first 25 reusable intents by hits then name, including seeds", async () => {
   const { page, shot, db } = await live("<button>Save</button>");
   const id = locate(db, page.url())[1];
