@@ -84,7 +84,7 @@ class Owner {
   #caller?: Wire;
   #authStop = "";
   #reset = false;
-  #verified = false;
+  #verifiedAfterPageExpiry = false;
   constructor(reg: Registry, init: Hello, starter: number) {
     if (!init.identity) throw new HostError(BLOCKED);
     this.#reg = reg;
@@ -133,8 +133,8 @@ class Owner {
     });
   }
   async #auth(tabs: Tabs, cfg: Config, notice: Notice, budget?: Login) {
-    if (this.#authStop === LOGIN && !budget) return ok("EXPIRED");
     this.#authStop = inconclusive;
+    this.#verifiedAfterPageExpiry = false;
     tabs.boundary();
     try {
       notice("Shared Browser. The current page stays open.");
@@ -142,7 +142,8 @@ class Owner {
       budget?.remaining();
       if (!this.#active()) throw new HostError(LOGIN);
       this.#authStop = status === "VALID" ? "" : LOGIN;
-      if (!this.#authStop) this.#verified ||= !!budget || tabs.live.expired;
+      this.#verifiedAfterPageExpiry = status === "VALID" && tabs.live.expired;
+      this.#reset ||= status === "EXPIRED" || !!budget || this.#verifiedAfterPageExpiry;
       return ok(status);
     } catch {
       return fail(message(budget?.signal.reason, inconclusive));
@@ -152,16 +153,14 @@ class Owner {
   }
   async #tool(tabs: Tabs, cfg: Config, req: Request): Promise<Outcome> {
     if (this.#authStop) return fail(this.#authStop);
+    if (tabs.live.expired && !this.#verifiedAfterPageExpiry) return fail(LOGIN);
     if (req.action === "reset") {
-      if (tabs.live.expired && !this.#verified) return fail(LOGIN);
       this.#reset = true;
       await tabs.swap(cfg);
-      this.#reset = this.#verified = false;
+      this.#reset = this.#verifiedAfterPageExpiry = false;
       return ok(`Shared Browser. Replaced managed tabs. Verify sign-in and Agency selection. ${tabs.first}`);
     }
-    if (tabs.live.expired) return fail(LOGIN);
-    if (this.#reset || this.#verified || tabs.gone || tabs.live.stopped || !("command" in req))
-      return fail(STOP);
+    if (this.#reset || tabs.gone || tabs.live.stopped || !("command" in req)) return fail(STOP);
     return tabs.execute(req.command);
   }
   #settings() {
