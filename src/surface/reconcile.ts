@@ -60,7 +60,7 @@ function references(result: Data, route: string, key: keyof typeof pageLimits, r
 
 function pageFor(result: Data, page: Page) {
   const route = page.route;
-  let saved = result.pages.find((p) => p.route === route);
+  let saved = route === "[withheld]" ? undefined : result.pages.find((p) => p.route === route);
   if (!saved) {
     saved = { ...page, obligations: [], tests: [], findings: [] };
     result.pages.push(saved);
@@ -116,21 +116,36 @@ export function reconcile(raw: unknown[], gaps: string[]) {
   for (const next of parts) merge(result, groups, next);
   for (const next of parts) retain(groups, next.bases, next.general, result.general);
   assign(groups, parts.length > 1);
-  const leads = new Set(parts.flatMap((part) => part.shared_leads ?? []));
-  const missing = new Set(result.omitted_routes);
-  for (const page of result.pages) {
-    leads.delete(page.route);
-    missing.delete(page.route);
-  }
-  if (leads.size) result.shared_leads = [...leads];
-  result.omitted_routes = [...missing];
-  if (missing.size || result.omitted.pages !== undefined) result.omitted.pages = missing.size;
+  remainingRoutes(
+    result,
+    parts.flatMap((part) => part.shared_leads ?? []),
+  );
   if (parts.length > 1 && Object.entries(result.omitted).some(([k, n]) => k !== "pages" && n))
     result.gaps.push(
       "Gap: Omitted facts, tests and findings count occurrences across targets. Unique count unknown.",
     );
   result.gaps = [...new Set(result.gaps)];
   return result;
+}
+
+function remainingRoutes(result: Data, leads: string[]) {
+  const shown = result.pages.map((page) => page.route);
+  const remaining = (routes: string[]) => {
+    const seen = new Set(shown);
+    return routes.filter((route) => {
+      if (route === "[withheld]") return true;
+      if (seen.has(route)) return false;
+      seen.add(route);
+      return true;
+    });
+  };
+  if ([...shown, ...leads, ...result.omitted_routes].includes("[withheld]"))
+    result.gaps.push("Gap: Withheld routes count as occurrences. Unique count unknown.");
+  const shared = remaining(leads);
+  if (shared.length) result.shared_leads = shared;
+  result.omitted_routes = remaining(result.omitted_routes);
+  if (result.omitted_routes.length || result.omitted.pages !== undefined)
+    result.omitted.pages = result.omitted_routes.length;
 }
 
 function assign(groups: Groups, combined: boolean) {

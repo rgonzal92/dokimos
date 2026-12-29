@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
   closeSync,
   existsSync,
@@ -11,37 +10,22 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { beforeEach, expect, test } from "vitest";
 import { flock } from "../src/core/linux.ts";
-import { seed } from "../src/core/plan/index.ts";
+import { seed, update } from "../src/core/plan/index.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
-import { savePlan } from "../src/store/plans.ts";
+import { readPlan, savePlan } from "../src/store/plans.ts";
+import { readRun } from "../src/store/report.ts";
 import { plans } from "../src/surface/plans.ts";
+import { discoveryCommand } from "./discovery-command.ts";
 
 let cwd: string;
 const file = (name: string) => join(cwd, ".dokimos", name);
 const cli = (...args: string[]) =>
-  spawnSync(process.execPath, [resolve("src/surface/cli.ts"), ...args], {
-    cwd,
-    encoding: "utf8",
-    env: { HOME: cwd, PATH: process.env.PATH, NODE_OPTIONS: "--import=./observe.mjs" },
-  });
+  discoveryCommand(cwd, args, { issue: { fields: { summary: "Check /orders" } } });
 beforeEach(() => {
   cwd = mkdtempSync(join(tmpdir(), "draft-"));
-  writeFileSync(
-    join(cwd, "observe.mjs"),
-    `
-import {registerHooks} from "node:module";
-import {appendFileSync} from "node:fs";
-if(process.argv[1]?.endsWith("/map-report.mjs")) appendFileSync("calls","worker ");
-registerHooks({load(url,context,next) {
-  if(!url.endsWith("/src/core/remote.ts")) return next(url,context);
-  return {format:"module",shortCircuit:true,source:
-    'import {appendFileSync} from "node:fs"; export const installed = () => true, sandboxed = tool => () => {appendFileSync("calls",tool+" ");return JSON.stringify({fields:{summary:"Check /orders"}})};'};
-}});
-`,
-  );
   mkdirSync(file("plans"), { recursive: true, mode: 0o700 });
   writeFileSync(
     file("config.toml"),
@@ -182,6 +166,64 @@ test("legacy plans identify missing generations and refuse incomplete or inconsi
   expect(inspect("large").status).toBe(1);
   expect(inspect("mismatch").status).toBe(1);
   expect(inspect("absent").stderr).toContain("original attempt ended");
+});
+
+function legacy(target: string) {
+  const draft = seed("legacy", target, {}, { now: 1, build: "old" });
+  const plan = update(draft, {
+    obligations: [{ id: "A", text: "Open the form", origin: "ai" }],
+    cases: [
+      {
+        id: "C1",
+        obligation_ids: ["A"],
+        status: "PLANNED",
+        intent: "CHECK BEHAVIOR",
+        priority: "P1",
+        source: "User",
+        steps: "Open",
+        expected: "Form appears",
+      },
+    ],
+    final: true,
+  });
+  const db = connectLedger(file("ledger.db"));
+  try {
+    savePlan(db, plan);
+  } finally {
+    db.close();
+  }
+  return plan;
+}
+test.each([
+  ["save", "legacy", "--record", JSON.stringify({ notes: ["Edited"] })],
+  ["start", "legacy", "--run", "trial"],
+])("refuse %s before changing a legacy plan with an unverifiable identity", (...args) => {
+  const plan = legacy(`/${"x".repeat(600)}`);
+  const result = cli("plans", ...args);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("Cannot safely verify");
+  expect(existsSync(file("plans/legacy.md"))).toBe(false);
+  const db = connectLedger(file("ledger.db"));
+  try {
+    expect(readPlan(db, "legacy")).toEqual(plan);
+    expect(readRun(db, "trial")).toEqual([]);
+  } finally {
+    db.close();
+  }
+});
+
+test("a failed Markdown publication identifies the committed run and its recovery command", () => {
+  legacy("/orders");
+  const fd = openSync(file("plans"), "r");
+  try {
+    flock(fd, { nonblocking: true });
+    const result = cli("plans", "start", "legacy", "--run", "trial");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/Run trial already started.*report trial.*Do not restart/);
+    expect(cli("report", "trial").stdout).toContain("C1");
+  } finally {
+    closeSync(fd);
+  }
 });
 
 test("recover the saved rows after a lost successful reply without repeating discovery", () => {

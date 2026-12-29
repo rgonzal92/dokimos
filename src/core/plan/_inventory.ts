@@ -54,7 +54,7 @@ function fromInventory(name: string, target: string, input: unknown, opts: Optio
     if (count)
       gaps.push({
         text:
-          key === "pages"
+          key === "pages" && !data.omitted_routes.includes("[withheld]")
             ? `${count} Pages omitted from the inventory.`
             : `Inventory omitted ${count} occurrences (${key}).`,
       });

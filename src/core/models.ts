@@ -128,6 +128,7 @@ export const snapshot = v.strictObject({
 });
 export const reset = v.strictObject({ reload_auth: v.optional(v.boolean(), true) });
 const optionalInt = v.nullish(int, null);
+export const sourceExtension = /\.(?:[cm]?[tj]sx?|cs|graphql|gql|json|ya?ml)$/i;
 export const mapQuery = v.strictObject({
   mode: v.picklist(modes),
   target: optionalText,

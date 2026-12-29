@@ -183,6 +183,10 @@ export const dossier = v.strictObject({
   omitted_routes: items,
   omitted: v.strictObject({ pages: num, obligations: v.record(text, num), tests: num, findings: num }),
 });
+export const publicInventory = v.object({
+  ...dossier.entries,
+  pages: v.array(v.omit(detailPage, ["samples", "controls", "frame"])),
+});
 const schema = v.strictObject({
   schema_version: v.literal(1),
   plan_id: id,

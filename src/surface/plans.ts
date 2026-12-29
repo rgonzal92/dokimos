@@ -39,7 +39,7 @@ import {
 import { readRun } from "../store/report.ts";
 import { requireOption as check, paths } from "./map-cli.ts";
 import { generationLabel } from "./map-lookup.ts";
-import { gather, intent, prepare } from "./plan-input.ts";
+import { type Discovery, gather, intent, prepare } from "./plan-input.ts";
 import {
   completedCases,
   type StartServices,
@@ -49,6 +49,7 @@ import {
 } from "./report/index.ts";
 import { inventoryReply, seedBrief } from "./seed-brief.ts";
 
+type Services = StartServices & Discovery & { brief?: typeof seedBrief };
 const dir = () => resolve(".dokimos/plans");
 const word = { type: "string" } as const,
   flag = { type: "boolean" } as const;
@@ -57,7 +58,12 @@ function nameOf(given: string) {
   check(knownId(name) && shown(name) === name, "Use a short, non-sensitive plan name.");
   return name;
 }
-function checkIdentity(ticket: string, target: string, base = "", pasted = false) {
+function checkIdentity({
+  ticket,
+  target,
+  base,
+  pasted,
+}: Pick<Plan, "ticket" | "target" | "base" | "pasted">) {
   check(
     [ticket, target, base].every(
       (s) => !s || (s.length <= 512 && printable(s) && evidenceText(s) === s && !s.includes("…")),
@@ -73,7 +79,6 @@ function checkIdentity(ticket: string, target: string, base = "", pasted = false
 }
 function identity(plan: Plan) {
   const { plan_id, ticket, target, base, pasted, created_ms, final, generation, obligations } = plan;
-  checkIdentity(ticket, target, base, pasted);
   return fenceJson({
     plan_id,
     ticket,
@@ -91,6 +96,7 @@ function inspect(args: string[]) {
   const id = nameOf(args[0] ?? "");
   const plan = savedPlan(paths().ledger, id);
   check(plan, "No saved row in this snapshot. Confirm the original attempt ended before retrying.");
+  checkIdentity(plan);
   return identity(plan);
 }
 function publish(plan: Plan) {
@@ -180,13 +186,13 @@ function request(args: string[], context: boolean) {
   const id = plain ? "" : nameOf(given ?? fresh(target || v.diff || ""));
   return { id, plain, options: { ...v, target, base: v.diff } };
 }
-async function create(args: string[], context: boolean, brief?: typeof seedBrief) {
+async function create(args: string[], context: boolean, services: Services) {
   const { id, plain, options: v } = request(args, context);
   const input = prepare(v, v.goal);
-  if (!plain) checkIdentity(input.key, v.target, v.diff, !!v.paste);
+  if (!plain) checkIdentity({ ticket: input.key, target: v.target, base: v.diff ?? "", pasted: !!v.paste });
   if (!plain || !v["no-sync"]) requireUpgrade(process.cwd());
   if (!plain) checkNew(id);
-  const found = await gather(v, plain, input);
+  const found = await gather(v, services, plain, input);
   if (plain) return found.display();
   const plan = seed(id, v.target, found.data, {
     ticket: found.key,
@@ -198,12 +204,12 @@ async function create(args: string[], context: boolean, brief?: typeof seedBrief
     build: buildHash(),
   });
   save(plan);
-  return show(plan, context ? found : undefined, brief);
+  return show(plan, context ? found : undefined, services.brief);
 }
-async function compare(plan: Plan, args: string[]) {
+async function compare(plan: Plan, args: string[], services: Services) {
   const { values: v } = parseArgs({ args, options: { paste: word, "no-sync": flag } });
   check(!plan.pasted || v.paste, "Supply the same local ticket with --paste.");
-  const { data, ticket } = await gather({ ...v, target: plan.target, base: plan.base });
+  const { data, ticket } = await gather({ ...v, target: plan.target, base: plan.base }, services);
   const result = checkPlan(plan, data, citations(process.cwd()));
   const changed = new Set(result.changed);
   if (ticket && !ticket.failed) {
@@ -295,7 +301,7 @@ function resolvedRules(plan: Plan, draft: ReturnType<typeof prepareSelection>, s
   }
   return resolved;
 }
-async function start(db: Database, plan: Plan, args: string[], services: StartServices) {
+async function start(db: Database, plan: Plan, args: string[], services: Services) {
   const { choice, next, runs, run } = options(args);
   const link = run ? randomBytes(16).toString("hex") : "";
   const opts = { ...choice, link, done: next ? prior(db, plan, runs) : undefined };
@@ -307,10 +313,10 @@ async function start(db: Database, plan: Plan, args: string[], services: StartSe
   const context = startContext(process.cwd(), services);
   const evidence =
     choice.command === "test"
-      ? await (await import("./inference.ts")).infer(plan, draft)
+      ? await (await import("./inference.ts")).infer(plan, draft, services)
       : plan.pasted
         ? emptyTicket("pasted")
-        : snapshotForRun(process.cwd(), draft);
+        : snapshotForRun(process.cwd(), draft, services.jira);
   const { snapshot } = evidence;
   const { inferred } = snapshot;
   const opened = completeSelection(draft, resolvedRules(plan, draft, snapshot));
@@ -322,7 +328,13 @@ async function start(db: Database, plan: Plan, args: string[], services: StartSe
     commit(db, run);
     savePlan(db, linked, plan);
   });
-  return `${show(linked)}\n${fenceJson({ run, ...content, inferred, jira_notice: jiraNotice(evidence, draft, plan) })}`;
+  try {
+    return `${show(linked)}\n${fenceJson({ run, ...content, inferred, jira_notice: jiraNotice(evidence, draft, plan) })}`;
+  } catch {
+    throw new Error(
+      `Run ${run} already started. Could not confirm the plan copy or reply. Check report ${run}. Do not restart. Republish with plans ${plan.plan_id}.`,
+    );
+  }
 }
 function commitStart(db: Database, inferred: Ticket["inferred"], persist: () => void) {
   const immediate = Object.keys(inferred).length > 0;
@@ -337,7 +349,7 @@ function commitStart(db: Database, inferred: Ticket["inferred"], persist: () => 
     release();
   }
 }
-function existing(db: Database, [op, ...args]: string[], services: StartServices) {
+function existing(db: Database, [op, ...args]: string[], services: Services) {
   if (!op || op === "--init") {
     check(!args.length);
     if (op) privateFolder(dir(), true);
@@ -347,11 +359,12 @@ function existing(db: Database, [op, ...args]: string[], services: StartServices
   const name = nameOf(action ? (args.shift() ?? "") : op);
   const plan = readPlan(db, name);
   if (!action && args[0] === "--inventory") return inventoryReply(plan, args.slice(1));
+  checkIdentity(plan);
   if (!action) {
     check(!args.length);
     return show(plan);
   }
-  if (op === "check") return compare(plan, args);
+  if (op === "check") return compare(plan, args, services);
   if (op === "start") return start(db, plan, args, services);
   check(args.length === 2 && args[0] === "--record" && args[1]);
   const data = JSON.parse(args[1]);
@@ -359,14 +372,10 @@ function existing(db: Database, [op, ...args]: string[], services: StartServices
   savePlan(db, edited, plan);
   return show(edited);
 }
-export async function plans(
-  cmd: string,
-  args: string[],
-  services: StartServices & { brief?: typeof seedBrief } = {},
-) {
-  if (cmd === "context") return create(args, true, services.brief);
+export async function plans(cmd: string, args: string[], services: Services = {}) {
+  if (cmd === "context") return create(args, true, services);
   if (args.includes("--inspect")) return inspect(args);
-  if (args[0] === "seed") return create(args.slice(1), false);
+  if (args[0] === "seed") return create(args.slice(1), false, services);
   const db = connectLedger(paths().ledger);
   try {
     return await existing(db, args, services);

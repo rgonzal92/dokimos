@@ -87,6 +87,17 @@ test.each([
 test.each([
   ["nested file", { summary: "src/billing/Index.tsx" }, ["/billing"]],
   ["repository prefix", { summary: "ui:src/orders/Index.tsx" }, ["/orders"]],
+  [
+    "adjacent routes",
+    { summary: "Check /orders,/billing and /history" },
+    ["/orders", "/billing", "/history"],
+  ],
+  ["root file line", { summary: "Change Index.tsx:12 and /history" }, ["/root", "/history"]],
+  [
+    "nested line and column",
+    { summary: "src/billing/Index.tsx:8:2,ui:src/orders/Index.tsx:1" },
+    ["/billing", "/orders"],
+  ],
   ["bare filename", { summary: "Index.tsx" }, ["/root"]],
   [
     "closing tags and linked routes",
@@ -100,6 +111,7 @@ test.each([
     ["/orders", "/billing"],
   ],
   ["comment only", { summary: "Open settings", comments: ["Check /orders"] }, ["/orders"]],
+  ["route query", { summary: "/orders?redirect=/one,/billing" }, ["/orders"]],
   ["URL", { summary: "https://app.example.test/orders?file=Index.tsx#RootView" }, ["/orders"]],
   ["misleading text", { summary: "Just a plain order view" }, []],
   [
@@ -138,6 +150,9 @@ test("rejects ambiguous paths without rescuing any basename or query hint", () =
     "http://app.example.test/orders",
     "//app.example.test/orders",
     "/orders//",
+    "https://else.example.test/other,/orders",
+
+    "../Index.tsx:4",
     "../Index.tsx",
     "src/../Index.tsx",
     "C:\\Index.tsx",

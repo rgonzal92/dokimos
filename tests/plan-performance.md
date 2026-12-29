@@ -35,8 +35,8 @@ component names reach the same Page. The earlier route-only experiment
 
 | 20 targets | Sequential ms | At most two ms | Sequential / paired reader peak KiB | Reply bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Disjoint | 1,242 / 1,339 | 718 / 758 | 70,312 / 140,260 | 41,818 |
-| Overlapping | 1,243 / 1,314 | 703 / 750 | 70,104 / 140,260 | 29,902 |
+| Disjoint | 1,251 / 1,365 | 713 / 770 | 76,652 / 136,452 | 21,219 |
+| Overlapping | 1,249 / 1,401 | 713 / 792 | 68,524 / 136,672 | 15,401 |
 
 Each operation launches 20 workers. All 30 alternating pairs per workload
 returned identical ordered replies including Generation, warnings,
