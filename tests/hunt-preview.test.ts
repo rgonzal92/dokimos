@@ -8,7 +8,7 @@ import { report } from "../src/surface/report/index.ts";
 const context = {
   build: "tool",
   revision: "",
-  environment: "https://app.test",
+  environment: "https://app.example.test",
   now: 42,
   verify: () => false,
 };

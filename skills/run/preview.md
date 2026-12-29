@@ -1,7 +1,8 @@
 # Risk preview
 
-For a hunt, preview all candidates together only for mixed goals, uncertain
-duplicates or expansion. Use the actual launcher paths and one redacted JSON object
+For a hunt, preview only when Risk selection in
+`${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md` calls for it.
+Use the actual launcher paths and one redacted JSON object
 under 64 KiB in single quotes. Escape apostrophes as `\u0027`. Omit private values.
 
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" report preview --record '<JSON>'`
@@ -44,5 +45,5 @@ under 64 KiB in single quotes. Escape apostrophes as `\u0027`. Omit private valu
   It writes nothing and grants no authority. Keep selected and expanded
   rows, including blockers. Preserve each Gap even if a later candidate
   justifies expansion for the same Page. On error keep unresolved
-  work visible and skip expansion. Carry the reasons into the plan or
-  first decision note. Put unresolved scope in `start.gaps`.
+  work visible and skip expansion. Keep the reasons in any saved plan.
+  Put unresolved scope in `start.gaps`.

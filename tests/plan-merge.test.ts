@@ -177,13 +177,14 @@ test.each([
 ])("unlinked criteria and distinct Pages in $command leave $label", ({ command, label, failed }) => {
   const env = workspace();
   const criteria = [...ticket.criteria, "Submit visible/"];
-  const pages = [...ticket.pages, "/items/2025", "/items/:id?", "/other"];
+  const pages = [...ticket.pages, "admin:/items/:code", "/items/2025", "/items/:id?", "/other"];
   startRun(env.db, "trial", { ...ticket, command, criteria, pages }, env.cwd);
   complete(env, { route: "/items/:id", failed });
   const { summary, text } = render("trial", evaluateRun(env.db, "trial", env.cwd));
   expect(summary.label).toBe(label);
   const missing = [
     "Submit visible/ uncovered",
+    ...(command === "bug-hunt" ? ["catalog:/items/:name/ uncovered", "admin:/items/:code uncovered"] : []),
     "/items/2025 uncovered",
     "/items/:id? uncovered",
     "/other uncovered",

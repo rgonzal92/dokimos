@@ -102,7 +102,7 @@ id="web"
 
 test("aliases share the fifteenth Page while unselected and outside work stay visible", async () => {
   const { db, root } = workspace();
-  const inventory = hunt(fifteen, ["web:/orders/:order/"], ["/receipts"]);
+  const inventory = hunt(fifteen, ["web:/orders/:order/"], ["/receipts", "admin:/orders/:id"]);
   const start = {
     ...inventory,
     pages: [...inventory.pages, "/returns"],
@@ -112,6 +112,8 @@ test("aliases share the fifteenth Page while unselected and outside work stay vi
   startRun(db, "trial", start, root);
   expect(readRun(db, "trial")).toMatchObject([start]);
   const text = await report(["trial"], "", root);
+  expect(text).toContain('"web:/orders/:id":["C2","C1"]');
+  expect(text).toContain("admin:/orders/:id uncovered");
   expect(text).toContain("/receipts uncovered");
   expect(text).toContain("/returns uncovered");
   expect(text).toContain('"Outside-Browser Checks":["Check refunds by API"]');

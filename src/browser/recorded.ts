@@ -2,7 +2,7 @@ import { join } from "node:path";
 import * as v from "valibot";
 import { loadConfig } from "../core/config.ts";
 import { snapshot } from "../core/models.ts";
-import { AdmissionStop, admissionRefusal, isRead } from "../core/report/index.ts";
+import { AdmissionStop, admissionRefusal, isRead, type Observation } from "../core/report/index.ts";
 import { type connectLedger, runLedger } from "../store/db.ts";
 import { requireUpgrade } from "../store/migrate.ts";
 import {
@@ -90,8 +90,9 @@ function stopped({ p, ops }: Request, result: StepResult, reason: Refusal, recei
     result.error = `${result.error} ${receipt}`;
     return;
   }
-  p.refusal(result, reason, ops);
+  const item = p.refusal(result, reason, ops);
   result.batch = p.batch.batch;
+  return item;
 }
 async function perform(live: LivePage, request: Request, workspace: string, receipt?: string) {
   const { p, single } = request;
@@ -106,9 +107,8 @@ async function perform(live: LivePage, request: Request, workspace: string, rece
   if (!r) throw new Error();
   const safety = r.auth_expired || live.stopped || live.unverified;
   if (!bound.claimed) {
-    if (!tried)
-      stopped(request, r, safety ? "safety" : bound.interrupted ? "execution" : "preflight", receipt);
-    return out;
+    const reason = safety ? "safety" : bound.interrupted ? "execution" : "preflight";
+    return { out, item: tried ? undefined : stopped(request, r, reason, receipt) };
   }
   r.batch = p.batch.batch;
   const { live: markers, intermittent, offset } = p.decision;
@@ -120,8 +120,7 @@ async function perform(live: LivePage, request: Request, workspace: string, rece
       : (markers?.settings ?? []);
   }
   if (safety) extras.safety = true;
-  p.observe(r, extras);
-  return out;
+  return { out, item: p.observe(r, extras) };
 }
 type Ledger = ReturnType<typeof connectLedger>;
 function checkRequest(live: LivePage, cmd: Act, p: Pending, index = 0) {
@@ -136,40 +135,72 @@ function checkRequest(live: LivePage, cmd: Act, p: Pending, index = 0) {
   return { p, single, many, ops };
 }
 type Request = ReturnType<typeof checkRequest>;
+type Checks = NonNullable<StepResult["checks"]>;
+function recorded(item: Observation) {
+  const { completed, screenshot, counts, error, duration_ms, errors_observed } = item;
+  const { case: id, attempt, batch } = item.began.binding;
+  return { case: id, attempt, batch, completed, screenshot, counts, error, duration_ms, errors_observed };
+}
+function remaining({ batch, decision }: Pending, item: Observation) {
+  const plan = decision.intermittent;
+  if (!plan) return batch.checks.slice(1).map((check) => check.case);
+  if (item.error === "check_failed") return [];
+  return Array.from(
+    { length: plan.threshold - decision.offset - 1 },
+    (_, i) => `Attempt ${decision.attempt + i + 1}`,
+  );
+}
 async function series(
   db: Ledger,
   workspace: string,
   live: LivePage,
   cmd: Act,
   opened: Request,
-  receipt: string,
+  { receipt, elapsed }: { receipt: string; elapsed: () => number },
 ) {
-  const end = performance.now() + 30000;
+  const end = elapsed() + 30000;
+  const checks: Checks = [];
   let current = opened,
-    count = 0,
+    rest: string[] = [],
+    expired = false,
     out: Outcome;
   try {
     for (;;) {
-      out = await perform(live, current, workspace, count ? undefined : receipt);
-      if (out.result?.batch) count++;
-      if (!current.many || (!out.result?.ok && !out.result?.check_failed) || performance.now() >= end) break;
+      rest = [];
+      const step = await perform(live, current, workspace, checks.length ? undefined : receipt);
+      out = step.out;
+      if (!current.many || !step.item) break;
+      checks.push(recorded(step.item));
+      rest = remaining(current.p, step.item);
+      if (!rest.length || (!out.result?.ok && !out.result?.check_failed)) break;
+      expired = elapsed() >= end;
+      if (expired) break;
       const next = nextCheck(db, workspace, current.single.run_id);
       if (!next) break;
-      current = checkRequest(live, cmd, next, count);
+      current = checkRequest(live, cmd, next, checks.length);
     }
   } catch (error) {
-    if (!count) throw error;
+    if (!checks.length) throw error;
     out = refusal(admissionRefusal(error) ?? "Series interrupted.");
   }
   if (opened.many && cmd.snapshot !== false && out.result?.batch && !out.result.snapshot)
     out.result.snapshot = (await live.execute(v.parse(snapshot, {}))).text || undefined;
-  if (count > 1 || (count && !out.result?.batch)) reportSeries(out, count);
+  reportSeries(out, checks, rest, expired);
   return out;
 }
-function reportSeries(out: Outcome, count: number) {
+function reportSeries(out: Outcome, checks: Checks, rest: string[], expired: boolean) {
+  const result = out.result;
+  if (!result || !checks.length) return;
+  result.checks = checks;
+  if (rest.length) {
+    result.unattempted = rest;
+    result.ok = false;
+    result.error ||= expired ? "Series stopped at 30 seconds." : "Series stopped before the next check.";
+  }
+  const count = checks.length;
   out.text += `\nRecorded ${count} ${count === 1 ? "check" : "checks"}. Review the run before continuing.`;
-  if (out.result?.error && !out.result.check_failed)
-    out.result.error += " Review the recorded checks. Never replay this series.";
+  if (result.error && (rest.length || !result.check_failed))
+    result.error += " Review the recorded checks. Never replay this series.";
 }
 function rejected(error: unknown, receipt: string) {
   if (error instanceof ApprovalError || error instanceof AdmissionStop) return refusal(error.message);
@@ -202,7 +233,13 @@ async function started(db: Ledger, live: LivePage, cmd: Act, p: Pending, check?:
   ].join(" ");
   return { start_check, stopped: { text: "", error: "", result: { ...result, start_check, error } } };
 }
-async function planned(db: Ledger, workspace: string, live: LivePage, { plan, ...cmd }: Act) {
+async function planned(
+  db: Ledger,
+  workspace: string,
+  live: LivePage,
+  { plan, ...cmd }: Act,
+  elapsed: () => number,
+) {
   let request: Request, start: Awaited<ReturnType<typeof started>>;
   try {
     const check = startCheck(db, cmd.run_id, settings(workspace));
@@ -215,7 +252,7 @@ async function planned(db: Ledger, workspace: string, live: LivePage, { plan, ..
     if (start && out.result) out.result.start_check = start.start_check;
     return out;
   }
-  const out = await series(db, workspace, live, cmd, request, start ? unsent : clean);
+  const out = await series(db, workspace, live, cmd, request, { receipt: start ? unsent : clean, elapsed });
   if (start && out.result) out.result.start_check = start.start_check;
   return out;
 }
@@ -230,12 +267,17 @@ function ready(db: Ledger, workspace: string, live: LivePage, cmd: Act, plan: un
     throw new AdmissionStop("Copy snapshot_id from the newest reply, or take a fresh browser_snapshot.");
   return checkRequest(live, cmd, p);
 }
-export async function execute(live: LivePage, cmd: Act, workspace: string) {
+export async function execute(
+  live: LivePage,
+  cmd: Act,
+  workspace: string,
+  elapsed = () => performance.now(),
+) {
   try {
     const { db, close } = runLedger(workspace);
     try {
       requireUpgrade(workspace);
-      if (cmd.plan !== undefined) return await planned(db, workspace, live, cmd);
+      if (cmd.plan !== undefined) return await planned(db, workspace, live, cmd, elapsed);
       if (cmd.run_id.startsWith("b.")) {
         let request: Request;
         try {
@@ -248,7 +290,7 @@ export async function execute(live: LivePage, cmd: Act, workspace: string) {
         } catch (error) {
           return rejected(error, saved);
         }
-        return await series(db, workspace, live, cmd, request, saved);
+        return await series(db, workspace, live, cmd, request, { receipt: saved, elapsed });
       }
       allowUnrecorded(db);
       if (cmd.steps.some((step) => step.dialog?.startsWith("accept")))

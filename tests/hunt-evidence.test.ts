@@ -51,7 +51,7 @@ function trial(cases = [item], changes = {}) {
   const workspace = mkdtempSync(join(tmpdir(), "hunt-"));
   const dir = join(workspace, ".dokimos");
   mkdirSync(join(dir, "runs", run), { recursive: true, mode: 0o700 });
-  writeFileSync(join(dir, "config.toml"), '[app]\nbase_url="https://app.test"\n', { mode: 0o600 });
+  writeFileSync(join(dir, "config.toml"), '[app]\nbase_url="https://app.example.test"\n', { mode: 0o600 });
   const db = connectLedger(join(dir, "ledger.db"));
   onTestFinished(() => {
     db.close();
@@ -94,6 +94,8 @@ test.each([
   ["Current", "conditions", "\u115f"],
   ["Suggestion", "source", "\ufe0f"],
   ["Current", "expected", "Pen\u2800ding"],
+  ["Current", "conditions", "\u0007"],
+  ["Suggestion", "source", "p\u0000ending"],
   ["Current", "conditions", " "],
   ["Current", "checkpoint", ""],
   ["Current", "expected", "aMbIgUous"],
@@ -164,12 +166,13 @@ const markers = {
   identity: ["#identity", "Sample"],
   release: ["#build", rule.revision],
 };
-function protectedGroup(criteria: string[], checkpoint = rule.expected) {
+function protectedGroup(criteria: string[], checkpoint = rule.expected, last = {}) {
   const cases = criteria.map((expected, index) => ({
     ...item,
     id: `C${index + 1}`,
     criteria: [expected],
     protected: true,
+    ...(index === criteria.length - 1 ? last : {}),
   }));
   const t = trial(cases);
   t.append({ ...current, live: markers, checkpoint });
@@ -189,6 +192,23 @@ function protectedGroup(criteria: string[], checkpoint = rule.expected) {
   };
   return { ...t, data };
 }
+const api = { method: "POST", path: "/api/items", status: 200 };
+test.each([
+  { last: { blocked: true }, hint: /blocked/ },
+  { last: { api: { ...api, requires: "json" } }, hint: /API Gap/ },
+  { last: { api: { ...api, status: 404 } }, hint: /API Gap/ },
+])("a hunt refuses the entire group before an ineligible $last", ({ last, hint }) => {
+  for (const criteria of [
+    [rule.expected, "Details"],
+    [rule.expected, "Details", "Save"],
+  ]) {
+    const t = protectedGroup(criteria, rule.expected, last);
+    const prior = t.journal();
+    expect(reason(() => t.plan(t.data))).toMatch(hint);
+    expect(reason(() => t.append(t.data))).toMatch(hint);
+    expect(t.journal()).toEqual(prior);
+  }
+});
 test.each([
   { criteria: [rule.expected, "Pending"] },
   { criteria: [rule.expected, "Details visible", "  unVERIFIED "] },
@@ -217,6 +237,41 @@ test.each(["pending", "The button is hidden"])(
     expect(t.journal()).toEqual(before);
   },
 );
+
+test.each(["prepare", "plan"] as const)("%s binds every hunt claim to one authorized row check", (open) => {
+  const t = protectedGroup([rule.expected, "Details"], rule.expected, { api });
+  const { row: scope, snapshot_id } = t.data.batch;
+  let p: Prepared | undefined = t[open](t.data);
+  for (const { target, value } of t.data.items) {
+    if (!p) throw new Error("Missing continuation");
+    const pending = p;
+    const prior = t.journal();
+    for (const ops of [["click"], ["check", "click"], ["check", "check"]])
+      expect(reason(() => pending.claim(ops))).toMatch(/one UI Check/);
+    const step = { op: "check", target, value, scope };
+    const cmd = parse(act, { steps: [step], snapshot_id, screenshot: true });
+    for (const changed of [
+      { target: "css:#other" },
+      { value: "hidden" },
+      { scope: "s1:e2" },
+      { op: "click" },
+    ]) {
+      const bad = parse(act, { ...cmd, steps: [{ ...step, ...changed }] });
+      expect(reason(() => pending.claim(["check"], bad))).toMatch(/authorized check/);
+    }
+    for (const changed of [
+      { snapshot_id: "s2" },
+      { screenshot: false },
+      { steps: [...cmd.steps, ...cmd.steps] },
+    ])
+      expect(reason(() => pending.claim(["check"], { ...cmd, ...changed }))).toMatch(/selected row/);
+    expect(t.journal()).toEqual(prior);
+    expect(p.claim(["check"], cmd)).toBe(true);
+    p.observe(itemsResult("proof.png", "/items"), { live_checked: true });
+    p = nextCheck(t.db, t.workspace, p.batch.batch);
+  }
+  expect(p).toBeUndefined();
+});
 
 function reason(send: () => unknown) {
   try {
@@ -303,6 +358,8 @@ test.each([
   { field: "conditions", value: " ", verdict: "BLOCKED", fail: false },
   { field: "expected", value: "\u200b", verdict: "BLOCKED" },
   { field: "checkpoint", value: "\u200d", verdict: "BLOCKED", fail: false },
+  { field: "expected", value: "\u0000", verdict: "BLOCKED" },
+  { field: "conditions", value: "pen\u0007ding", verdict: "BLOCKED", fail: false },
   { field: "expected", value: " Pending ", verdict: "BLOCKED" },
   { field: "source", value: "unverified", verdict: "BLOCKED" },
   { field: "checkpoint", value: "aMbIgUous", verdict: "BLOCKED" },

@@ -114,7 +114,7 @@ function flags(events: Entry[], start: Start) {
 export type State = ReturnType<typeof active>;
 export function selected(start: Start, id: string) {
   const c = start.cases.find((c) => c.id === id);
-  ensure(c && start.selected.includes(id), "Use a selected case ID.");
+  requireAdmission(c && start.selected.includes(id), "Use a selected case ID.");
   return c;
 }
 export function exact(s: State, key: Key) {

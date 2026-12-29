@@ -24,11 +24,13 @@ import {
   preparations,
   type ReadImage,
   type Rollout,
+  requireAdmission,
   type Start,
   type State,
   selected,
   settings,
   validateResume,
+  verifyChecks,
 } from "../core/report/index.ts";
 import { readMap } from "./codemap/lookup.ts";
 
@@ -143,24 +145,24 @@ function fresh(p: Deployment, b: Batch, start: number, end: number) {
   );
 }
 function bindComponents(r: Rollout, b: Batch, c: Case, d: Decision, fix: boolean) {
-  ensure(
+  requireAdmission(
     c.dependencies.length && r.build === b.build && b.environment === r.environment,
     "Check deployment environment and component dependencies.",
   );
   for (const name of c.dependencies) {
     const parts = r.components.filter((item) => item.component === name);
     const p = parts[0];
-    ensure(
+    requireAdmission(
       parts.length === 1 && p && fresh(p, b, r.since, r.at),
       "Missing, conflicting or stale Deployment Evidence.",
     );
     b.components[name] = p.revision;
     if (name === c.dependencies[0]) {
-      ensure(b.revision === p.revision, "Use the primary component revision.");
+      requireAdmission(b.revision === p.revision, "Use the primary component revision.");
       b.revision_source = p.source === "visible" ? "observed" : p.source;
     }
     if (fix && (!c.fix_components.length || c.fix_components.includes(name)))
-      ensure(
+      requireAdmission(
         knownId(d.deployment_fix) &&
           (p.correction === d.deployment_fix || p.links.includes(d.deployment_fix)),
         "Link the correction to every fix component.",
@@ -175,24 +177,24 @@ function single(s: State, b: Batch, d: Decision, c: Case, fix: boolean, now: num
     b.revision_source = "config";
     return;
   }
-  ensure(b.revision_source !== "config", "Use the saved application revision.");
+  requireAdmission(b.revision_source !== "config", "Use the saved application revision.");
   if (d.deployment) {
     const p = d.deployment;
-    ensure(
+    requireAdmission(
       fresh(p, b, opening.started_ms, now) && p.revision === b.revision,
       "Match the current deployment and revision.",
     );
     if (fix)
-      ensure(
+      requireAdmission(
         knownId(d.deployment_fix) && p.correction === d.deployment_fix,
         "Match the current deployed correction.",
       );
     b.revision_source = p.source === "visible" ? "observed" : p.source;
   } else {
-    ensure(!fix, "VERIFY FIX requires Deployment Evidence or the saved application revision.");
+    requireAdmission(!fix, "VERIFY FIX requires Deployment Evidence or the saved application revision.");
     provenance(opening, b, d, known, now);
   }
-  ensure(
+  requireAdmission(
     !c.dependencies.length || (missing && b.revision_source === "unknown"),
     "Missing component deployment.",
   );
@@ -209,7 +211,7 @@ function provenance(start: Start, b: Batch, d: Decision, known: boolean, now: nu
   else if (start.versions.some((p) => p.revision === b.revision && fresh(p, b, start.started_ms, now)))
     b.revision_source = "history";
   else {
-    ensure(
+    requireAdmission(
       b.revision_source !== "history" && b.revision_source !== "observed",
       "Supply matching Deployment Evidence.",
     );
@@ -222,8 +224,8 @@ function bind(s: State, b: Batch, o: Options) {
   const { app } = environment(o.workspace);
   b.environment = app.base_url;
   const fix = c.intent === "VERIFY FIX" || d.confirmed_intent === "VERIFY FIX";
-  ensure(!d.revision || d.revision === b.revision, "Keep decision and batch revision consistent.");
-  ensure(!d.general || d.general.build === b.revision, "Verify the declared application build.");
+  requireAdmission(!d.revision || d.revision === b.revision, "Keep decision and batch revision consistent.");
+  requireAdmission(!d.general || d.general.build === b.revision, "Verify the declared application build.");
   const p = preparations(s, b, d);
   if (d.rule === "Preparation") {
     ensure(p.preparation && o.authorize, "Separate approval required before preparation.");
@@ -307,10 +309,13 @@ export function verifyClaim(s: State, b: Batch, workspace: string, cmd?: Command
   const d = exact(s, b).decision;
   checkDecision(s.start, selected(s.start, b.case), d, b);
   checkBoundRevision(d, b);
-  if (s.start.command === "bug-hunt") group(s, d, b, false);
+  if (s.start.command === "bug-hunt" && b.checks.length) {
+    group(s, d, b, false);
+    if (cmd) verifyChecks({ ...b, checks: b.checks.slice(0, 1) }, cmd);
+  }
   if (d.intermittent) {
     const step = cmd?.steps[0];
-    ensure(
+    requireAdmission(
       step && step.target === d.intermittent.target && step.value === d.intermittent.value,
       "Use the exact independent check.",
     );

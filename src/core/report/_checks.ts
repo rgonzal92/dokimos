@@ -2,9 +2,18 @@ import { hash } from "node:crypto";
 import * as v from "valibot";
 import type { act } from "../models.ts";
 import { request } from "./_admission.ts";
+import { checkCase } from "./_evidence.ts";
 import { hasCounts } from "./_grade.ts";
 import { activity, type State, selected } from "./_state.ts";
-import { type Batch, type Decision, type Entry, ensure, parse, requireAdmission } from "./_types.ts";
+import {
+  AdmissionStop,
+  type Batch,
+  type Decision,
+  type Entry,
+  ensure,
+  parse,
+  requireAdmission,
+} from "./_types.ts";
 
 const text = v.string();
 const choice = v.strictObject({
@@ -54,8 +63,12 @@ export function verifyChecks(b: Batch, cmd: v.InferOutput<typeof act>) {
     );
 }
 function eligible(d: Decision, b: Batch) {
+  const first = b.checks[0];
   const { prepare: change } = d.live ?? {};
   return (
+    first?.case === d.case &&
+    first.attempt === d.attempt &&
+    first.expected === d.expected &&
     d.rule === "Current" &&
     d.source === "User this run" &&
     !d.general &&
@@ -80,22 +93,20 @@ function clean(s: State) {
   return [...s.observed.values()].every((o) => !o.error && !activity(o).length && !o.errors_observed.length);
 }
 export function group(s: State, d: Decision, b: Batch, opening = true) {
-  const first = b.checks[0];
-  if (!first) return;
+  if (!b.checks.length) return;
+  const hunt = s.start.command === "bug-hunt";
+  if (hunt && s.current?.claims.some(({ binding }) => binding.checks.length))
+    throw new AdmissionStop("This group already started. Check report RUN. Never replay.");
   requireAdmission(
-    first.case === d.case &&
-      first.attempt === d.attempt &&
-      first.expected === d.expected &&
-      eligible(d, b) &&
-      (!opening || clean(s)),
+    eligible(d, b) && (!opening || clean(s)),
     "Use independent checks on one verified row with no open decisions.",
   );
   const seen = new Set<string>(),
     steps = new Set<string>(),
     base = selected(s.start, d.case);
   for (const item of b.checks) {
-    requireAdmission(s.start.selected.includes(item.case), "Use a selected case for each check.");
     const c = selected(s.start, item.case);
+    if (hunt && c !== base) checkCase(c, d);
     const prior = s.attempts.get(item.case)?.filter((a) => a.decision !== d) ?? [];
     requireAdmission(
       !seen.has(item.case) &&

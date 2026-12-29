@@ -116,7 +116,8 @@ retained row. Preserve requested checks even with full automation.
 A saved plan has no case limit. Keep every distinct risk, and never pad it.
 For a hunt, start within the command’s initial limit. Expand once only for a
 distinct uncovered criterion, material risk or important resolvable Gap. Cite
-the new evidence and initial progress. Stop on equivalence, no progress,
+initial progress and the new evidence for each added Page in the first
+decision note. Stop on equivalence, no progress,
 unrelated evidence or a safety or discovery limit.
 List each omission with ID, priority and reason under Gaps. A disproved
 link instead needs a cited Exclusion.
