@@ -6,7 +6,7 @@ import { fence } from "../core/sanitize.ts";
 export type Jira = ReturnType<typeof loadConfig>["jira"];
 export const field = /^customfield_\d+$/;
 export const ticketPattern = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
-export function ticketKey(target: string, jira: Jira) {
+export function ticketKey(target: string, jira: Pick<Jira, "project_key">) {
   if (/^\d+$/.test(target)) {
     if (!jira.project_key) throw new Error("Set jira.project_key or supply the full key.");
     target = `${jira.project_key}-${target}`;

@@ -23,12 +23,22 @@ import {
 } from "../core/plan/index.ts";
 import { privateFolder, publishText, runLock } from "../core/private.ts";
 import { approvedClaim, type Ticket, validateStart } from "../core/report/index.ts";
-import { fence, fenceJson, shown } from "../core/sanitize.ts";
+import { evidenceText, fence, fenceJson, printable, shown } from "../core/sanitize.ts";
+import { ticketKey } from "../jira/client.ts";
 import { connectLedger, write } from "../store/db.ts";
-import { citations, hasPlan, linkPlan, listPlans, readPlan, savePlan } from "../store/plans.ts";
+import { requireUpgrade } from "../store/migrate.ts";
+import {
+  citations,
+  DuplicatePlan,
+  linkPlan,
+  listPlans,
+  readPlan,
+  savedPlan,
+  savePlan,
+} from "../store/plans.ts";
 import { readRun } from "../store/report.ts";
 import { requireOption as check, paths } from "./map-cli.ts";
-import { gather, intent } from "./plan-input.ts";
+import { gather, intent, prepare } from "./plan-input.ts";
 import {
   completedCases,
   type StartServices,
@@ -46,15 +56,61 @@ function nameOf(given: string) {
   check(knownId(name) && shown(name) === name, "Use a short, non-sensitive plan name.");
   return name;
 }
-function publish(plan: Plan) {
-  privateFolder(dir(), true);
-  const name = `${plan.plan_id}.md`;
-  const kept = publishText(join(dir(), name), render(plan));
-  return `.dokimos/plans/${name}${kept ? ` · Preserved prior text in ${kept}` : ""}`;
+function checkIdentity(ticket: string, target: string, base = "", pasted = false) {
+  check(
+    [ticket, target, base].every(
+      (s) => !s || (s.length <= 512 && printable(s) && evidenceText(s) === s && !s.includes("…")),
+    ),
+    "Stop. Cannot safely verify the complete plan identity.",
+  );
+  check(
+    !!base !== !!target &&
+      (!pasted || ticket) &&
+      ticket === ticketKey(target, { project_key: ticket.split("-")[0] ?? "" }),
+    "Stop. The plan target and ticket do not match.",
+  );
 }
-function show(plan: Plan) {
-  const goal = plan.default_goal ? `\nCase Intent: ${plan.default_goal.join(" · ")}` : "";
-  return `${publish(plan)}${goal}\n${describe(plan)}`;
+function identity(plan: Plan) {
+  const { plan_id, ticket, target, base, pasted, created_ms, final, generation, obligations } = plan;
+  checkIdentity(ticket, target, base, pasted);
+  return fenceJson({
+    plan_id,
+    ticket,
+    target,
+    base,
+    pasted,
+    created_ms,
+    status: final ? "final" : "draft",
+    generation: /^[a-f0-9]{64}$/.test(generation) ? generation : "unavailable",
+    obligations: obligations.length,
+  });
+}
+function inspect(args: string[]) {
+  check(args.length === 2 && args[1] === "--inspect");
+  const id = nameOf(args[0] ?? "");
+  const plan = savedPlan(paths().ledger, id);
+  check(plan, "No saved row in this snapshot. Confirm the original attempt ended before retrying.");
+  return identity(plan);
+}
+function publish(plan: Plan) {
+  try {
+    privateFolder(dir(), true);
+    const name = `${plan.plan_id}.md`;
+    const kept = publishText(join(dir(), name), render(plan));
+    return `.dokimos/plans/${name}${kept ? ` · Preserved prior text in ${kept}` : ""}`;
+  } catch {
+    throw saved(plan.plan_id, "Could not confirm Markdown publication.");
+  }
+}
+function show(plan: Plan, context?: Awaited<ReturnType<typeof gather>>, brief = seedBrief) {
+  const path = publish(plan);
+  try {
+    if (context) return brief(plan, context, path);
+    const goal = plan.default_goal ? `\n${fence(`Case Intent: ${plan.default_goal.join(" · ")}`)}` : "";
+    return `${path}\n${identity(plan)}${goal}\n${describe(plan)}`;
+  } catch {
+    throw saved(plan.plan_id, "Could not format the reply.");
+  }
 }
 function fresh(target: string) {
   const slug = target
@@ -63,43 +119,43 @@ function fresh(target: string) {
     .replace(/^-+|-+$/g, "");
   return `${slug && shown(slug) === slug ? slug : "plan"}-${randomBytes(4).toString("hex")}`;
 }
-function saved(id: string) {
+function saved(id: string, reason = "Duplicate plan ID.") {
   return new Error(
-    `Plan ${id} already saved. Verify with plans .dokimos/plans/${id}.md before continuing. Do not reseed.`,
+    `Plan ${id} already saved. ${reason} Verify ID and ticket with plans ${id} --inspect. Do not reseed.`,
   );
 }
 function checkNew(id: string) {
   const { ledger } = paths();
-  if (existsSync(ledger)) {
-    const db = connectLedger(ledger);
+  if (existsSync(ledger) && savedPlan(ledger, id)) throw saved(id);
+  check(
+    !existsSync(join(dir(), `${id}.md`)),
+    `Markdown already exists. Stop and verify plans ${id} --inspect.`,
+  );
+}
+function save(plan: Plan) {
+  try {
+    const db = connectLedger(paths().ledger);
     try {
-      if (hasPlan(db, id)) throw saved(id);
+      savePlan(db, plan);
     } finally {
       db.close();
     }
-  }
-  check(!existsSync(join(dir(), `${id}.md`)), "This plan already exists.");
-}
-function save(plan: Plan, context?: Awaited<ReturnType<typeof gather>>) {
-  const db = connectLedger(paths().ledger);
-  try {
-    savePlan(db, plan);
-    try {
-      return context ? seedBrief(plan, context, publish(plan)) : show(plan);
-    } catch {
-      throw saved(plan.plan_id);
-    }
-  } finally {
-    db.close();
+  } catch (error) {
+    if (error instanceof DuplicatePlan) throw saved(plan.plan_id);
+    throw new Error(
+      `Could not confirm the plan write. Stop and check plans ${plan.plan_id} --inspect before retrying.`,
+    );
   }
 }
-async function create(args: string[], context: boolean) {
+function request(args: string[], context: boolean) {
   const {
     values: v,
+    tokens,
     positionals: [target = "", ...extra],
   } = parseArgs({
     args,
     allowPositionals: true,
+    tokens: true,
     options: {
       diff: word,
       paste: word,
@@ -111,26 +167,37 @@ async function create(args: string[], context: boolean) {
       name: word,
     },
   });
-  check(context ? !v.name : !v.seed && !v.details && !v.inventory);
+  const names = tokens.filter((t) => t.kind === "option").map((t) => t.name);
+  check(names.length === new Set(names).size);
+  check(context ? v.name === undefined : v.seed === undefined && !v.details && !v.inventory);
   const given = context ? v.seed : v.name,
-    plain = context && !given;
+    plain = context && given === undefined;
   check(!extra.length && [v.details, v.inventory, given].filter(Boolean).length <= 1);
-  check(!v.goal || !plain);
+  check(v.goal === undefined || !plain);
+  check(v.diff === undefined || !!v.diff);
   check(!v.details || target.startsWith("/"));
   const id = plain ? "" : nameOf(given ?? fresh(target || v.diff || ""));
+  return { id, plain, options: { ...v, target, base: v.diff } };
+}
+async function create(args: string[], context: boolean, brief?: typeof seedBrief) {
+  const { id, plain, options: v } = request(args, context);
+  const input = prepare(v, v.goal);
+  if (!plain) checkIdentity(input.key, v.target, v.diff, !!v.paste);
+  if (!plain || !v["no-sync"]) requireUpgrade(process.cwd());
   if (!plain) checkNew(id);
-  const found = await gather({ ...v, target, base: v.diff }, plain);
+  const found = await gather(v, plain, input);
   if (plain) return found.display();
-  const plan = seed(id, target, found.data, {
+  const plan = seed(id, v.target, found.data, {
     ticket: found.key,
     base: v.diff,
     pasted: !!v.paste,
-    goal: intent(v.goal, found),
+    goal: intent(input.goal, found),
     explicit: !!v.goal && v.goal !== "auto",
     now: Date.now(),
     build: buildHash(),
   });
-  return save(plan, context ? found : undefined);
+  save(plan);
+  return show(plan, context ? found : undefined, brief);
 }
 async function compare(plan: Plan, args: string[]) {
   const { values: v } = parseArgs({ args, options: { paste: word, "no-sync": flag } });
@@ -291,8 +358,13 @@ function existing(db: Database, [op, ...args]: string[], services: StartServices
   savePlan(db, edited, plan);
   return show(edited);
 }
-export async function plans(cmd: string, args: string[], services: StartServices = {}) {
-  if (cmd === "context") return create(args, true);
+export async function plans(
+  cmd: string,
+  args: string[],
+  services: StartServices & { brief?: typeof seedBrief } = {},
+) {
+  if (cmd === "context") return create(args, true, services.brief);
+  if (args.includes("--inspect")) return inspect(args);
   if (args[0] === "seed") return create(args.slice(1), false);
   const db = connectLedger(paths().ledger);
   try {

@@ -6,12 +6,22 @@ import { pageRoute } from "../core/endpoints.ts";
 import { readRegular } from "../core/files.ts";
 import type { Citation } from "../core/plan/index.ts";
 import { checked, type Plan } from "../core/plan/index.ts";
-import { openDatabase } from "./_open.ts";
+import { openDatabase, verifiedSnapshot } from "./_open.ts";
+import { ledgerSchema } from "./_schema.ts";
 import { write } from "./db.ts";
 import { existingTests } from "./navigation.ts";
 
-export function hasPlan(db: Database, id: string) {
-  return !!db.prepare("SELECT 1 FROM plans WHERE plan_id=?").get(id);
+export function savedPlan(path: string, id: string) {
+  try {
+    const db = verifiedSnapshot(path, ledgerSchema);
+    try {
+      return findPlan(db, id);
+    } finally {
+      db.close();
+    }
+  } catch {
+    throw new Error("Stop. Could not verify the saved ledger and plan. Check storage and setup.");
+  }
 }
 export function listPlans(db: Database) {
   return db
@@ -20,22 +30,31 @@ export function listPlans(db: Database) {
     .all();
 }
 const storedDetails = new WeakMap<Plan, string>();
-export function readPlan(db: Database, id: string) {
+function findPlan(db: Database, id: string) {
   const row = db.prepare<[string], string>("SELECT details FROM plans WHERE plan_id=?").pluck().get(id);
-  if (!row) throw new Error("Unknown plan. Check the saved plan name.");
+  if (row === undefined) return;
   const plan = checked(JSON.parse(row));
   if (plan.plan_id !== id) throw new Error("Check the saved plan ID.");
   storedDetails.set(plan, row);
   return plan;
 }
+export function readPlan(db: Database, id: string) {
+  const plan = findPlan(db, id);
+  if (!plan) throw new Error("Unknown plan. Check the saved plan name.");
+  return plan;
+}
+export class DuplicatePlan extends Error {}
 export function savePlan(db: Database, plan: Plan, previous?: Plan) {
   const id = plan.plan_id;
   const raw = JSON.stringify(checked(plan));
   if (Buffer.byteLength(raw) > 8388608) throw new Error("Shorten the saved plan.");
   write(db, () => {
-    if (!previous)
-      db.prepare("INSERT INTO plans VALUES (?,?,?,?)").run(id, plan.created_ms, plan.generation, raw);
-    else {
+    if (!previous) {
+      const inserted = db
+        .prepare("INSERT INTO plans VALUES (?,?,?,?) ON CONFLICT(plan_id) DO NOTHING")
+        .run(id, plan.created_ms, plan.generation, raw);
+      if (!inserted.changes) throw new DuplicatePlan("Duplicate plan ID.");
+    } else {
       const count = db
         .prepare("UPDATE plans SET details=? WHERE plan_id=? AND details=?")
         .run(raw, id, storedDetails.get(previous) ?? JSON.stringify(previous));
