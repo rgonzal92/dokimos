@@ -38,9 +38,12 @@ tools. Stop if declined, missing, duplicate or uncertain.
 Offline map queries remain available without browser setup. Never poll, clear caches or sign in
 to reconnect. Never start setup or check status solely for a new task, restart or `/clear`.
 Skip a redundant reset and live check if tools, build and identity remain verified in this
-conversation on this connection. A conversation switch invalidates prior verification. After
-every reconnect recheck visible sign-in and the active Agency. Do not reset a healthy shared
-page just to reconnect.
+conversation on this connection. A conversation switch invalidates prior verification.
+
+After every reconnect discard old Refs and approvals. Follow `skills/setup/sign-in.md` from
+**Before closing tabs**. Only for a routine reconnect to a healthy Shared Browser, keep its
+page and go straight to **Visible verification**. In both cases use a fresh Snapshot to
+verify the account and active Agency before continuing.
 
 ## Compare tool definitions
 

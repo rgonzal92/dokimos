@@ -23,6 +23,7 @@ import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { browserPath } from "./browser-path.ts";
+import { idOf } from "./run-client.ts";
 
 let workspace: string, settings: string;
 function setup(browser = "", url = "https://app.test") {
@@ -156,7 +157,7 @@ test("a saved reset swaps a single tab, keeps the same lock and drops old Refs",
     const goto = v.parse(act, { steps: [{ op: "goto", target: "/" }] });
     expect((await client.execute(goto)).result?.ok).toBe(true);
     const view = await client.execute(v.parse(snapshot, {}));
-    const id = view.text.match(/^snapshot=(s\d+)/)?.[1];
+    const id = idOf(view.text);
     expect(id).toBeTruthy();
     expect((await client.execute({ reload_auth: true })).text).toContain("Replaced managed tabs.");
     expect(readlinkSync(join(folder, "SingletonLock"))).toBe(marker);
@@ -284,7 +285,7 @@ test.each(["attached", "detached"])(
     try {
       expect((await driver.execute({ reload_auth: true })).error).toBe("");
       const opened = await driver.execute(draft);
-      const id = opened.result?.snapshot?.match(/^snapshot=(s\d+)/)?.[1];
+      const id = idOf(opened.result?.snapshot);
       expect(id).toBeTruthy();
       if (mode === "detached") {
         await driver.close();
@@ -392,7 +393,7 @@ test("one detached visible Chrome stays pinned across connections and exits on v
     const snap = v.parse(snapshot, {});
     const navigate = await a.execute(v.parse(act, { steps: [{ op: "goto", target: "/" }], snapshot: true }));
     expect(navigate.result?.ok).toBe(true);
-    const id = navigate.result?.snapshot?.match(/^snapshot=(s\d+)/)?.[1];
+    const id = idOf(navigate.result?.snapshot);
     expect(id).toBeTruthy();
     const socket = `${marker}.sock`;
     chmodSync(socket, 0o770);

@@ -7,16 +7,11 @@ with info_only=true alone) once per connection before page access or reset. It p
 sign-in. Trust matching build hashes from the local check and this check with `installed=match` for tool
 definitions. Require `act=field_state` for field checks.
 
-Use `skills/setup/recovery.md` to interpret preflight profile and owner states.
-For absent tools, stale connections, settings changes, build or tool errors, LOCK_PRESENT, BUSY
-or restored tabs, follow `skills/setup/recovery.md` before proceeding. Stop on unsafe
-permissions, symlinks (including a linked home) or unexpected errors. Never read credentials,
-profile files or old login data.
-
-Skip redundant resets and live checks on a verified connection in this conversation.
-Ask before reconnecting. Recheck tools, mode and build, then repeat **Visible verification**
-before use. Only for a routine reconnect to a healthy Shared Browser, keep its page and go
-straight to those visible checks with a fresh Snapshot. Discard old Refs and approvals.
+Use `skills/setup/recovery.md` for preflight profile and owner states, LOCK_PRESENT, BUSY,
+restored tabs and tool errors. Follow **Reconnect** in that guide for connection reuse,
+absent tools, stale connections, settings changes or build errors. Stop on unsafe permissions,
+symlinks (including a linked home) or unexpected errors. Never read credentials, profile
+files or old login data.
 
 ## Before closing tabs
 

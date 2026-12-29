@@ -329,7 +329,13 @@ test("login hands off to one saved visit and visible checks even when the probe 
   const login = body("login/SKILL");
   const guide = body("setup/sign-in");
   expect(login).toContain(`${plugin}/skills/setup/sign-in.md`);
-  expect(login).not.toMatch(/\bVALID\b|auth status --live/);
+  expect(login).not.toContain("auth status --live");
+  expect(guide).toContain("**Reconnect**");
+  expect(guide).toContain("skills/setup/recovery.md");
+  const reconnect = section(body("setup/recovery"), "Reconnect");
+  expect(reconnect).toContain("skills/setup/sign-in.md");
+  expect(reconnect).toContain("**Before closing tabs**");
+  expect(reconnect).toContain("**Visible verification**");
   for (const name of ["Before closing tabs", "Visible verification"]) expect(login).toContain(`**${name}**`);
   const before = section(guide, "Before closing tabs");
   expect(before).toContain("`auth status`");

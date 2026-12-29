@@ -164,26 +164,37 @@ export class Browser {
       `${head} ${mode}. Verify sign-in and Agency selection before protected actions.${this.#tabs ? ` ${this.#tabs.first}` : ""}${this.#activity.take(true)}`,
     );
   }
+  async #refuse(cmd: Act | Snapshot) {
+    if ("steps" in cmd && this.#expired)
+      return (await import("../validation.ts")).refusal(this.#blocked, true);
+    return fail(this.#blocked);
+  }
   async #local(cfg: Config, cmd: Act | Snapshot) {
     if (!this.#tabs && "steps" in cmd && cmd.steps[0]?.op === "field_state") {
       const { refusal } = await import("../validation.ts");
       return refusal("Field state needs a current snapshot.");
     }
     const tabs = this.#tabs ?? (await this.#open(cfg));
+    let outcome: Outcome | undefined;
     try {
-      if (tabs.gone) return fail(WINDOW_LOST);
-      const result = await tabs.execute(cmd);
+      if (!tabs.gone) outcome = await tabs.execute(cmd);
+    } finally {
       if (tabs.live.expired) {
         this.#expired = true;
-        this.#blocked = result.result?.error || result.error || "Check sign-in, then call browser_reset.";
+        const reason = this.#temporary
+          ? "Temporary session expired. Verify sign-in."
+          : "Saved sign-in expired. Check auth status --live.";
+        this.#blocked =
+          outcome?.result?.error ||
+          outcome?.error ||
+          (tabs.gone ? `${reason} ${WINDOW_LOST}` : "Check sign-in, then call browser_reset.");
       }
-      return result;
-    } finally {
       if (tabs.gone) {
         this.#blocked ||= WINDOW_LOST;
         await this.#retire().catch(() => {});
       } else if (tabs.live.expired) await this.#retire();
     }
+    return outcome ?? this.#refuse(cmd);
   }
   async #route(cmd: Command) {
     const cfg = config(this.#workspace);
@@ -220,11 +231,7 @@ export class Browser {
   }
   async #run(cmd: Command): Promise<Outcome> {
     try {
-      if (!("reload_auth" in cmd) && this.#blocked) {
-        if ("steps" in cmd && this.#expired)
-          return (await import("../validation.ts")).refusal(this.#blocked, true);
-        return fail(this.#blocked);
-      }
+      if (!("reload_auth" in cmd) && this.#blocked) return await this.#refuse(cmd);
       if ("steps" in cmd) {
         const { refusal, validateAct } = await import("../validation.ts");
         const reason = validateAct(cmd);
