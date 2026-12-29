@@ -80,3 +80,55 @@ repetitions each gave median CLI counts of 6/6/8/5/3 for baseline preview
 and 5/5/7/4/3 for single finish. MCP counts stayed at 4/4/4/0/4. The removed
 preview explains the difference. These fixtures cannot establish any change
 in model-initiated follow-ups or billed tokens.
+
+## Offline Jira reads
+
+On Linux with Node 24 and locked dependencies in both checkouts, run the
+candidate's driver twice. Replace `../base` with the baseline checkout path.
+
+```sh
+node tests/jira-benchmark.ts ../base baseline
+node tests/jira-benchmark.ts .
+```
+
+Each process uses a temporary private home, a synthetic attachment grant
+and a fresh workspace ID per journey. The last argument selects the expected
+baseline behavior for invalid identity and overlap. One warm-up per row
+precedes 21 measured runs. These results compare c8fd0c52 → db667f75 on
+Node 24.24.0. Counts are constant per run. Times are median / nearest-rank
+p95 in milliseconds, rounded to two decimals.
+
+| Journey | Commands | Runner calls | Reply bytes | Writes | Elapsed before → after | Lock before → after |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Complete issue | 1 | 1 | 184 | 0 | 0.29/0.62 → 0.35/0.67 | 0 |
+| Partial comments | 1 | 2 | 203 | 0 | 0.20/0.26 → 0.21/0.39 | 0 |
+| Partial, invalid site | 1 | 2 → 1 | 135 | 0 | 0.05/0.10 → 0.07/0.13 | 0 |
+| Ordinary pages after edit | 2 | 2 | 7298 | 0 | 1.68/2.27 → 1.97/2.30 | 0 |
+| Saved pages and close | 3 | 1 | 7513 → 7519 | 4 | 1.56/1.74 → 2.42/2.93 | 1.20/1.35 → 1.50/1.87 |
+| Denied link, retry and close | 4 | 2 | 461 → 464 | 6 → 5 | 0.84/1.00 → 1.59/1.86 | 0.38/0.46 → 0.82/0.98 |
+| Overlapping questions and close | 3 → 4 | 1 → 2 | 376 → 630 | 3 → 6 | 11.14/11.28 → 12.54/12.94 | 10.79/10.90 → 1.18/1.42 |
+| Attachment metadata | 1 | 2 | 236 | 0 | 0.14/0.20 → 0.12/0.15 | 0 |
+
+Commands count in-process `ticket` invocations including refusals and
+closure. Bytes sum UTF-8 answers and error messages. Runner calls count
+simulated acli commands. No HTTP requests, model calls or live sign-in
+occur. Timings include assertions, fixture replies and instrumentation,
+excluding startup and home setup. Writes count successful regular-file
+syncs. Lock time sums intervals from first observing a held lock in
+`/proc/self/fdinfo` during a file status check through closing its descriptor.
+This estimate misses acquisition and some initial work. The 250 ms lock
+wait limit and 60 second read budget are limits, separate from the timings.
+
+The overlap fixture starts the second question inside the first simulated
+read and adds a 10 ms wait. The baseline refused all 21 second questions.
+All 21 reached the runner before the first returned on the candidate.
+Both cursors closed independently every time. See `ticket-workers.test.ts`
+for separate processes, lost replies and cancellation. Neither build
+retried a spent key, labeled an invalid site's rule approved or read
+attachment content. Partial comments stayed visibly incomplete. A field
+label in the display cannot establish a run verdict.
+
+Ordinary paging mixed the old beginning with the new ending in every run.
+Saved question pages preserved the original ending. These fixtures cannot
+establish how often edits occur or justify a cache. Check current evidence
+separately for grading. No live speed or cost conclusions follow.
