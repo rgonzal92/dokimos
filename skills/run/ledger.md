@@ -11,12 +11,15 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
 - **Seed once.** Every mapped rule, suggested value and omitted item enters
   the plan, so copy none of them. A `context` lookup with `--seed` already did
   this. Trust the `Seeded` line only outside the evidence fences.
-  After a duplicate or interruption, check the exact ID, ticket and target
-  or diff base with
+  After an interruption, lost reply, duplicate ID or publication error,
+  check the exact ID, ticket and target or diff base with
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans "<plan>" --inspect`.
-  Stop on uncertainty. Never reseed a saved plan. Retry once with
+  Stop on any mismatch, uncertainty or missing or unreadable ledger.
+  Never reseed a saved plan or substitute another ID. Retry once with
   `--no-sync` only if the original attempt ended and inspection verified
-  no saved row. Wait for successful republication with
+  no saved row. Stop if that fails. Recover saved rows with the inventory
+  command below. If ticket text is still needed, use an authorized read.
+  Markdown may already exist. Fix the directory and wait for republication with
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans "<plan>"`
   before steps that need Markdown. Use `--diff "<base>"`
   in place of the target for branch changes, and repeat the packet's
