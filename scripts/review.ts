@@ -56,8 +56,12 @@ function creation(root: string, branch: string, repo: Repo, flags: Map<string, s
   return { baseRefName: base, baseRefOid: refs.get(baseName), headRefOid: refs.get(headName) };
 }
 function details(root: string, branch: string, repo: Repo, rest: string[]) {
-  if (rest.length > 1 || rest.some((id) => id.includes("://") && !id.startsWith(`${repo.url}/pull/`)))
-    throw new Refusal("Specify one PR in the current repository.");
+  const foreign = rest.find((id) => id.includes("://") && !id.startsWith(`${repo.url}/pull/`));
+  const extra = foreign ?? rest[1];
+  if (extra !== undefined)
+    throw new Refusal(
+      `Specify one PR in the current repository. Unexpected argument ${JSON.stringify(extra.slice(0, 100))}.`,
+    );
   const fields = "baseRefName,baseRefOid,headRefName,headRefOid,isCrossRepository";
   const pr = JSON.parse(read(root, "gh", "pr", "view", ...rest, "--json", fields));
   if (pr.isCrossRepository !== false || pr.headRefName !== branch)
@@ -102,9 +106,14 @@ function verify(project: string, cwd: string, action: string, args: string[], ov
   )
     throw new Refusal("PR base differs from the local base. Fetch origin and recheck.");
 }
+const redirect = /^(?:&>>?|\d?(?:<<<|<<-?|<>|>>|>\||[<>])&?)$/;
 function commands(text: string) {
   const script = text.replace(/<<-?\s*(['"]?)(\w+)\1[ \t]*\n.*?^\t*\2$/gms, "").replace(/\\\n/g, "");
-  return script.match(/#[^\n]*|[;&|()\n]+|(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^;&|()\s'"\\])+/g) ?? [];
+  return (
+    script.match(
+      /#[^\n]*|&>>?|\d?(?:<<<|<<-?|<>|>>|>\||[<>])&?|[;&|()\n]+|(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^;&|()<>\s'"\\])+/g,
+    ) ?? []
+  );
 }
 function unquote(token: string) {
   return token.replace(
@@ -119,16 +128,29 @@ export function review(project: string, event: HookEvent) {
   let cwd = resolve(event.cwd ?? project, input?.workdir ?? ".");
   let override = !!process.env.GH_REPO;
   let words: string[] = [];
+  // Holds a redirect and its target, which return to the command if a substitution leaves them unclear.
+  let pending: string[] = [];
   for (const token of [...commands(script), ";"]) {
     if (token.startsWith("#")) continue;
+    if (redirect.test(token)) {
+      if (pending.length === 1) words.push(...pending);
+      pending = [token];
+      continue;
+    }
     if (!/^[;&|()\n]/.test(token)) {
+      if (pending.length === 1) {
+        pending.push(token);
+        continue;
+      }
       if (!words.length && /^(?:GH_REPO|GIT_DIR|GIT_WORK_TREE)=/.test(token)) override = true;
       if (words.length || !/^(?:then|if|elif|else|do|!|env|command|exec|sudo|--)$|^\w+=/.test(token))
         words.push(unquote(token));
       continue;
     }
+    if (pending.length === 1 || (token.startsWith("(") && pending[1]?.endsWith("$"))) words.push(...pending);
     const [cmd, ...args] = words;
     words = [];
+    pending = [];
     if (cmd === "cd" && args.length) cwd = resolve(cwd, args.at(-1) ?? ".");
     if (!cmd || basename(cmd) !== "gh") continue;
     const i = args.indexOf("pr"),
