@@ -210,7 +210,18 @@ it("leaves private storage untouched when the launcher gets the request without 
     });
   const digest = hash("sha256", readFileSync(join(bare, "package-lock.json")));
   expect(call("--check").stdout).toBe(`APPROVAL_REQUIRED ${digest}\n`);
-  expect(call("--request-install", digest).status).toBe(1);
+  for (const args of [
+    ["--request-install", digest],
+    ["setup", "--request-install", digest],
+    ["preflight", "--json", "--request-install", digest],
+    [`--request-install=${digest}`],
+  ]) {
+    const result = call(...args);
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toMatch(
+      /^Nothing was installed because the Guard \(the approval hook\) did not review/,
+    );
+  }
   expect(existsSync(data)).toBe(false);
 });
 

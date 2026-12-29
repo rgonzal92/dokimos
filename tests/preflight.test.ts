@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readlinkSync,
   rmSync,
   symlinkSync,
@@ -45,6 +47,88 @@ test("an uninstalled runtime reports only the required approval and leaves all s
   });
   expect(existsSync(data)).toBe(false);
   expect(existsSync(join(cwd, ".dokimos"))).toBe(false);
+});
+const launch = resolve("src/surface/launch.ts");
+const lock = "0".repeat(64);
+test.each<[string, RegExp, () => string[]]>([
+  [
+    "shared storage",
+    /belongs to you/,
+    () => {
+      mkdirSync(join(home, "data"));
+      chmodSync(join(home, "data"), 0o777);
+      return args;
+    },
+  ],
+  ["another command before installation", /not installed/, () => ["doctor"]],
+  ["a missing npm", /^npm did not run/, () => [...args, "--jira"]],
+  ["a changed lock", /lock does not match/, () => ["--install", lock]],
+  ["a missing lock", /lock does not match/, () => ["--install"]],
+  ["extra arguments", /--help/, () => ["--check", "extra"]],
+])("setup names the failed check for %s without private paths", (_name, hint, prepare) => {
+  const data = join(home, "data");
+  const { status, stdout, stderr } = command(launch, data, cwd, ...prepare());
+  expect(status).toBe(1);
+  const shown: string = stdout ? JSON.parse(stdout).hint : stderr.trim();
+  expect(shown).toMatch(hint);
+  expect(shown).not.toContain(home);
+});
+test.each([
+  ["a data folder with no parent", "missing/data", "app"],
+  ["a data folder inside the project", "app/data", "app"],
+  ["a missing project", "data", "gone"],
+  ["a project that is a file", "data", "app/file"],
+])("setup explains %s", (_name, data, project) => {
+  writeFileSync(join(cwd, "file"), "");
+  const result = command(launch, join(home, data), join(home, project), ...args);
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stdout)).toEqual({
+    status: "blocked",
+    hint: expect.stringMatching(/^Dokimos cannot use this project or plugin data path/),
+  });
+  expect(existsSync(join(home, data))).toBe(false);
+});
+test("setup asks for a newer Node.js before checking anything else", () => {
+  const old = `data:text/javascript,Object.defineProperty(process,"versions",{value:{...process.versions,node:"22.9.0"}})`;
+  const result = command("--import", old, launch, join(home, "data"), cwd, ...args);
+  expect(JSON.parse(result.stdout).hint).toMatch(/^Dokimos needs Node\.js 24/);
+});
+test.each([
+  ["a failed package download", "exit 1", /^npm could not install/],
+  ["packages that npm settings left out", "exit 0", /^npm finished, but the installed packages/],
+])("setup explains %s without repeating what npm printed", (_name, ending, hint) => {
+  const data = join(home, "data");
+  const digest = JSON.parse(command(launch, data, cwd, ...args).stdout).lock;
+  const script = `#!/bin/sh\necho synthetic-token\necho synthetic-token >&2\n${ending}\n`;
+  writeFileSync(join(home, "npm"), script, { mode: 0o700 });
+  const result = spawnSync(process.execPath, [launch, data, cwd, "--install", digest], {
+    encoding: "utf8",
+    env: { HOME: home, PATH: home },
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(hint);
+  expect(result.stdout + result.stderr).not.toContain("synthetic-token");
+  expect(readdirSync(data)).toEqual([]);
+});
+test("setup explains a data folder it cannot create", () => {
+  const parent = join(home, "locked");
+  mkdirSync(parent, { mode: 0o500 });
+  const digest = JSON.parse(command(launch, join(parent, "data"), cwd, ...args).stdout).lock;
+  const result = command(launch, join(parent, "data"), cwd, "--install", digest);
+  expect(result.stderr).toMatch(/^The plugin data folder/);
+});
+test.each([
+  ["no arguments", []],
+  ["--help", ["--help"]],
+  ["-h", ["-h"]],
+  ["a command's --help", ["find", "--help"]],
+])("usage is available before installation for %s", (_name, argv) => {
+  const data = join(home, "data");
+  const result = command(launch, data, cwd, ...argv);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("setup preflight --json");
+  expect(result.stdout).toContain("--request-install LOCK");
+  expect(existsSync(data)).toBe(false);
 });
 function repo() {
   expect(
