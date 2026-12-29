@@ -1,10 +1,10 @@
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import type { Plan } from "../src/core/plan/index.ts";
-import { connectLedger } from "../src/store/db.ts";
+import { connectLedger, connectMap } from "../src/store/db.ts";
 import { readPlan } from "../src/store/plans.ts";
 
 const script = `
@@ -14,7 +14,7 @@ registerHooks({load(url, context, next) {
     'export const installed=()=>true,sandboxed=()=>()=>process.env.ISSUE'};
   if (!process.env.REPLIES||!url.endsWith("/src/store/read-process.ts")) return next(url,context);
   return {format:"module",shortCircuit:true,source:
-    'const rows=JSON.parse(process.env.REPLIES); export const runReader=()=>({status:0,stdout:JSON.stringify({outcome:"ok",text:"",data:rows.shift()})})'};
+    'const rows=JSON.parse(process.env.REPLIES); export const runReader=()=>({status:0,stdout:JSON.stringify({outcome:"ok",text:"",data:rows.shift()})}),readAsync=runReader'};
 }});
 await import(process.argv[1]);
 `;
@@ -356,4 +356,60 @@ test("two full selections keep all 300 parents and their trials when the saved p
   } finally {
     db.close();
   }
+});
+
+test("a missing Source Map accounts for every unchecked target until the next sync", () => {
+  const { run, args, file, cwd } = scenario();
+  const context = (...options: string[]) => run(undefined, "context", ...args, ...options);
+  const inventory = () => JSON.parse(context("--inventory").split("\n")[1] ?? "");
+  expect(inventory().gaps).toEqual([expect.stringContaining("2 targets unchecked")]);
+  expect(context()).toContain("2 targets unchecked");
+  file("Pages.tsx", 'function One(){return <input required/>} const a=<Route path="/one" element={<One/>}/>');
+  run(undefined, "map", "sync");
+  expect(inventory().pages.map((p: { route: string }) => p.route)).toEqual(["/one"]);
+  renameSync(join(cwd, ".dokimos/ledger.db"), join(cwd, ".dokimos/offline.db"));
+  file("ticket", "/two /one");
+  const withoutHistory = inventory();
+  expect(withoutHistory.pages).toMatchObject([{ route: "/one" }]);
+  expect(withoutHistory.gaps).toContainEqual(expect.stringContaining("Ledger unavailable"));
+});
+
+test.each([
+  ["1", true],
+  ["not-a-number", false],
+  ["", false],
+] as const)("only a verified revision mismatch stops later reads (%s)", (revision, stop) => {
+  const { run, args, cwd } = scenario();
+  const db = connectMap(join(cwd, ".dokimos/map.db"));
+  try {
+    db.prepare("INSERT INTO meta VALUES('generation',?),('extraction_revision',?)").run(
+      "b".repeat(64),
+      revision,
+    );
+  } finally {
+    db.close();
+  }
+  const result = run(undefined, "context", ...args);
+  if (stop) expect(result).toMatch(/extraction changed.*2 targets unchecked/);
+  else expect(result.match(/Gap: Could not read/g)).toHaveLength(2);
+});
+
+test("an unavailable map cannot hide a later invalid path from a diff", () => {
+  const { cwd, file, run } = scenario();
+  const root = join(cwd, "source");
+  file(
+    ".dokimos/config.toml",
+    '[app]\nbase_url="https://app.test"\n[[repos]]\nid="ui"\nrole="frontend"\nroot="source"\n',
+  );
+  execFileSync("git", ["clone", "-q", "--shared", "--no-checkout", process.cwd(), root]);
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: root, input: "", encoding: "utf8" }).trim();
+  file("source/a.tsx", "");
+  file("source/b::invalid.tsx", "");
+  git("add", "a.tsx", "b::invalid.tsx");
+  const empty = git("mktree");
+  for (const extra of [[], ["--inventory"]])
+    expect(() => run(undefined, "context", "--diff", empty, "--no-sync", ...extra)).toThrow(
+      "Context needs only",
+    );
 });

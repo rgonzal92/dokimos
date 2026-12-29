@@ -13,9 +13,12 @@ function create(folder: number, name: string) {
   }
 }
 
+export class MissingDatabase extends Error {}
+
 function check(path: string, required: boolean) {
   const info = lstatSync(path, { throwIfNoEntry: false });
-  if (info ? !safeFile(info) : required) throw new Error("Unsafe database or journal.");
+  if (!info && required) throw new MissingDatabase();
+  if (info && !safeFile(info)) throw new Error("Unsafe database or journal.");
   return info;
 }
 

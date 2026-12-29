@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as v from "valibot";
 import { loadConfig } from "../src/core/config.ts";
-import { mapQuery } from "../src/core/models.ts";
 import { checked, type Plan, render, seed, select, update } from "../src/core/plan/index.ts";
 import { publishText } from "../src/core/private.ts";
 import { fetchVersions } from "../src/gitlab/client.ts";
@@ -13,10 +10,10 @@ import { connectLedger, write } from "../src/store/db.ts";
 import { linkPlan, readPlan, savePlan } from "../src/store/plans.ts";
 import { readRun, startRun } from "../src/store/report.ts";
 import { paths, refresh } from "../src/surface/map-cli.ts";
-import { answer } from "../src/surface/map-lookup.ts";
-import type { Answer } from "../src/surface/map-report.ts";
+import { contextReaders, readInventories } from "../src/surface/map-lookup.ts";
 
 const targets = Array.from({ length: 20 }, (_, i) => `/page${i}`);
+const overlap = targets.map((_, i) => `InputGroup${i}`);
 function setup() {
   mkdirSync(".dokimos", { mode: 0o700 });
   writeFileSync(
@@ -35,6 +32,11 @@ id="web"
 `,
   );
   writeFileSync(
+    "Shared.tsx",
+    overlap.map((name, i) => `function ${name}(){return <input name="field${i}" required/>}`).join("\n") +
+      `\nfunction Shared(){return <>${overlap.map((name) => `<${name}/>`).join("")}</>}\nconst shared=<Route path="/shared" element={<Shared/>}/>`,
+  );
+  writeFileSync(
     "Pages.tsx",
     targets
       .map((_, i) => `export function P${i}(){return <input required maxLength={${i + 1}}/>}`)
@@ -50,25 +52,17 @@ function record(key: string, start: number) {
   series.push(performance.now() - start);
   samples.set(key, series);
 }
-async function maps(width: number) {
-  const { map, ledger } = paths();
-  const data: Answer[] = [];
+async function maps(width: number, items: string[]) {
   const start = performance.now();
-  for (let i = 0; i < targets.length; i += width) {
-    const batch = targets.slice(i, i + width);
-    data.push(
-      ...(width === 1
-        ? batch.map((target) => answer(map, ledger, { mode: "context", target, inventory: true }))
-        : await Promise.all(batch.map(grouped))),
-    );
-  }
-  record(`lookup${width}`, start);
+  const jobs = contextReaders(paths(), items, true, true);
+  const data = width === 1 ? jobs.map((job) => job.sync()) : await readInventories(jobs);
+  record(`lookup${width}.${items === overlap ? "overlap" : "disjoint"}`, start);
   const generation = new Set<string>();
   for (const [i, a] of data.entries()) {
     assert.equal(a.outcome, "ok", a.text);
     const d = a.data as { generation: string; pages: { route: string }[] };
     assert(
-      d.pages.some((page) => page.route === targets[i]),
+      d.pages.some((page) => page.route === (items === overlap ? "/shared" : targets[i])),
       a.text,
     );
     assert(d.generation);
@@ -77,27 +71,6 @@ async function maps(width: number) {
   assert.equal(generation.size, 1);
   return data;
 }
-function grouped(target: string): Promise<Answer> {
-  const q = { ...v.parse(mapQuery, { mode: "context", target }), inventory: true };
-  return new Promise((resolve, reject) => {
-    const file = join(import.meta.dirname, "../dist/map/map-report.mjs");
-    const child = execFile(
-      process.execPath,
-      [file],
-      { timeout: 250, killSignal: "SIGKILL", maxBuffer: 1048576, encoding: "utf8" },
-      (error, stdout) => {
-        if (error) return reject(error);
-        try {
-          resolve(JSON.parse(stdout));
-        } catch (e) {
-          reject(e);
-        }
-      },
-    );
-    child.stdin?.end(JSON.stringify({ ...paths(), q }));
-  });
-}
-
 function fixture() {
   const base = seed("sample", "QA-1", {}, { now: 1, build: "seed", ticket: "QA-1" });
   return update(base, {
@@ -217,13 +190,39 @@ try {
   process.env.HOME = root;
   setup();
   await refresh();
+  writeFileSync(
+    "memory.cjs",
+    'process.on("exit",()=>require("node:fs").appendFileSync("samples",process.resourceUsage().maxRSS+"\\n"))',
+  );
+  process.env.NODE_OPTIONS = "--require=./memory.cjs";
+  for (const items of [targets, overlap]) {
+    for (const width of [1, 2]) {
+      writeFileSync("samples", "");
+      const records = await maps(width, items);
+      const rss = readFileSync("samples", "utf8").trim().split("\n").map(Number);
+      assert.equal(rss.length, 20);
+      const peaks = rss.map((value, i) => value + (width === 2 && i % 2 === 1 ? (rss[i + 1] ?? 0) : 0));
+      console.log(
+        items === overlap ? "overlap" : "disjoint",
+        width,
+        "peak child KiB",
+        Math.max(...peaks),
+        "reply bytes",
+        records.reduce((n, r) => n + Buffer.byteLength(JSON.stringify(r)), 0),
+      );
+    }
+  }
+  delete process.env.NODE_OPTIONS;
+  samples.clear();
   for (let i = 0; i < rounds; i++) {
     const order = i % 2 ? [2, 1] : [1, 2];
     assert.deepEqual(deploy(i, order[0] === 2), deploy(i, order[1] === 2));
     assert.deepEqual(planRun(i, order[0] === 2), planRun(i, order[1] === 2));
-    const a = await maps(order[0] ?? 1);
-    const b = await maps(order[1] ?? 2);
-    assert.deepEqual(a, b);
+    for (const items of [targets, overlap]) {
+      const a = await maps(order[0] ?? 1, items);
+      const b = await maps(order[1] ?? 2, items);
+      assert.deepEqual(a, b);
+    }
   }
   for (const [key, series] of samples) {
     series.sort((a, b) => a - b);

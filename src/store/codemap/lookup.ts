@@ -4,7 +4,7 @@ import { matches } from "../../core/endpoints.ts";
 import { codeSymbol } from "../../core/models.ts";
 import { shown } from "../../core/sanitize.ts";
 import { reusableIntent } from "../_bounds.ts";
-import { verifiedSnapshot } from "../_open.ts";
+import { MissingDatabase, verifiedSnapshot } from "../_open.ts";
 import { ledgerSchema, mapSchema } from "../_schema.ts";
 import { existingTests, mappedRoute, pageHints, pageMemories } from "../navigation.ts";
 import { claims } from "./lookup-grants.ts";
@@ -372,22 +372,38 @@ function optionalLedger(path: string) {
   }
 }
 
+export class MapUnavailable extends Error {
+  readonly reason: "absent" | "incompatible";
+  constructor(reason: "absent" | "incompatible") {
+    super();
+    this.reason = reason;
+  }
+}
+
+function snapshot(path: string) {
+  try {
+    return verifiedSnapshot(path, mapSchema);
+  } catch (error) {
+    if (error instanceof MissingDatabase) throw new MapUnavailable("absent");
+    throw error;
+  }
+}
+
 export function readMap<T>(
   path: string,
   maxNodes: number,
   ledgerPath: string | undefined,
   read: (map: Lookup) => T,
 ) {
-  const db = verifiedSnapshot(path, mapSchema);
+  const db = snapshot(path);
   const ledger = ledgerPath ? optionalLedger(ledgerPath) : undefined;
   try {
     const map = new SavedMap(db, maxNodes, path, ledger);
     if (ledgerPath && !ledger) map.gaps.add("Ledger unavailable. Requirements and Findings unknown.");
-    if (!map.generation || Number(map.meta("extraction_revision")) !== EXTRACTION_REVISION)
-      return {
-        text: "Map extraction changed. Run /dokimos:map (map sync) before lookup.",
-        outcome: "failed" as const,
-      };
+    const revision = map.meta("extraction_revision");
+    if (!map.generation || !/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision)))
+      throw new Error("Incomplete map. Run map sync before lookup.");
+    if (Number(revision) !== EXTRACTION_REVISION) throw new MapUnavailable("incompatible");
     return read(map);
   } finally {
     ledger?.close();

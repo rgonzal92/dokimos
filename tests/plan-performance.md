@@ -23,9 +23,33 @@ the parity checks after each operation.
 | Linked start | 1.236 / 2.118 | 0.960 / 1.264 |
 | Linked start export | 0.184 / 0.291 | 0.201 / 0.251 |
 
-| Operation | Sequential | Two concurrent |
-| --- | ---: | ---: |
-| 20 map targets | 1,300 / 1,386 | 671 / 720 |
+### CLI inventory readers
+
+The CLI starts one reader, then launches pairs. Each worker has a 250 ms
+deadline including startup and a 1 MiB limit in each direction. These
+measurements include request validation, launches and decoding. They exclude
+CLI startup, refresh and final inventory reconciliation. The 20 disjoint
+route targets each reach one Page. For the overlapping workload 20 distinct
+component names reach the same Page. The earlier route-only experiment
+(1,300 / 1,386 versus 671 / 720 ms) used a different scheduler.
+
+| 20 targets | Sequential ms | At most two ms | Sequential / paired reader peak KiB | Reply bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Disjoint | 1,242 / 1,339 | 718 / 758 | 70,312 / 140,260 | 41,818 |
+| Overlapping | 1,243 / 1,314 | 703 / 750 | 70,104 / 140,260 | 29,902 |
+
+Each operation launches 20 workers. All 30 alternating pairs per workload
+returned identical ordered replies including Generation, warnings,
+omissions and target-specific evidence. No reader missed its deadline
+in 2,400 timed launches. The memory probe runs separately before timing
+and checks the launch count. For each batch it sums the high-water marks
+reported by its workers and takes the largest such sum. This overestimates
+simultaneous resident memory when peaks occur at different times or
+pages are shared. It excludes the parent. Reply bytes count complete
+worker JSON before combining results. This experiment uses a stable
+Source Map with synthetic source files and no remote calls.
+
+### Deployment reads
 
 | Synthetic deployment consumers | Independent | Shared within purpose |
 | --- | ---: | ---: |
@@ -50,14 +74,21 @@ the parity checks after each operation.
   the new run link. Corresponding published files must agree byte for byte.
   The export rows bound the potential savings of skipping that work here.
   A real filesystem or a much larger plan could change the tradeoff.
-- Investigate two readers at a time on larger installations before changing
-  the default. Each round queries 20 distinct routes on one saved map.
-  The paired variant uses the same isolated graph reader, ledger, 250 ms
-  deadline per target and 1 MiB reply limit. It overlaps pairs of child
-  processes and preserves input order. The script compares complete replies
-  including omissions and warnings. It exercises a stable Generation with
-  no forced timeouts or concurrent refresh. The shorter elapsed time costs
-  concurrent processes and does not remove any of the 20 launches.
+- Use at most two simultaneous readers for multi-target CLI inventories.
+  Both median and p95 fell on both workloads. The cost was roughly one
+  additional reader in memory, within 2.1 times the serial reader peak
+  on each workload. Larger graphs could cost more. The initial solo read
+  lets a missing Source Map or verified Extraction Revision mismatch
+  stop a command after one worker. A new command tries again. Plain
+  Context Packets stop at the output limit, and single-target, MCP and
+  run-start inference reads stay synchronous.
+- The CLI tests in `context-replies.test.ts` and `plan-variants.test.ts`
+  check interrupted workers, a changed Generation, out-of-order returns,
+  replies over 1 MiB, a blocked reader, map loss during a pair, optional
+  missing history, invalid targets and recovery after sync. A timeout or
+  transient failure leaves other targets available. Cancellation and
+  Generation conflicts return no partial success. The tests check that
+  workers have exited when the CLI returns.
 - Keep goal inference and run start independent. One configured deployment
   read uses two synthetic GitLab requests, one deployment and one merge
   request list. Goal inference can skip that read entirely. The experiment
