@@ -73,6 +73,8 @@ function describe(cfg: Config) {
   return `mode=default approval=${approval} headless=${cfg.browser.headless}${start}`;
 }
 
+const WINDOW_LOST =
+  "Window closed or crashed. Inspect what reached the site. Never replay an action. Call browser_reset.";
 const RESET = "Reset failed. Get approval before retrying browser_reset.";
 export class Browser {
   readonly #workspace: string;
@@ -168,11 +170,8 @@ export class Browser {
       return refusal("Field state needs a current snapshot.");
     }
     const tabs = this.#tabs ?? (await this.#open(cfg));
-    if (tabs.gone) {
-      await this.#retire();
-      return fail("Window closed or crashed. Call browser_reset.");
-    }
     try {
+      if (tabs.gone) return fail(WINDOW_LOST);
       const result = await tabs.execute(cmd);
       if (tabs.live.expired) {
         this.#expired = true;
@@ -180,7 +179,10 @@ export class Browser {
       }
       return result;
     } finally {
-      if (tabs.gone || tabs.live.expired) await this.#retire();
+      if (tabs.gone) {
+        this.#blocked ||= WINDOW_LOST;
+        await this.#retire().catch(() => {});
+      } else if (tabs.live.expired) await this.#retire();
     }
   }
   async #route(cmd: Command) {
