@@ -104,9 +104,8 @@ export function startPlan(data: unknown, context: ReturnType<typeof startContext
       return { opened, evidence };
     });
 }
-export function completedCases(db: Database, run: string, workspace = process.cwd()) {
-  const { results } = evaluateRun(db, run, workspace);
-  return results.filter((r) => r.verdict !== "BLOCKED").map((r) => r.c.id);
+export function completedCases({ results }: ReturnType<typeof evaluateRun>) {
+  return results.filter((r) => r.verdict !== "BLOCKED").map((r) => r.c);
 }
 function options(workspace: string, rollout: boolean): Options {
   return {

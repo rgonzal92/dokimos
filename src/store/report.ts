@@ -45,7 +45,7 @@ export function readRun(db: Database, run: string): Record<string, unknown>[] {
     return JSON.parse(event);
   });
 }
-function atRunPosition(db: Database, run: string, length: number) {
+export function atRunPosition(db: Database, run: string, length: number) {
   identifier(run);
   const position = db
     .prepare<[string], { count: number; last: number | null }>(
@@ -454,8 +454,13 @@ function proofReader(workspace: string, run: string) {
     return !!answers.get(path) && (!expected || answers.get(path) === expected);
   };
 }
+export function runSnapshot(db: Database, run: string, workspace = process.cwd()) {
+  const s = active(saved(db, run), run);
+  const grade = () => evaluate(s, proofReader(workspace, run));
+  return { start: s.start, batches: s.ids, length: s.events.length, grade };
+}
 export function evaluateRun(db: Database, run: string, workspace = process.cwd()) {
-  return evaluate(active(saved(db, run), run), proofReader(workspace, run));
+  return runSnapshot(db, run, workspace).grade();
 }
 export function finishRun(db: Database, run: string) {
   const events = saved(db, run),

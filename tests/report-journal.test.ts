@@ -86,7 +86,11 @@ test("a rejected pair issues no ID, a committed batch is claimed once, and a cra
 
 import * as v from "valibot";
 import { outcome } from "../src/core/models.ts";
-import { completedCases, report } from "../src/surface/report/index.ts";
+import { completedCases as completed, report } from "../src/surface/report/index.ts";
+
+function completedCases(...args: Parameters<typeof evaluateRun>) {
+  return completed(evaluateRun(...args)).map((c) => c.id);
+}
 
 const counts = { console: 0, page: 0, http: 0, graphql_checked: 0, graphql_errors: 0, graphql_incomplete: 0 };
 function result(screenshot: string, overrides: Record<string, unknown> = {}) {
