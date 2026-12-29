@@ -320,7 +320,40 @@ test("separate formatting around a plain space preserves the whole displayed cri
   const ticket = live("", doc(paragraph(text("Show", "strong"), text(" "), text("tax", "em"))));
   expect(ticket.claims).toMatchObject([{ status: "Approved", expected: "Show tax" }]);
 });
-test("non-ASCII lookalike sites cannot claim a personal grant match", () => {
-  const result = authStatus(true, jira, () => "Site: Key.example.test");
-  expect(result).toBe("OK  acli authentication");
+test.each([
+  "Email: hidden@example.test",
+  "Site: Key.example.test",
+  "Site: jira.example.test\nSite: other.example.test",
+])("status without one usable Jira site cannot report grant matches (%#)", (reply) => {
+  expect(authStatus(true, jira, () => reply)).toBe(
+    "WARN  acli status succeeded but did not identify a single valid Jira site. Issue access unchecked.",
+  );
+});
+test("a reported site does not establish issue access or approve criteria on a denied read", () => {
+  const run = (args: string[]) => {
+    if (args[0] === "auth") return `Site: ${site}`;
+    throw new Error("private denial");
+  };
+  const status = authStatus(true, jira, run);
+  expect(status).toContain("OK  acli status succeeded. Issue access unchecked.");
+  expect(status).toContain(`Reported Jira site ${site}.`);
+  expect(readTicket(key, jira, null, { run })).toMatchObject({ failed: true, claims: [], site: "" });
+});
+test("offline presence does not report a successful sign-in", () => {
+  expect(authStatus(false, jira, () => `Site: ${site}`)).toBe("OK  acli present, authentication unchecked");
+});
+test.each([
+  ["ENOENT", "Jira unavailable. Missing acli."],
+  ["ETIMEDOUT", "Jira status timed out after 5 seconds"],
+  ["ENOBUFS", "Jira status invalid response"],
+  ["bad encoding", "Jira status invalid response"],
+  ["oversized", "Jira status invalid response"],
+  ["FAILED", "Jira status command failed"],
+])("failed Jira status stays private and distinct from a missing site (%s)", (code, reason) => {
+  const run = () => {
+    if (code === "bad encoding") return new TextDecoder("utf8", { fatal: true }).decode(Buffer.of(255));
+    if (code === "oversized") return "x".repeat(4 * 1024 * 1024 + 1);
+    throw Object.assign(new Error("private details"), { code });
+  };
+  expect(authStatus(true, jira, run)).toBe(`WARN  ${reason}`);
 });
