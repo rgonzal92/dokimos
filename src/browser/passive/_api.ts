@@ -2,6 +2,7 @@ import type { Page, Request, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
 import { normalizeRoute, pageRoute, recordId } from "../../core/endpoints.ts";
 import { isPrivate } from "../../core/sanitize.ts";
+import type { PointerGate } from "../types.ts";
 import { evaluate, observe, world } from "./_observe.ts";
 
 export type ApiCheck = {
@@ -38,6 +39,7 @@ const listen = `(() => {
     return matches.length===1 && matches[0].workerStart===0;
   };
   const expire=setTimeout(finish,30000);
+  return true;
 })()`;
 
 export function restriction(check: ApiCheck) {
@@ -69,20 +71,27 @@ function target(cfg: Config, url: string, path: string, route: string) {
 class Traffic {
   readonly #url: URL;
   #request?: Request;
-  #duplicate = false;
+  #ambiguous = false;
+  #dispatched = false;
   #finished = false;
   #status = 0;
-  constructor(url: URL) {
+  constructor(url: URL, live: ReadonlySet<Request>) {
     this.#url = url;
+    for (const req of live) {
+      if (this.#matches(req)) {
+        this.#ambiguous = true;
+        break;
+      }
+    }
   }
-  matches = (req: Request) => {
+  #matches(req: Request) {
     if (!["fetch", "xhr"].includes(req.resourceType())) return false;
     const url = new URL(req.url());
     return this.#url.pathname === url.pathname && this.#url.origin === url.origin;
-  };
+  }
   #start = (req: Request) => {
-    if (!this.matches(req)) return;
-    if (this.#request) this.#duplicate = true;
+    if (!this.#matches(req)) return;
+    if (this.#request || !this.#dispatched) this.#ambiguous = true;
     this.#request = req;
   };
   #response = (reply: Response) => {
@@ -91,10 +100,19 @@ class Traffic {
   #end = (req: Request) => {
     if (req === this.#request) this.#finished = true;
   };
-  async watch(page: Page, click: () => Promise<void>) {
-    page.on("request", this.#start).on("response", this.#response).on("requestfinished", this.#end);
+  get ambiguous() {
+    return this.#ambiguous;
+  }
+  dispatch: PointerGate = (phase) => {
+    if (this.#ambiguous) return false;
+    if (phase === "click") this.#dispatched = true;
+    return true;
+  };
+  async watch(page: Page, work: () => Promise<ApiResult>): Promise<ApiResult> {
     try {
-      await click();
+      page.on("request", this.#start).on("response", this.#response).on("requestfinished", this.#end);
+      const result = await work();
+      return this.#ambiguous ? { gap: "ambiguous" } : result;
     } finally {
       page.off("request", this.#start).off("response", this.#response).off("requestfinished", this.#end);
     }
@@ -102,7 +120,6 @@ class Traffic {
   result(page: Page, method: string, attributed: boolean): ApiResult {
     const req = this.#request,
       status = this.#status;
-    if (this.#duplicate) return { gap: "ambiguous" };
     if (!req || req.method() !== method || !this.#finished || status < 200 || status > 599)
       return { gap: "incomplete" };
     if (req.redirectedFrom() || req.redirectedTo() || (status >= 300 && status < 400))
@@ -116,36 +133,38 @@ class Traffic {
 export async function api(
   page: Page,
   cfg: Config,
-  active: Map<Request, unknown>,
+  active: ReadonlySet<Request>,
   check: ApiCheck,
   route: string,
-  click: () => Promise<void>,
+  action: { verify: () => Promise<void>; click: (dispatch: PointerGate) => Promise<void> },
 ): Promise<ApiResult> {
   const initial = page.url();
   const url = target(cfg, initial, check.path, route);
   if (!url) return { gap: "Unsupported API path. Open the selected Page on the application origin." };
-  const traffic = new Traffic(url);
-  const seen = () => [...active.keys()].some(traffic.matches);
-  if (seen()) return { gap: "ambiguous" };
-  const act = async () => {
-    if (seen() || initial !== page.url()) return;
-    await traffic.watch(page, click);
-  };
-  return observe<ApiResult>(
-    page,
-    act,
-    async (cdp) => {
-      const { context } = await world(cdp);
-      await evaluate(cdp, context, listen);
-      return async (complete) => {
-        if (!complete) {
-          await evaluate(cdp, context, "finish()");
-          return;
-        }
-        const clicked = await evaluate(cdp, context, `finish(${JSON.stringify(url.pathname)})`, true);
-        return traffic.result(page, check.method, clicked.value === true && initial === page.url());
-      };
-    },
-    () => ({ gap: "unavailable" }),
-  );
+  const traffic = new Traffic(url, active);
+  return traffic.watch(page, async () => {
+    await action.verify();
+    if (traffic.ambiguous) return { gap: "ambiguous" };
+    const act = async (ready: boolean) => {
+      if (!ready) return;
+      await action.verify();
+      if (traffic.ambiguous || initial !== page.url()) return;
+      await action.click(traffic.dispatch);
+    };
+    return observe<ApiResult>(
+      page,
+      act,
+      async (cdp, onCancel) => {
+        const { context } = await world(cdp);
+        if (!Number.isSafeInteger(context) || context <= 0) throw new Error();
+        onCancel(() => evaluate(cdp, context, "globalThis.finish?.()"));
+        if ((await evaluate(cdp, context, listen)).value !== true) throw new Error();
+        return async () => {
+          const clicked = await evaluate(cdp, context, `finish(${JSON.stringify(url.pathname)})`, true);
+          return traffic.result(page, check.method, clicked.value === true && initial === page.url());
+        };
+      },
+      () => ({ gap: "unavailable" }),
+    );
+  });
 }

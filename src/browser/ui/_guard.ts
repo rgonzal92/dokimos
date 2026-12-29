@@ -2,7 +2,7 @@ import type { JourneyStep } from "../../core/journey.ts";
 import { interaction } from "../../core/operations.ts";
 import { placed } from "../_frames.ts";
 import { clock, dispatchWindow } from "../_timeout.ts";
-import type { Step } from "../types.ts";
+import type { PointerGate, Step } from "../types.ts";
 import { area } from "./_area.ts";
 import type { Control, Controls } from "./_control.ts";
 import { verifyLearning } from "./_learn.ts";
@@ -122,10 +122,15 @@ export class Guard {
   #records = new Records();
   #plans: Plan[] = [];
   recheck?: (step: Step, destination?: string) => Promise<unknown>;
+  allowPointer?: PointerGate;
   sent = false;
   send(state: "waiting" | "start" = "start") {
     this.sent = true;
     this.#options.gesture?.(state);
+  }
+  #checkPointer(phase: "hover" | "click") {
+    if (this.allowPointer && !this.allowPointer(phase))
+      throw new UiError("A matching request already started.");
   }
   async #click(node: ElementHandle, end: number, verify: () => Promise<unknown>) {
     const press = (await retained(node, pressed)) as JSHandle<{
@@ -145,6 +150,7 @@ export class Guard {
         .catch(() => {});
       await verify();
       pressTimer = this.#clock.setTimeout(() => stop.abort(), Math.min(dispatchWindow, this.#remaining(end)));
+      this.#checkPointer("click");
       await node.click({ steps: 0, signal: stop.signal });
     } finally {
       this.#clock.clearTimeout(pressTimer);
@@ -322,6 +328,7 @@ export class Guard {
     await this.#ready(node, click, end);
     await verify();
     const timeout = Math.min(dispatchWindow, this.#remaining(end));
+    this.#checkPointer("hover");
     this.send("waiting");
     await node.hover({ timeout });
     if (!click) return;

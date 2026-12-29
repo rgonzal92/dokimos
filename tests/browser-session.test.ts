@@ -374,6 +374,45 @@ test("recorded API evidence observes a real submit, readback requests stop befor
   expect(status.result?.ok, JSON.stringify([status, seen])).toBe(true);
   expect(seen[1]).toEqual({ status: 200 });
 });
+test("a conflict while waiting for a covered API control stops the gesture before hover", async () => {
+  const { image, snapshot_id, run_id } = await order();
+  const target = image.match(/((?:f\d+)?e\d+) button Submit/)?.[1];
+  const cmd = v.parse(act, { run_id, snapshot_id, steps: [{ op: "click", target }] });
+  await page.locator("h1").click();
+  await page.evaluate(() => {
+    const cover = document.createElement("div");
+    cover.style.cssText = "position:fixed;inset:0";
+    cover.id = "cover";
+    document.body.append(cover);
+    document.addEventListener("mouseover", (event) => {
+      if (event.target instanceof HTMLButtonElement) {
+        document.title = "hovered";
+        void fetch("/api/orders", { method: "POST" });
+      }
+    });
+  });
+  const seen: unknown[] = [];
+  const before = hits;
+  const result = await afterClaim(
+    (claim) =>
+      live.executeRecorded(cmd, {
+        id: run_id,
+        pages: ["/orders"],
+        claim,
+        api: { method: "POST", path: "/api/orders", status: 200 },
+        status: (value) => seen.push(value),
+      }),
+    () =>
+      page.evaluate(async () => {
+        await fetch("/api/orders?before").then((r) => r.text());
+        document.getElementById("cover")?.remove();
+      }),
+  );
+  expect(seen).toEqual([{ gap: "ambiguous" }]);
+  expect(result).toMatchObject({ ok: false, steps_completed: 0 });
+  expect(await page.title()).toBe("");
+  expect(hits - before).toBe(1);
+});
 test("a recorded check binds a scan to the selected page without evidence from another frame", async () => {
   const { image, snapshot_id, run_id } = await order();
   const target = image.match(/((?:f\d+)?e\d+) button Add/)?.[1];

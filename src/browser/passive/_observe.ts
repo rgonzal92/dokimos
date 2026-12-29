@@ -18,28 +18,45 @@ export async function evaluate(cdp: CDPSession, contextId: number, expression: s
   return result;
 }
 
-type Prepare<T> = (cdp: CDPSession) => Promise<(complete: boolean) => Promise<T | undefined>>;
+type Cleanup = () => Promise<unknown>;
+type Prepare<T> = (
+  cdp: CDPSession,
+  onCancel: (cleanup: Cleanup) => void,
+) => Promise<(complete: boolean) => Promise<T | undefined>>;
 type Lost<T> = (reason: "unavailable" | "timeout") => T;
 export async function observe<T>(
   page: Page,
-  action: () => Promise<void>,
+  action: (ready: boolean) => Promise<void>,
   prepare: Prepare<T>,
   lost: Lost<T>,
 ) {
-  const session = page.context().newCDPSession(page);
-  const read = await bounded(session.then(prepare), 2000).catch(() => undefined);
+  const session = Promise.resolve().then(() => page.context().newCDPSession(page));
+  let preparing = true;
+  let cleanup: Cleanup | undefined;
+  const setup = session.then((cdp) => {
+    if (!preparing) return;
+    return prepare(cdp, (cancel) => {
+      if (!preparing) throw new Error();
+      cleanup = cancel;
+    });
+  });
+  const read = await bounded(setup, 2000).catch(() => undefined);
+  preparing = false;
   let completed = false;
   try {
-    await action();
+    await action(!!read);
     completed = true;
     if (!read) return lost("unavailable");
-    return (
-      (await bounded(read(true), 3000).catch((e) =>
-        lost(e instanceof Error && e.message === "timeout" ? "timeout" : "unavailable"),
-      )) ?? lost("unavailable")
-    );
+    try {
+      const result = await bounded(read(true), 3000);
+      cleanup = undefined;
+      return result ?? lost("unavailable");
+    } catch (e) {
+      return lost(e instanceof Error && e.message === "timeout" ? "timeout" : "unavailable");
+    }
   } finally {
-    if (read && !completed) await bounded(read(false), 2000).catch(() => {});
+    const stop = cleanup ?? (read && !completed ? () => read(false) : undefined);
+    if (stop) await bounded(stop(), 2000).catch(() => {});
     await bounded(
       session.then((cdp) => cdp.detach()),
       2000,
