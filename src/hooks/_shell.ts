@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { commands, type Operation } from "./_bash.ts";
 import { gitlab } from "./_gitlab.ts";
-import { installRequest, launcher } from "./_launcher.ts";
+import { installRequest, launcher, malformedRequest } from "./_launcher.ts";
 import { PathLimit, Paths, protectedRoot, tooLong } from "./_paths.ts";
 import { type Decision, humanOnly, jira } from "./_policy.ts";
 import { allowedHosts } from "./_settings.ts";
@@ -36,11 +36,14 @@ function check(words: string[], hosts: () => Set<string>, input: string): Decisi
   const [name, ...args] = words;
   const cmd = basename(name ?? "");
   const rest = args.join(" ");
+  const lock = args[args.indexOf("--install") + 1] ?? "";
   if (
+    args.includes("--install") &&
     (cmd === "dokimos" ||
+      /^[a-f0-9]{64}$/.test(lock) ||
+      (args[2] === "--install" && /[$\x60]/.test(lock)) ||
       (["node", "bash", "sh"].includes(cmd) &&
-        args.some((arg) => ["dokimos", "launch.ts", "node-runtime.mjs"].includes(basename(arg))))) &&
-    args.includes("--install")
+        args.some((arg) => ["dokimos", "launch.ts", "node-runtime.mjs"].includes(basename(arg)))))
   )
     return ["ask", `Confirm this direct Dokimos install. Review the lock fingerprint and command.\n${input}`];
   if (cmd === "glab") return gitlab(args);
@@ -114,10 +117,11 @@ export async function shell(input: unknown, root: string, cwd: string): Promise<
   const safe = launcher(argv, root, cwd);
   const reportRecord = safe && argv?.[3] === "report" && argv.includes("--record");
   if (!reportRecord && input.includes("console-raw")) return humanOnly;
+  const calls = ops.map((op) => (op.kind === "call" ? op.words : []));
+  const request = installRequest(input, argv, root, cwd) ?? malformedRequest(calls);
+  if (request?.[0] === "deny") return request;
   const decision = pathPolicy(ops, reportRecord) ?? risk;
   if (decision) return decision;
   if (unclear) return ["ask", "Bash syntax was unclear. Review the command."];
-  const request = installRequest(input, argv, root, cwd);
-  if (request) return request;
-  if (safe) return ["allow", "Safe Dokimos launcher command."];
+  return request ?? (safe ? ["allow", "Safe Dokimos launcher command."] : undefined);
 }

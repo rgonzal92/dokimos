@@ -15,10 +15,15 @@ PDF checks are user-only. Follow `skills/setup/pdf-check.md` and never run pdf-c
 ## 1. Prepare the Workspace
 
 Run `setup preflight --json`. On `approval_required` explain the private, locked npm
-installation with package scripts disabled. Run only `--request-install <hash>` with
-the exact fingerprint. The Guard must show the real `--install` command and fingerprint
-for approval. If missing, declined, unanswered or changed, stop. Never substitute a direct
-install, bypass certificate checks or install system tools. On READY rerun preflight.
+installation with package scripts disabled. Then run this as its own command from the project folder:
+```sh
+"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" --request-install <lock>
+```
+Replace only `<lock>`, unquoted. Add no `setup`, `cd`, variable, pipe, redirect, `; echo` or second command.
+The Guard must show the real `--install` command and fingerprint for approval. If it refuses the form,
+correct it and retry once. If approval is missing, declined, unanswered or changed, report that nothing
+was installed and stop. Never substitute a direct install, bypass certificate checks or install system
+tools. On READY rerun preflight.
 
 Require `status=ready` before collecting private details. This confirms Git exclusion.
 Never initialize Git. A ready preflight alone proves no browser access.
