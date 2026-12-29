@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { CDPSession, Frame, Page, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
 import { bounded } from "../_timeout.ts";
@@ -37,23 +38,21 @@ function unsafe(page: Page, cfg: Config, reply: Response, baseOnly: boolean) {
   return false;
 }
 
-function verified(reply: Response | null, pending: number) {
+function requireOk(reply: Response | null) {
   if (!reply?.ok()) {
     const code = reply ? `HTTP ${reply.status()}` : "no response";
     throw new HealthError(`Application returned ${code}. Cannot verify sign-in.`);
   }
-  if (pending) throw new HealthError("Verification did not finish.");
-  return "VALID" as const;
 }
 
-export async function verifyPage(page: Page, cfg: Config): Promise<"VALID" | "EXPIRED"> {
-  let expired = false;
-  const pending = new Set<object>();
+function watchVerification(page: Page, cfg: Config, pending: Set<object>, stop: AbortController) {
+  const cancel = () => stop.abort();
   const onResponse = (reply: Response) => {
-    expired ||= (allowed(cfg.app, reply.url()) && reply.status() === 401) || unsafe(page, cfg, reply, true);
+    if ((allowed(cfg.app, reply.url()) && reply.status() === 401) || unsafe(page, cfg, reply, true))
+      stop.abort("EXPIRED");
   };
   const onFrame = (frame: Frame) => {
-    expired ||= frame === page.mainFrame() && signInUrl(cfg.app, frame.url());
+    if (frame === page.mainFrame() && signInUrl(cfg.app, frame.url())) stop.abort("EXPIRED");
   };
   const started = (req: import("playwright-core").Request) => {
     if (["fetch", "xhr"].includes(req.resourceType()) && !noise(cfg.app, req.url())) pending.add(req);
@@ -66,26 +65,52 @@ export async function verifyPage(page: Page, cfg: Config): Promise<"VALID" | "EX
     .on("framenavigated", onFrame)
     .on("request", started)
     .on("requestfinished", done)
-    .on("requestfailed", done);
-  try {
-    const reply = await page.goto(cfg.app.base_url, { waitUntil: "domcontentloaded", timeout: 30000 });
-    const deadline = performance.now() + cfg.browser.settle_timeout_seconds * 1000;
-    do {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    } while (pending.size && performance.now() < deadline);
-    if (expired || !allowed(cfg.app, page.url(), true) || signInUrl(cfg.app, page.url())) return "EXPIRED";
-    return verified(reply, pending.size);
-  } catch (error) {
-    if (expired) return "EXPIRED";
-    if (error instanceof HealthError) throw error;
-    throw new HealthError("Cannot verify sign-in.");
-  } finally {
+    .on("requestfailed", done)
+    .on("close", cancel)
+    .on("crash", cancel);
+  return () =>
     page
       .off("response", onResponse)
       .off("framenavigated", onFrame)
       .off("request", started)
       .off("requestfinished", done)
-      .off("requestfailed", done);
+      .off("requestfailed", done)
+      .off("close", cancel)
+      .off("crash", cancel);
+}
+
+const time = {
+  now: () => performance.now(),
+  sleep: (ms: number, signal: AbortSignal) => sleep<void>(ms, undefined, { signal }),
+};
+export async function verifyPage(page: Page, cfg: Config, clock = time): Promise<"VALID" | "EXPIRED"> {
+  const stop = new AbortController();
+  const pending = new Set<object>();
+  const detach = watchVerification(page, cfg, pending, stop);
+  try {
+    const reply = await page.goto(cfg.app.base_url, { waitUntil: "domcontentloaded", timeout: 30000 });
+    const deadline = clock.now() + cfg.browser.settle_timeout_seconds * 1000;
+    const blocked = () => !allowed(cfg.app, page.url(), true) || signInUrl(cfg.app, page.url());
+    stop.signal.throwIfAborted();
+    if (blocked()) return "EXPIRED";
+    requireOk(reply);
+    let interval = 250;
+    do {
+      const remaining = Math.floor(deadline - clock.now());
+      if (remaining <= 0) break;
+      await clock.sleep(Math.min(interval, remaining), stop.signal);
+      interval = 50;
+    } while (pending.size);
+    stop.signal.throwIfAborted();
+    if (blocked()) return "EXPIRED";
+    if (pending.size) throw new HealthError("Verification did not finish.");
+    return "VALID";
+  } catch (error) {
+    if (stop.signal.reason === "EXPIRED") return "EXPIRED";
+    if (error instanceof HealthError) throw error;
+    throw new HealthError("Cannot verify sign-in.");
+  } finally {
+    detach();
   }
 }
 
