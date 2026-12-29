@@ -15,7 +15,7 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   check the exact ID, ticket and target or diff base with
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans "<plan>" --inspect`.
   Stop on any mismatch, uncertainty or missing or unreadable ledger.
-  Never reseed a saved plan or substitute another ID. Retry once with
+  Never reseed a saved plan or substitute another ID. For a seed, retry once with
   `--no-sync` only if the original attempt ended and inspection verified
   no saved row. Stop if that fails. Recover saved rows with the inventory
   command below. If ticket text is still needed, use an authorized read.
@@ -25,6 +25,12 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   in place of the target for branch changes, and repeat the packet's
   `--paste @file`.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans seed "<target>" --no-sync --name "<plan>"`
+- **Verify separate map evidence.** Before combining it with the saved plan,
+  verify the identity with `--inspect`, including `pasted` and `created_ms`.
+  Compare the full 64-digit hexadecimal `generation=` outside each map reply's
+  evidence fences with the inspected `generation`. For CLI details compare
+  the JSON `generation` field. Stop if either value is missing, invalid or
+  different, or if identity is uncertain. Never refresh or retry to bypass this check.
 - **Copy Obligation IDs exactly**, including suggested values. When a seed
   omits rows, continue the same saved plan with the printed `--after <cursor>`.
   Trust only Cursors outside the evidence fences. Start without a Cursor
@@ -34,7 +40,11 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   discovery budget and record unchecked rows as a Gap.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans ".dokimos/plans/<plan>.md" --inventory`
 - **Save** claims, cases and decisions. Use several saves for a large plan.
-  A case with a known ID replaces that case.
+  After a merge in save or confirm, or after recovering a lost reply, render
+  the plan again with `plans "<plan>"`. Read the current Markdown under Cases.
+  Use the surviving ID and check the links on its Checks line. Never reuse
+  a discarded ID. Saving a known ID replaces the case, so include every
+  intended link in `obligation_ids` and keep all other intended fields.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans save "<plan>" --record '<JSON>'`
 - **Finish** with `"final":true`. The save is refused while any Obligation is
   `unknown`, and it names them. Decide those, then save again.
@@ -126,7 +136,7 @@ wants manual confirmation of every inference.
 
 ## Confirm
 
-Record only the user's own answer. It changes the UNCONFIRMED row alone.
+Record only the user's own answer for each UNCONFIRMED case. Equivalent cases can merge.
 Send `intent` for a goal and the exact `expected` text for a rule, even
 when the user agrees with the proposal. Include the source of each answer.
 Answer in either order or send both together. A goal alone leaves the rule
@@ -134,6 +144,13 @@ open. Never promote a suggestion through `plans save`. For older plans,
 recheck any unconfirmed rule against current authority. No answer grants
 permission for a Live Effect.
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans confirm "<plan>" --record '[{"id":"C2","expected":"Delete is hidden","source":"No Delete for Viewers"}]'`
+
+If validation rejects a batch, it saves no answers from that batch. You can
+submit independent valid answers separately. For missing steps or a missing
+linked Page, correct the full UNCONFIRMED case with `plans save`, preserving
+prior answers and all intended links. Check the current IDs and resubmit
+the outstanding answers with `plans confirm`. For an uncertain write, use
+the recovery steps under Plan first. Starting a run never confirms a case.
 
 ## Check
 
@@ -150,8 +167,12 @@ each case listed as not checked.
 Choose a batch and record its start in one command.
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans start "<plan>" --run "<RUN>" --mode=regression`
 
-- `smoke` picks about 7 P0–P1 cases, `regression` 20 up to P2 and
-  `comprehensive` 20 of any priority. Use `--batch-size` for another size.
+- Choose the standalone mode explicitly. The filename never sets it.
+  `--mode=smoke` takes up to 7 P0–P1 cases, expanding for all eligible P0s.
+  The default `regression` takes up to 20 through P2. Use `--mode=comprehensive`
+  for up to 20 through P3, or name specific minor risks with `--cases`.
+  `--batch-size 0` keeps the mode default. A positive size can split P0,
+  as can either 20-case limit. Review deferred IDs in Gaps before continuing.
 - `--next-batch` continues after the cases with a live PASS or FAIL in this
   plan's runs. BLOCKED and automated cases stay in line, and so does a case
   whose steps, expected result, required evidence (`proof`), links or claim

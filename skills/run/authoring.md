@@ -115,7 +115,8 @@ Skip this lookup for /dokimos:test. Reuse its initial packet and seeded plan.
 If MCP is connected, use `map_query` with `mode="find"` and `target="<phrase>"` for a feature phrase.
 If MCP is offline, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" find -- "<phrase>"`.
 List several candidates and ask before planning if the match is ambiguous. Never guess a feature from an unrelated file.
-For a route or symbol, including one matched route, use `map_query` with `mode="context"` and `target="<target>"` when MCP is connected.
+Use search results only to choose the target. For a route or symbol with MCP connected, seed that target once with `plans seed` in the ledger guide. Then use `map_query` with `mode="context"` and `target="<target>"`.
+Pass `plan_id="<plan>"` on this and every follow-up `map_query`. Apply the ledger guide's identity and Generation checks before combining evidence.
 For a ticket or when MCP is offline, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<target>" --seed "<plan>"`. It also seeds the Coverage Ledger. Take `<plan>` from the naming rule of the command.
 For changes since a branch or commit, use `context --no-sync --diff "<base>" --seed "<plan>"` instead, with the same launcher.
 

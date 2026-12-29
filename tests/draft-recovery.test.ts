@@ -276,3 +276,39 @@ test("a ticket without targets uses its refresh or one verified saved map read a
   expect(cli("context", "/orders", "--seed", "bad", "--no-sync").stdout).toContain("generation=unavailable");
   expect(readFileSync(join(cwd, "calls"), "utf8")).toBe("worker ".repeat(4));
 }, 10000);
+
+test.each([
+  [{ steps: "" }, /Add steps/],
+  [{ pages: [] }, /Use a Page/],
+] as const)("a rejected batch saves neither answer until the author corrects %j", (missing, reason) => {
+  expect(cli("plans", "seed", "/orders", "--name", "demo", "--no-sync").status).toBe(0);
+  const write = (op: string, record: unknown) => cli("plans", op, "demo", "--record", JSON.stringify(record));
+  const first = {
+    id: "A",
+    status: "UNCONFIRMED",
+    priority: "P1",
+    intent: "CHECK BEHAVIOR",
+    obligation_ids: ["list"],
+    pages: ["/orders"],
+    steps: "Open orders",
+    source: "Suggestion",
+    expected: "List visible",
+  };
+  const second = { ...first, id: "B", steps: "Open filters", expected: "Filters visible" };
+  const draft = {
+    obligations: [{ id: "list", text: "Check list and filters", origin: "ai", page: "/orders" }],
+    cases: [first, { ...second, ...missing }],
+    final: true,
+  };
+  expect(write("save", draft).status).toBe(0);
+  const answers = [first, second].map(({ id, expected }) => ({ id, expected, source: "User" }));
+  const rejected = write("confirm", answers);
+  expect(rejected.status).toBe(1);
+  expect(rejected.stderr).toMatch(reason);
+  expect(cli("plans", "demo").status).toBe(0);
+  const markdown = () => readFileSync(file("plans/demo.md"), "utf8");
+  expect(markdown().match(/### [AB] · P1 · UNCONFIRMED/g)).toHaveLength(2);
+  expect(write("save", { cases: [second], final: true }).status).toBe(0);
+  expect(write("confirm", answers).status).toBe(0);
+  expect(markdown().match(/### [AB] · P1 · PLANNED/g)).toHaveLength(2);
+});
