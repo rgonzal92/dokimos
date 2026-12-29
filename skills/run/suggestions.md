@@ -1,16 +1,21 @@
 # Read-only suggestions and non-writing navigation
 
-For a safe read-only suggestion use a separate decision. Supply the
-   basis in `source` and proposed rule in `expected`. Set `conditions`,
-   `checkpoint` and `decision.revision` as separate nonempty strings. The
-   revision uses 1–64 ASCII letters, digits, dots, underscores or hyphens,
-   starting with a letter or digit. Use `-` or `_` between parts of a manual
-   label. Omit spaces and `|`. Each batch must use that exact revision.
-   Hold its assessment until the end question. If the user confirms this
-   exact rule in this run, reverify the context and include it in assessment,
+For a safe read, record a separate Suggestion with its basis in `source`,
+   the proposed rule in `expected`, verified `conditions` and the exact
+   `checkpoint`. Leave a Gap if any is blank or only `unknown`, `pending`,
+   `unverified` or `ambiguous`. Describe literal labels in context, for
+   example “The status reads Unknown”. Use a known application revision
+   in `decision.revision` and every batch, separate from the Dokimos build.
+   Follow the report guide for revision format and source.
+
+   Keep each observation pending until the end question. If the user
+   confirms this exact rule in this run, recheck the conditions and
+   deployment. Assess the original batch with the same four values,
    e.g. `"confirmation":{"expected":"No accessible Delete button","revision":"abc","checkpoint":"Item form","conditions":"Viewer"}`.
-   Otherwise block or collect fresh safe proof in a new Attempt. Confirmation
-   grants neither Intent nor permission for Live Effects.
+   Dokimos supplies the build. Resolve opening questions separately.
+   Missing or changed evidence leaves the Attempt BLOCKED. Never replay
+   an action to fill a Gap. Confirmation grants neither Case Intent nor
+   permission for Live Effects.
 
 ```json
 {"kind":"decision","case":"C2","attempt":1,"rule":"Suggestion","note":"User requested reproduction. Viewer verified. Read-only access allowed.","expected":"No accessible Delete button","source":"Similar form","authorized":true,"verified":true,"conditions":"Viewer","checkpoint":"Item form","revision":"abc"}

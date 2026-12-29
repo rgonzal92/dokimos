@@ -4,7 +4,7 @@ import type { act } from "../models.ts";
 import { request } from "./_admission.ts";
 import { hasCounts } from "./_grade.ts";
 import { activity, type State, selected } from "./_state.ts";
-import { type Batch, type Decision, type Entry, ensure, parse } from "./_types.ts";
+import { type Batch, type Decision, type Entry, ensure, parse, requireAdmission } from "./_types.ts";
 
 const text = v.string();
 const choice = v.strictObject({
@@ -27,23 +27,23 @@ export function inputs(data: unknown) {
   if (!data || typeof data !== "object" || !("kind" in data) || data.kind !== "checks") return request(data);
   const { batch, items } = parse(checks, data),
     e = request({ ...batch, kind: "batch" })[0];
-  ensure(
+  requireAdmission(
     e?.kind === "batch" && !batch.kind && !e.visit && items.length >= 2 && items.length <= 3,
     "Group two or three independent checks.",
   );
   e.checks = items.map(({ target, value, expected, ...item }) => {
-    ensure(target && value, "Bind a complete independent check.");
+    requireAdmission(target && value, "Bind a complete independent check.");
     return { case: item.case, attempt: item.attempt, expected, digest: digest(target, value, e.row) };
   });
   return [e];
 }
 export function verifyChecks(b: Batch, cmd: v.InferOutput<typeof act>) {
-  ensure(
+  requireAdmission(
     cmd.steps.length === b.checks.length && !cmd.burst && cmd.screenshot && cmd.snapshot_id === b.snapshot_id,
     "Check the selected row in order with a screenshot.",
   );
   for (const [i, step] of cmd.steps.entries())
-    ensure(
+    requireAdmission(
       step.op === "check" &&
         step.target &&
         step.value &&
@@ -79,24 +79,25 @@ function clean(s: State) {
     return false;
   return [...s.observed.values()].every((o) => !o.error && !activity(o).length && !o.errors_observed.length);
 }
-export function group(s: State, d: Decision, b: Batch) {
+export function group(s: State, d: Decision, b: Batch, opening = true) {
   const first = b.checks[0];
   if (!first) return;
-  ensure(
+  requireAdmission(
     first.case === d.case &&
       first.attempt === d.attempt &&
       first.expected === d.expected &&
       eligible(d, b) &&
-      clean(s),
+      (!opening || clean(s)),
     "Use independent checks on one verified row with no open decisions.",
   );
   const seen = new Set<string>(),
     steps = new Set<string>(),
     base = selected(s.start, d.case);
   for (const item of b.checks) {
+    requireAdmission(s.start.selected.includes(item.case), "Use a selected case for each check.");
     const c = selected(s.start, item.case);
     const prior = s.attempts.get(item.case)?.filter((a) => a.decision !== d) ?? [];
-    ensure(
+    requireAdmission(
       !seen.has(item.case) &&
         !steps.has(item.digest) &&
         c.intent === "CHECK BEHAVIOR" &&

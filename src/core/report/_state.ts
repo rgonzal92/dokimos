@@ -12,6 +12,7 @@ import {
   type Fault,
   type Observation,
   type Rollout,
+  requireAdmission,
   type Start,
 } from "./_types.ts";
 
@@ -237,7 +238,7 @@ export function stops(s: State, reset: Reset, c?: Case) {
     .flat()
     .filter((a) => a.fault || (a.assessment?.decisive && a.assessment.conclusion !== "uncertain"))
     .sort((a, b) => s.events.indexOf(a.decision) - s.events.indexOf(b.decision));
-  ensure(!attempts.some((a) => a.fault?.category === "safety"), runStop.safety);
+  requireAdmission(!attempts.some((a) => a.fault?.category === "safety"), runStop.safety);
   const prior: Attempt[] = [],
     byPage = new Map<string, Attempt[]>();
   if (c) for (const p of faultPages(c)) byPage.set(p, []);
@@ -247,7 +248,7 @@ export function stops(s: State, reset: Reset, c?: Case) {
     const f = a.fault;
     prior.push(a);
     if (f?.category === "unknown" || f?.category === "environment")
-      ensure(!consecutive(s.start, prior, f, reset), runStop[f.category]);
+      requireAdmission(!consecutive(s.start, prior, f, reset), runStop[f.category]);
     if (!c || blocked || pageBlocked) continue;
     for (const p of faultPages(selected(s.start, a.decision.case))) {
       const group = byPage.get(p);
@@ -256,8 +257,8 @@ export function stops(s: State, reset: Reset, c?: Case) {
       if (f?.category === "automation" && consecutive(s.start, group, f, reset)) pageBlocked = true;
     }
   }
-  ensure(!blocked, `Unknown fault blocks this case. ${inspect}`);
-  ensure(!pageBlocked, `Repeated automation faults block this Page. ${inspect}`);
+  requireAdmission(!blocked, `Unknown fault blocks this case. ${inspect}`);
+  requireAdmission(!pageBlocked, `Repeated automation faults block this Page. ${inspect}`);
 }
 export function validateSaved(events: Entry[], run: string) {
   const first = events[0];

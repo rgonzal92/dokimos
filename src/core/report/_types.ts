@@ -85,6 +85,13 @@ export type Case = v.InferOutput<typeof testCase>;
 export type Deployment = v.InferOutput<typeof deployment>;
 export type Ticket = v.InferOutput<typeof jira>;
 
+class AdmissionRefusal extends Error {}
+export function admissionRefusal(error: unknown) {
+  return error instanceof AdmissionRefusal ? error.message : undefined;
+}
+export function requireAdmission(valid: unknown, reason: string): asserts valid {
+  if (!valid) throw new AdmissionRefusal(reason);
+}
 export function ensure(valid: unknown, reason: string): asserts valid {
   if (!valid) throw new Error(reason);
 }

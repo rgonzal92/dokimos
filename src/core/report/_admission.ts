@@ -3,6 +3,7 @@ import { knownId } from "../config.ts";
 import { uniqueClaim } from "../jira-claims.ts";
 import { interaction, snapshotId } from "../operations.ts";
 import { isPrivate, printable } from "../sanitize.ts";
+import { checkDecision } from "./_evidence.ts";
 import type { ReadImage } from "./_grade.ts";
 import { outcome } from "./_outcomes.ts";
 import {
@@ -27,6 +28,7 @@ import {
   ensure,
   type Fault,
   type Live,
+  requireAdmission,
   type Ticket,
 } from "./_types.ts";
 
@@ -277,31 +279,9 @@ function liveBinding(c: Case, d: Decision, b: Batch) {
 function issue(s: State, c: Case, b: Batch) {
   const a = exact(s, b),
     d = a.decision;
+  checkDecision(s.start, c, d, b);
   ensure(!s.ids.has(b.batch), "Use a fresh batch ID.");
   ensure(!d.intermittent || s.recent === d, "Use an intermittent batch immediately after its decision.");
-  ensure(
-    !["Gap", "Stale Case"].includes(d.rule) &&
-      d.authorized &&
-      (d.verified || d.rule === "Prerequisite") &&
-      d.expected.trim() &&
-      d.source.trim(),
-    "Verify the expectation, source, prerequisites and authority before requesting a batch.",
-  );
-  ensure(!c.blocked || d.rule === "Prerequisite", "The case is blocked.");
-  if (d.rule === "Suggestion")
-    ensure(
-      d.conditions && d.checkpoint && d.revision === b.revision,
-      "Verify conditions, checkpoint and revision for a suggestion.",
-    );
-  if (b.navigation)
-    ensure(
-      ["Ticket + Code", "Suggestion"].includes(d.rule) &&
-        !c.protected &&
-        !d.live &&
-        !b.visit &&
-        !b.checks.length,
-      "Only bind a fresh navigation to an unprotected read.",
-    );
   for (const e of s.events)
     if (e.kind === "batch" && same(e, b)) ensure(e.record === b.record, "Keep one record per attempt.");
   recovery(s, b);
@@ -399,7 +379,7 @@ function oneMeasurement(d: Decision, ops: string[]) {
 
 export function actions(s: State, b: Batch, ops: string[], accepting = false) {
   const d = exact(s, b).decision;
-  ensure(
+  requireAdmission(
     !accepting || d.rule === "Current" || d.rule === "Preparation",
     "This rule allows no accepted dialog. Use a Current decision with approval for its effect.",
   );
@@ -416,7 +396,10 @@ export function actions(s: State, b: Batch, ops: string[], accepting = false) {
   if (isRead(ops) && !b.navigation) return;
   ensure(!recovery(s, b), "Use a read-only attempt after an interrupted read.");
   if (!b.navigation)
-    ensure(!["Suggestion", "Ticket + Code", "Prerequisite"].includes(d.rule), "Read-only action required.");
+    requireAdmission(
+      !["Suggestion", "Ticket + Code", "Prerequisite"].includes(d.rule),
+      "Read-only action required.",
+    );
   const saved = d.general && d.expected === "Persist";
   if (saved) ensure(ops.length === 1 && ops[0] === "click", "Allow only one Save click.");
   writes(s, b, !!saved);
