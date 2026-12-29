@@ -3,13 +3,41 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Browser, chromium, type Page } from "playwright-core";
+import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
+import { type Browser, type CDPSession, chromium, type Page } from "playwright-core";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { Monitor } from "../src/browser/passive/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { browserPath } from "./browser-path.ts";
 
 let browser: Browser, page: Page, monitor: Monitor;
+let controls: { expire?: () => void; beforeReply?: () => Promise<void> };
+function adapter<T extends object>(original: T, override: Partial<T>): T {
+  return new Proxy(original, {
+    get(target, key) {
+      if (Object.hasOwn(override, key)) return Reflect.get(override, key);
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+function controlled(page: Page) {
+  const context = adapter(page.context(), {
+    async newCDPSession() {
+      const session = await page.context().newCDPSession(page);
+      return adapter<CDPSession>(session, {
+        async send(method, params) {
+          const reply = await session.send(method, params);
+          if (method === "Runtime.evaluate" || method === "Runtime.callFunctionOn")
+            await controls.beforeReply?.();
+          return reply;
+        },
+      });
+    },
+  });
+  return adapter(page, { context: () => context });
+}
+
 const server = createServer((req, res) =>
   res
     .writeHead(200, { "content-type": "text/html" })
@@ -39,7 +67,19 @@ beforeEach(async () => {
   writeFileSync(path, `[app]\nbase_url="${base}"\n`, { mode: 0o600 });
   page = await browser.newPage({ viewport: { width: 800, height: 600 } });
   await page.goto(base);
-  monitor = new Monitor(page, loadConfig(path), dir);
+  controls = {};
+  const timer = new Proxy(setTimeout, {
+    apply(target, self, args) {
+      controls.expire = args[0];
+      return Reflect.apply(target, self, args);
+    },
+  });
+  monitor = new Monitor(controlled(page), loadConfig(path), dir, undefined, undefined, {
+    now: Date.now,
+    sleep,
+    setTimeout: timer,
+    clearTimeout,
+  });
   monitor.begin("review");
   return async () => {
     await monitor.close();
@@ -60,7 +100,9 @@ test("an unexpected jump exposes only a safe layout hint, without leaking previo
   await show(`${panel}<script>window.PerformanceObserver=class {constructor(){throw Error()}}</script>`);
   const result = await monitor.stability(async () => {
     await page.locator("div").evaluate((el) => {
-      el.style.top = "250px";
+      requestAnimationFrame(() => {
+        el.style.top = "250px";
+      });
     });
   });
   expect(result).toMatchObject({ gap: "", shift_count: 1, roles: ["main"] });
@@ -88,6 +130,35 @@ async function freeze(child: boolean) {
       ),
   );
 }
+test.each([false, true])(
+  "verification shifts and freezes stay outside the action window (child %s)",
+  async (child) => {
+    await show(child ? `<iframe width="740" height="535" srcdoc='${panel}'></iframe>` : panel);
+    const area = child ? page.frameLocator("iframe").locator("div") : page.locator("div");
+    const result = await monitor.stability(
+      async () => {},
+      async () => {
+        await area.evaluate(
+          (el) =>
+            new Promise<void>((resolve) => {
+              el.style.top = "215px";
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            }),
+        );
+        await freeze(child);
+      },
+    );
+    expect(result).toEqual({
+      gap: "",
+      cls_score: 0,
+      shift_count: 0,
+      roles: [],
+      freeze_count: 0,
+      max_blocking_ms: 0,
+    });
+  },
+);
+
 test.each([true, false])(
   "one main-thread freeze counts once when the child is responsible %s",
   async (child) => {
@@ -186,4 +257,63 @@ test("navigation while the observer starts stops dispatch on the new Page", asyn
   await moving;
   expect(clicks).toBe(0);
   expect(await page.locator("button").count()).toBe(1);
+});
+
+test("closing the monitor during verification stops the action before it can change the Page", async () => {
+  await show('<button onclick="this.remove()">Save</button>');
+  await expect(
+    monitor.stability(
+      () => page.locator("button").click(),
+      () => monitor.close(),
+    ),
+  ).rejects.toThrow(/closed/);
+  expect(await page.locator("button").count()).toBe(1);
+});
+
+test.each(["setup", "arming", "collection"])(
+  "a late %s response cannot send a delayed click or erase an earlier click",
+  async (stop) => {
+    await show(`<button onclick="document.title+='sent'">Save</button><iframe srcdoc="child"></iframe>`);
+    let phase = "setup";
+    controls.beforeReply = async () => {
+      if (phase !== stop) return;
+      delete controls.beforeReply;
+      controls.expire?.();
+      await nextTurn();
+    };
+    const result = await monitor.stability(
+      async (armed) => {
+        if (armed) await page.locator("button").click();
+        phase = "collection";
+      },
+      async () => {
+        phase = "arming";
+      },
+    );
+    expect(result.gap).toBe(stop === "collection" ? "timeout" : "unavailable");
+    expect(await page.title()).toBe(stop === "collection" ? "sent" : "");
+    expect(await monitor.stability(async () => {})).toMatchObject({
+      gap: "",
+      shift_count: 0,
+      freeze_count: 0,
+    });
+  },
+);
+
+test("child navigation while arming a reader cancels dispatch even if its reply succeeds", async () => {
+  await show('<button onclick="this.remove()">Save</button><iframe src="/child"></iframe>');
+  const child = page.frames()[1];
+  if (!child) throw new Error();
+  const attempt = monitor.stability(
+    () => page.locator("button").click(),
+    async () => {
+      controls.beforeReply = async () => {
+        delete controls.beforeReply;
+        await child.evaluate(() => history.pushState(null, "", "#moved"));
+      };
+    },
+  );
+  await expect(attempt).rejects.toThrow(/changed/);
+  expect(await page.locator("button").count()).toBe(1);
+  expect((await monitor.stability(async () => {})).gap).toBe("");
 });

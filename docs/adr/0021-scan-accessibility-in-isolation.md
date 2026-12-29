@@ -81,6 +81,25 @@ work attributed to same-origin children. Keep only totals, the longest
 duration and bounded Gap reasons. Never return node IDs, attributes, page
 content, form values or a raw timeline. Apply the grading rules in ADR 0016.
 
+### Start measurement after verification
+
+Preparing a reader used to include movement and long tasks from checking
+readiness. Either could fail a step that did nothing. Watch for navigation
+and frame changes throughout setup and execution. Prepare the isolated
+readers once, then open each window after the final readiness check and
+before the guarded step. Use that frame's own clock to exclude earlier
+entries even if Chromium delivers them late. Keep the dispatch checks,
+settling period and two animation frames inside the window.
+
+Require every permitted frame to confirm that measurement started before
+sending a recorded click, fill, selection, key press or hover. If setup or
+confirmation fails or times out, keep the claimed batch, record the Gap and
+mark the step unsent with zero completed steps (ADR 0016). A check or wait
+can still run once and retain the Gap. A failure after dispatch cannot
+establish that the step was unsent. Never repeat a step to replace missing
+evidence. Bound each phase and disconnect the readers on interruption,
+with an expiry in the page if the connection is lost.
+
 ### Visible browser benchmark
 
 On Linux with Node 24.19.0 and Chromium 159.0.8154.112, run

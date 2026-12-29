@@ -417,17 +417,8 @@ export class Monitor {
     }
     return graphReply(JSON.parse(body.toString()), state.graph);
   }
-  async stability(action: () => Promise<void>, verify?: () => Promise<void>) {
-    const initial = this.#page.url();
-    await this.check();
-    if (this.#page.url() !== initial)
-      throw new HealthError("Page changed. Verify the current state. Never replay.");
-    const result = await stability(this.#page, action, async () => {
-      await this.check();
-      await verify?.();
-    });
-    await this.check();
-    return result;
+  stability(action: (armed: boolean) => Promise<void>, verify?: () => Promise<void>) {
+    return stability(this.#page, action, () => this.check(), this.#clock, verify);
   }
   async scan(check: AccessibilityCheck, action?: () => Promise<void>) {
     await this.settle();
