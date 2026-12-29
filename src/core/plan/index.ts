@@ -1,4 +1,5 @@
-import { fence, mask } from "../sanitize.ts";
+import { openingMatches } from "../report/index.ts";
+import { fence, mask, shown, specText } from "../sanitize.ts";
 import { digest, type Item, insist, type Plan, type Planned } from "./_model.ts";
 import { blocked } from "./_save.ts";
 
@@ -60,17 +61,28 @@ const lowest = { smoke: "P1", regression: "P2", comprehensive: "P3" };
 function choose(plan: Plan, { mode = "regression", size = 0, named, done, command }: Choice) {
   insist(Number.isSafeInteger(size) && size >= 0 && size <= 1000);
   if (command === "test") return scope(plan, named, done);
-  const eligible = plan.cases.filter((c) => !blocked(c));
   if (named) {
+    const cases = new Map(plan.cases.map((c) => [c.id, c]));
+    const requested = named.map((id) => cases.get(id));
     insist(
       !done &&
         named.length > 0 &&
         new Set(named).size === named.length &&
-        named.every((k) => eligible.some((c) => k === c.id)),
+        requested.every((c) => c !== undefined),
       "Select named, unblocked cases once.",
     );
+    for (const c of requested) {
+      const reason = blocked(c);
+      if (reason) {
+        const note = `${shown(c.id)} is BLOCKED: ${specText(mask(reason))}`;
+        throw new Error(
+          `Resolve this blocker before using --cases. ${fence(note, { maxBytes: 320 }).replaceAll("\n", " ")}`,
+        );
+      }
+    }
     return named;
   }
+  const eligible = plan.cases.filter((c) => !blocked(c));
   const linked = ticketLinks(plan);
   const required = (c: Planned) => Number(c.required || linked(c));
   const automated = new Set(plan.obligations.filter((o) => o.disposition === "automated").map((o) => o.id));
@@ -101,7 +113,23 @@ export function completeSelection(start: ReturnType<typeof prepareSelection>, re
   const questions = start.questions
     .filter((q) => q.kind !== "expected" || !resolved.has(q.id))
     .map((q) => q.prompt);
-  return { ...start, questions };
+  const { caseNotices, ...rest } = start;
+  const gaps = start.gaps.slice();
+  const advisories = { ...start.advisories };
+  const result = { ...rest, questions, gaps, advisories };
+  if (!caseNotices.length) return result;
+  const matches = openingMatches(result);
+  let duplicate = 0;
+  for (const position of caseNotices) {
+    const text = gaps[position - 1];
+    if (!text || matches(text) === 1) continue;
+    delete advisories[`g${position}`];
+    let note: string;
+    do note = `${text} (duplicate notice ${++duplicate})`;
+    while (matches(note));
+    gaps[position - 1] = note;
+  }
+  return result;
 }
 export function prepareSelection(plan: Plan, opts: Choice) {
   insist(plan.final, "Finalize this plan before starting a run.");
@@ -207,18 +235,31 @@ function notices(plan: Plan, selected: string[], opts: Choice) {
     }
   }
   if (pending) lead(`Source Map rules and suggested values without a case: ${pending}.`);
-  const questions = prompts(plan, selected, opts, lead, gaps);
-  return { exclusions, outside_browser, questions, advisories, gaps };
+  const caseNotices: number[] = [];
+  const questions = prompts(plan, selected, opts, lead, (text) => {
+    const position = gaps.push(text);
+    if (opts.named || opts.command === "test") caseNotices.push(position);
+    if (opts.named) advisories[`g${position}`] = "lead";
+  });
+  return { exclusions, outside_browser, questions, advisories, gaps, caseNotices };
 }
-function prompts(plan: Plan, selected: string[], opts: Choice, lead: (s: string) => void, gaps: string[]) {
+function prompts(
+  plan: Plan,
+  selected: string[],
+  opts: Choice,
+  lead: (s: string) => void,
+  notice: (s: string) => void,
+) {
   const result: { id: string; kind: "intent" | "expected" | "proof"; prompt: string }[] = [];
   for (const c of plan.cases) {
     if (!selected.includes(c.id)) {
       if (opts.command === "test") lead(`${c.id} Candidate Rule: ${c.expected} (basis: ${c.source})`);
       else if (!opts.done?.has(c.id))
-        gaps.push(`${c.id} deferred: ${blocked(c) || "outside the selected batch"}`);
+        notice(`${c.id} deferred: ${blocked(c) || "outside the selected batch"}`);
       continue;
     }
+    const reason = blocked(c);
+    if (opts.command === "test" && reason) notice(`${c.id} is BLOCKED: ${reason}`);
     if (c.intent === "UNCONFIRMED")
       result.push({ id: c.id, kind: "intent", prompt: `Confirm the intent for ${c.id}` });
     if (c.status === "UNCONFIRMED" && !c.rule_confirmed)

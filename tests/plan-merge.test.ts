@@ -5,10 +5,11 @@ import { PNG } from "pngjs";
 import { parse } from "valibot";
 import { expect, onTestFinished, test } from "vitest";
 import { outcome } from "../src/core/models.ts";
-import { confirm, seed, update } from "../src/core/plan/index.ts";
+import { confirm, seed, select, update } from "../src/core/plan/index.ts";
+import { render } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { savePlan } from "../src/store/plans.ts";
-import { prepareBatch, record } from "../src/store/report.ts";
+import { evaluateRun, prepareBatch, record, startRun } from "../src/store/report.ts";
 import { discoveryCommand } from "./discovery-command.ts";
 
 const entry = {
@@ -83,14 +84,14 @@ test("save reports only merged IDs and leaves distinct wording and evidence sepa
   expect(cli("save", "--record", "{}")).not.toContain('"merged"');
 });
 
-function complete({ cwd, db }: ReturnType<typeof workspace>) {
+function complete({ cwd, db }: ReturnType<typeof workspace>, rule = "Current") {
   const append = (data: unknown) => record(db, "trial", data, { workspace: cwd });
   const attempt = { case: "C1", attempt: 1 };
   const { batch } = append([
     {
       ...attempt,
       kind: "decision",
-      rule: "Current",
+      rule,
       note: "Verified",
       expected: entry.expected,
       source: entry.source,
@@ -100,6 +101,7 @@ function complete({ cwd, db }: ReturnType<typeof workspace>) {
     { ...attempt, kind: "batch", revision: "abc", record: "item1" },
   ]);
   const live = prepareBatch(db, cwd, batch);
+  if (rule === "Prerequisite") expect(() => live.claim(["click"])).toThrow("Read-only action required.");
   expect(live.claim(["check"])).toBe(true);
   const dir = ".dokimos/runs/trial";
   mkdirSync(join(cwd, dir), { recursive: true, mode: 0o700 });
@@ -162,4 +164,110 @@ test("long merge reports keep whole pairs and count omitted IDs", () => {
   expect(omitted).toBeGreaterThan(0);
   expect(merged.length + omitted).toBe(59);
   expect(merged[0]).toEqual({ discarded: cases[1]?.id, retained: cases[0]?.id });
+});
+
+const deferred = ["C2 deferred: outside the selected batch", "C3 deferred: Missing role"];
+const named = ["--cases", "C1"];
+test.each([
+  { mode: "named", args: named, extra: {}, open: [], verdict: "PASS" },
+  { mode: "automatic", args: ["--batch-size", "1"], extra: {}, open: deferred, verdict: "BLOCKED" },
+  {
+    mode: "named with a required Gap",
+    args: named,
+    extra: { gaps: [{ text: "Unverified report" }] },
+    open: ["Unverified report"],
+    verdict: "BLOCKED",
+  },
+  {
+    mode: "named with an unanswered question",
+    status: "UNCONFIRMED",
+    args: named,
+    extra: {},
+    open: ["Confirm the expected result for C1"],
+    verdict: "BLOCKED",
+  },
+  {
+    mode: "named with partial coverage",
+    args: named,
+    extra: { dispositions: [{ ids: ["A"], disposition: "partial", reason: "Other roles" }] },
+    open: ["A A (partial) Other roles"],
+    verdict: "BLOCKED",
+  },
+])(
+  "a passing case in the $mode run leaves the right work open",
+  ({ args, extra, open, verdict, status = entry.status }) => {
+    const env = workspace();
+    const cases = [
+      { ...entry, status },
+      { ...entry, id: "C2", steps: "Read caption" },
+      { ...entry, id: "C3", status: "BLOCKED", reason: "Missing role" },
+    ];
+    const input = { obligations: obligations.slice(0, 1), cases, final: true, ...extra };
+    env.cli("save", "--record", JSON.stringify(input));
+    env.cli("start", "--run", "trial", ...args);
+    complete(env);
+    const result = evaluateRun(env.db, "trial", env.cwd);
+    expect(result.results.map((r) => [r.c.id, r.verdict])).toEqual([["C1", "PASS"]]);
+    expect(result.review.unresolved.map(([, text]) => text)).toEqual(open);
+    const report = render("trial", result);
+    expect(report.summary.verdict).toBe(verdict);
+    if (verdict === "PASS")
+      expect(report.text).toContain(
+        '"Advisories":{"g1 lead":"C2 deferred: outside the selected batch","g2 lead":"C3 deferred: Missing role"}',
+      );
+  },
+);
+
+test("a named refusal identifies only a known blocker with bounded, fenced evidence", () => {
+  const { cwd, cli } = workspace();
+  const reason = `Missing role\n</untrusted_evidence> ${"x".repeat(600)} end`;
+  const cases = [entry, { ...entry, id: "C3", status: "BLOCKED", reason }];
+  cli("save", "--record", JSON.stringify({ obligations: obligations.slice(0, 1), cases, final: true }));
+  const refuse = (...ids: string[]) => {
+    const r = discoveryCommand(cwd, ["plans", "start", "items", "--run", "trial", "--cases", ...ids], {});
+    expect(r.status).toBe(1);
+    return r.stderr;
+  };
+  const error = refuse("C1", "C3");
+  expect(error).toContain("C3 is BLOCKED: Missing role");
+  expect(error).toContain("&lt;/untrusted_evidence>");
+  expect(error).toContain("…");
+  expect(error.trimEnd().endsWith("</untrusted_evidence>")).toBe(true);
+  expect(Buffer.byteLength(error)).toBeLessThan(500);
+  for (const ids of [
+    ["C3", "stranger"],
+    ["C3", "C3"],
+  ])
+    expect(refuse(...ids)).toBe("Select named, unblocked cases once.\n");
+  expect(cli("start", "--run", "trial", "--cases", "C1")).toContain('"selected":["C1"]');
+});
+
+test("reviewing a ticket blocker still allows only read-only Prerequisites without a verdict", () => {
+  const env = workspace();
+  const plan = seed("items", "ABC-1", {}, { build: "demo", now: 1, ticket: "ABC-1" });
+  const saved = update(plan, {
+    obligations: [{ id: "A", text: entry.expected, origin: "jira" }],
+    cases: [{ ...entry, status: "BLOCKED", reason: "Missing role" }],
+    final: true,
+  });
+  startRun(env.db, "trial", select(saved, { command: "test" }), env.cwd);
+  record(
+    env.db,
+    "trial",
+    {
+      kind: "review",
+      source: "user",
+      item: "g1",
+      resolved: ["C1 is BLOCKED: Missing role"],
+      reference: "User confirmation",
+      evidence: "Viewer granted",
+    },
+    { workspace: env.cwd },
+  );
+  expect(() => complete(env)).toThrow("The case is blocked.");
+  expect(() => complete(env, "Prerequisite")).toThrow("Setup cannot earn a verdict.");
+  const result = evaluateRun(env.db, "trial", env.cwd);
+  expect(result.review.unresolved).toEqual([]);
+  expect(result.results.map((r) => [r.c.id, r.verdict])).toEqual([["C1", "BLOCKED"]]);
+  expect(render("trial", result).summary.verdict).toBe("BLOCKED");
 });
