@@ -5,7 +5,7 @@ import { control } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { connectMap } from "../src/store/db.ts";
 import { intentNames, pageId } from "../src/store/navigation.ts";
-import { readRun } from "../src/store/report.ts";
+import { evaluateRun, readRun, record } from "../src/store/report.ts";
 import { type Input, idOf, recordedRun } from "./run-client.ts";
 
 const confirm = "if(confirm('Apply changes?'))fetch('/apply',{method:'POST'})";
@@ -25,12 +25,13 @@ const apply = {
 } as const;
 const scroll = (view = "") => ({ op: "scroll", scope: view.match(/(e\d+) region Notes/)?.[1] }) as const;
 
-async function site(shared: boolean) {
+async function site(shared: boolean, enabled = true) {
   const settings = shared ? "shared=true\nheadless=false" : "";
   const run = await recordedRun(
     (_, res) => void res.writeHead(200, { "content-type": "text/html" }).end(html),
     { pages: ["/items"], settings },
   );
+  if (!enabled) return run;
   const path = join(run.workspace, ".dokimos/config.toml");
   const origin = new URL(loadConfig(path).app.base_url).origin;
   appendFileSync(
@@ -107,3 +108,51 @@ test.each([false, true])(
   },
   30000,
 );
+
+test.each(["disabled", "different field", "recorded halt"])("prior evidence after %s", async (variant) => {
+  const { send, reset, batch, decision, kinds, db, workspace } = await site(false, variant !== "disabled");
+  const check = { op: "check", target: "role:button:Apply", value: "visible" } as const;
+  const first = await send(await reset(), [{ op: "goto", target: "/items" }, check], [decision(), batch()], {
+    screenshot: true,
+  });
+  expect(first.ok, first.error ?? "").toBe(true);
+  const before = kinds();
+  const target = first.snapshot?.match(
+    variant === "different field" ? /(e\d+) button Apply/ : /(e\d+) spinbutton Count/,
+  )?.[1];
+  expect(target).toBeDefined();
+  const halt = variant === "recorded halt";
+  const result = await send(
+    idOf(first.snapshot),
+    [halt ? { op: "press", target: "css:body", value: "a" } : { op: "field_state", target }],
+    batch(),
+  );
+  const assess = (id?: string) =>
+    record(
+      db,
+      "trial",
+      {
+        kind: "assessment",
+        case: "C1",
+        attempt: 1,
+        batch: id,
+        actual: "Shown",
+        conclusion: "match",
+        decisive: true,
+        viewed: false,
+      },
+      { workspace },
+    );
+  if (halt) {
+    expect(result).toMatchObject({ halted: "unsent", steps_completed: 0 });
+    expect(() => assess(first.batch)).toThrow(/latest observation/);
+    const next = await send(idOf(result.snapshot), [check], batch(), { screenshot: true });
+    assess(next.batch);
+  } else {
+    expect(result.error).toMatch(/Field state unavailable/);
+    expect(result.batch).toBeUndefined();
+    expect(kinds()).toEqual(before);
+    assess(first.batch);
+  }
+  expect(evaluateRun(db, "trial", workspace).results[0]?.verdict).toBe("PASS");
+});

@@ -505,6 +505,64 @@ test.each([
   expect(await frame.locator("input").last().inputValue()).toBe("");
   expect(await page.title()).toBe("");
 });
+test.each(["main", "nested"])("a %s search Ref survives its own keystrokes and filtering", async (mode) => {
+  const { run, fill, frame } =
+    mode === "nested"
+      ? await embedded(mode)
+      : await (async () => {
+          const { run, page, shot } = await live(
+            '<input type=search aria-label=Find oninput="results.textContent=this.value.length"><div id=results></div>',
+          );
+          return { run, fill: { target: `s1:${token(await shot(), "searchbox Find")}` }, frame: page };
+        })();
+  const target = fill.target;
+  await run([
+    { op: "click", target },
+    ...["a", "b", "c"].map((value) => ({ op: "press" as const, target, value })),
+  ]);
+  expect(await frame.locator("input").last().inputValue()).toBe("abc");
+});
+test.each([
+  "this.value='changed'",
+  "this.setAttribute('aria-label','Changed')",
+  "this.replaceWith(this.cloneNode())",
+  "history.pushState(null,'','/other')",
+])("a key cannot refresh a changed search field (%s)", async (handler) => {
+  const { page, shot, run } = await live(
+    `<input type=search aria-label=Find onkeydown="document.title+=event.key" oninput="${handler}">`,
+  );
+  const target = `s1:${token(await shot(), "searchbox Find")}`;
+  await expect(
+    run([
+      { op: "press", target, value: "a" },
+      { op: "press", target, value: "b" },
+    ]),
+  ).rejects.toThrow();
+  expect(await page.title()).toBe("a");
+});
+test("unapproved frames reject gestures through the frame, its owner and its controls", async () => {
+  const { run, fill, frame } = await embedded("unapproved");
+  const scope = fill.target.replace(/e\d+$/, "");
+  const steps: v.InferInput<typeof act>["steps"] = [
+    { op: "hover", target: fill.target },
+    { op: "click", target: "role:button:Go", scope },
+    { op: "eval", scope, value: "el=>document.title='ran'" },
+    { op: "scroll", scope },
+    { op: "click", target: "css:iframe" },
+  ];
+  for (const step of steps) await expect(run([step])).rejects.toThrow(/allowed_hosts/);
+  expect(await frame.title()).toBe("");
+});
+test("a frame entering a sign-in path after admission receives no click", async () => {
+  const { run, fill, frame } = await embedded("", `onclick="document.title='sent'"`);
+  await expect(
+    run([
+      { op: "eval", scope: fill.target, value: "()=>history.pushState(null,'','/login')" },
+      { op: "click", target: fill.target },
+    ]),
+  ).rejects.toThrow(/address changed|allowed_hosts/);
+  expect(await frame.title()).toBe("");
+});
 test("Ref operations use the correct frame and scoped evaluation masks private text", async () => {
   const { view, shot, run } = await live('<iframe srcdoc="<button>Accept</button>"></iframe>');
   const target = `s1:${token(await shot(), "button Accept")}`;

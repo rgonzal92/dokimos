@@ -31,6 +31,29 @@ async function site(html: string, frame = "") {
   return { ...run, send, view: opened.snapshot };
 }
 
+test("an unapproved frame cannot receive a click before its key is refused", async () => {
+  const { send, hits, kinds, view } = await site(
+    `<script>document.write('<iframe src="http://localhost:'+location.port+'/frame"></iframe>')</script>
+    <button onclick="fetch('/first')">First</button>`,
+    `<input type=search aria-label=Find onmouseover="fetch('/hover')" onclick="fetch('/clicked')">`,
+  );
+  const target = view?.match(/(f\d+e\d+) searchbox Find/)?.[1];
+  expect(target).toBeDefined();
+  const before = kinds();
+  const click = { op: "click", target } as const;
+  for (const steps of [
+    [click, press("a", target)],
+    [{ op: "click", target: "role:button:First" }, click],
+  ] as const) {
+    const result = await send([...steps]);
+    expect(result.error).toMatch(/Frame outside the approved application/);
+    expect(result.steps_completed).toBe(0);
+    expect(result.batch).toBeUndefined();
+    expect(kinds()).toEqual(before);
+    expect(hits).toEqual(["/items", "/frame"]);
+  }
+});
+
 test("refuse a predictable unbound key before clicking, entering, navigating or claiming a batch", async () => {
   const { send, hits, kinds } = await site(
     paired() +

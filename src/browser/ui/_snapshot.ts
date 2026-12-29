@@ -1,4 +1,5 @@
 import type { ElementHandle, Frame, Locator, Page } from "playwright-core";
+import { allowed, signInUrl } from "../../core/config.ts";
 import { SHORT_REF } from "../../core/models.ts";
 import { isPassive } from "../../core/report/index.ts";
 import { capLines, evidenceText, fence } from "../../core/sanitize.ts";
@@ -6,17 +7,31 @@ import { routeHash } from "../_capture.ts";
 import type { Act, Snapshot, Step } from "../types.ts";
 import { changes } from "./_compact.ts";
 import { Documents } from "./_documents.ts";
-import { entered, identities, type Row, render, type Token, type Tree } from "./_tree.ts";
-import { StaleError, UiError } from "./_types.ts";
+import { controlFor, entered, identities, type Row, render, type Token, type Tree } from "./_tree.ts";
+import { type Config, StaleError, UiError } from "./_types.ts";
 export const ref = /^s\d+:(?:f\d+(?:e\d+)?|e\d+)$/;
 function address(frame: Frame) {
   const url = URL.parse(frame.url());
   return url ? url.origin + url.pathname + routeHash(url.hash) : "";
 }
 export type PinnedAddress = () => readonly Frame[];
-export async function pinAddress(node: ElementHandle): Promise<PinnedAddress> {
+async function approved(frame: Frame, app: Config["app"]) {
+  const url = frame.url();
+  const origin = await frame.evaluate("self.origin");
+  const inherited = /^about:(?:srcdoc|blank)(?:[#?]|$)/.test(url);
+  if (
+    typeof origin !== "string" ||
+    !allowed(app, origin) ||
+    (!inherited && (!allowed(app, url) || signInUrl(app, url)))
+  )
+    throw new UiError("Frame outside the approved application. Review allowed_hosts before continuing.");
+}
+
+export async function pinAddress(node: ElementHandle, app: Config["app"]): Promise<PinnedAddress> {
   const frames: Frame[] = [];
-  for (let frame = await node.ownerFrame(); frame; frame = frame.parentFrame()) {
+  const owner = await node.ownerFrame();
+  const child = owner && owner.page().frames().length > 1 ? await node.contentFrame() : null;
+  for (let frame = child ?? owner; frame; frame = frame.parentFrame()) {
     if (frames.length > 8) throw new UiError("Too many nested frames. Take a fresh Snapshot.");
     frames.push(frame);
   }
@@ -24,7 +39,8 @@ export async function pinAddress(node: ElementHandle): Promise<PinnedAddress> {
   if (!root || root !== root.page().mainFrame())
     throw new UiError("Frame unavailable. Take a fresh Snapshot.");
   const paths = frames.map(address);
-  return () => {
+  if (frames.length > 1) await Promise.all(frames.map((frame) => approved(frame, app)));
+  const verify = () => {
     if (
       frames.some(
         (frame, i) =>
@@ -36,6 +52,8 @@ export async function pinAddress(node: ElementHandle): Promise<PinnedAddress> {
       throw new StaleError("Page changed. Take a fresh Snapshot.");
     return frames;
   };
+  verify();
+  return verify;
 }
 function qualifyScope(cmd: Snapshot) {
   const { scope, snapshot_id: id } = cmd;
@@ -52,7 +70,7 @@ export class Refs {
   readonly documents: Documents;
   readonly #nextId: () => number;
   #ids = new Map<string, string>();
-  #pending?: Map<string, string>;
+  #pending?: (next: Tree) => Promise<Map<string, string> | undefined>;
   #generation = "";
   readonly #issued = new Set<string>();
   #paths = new Map<Frame, string>();
@@ -163,11 +181,9 @@ export class Refs {
       await node.dispose();
     }
   }
-  async scroll(scope: string) {
+  async scroll(root: ElementHandle<Element>) {
     this.#requireScroll();
-    const root = this.root(scope);
     if (
-      !("elementHandle" in root) ||
       !(await root.evaluate((el) => {
         const frame = el === document.body;
         const box = frame ? document.scrollingElement : el;
@@ -212,18 +228,28 @@ export class Refs {
   }
   edit(step: Step, checked: Awaited<ReturnType<Refs["validate"]>>) {
     const token = this.#refs.get(step.target ?? "");
-    if (!token || !checked || !["fill", "select"].includes(step.op)) return;
+    if (!token || !checked || !["fill", "select", "press"].includes(step.op)) return;
     const { tree, seen: before } = checked;
-    return (value: string) => {
-      const predicted = entered(tree, token.raw, value);
-      if (!predicted) return;
-      this.#pending = new Map([...predicted].filter(([id]) => this.#ids.get(id) === before.get(id)));
+    return (edit: string | ((value: string) => Promise<boolean>)) => {
+      this.#pending = async (next) => {
+        const value = typeof edit === "string" ? edit : (controlFor(next, token.raw)?.text ?? "");
+        if (typeof edit !== "string" && !(await edit(value))) return;
+        const predicted = entered(tree, token.raw, value);
+        if (!predicted) return;
+        return new Map(
+          [...predicted].filter(
+            ([id]) => (typeof edit === "string" || token.raw === id) && this.#ids.get(id) === before.get(id),
+          ),
+        );
+      };
     };
   }
-  #confirm(seen: Map<string, string>) {
-    if (!this.#pending) return;
-    for (const [ref, digest] of this.#pending) if (seen.get(ref) === digest) this.#ids.set(ref, digest);
+  async #confirm(tree: Tree, seen: Map<string, string>) {
+    const pending = this.#pending;
     this.#pending = undefined;
+    if (!pending) return;
+    for (const [ref, digest] of (await pending(tree)) ?? [])
+      if (seen.get(ref) === digest) this.#ids.set(ref, digest);
   }
   async validate(steps: Step[]) {
     const required = new Map<string, boolean>();
@@ -249,7 +275,7 @@ export class Refs {
     this.#sameAddress([...required.keys()]);
     const tree = (await this.page.ariaSnapshotJSON({ mode: "ai" })) as Tree;
     const seen = identities(tree);
-    this.#confirm(seen);
+    await this.#confirm(tree, seen);
     await this.documents.check();
     for (const [token, needed] of required) {
       const raw = this.#frames.get(token) ?? this.#refs.get(token)?.raw;

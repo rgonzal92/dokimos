@@ -21,7 +21,11 @@ nothing. Apply all stop rules first, including Execution faults in the report gu
 - `halted` means that the completed steps took effect and the next one was
   never sent. Continue in the same Attempt from the returned Snapshot and its
   new `snapshot_id`. Leave the completed steps out. The record stays usable. A
-  halted batch earns no verdict on its own.
+  halted batch earns no verdict on its own. Even with zero completed steps,
+  a recorded halt becomes the latest observation. Before assessment, take a
+  fresh Snapshot if needed, verify the record and finish the same Attempt
+  with a read-only UI Check and `screenshot=true`. Assess that new batch.
+  Never replay a trigger or use an earlier picture to fill the gap.
 - A recorded `preflight` confirms the browser stopped before any step was
   sent, but that batch is spent. Use a fresh Attempt. Where
   Prerequisites still hold, it needs no intervening read-only Attempt. If a

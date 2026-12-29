@@ -68,6 +68,10 @@ async function observe(item: Pinned, element: Locator) {
   }
   return v.parse(fieldState, { ...result, group_start: first.group_end });
 }
+const unavailable = "Field state unavailable. Check the private rule and fresh Ref.";
+async function matches(pin: Pinned, element: Locator) {
+  return (await valid(pin)) && element.evaluate((el, p) => p?.field === el, pin.handle, { timeout: 500 });
+}
 export class Field {
   #current?: Pinned;
   readonly #options: Options;
@@ -97,19 +101,26 @@ export class Field {
       throw error;
     }
   }
+  #same(pin: Pinned) {
+    return (
+      pin === this.#current && JSON.stringify(pin.rule) === JSON.stringify(this.#options.config().field_state)
+    );
+  }
+  async precheck(element: Locator) {
+    const pin = this.#current;
+    if (!pin || !this.#same(pin) || !(await bounded(1000, matches(pin, element)).catch(() => false)))
+      throw new UiError(unavailable);
+  }
   async check(element: Locator) {
     const pin = this.#current;
-    const same = () =>
-      pin === this.#current &&
-      JSON.stringify(pin?.rule) === JSON.stringify(this.#options.config().field_state);
     await this.#options.check();
-    if (pin && same()) {
+    if (pin && this.#same(pin)) {
       const field_state = await bounded(3000, observe(pin, element)).catch(() => null);
       await this.#options.check();
-      if (field_state && same()) return { field_state };
+      if (field_state && this.#same(pin)) return { field_state };
     }
     await this.close();
-    throw new UiError("Field state unavailable. Check the private rule and fresh Ref.");
+    throw new UiError(unavailable);
   }
   async close() {
     const prior = this.#current;

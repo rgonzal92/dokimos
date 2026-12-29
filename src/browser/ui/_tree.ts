@@ -110,8 +110,11 @@ function* descendants(nodes: Tree): Generator<Item> {
     yield* descendants(node.children ?? []);
   }
 }
+export function controlFor(tree: Tree, raw: string) {
+  return [...descendants(tree)].find((item) => item.ref === raw);
+}
 export function entered(tree: Tree, raw: string, value: string) {
-  const control = [...descendants(tree)].find((item) => item.ref === raw);
+  const control = controlFor(tree, raw);
   if (!control) return;
   const options = [...descendants(control.children ?? [])].filter((item) => item.role === "option");
   for (const option of options) delete option.selected;

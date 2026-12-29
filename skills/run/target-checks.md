@@ -1,5 +1,9 @@
 # Frames, table rows and negative checks
 
+When `browser_act` returns `route_status="unmapped"`, the top-level address has
+no confirmed source match. A frame can show a separately mapped Page. Follow
+the verification guide before concluding that a frontend is missing.
+
 Omit top-level `scope` and `find` on every `browser_act`. Omit step scope for main-page
    selectors. Before choosing a frame after `find` or `scope`, get a fresh
    unfiltered Snapshot. Use only its Snapshot ID and listed tokens. Page
@@ -45,3 +49,8 @@ Before a negative check, verify readiness and the exact scope. Use
 ```json
 {"run_id":"RUN","snapshot_id":"SNAPSHOT_ID","plan":"PLAN","steps":[{"op":"wait","scope":"FRAME","target":"role:textbox:Amount"},{"op":"check","scope":"FRAME","target":"role:button:Delete","value":"count=0"}],"screenshot":true}
 ```
+
+A visible frame may still be outside the approved application. On a frame
+approval refusal, verify the module host with the user. Only an approved
+application host belongs in `[app].allowed_hosts`. Never add a sign-in host.
+After a settings change reset the browser and verify the record again.

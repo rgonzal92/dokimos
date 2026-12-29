@@ -208,3 +208,13 @@ that a style rule adds outside its element stay out of reach.
 A stop used to leave no trace of its cause. Dokimos now tries for 1.5 seconds to
 save one picture with every form field covered. It has its own field, never
 counts as evidence and is meant for the user.
+
+## Frame approval for gestures
+
+A Snapshot can describe an embedded application before it is approved.
+Check the target and its enclosing frames against the application hosts
+before admitting a batch, including pointer actions, scoped scripts and
+scrolls. Refuse sign-in destinations and opaque origins. An embedded local
+document can use its inherited approved origin. Check again at dispatch
+because a frame can change or a control can appear during the batch.
+Preserve completed actions and the usual replay protections on a later stop.
