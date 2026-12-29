@@ -71,19 +71,32 @@ test("only the confirmed live issue supplies an approved citation, and a local c
     { status: "Approved", expected: "Show ETA" },
   ]);
   expect(result.cited_criteria).toMatch(/section [a-f0-9]{16}\] Show ETA/);
+  const fields = { ...response.fields, comment: { total: 1, comments: [] } };
   for (const change of [
+    { self: undefined },
     { key: "PROJ-2" },
     { self: `${site}/rest/api/3/issue/999` },
     { self: "http://jira.example.test/rest/api/3/issue/123" },
-    { fields: { ...response.fields, project: { key: "OTHER" } } },
+    { fields: { ...fields, project: { key: "OTHER" } } },
   ]) {
-    const bad = readTicket(key, jira, null, { run: () => JSON.stringify({ ...response, ...change }) });
+    let calls = 0;
+    const bad = readTicket(key, jira, null, {
+      full: true,
+      run: () => {
+        calls++;
+        return JSON.stringify({ ...response, fields, ...change });
+      },
+    });
+    expect(calls).toBe(1);
+    expect(bad.partial).toBe(true);
     expect(bad.site).toBe("");
     expect(bad.claims).toEqual([]);
   }
   const file = join(personalStorage(true), "pasted.txt");
-  writeFileSync(file, JSON.stringify(response));
-  const pasted = readTicket(key, jira, `@${file}`);
+  writeFileSync(file, JSON.stringify({ ...response, fields }));
+  const pasted = readTicket(key, jira, `@${file}`, { full: true, run });
+  expect(args).toHaveLength(1);
+  expect(pasted.partial).toBe(true);
   expect(pasted.claims).toEqual([]);
   expect(pasted.criteria).toContain("Show ETA");
 });
@@ -277,6 +290,7 @@ test("a paginated list recovers older comments and preserves conflicting IDs as 
     });
   const recovered = fetch([{ id: "10", body: "Hide cost" }, last]);
   expect(requests[1]).toEqual(["jira", "workitem", "comment", "list", "--key", key, "--json", "--paginate"]);
+  expect(requests).toHaveLength(2);
   expect(recovered.partial).toBe(false);
   expect(recovered.related).toEqual(["TEA-2"]);
   expect(recovered.links).toBe("TEA-2 Linked");
@@ -291,6 +305,9 @@ test("a paginated list recovers older comments and preserves conflicting IDs as 
   expect(changed.cited_comments).toContain("different versions");
   expect(changed.comments).not.toContain("Retired");
   expect(changed.prose).toEqual({});
+  const incomplete = fetch([{ id: "10", body: "Hide tax" }]);
+  expect(incomplete.partial).toBe(true);
+  expect(incomplete.prose).toEqual({});
   const duplicate = fetch([{ id: "10", body: "Show cost" }, last]);
   expect(duplicate.cited_comments).toContain("Comment 10");
   expect(duplicate.cited_comments).toContain("Comment 20");
@@ -302,17 +319,22 @@ test("preview truncation never conceals a disputed inline rule", () => {
   expect(result.prose).not.toHaveProperty("Show total");
   expect(result.prose["Keep date"]).toBe(`${site} ${key} comment line 2`);
 });
-test("a response from an unverified site cannot request older comments in an investigation", () => {
+test.each([
+  { full: false, comment: { comments: [], total: 4 }, partial: true },
+  { full: true, comment: { comments: [] }, partial: false },
+  { full: true, comment: { comments: [], total: 0 }, partial: false },
+  { full: true, comment: { comments: [], total: 4 }, partial: true, site: "https://other.example.test" },
+])("skip pagination for a basic, complete or cross-site read %j", ({ full, comment, partial, site }) => {
   const calls: string[][] = [];
   const result = readTicket(key, jira, null, {
-    full: true,
-    site: "https://other.example.test",
+    full,
+    site,
     run: (args) => {
       calls.push(args);
-      return JSON.stringify(issue("Show date", "", { comment: { comments: [], total: 4 } }));
+      return JSON.stringify(issue("Show date", "", { comment }));
     },
   });
-  expect(result.partial).toBe(true);
+  expect(result.partial).toBe(partial);
   expect(calls).toHaveLength(1);
 });
 

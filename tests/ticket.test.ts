@@ -311,3 +311,25 @@ test("private continuations refuse unsafe permissions and busy files before Jira
   expect(commands).toEqual([]);
   expect(await follow()).toContain("QA-2");
 });
+test.each([
+  null,
+  { comments: null },
+  { comments: [null] },
+  { total: "1", comments: [] },
+  { total: null, comments: [] },
+  { total: -1, comments: [] },
+  { total: 1.5, comments: [] },
+  { total: 0, comments: [{ body: "First" }] },
+])("invalid comment data %j keeps a gap after pagination", async (comment) => {
+  const commands: string[] = [];
+  const run = (args: string[]) => {
+    commands.push(args[2] ?? "");
+    return args[2] === "view" ? issue(key, { comment }) : JSON.stringify([{ body: "First" }]);
+  };
+  const options = { run, jira, workspace: "/malformed" };
+  const page = await ticket([key, ...question], "", options);
+  await ticket([key, ...question, ...after(page), "--done"], "", options);
+  expect(page).toContain("Gap. Some comments were unavailable.");
+  expect(page).toContain("First");
+  expect(commands).toEqual(["view", "comment"]);
+});

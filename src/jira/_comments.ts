@@ -5,17 +5,22 @@ import { flatten } from "./_content.ts";
 import { conflicts } from "./_lines.ts";
 
 type Row = { id: string; body: string };
-type Comments = { rows: Row[]; total: number; changed: boolean };
+type Comments = { rows: Row[]; total: number; invalid: boolean; changed: boolean };
 function parse(data: unknown): Comments {
-  const total = object(data) ? data.total : null,
+  const total = object(data) ? data.total : undefined,
     values = object(data) ? data.comments : data;
-  if (!Array.isArray(values)) return { rows: [], total: 1, changed: false };
+  if (!Array.isArray(values)) return { rows: [], total: 0, invalid: true, changed: false };
   const seen = new Map<string, string>();
   const rows: Row[] = [];
   let changed = false;
+  let invalid = false;
   for (const value of values) {
     const id = object(value) && value.id != null ? String(value.id) : "";
     const body = flatten(object(value) ? (value.body ?? value) : value);
+    if (!body.trim()) {
+      invalid = true;
+      continue;
+    }
     if (id && seen.has(id)) {
       if (seen.get(id) !== body) changed = true;
       continue;
@@ -23,13 +28,15 @@ function parse(data: unknown): Comments {
     seen.set(id, body);
     rows.push({ id, body });
   }
-  return {
-    rows,
-    total: typeof total === "number" && Number.isSafeInteger(total) ? total : rows.length,
-    changed,
-  };
+  return counted(rows, total, invalid, changed);
 }
-const partial = (items: Comments) => items.changed || items.rows.length < items.total;
+function counted(rows: Row[], total: unknown, invalid: boolean, changed: boolean): Comments {
+  const count = total === undefined ? rows.length : total;
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < rows.length)
+    return { rows, total: rows.length, invalid: true, changed };
+  return { rows, total: count, invalid, changed };
+}
+const partial = (items: Comments) => items.invalid || items.changed || items.rows.length < items.total;
 const identifiers = (items: Comments) =>
   new Map(items.rows.filter((row) => row.id).map((row) => [row.id, row.body]));
 function merge(first: Comments, next: Comments): Comments {
@@ -40,16 +47,17 @@ function merge(first: Comments, next: Comments): Comments {
     first.changed ||
     next.changed ||
     [...known.keys()].some((id) => listed.has(id) && known.get(id) !== listed.get(id));
+  const listedBodies = new Set(next.rows.map((row) => row.body));
   if (
-    next.rows.length >= total &&
     !changed &&
-    (!listed.size || [...known.keys()].every((id) => listed.has(id)))
+    next.rows.length >= total &&
+    first.rows.every(({ id, body }) => (id ? listed.has(id) : listedBodies.has(body)))
   )
-    return next;
+    return { ...next, invalid: first.invalid || next.invalid };
   const bodies = new Set(first.rows.map((row) => row.body)),
     unnamed = new Set(first.rows.filter((row) => !row.id).map((row) => row.body));
   const extra = next.rows.filter(({ id, body }) => !known.has(id) && !(id ? unnamed : bodies).has(body));
-  return { rows: first.rows.concat(extra), total, changed };
+  return { rows: first.rows.concat(extra), total, invalid: true, changed };
 }
 function cite({ rows, changed }: Comments) {
   const conflict = conflicts(rows.flatMap((row) => row.body.split("\n")));
@@ -71,8 +79,8 @@ function older(items: Comments, key: string, jira: Jira, run?: Runner) {
   return items;
 }
 export function comments(data: unknown, key: string, jira: Jira, full: boolean, run?: Runner) {
-  const initial = parse(data ?? []);
-  const found = full && key && partial(initial) ? older(initial, key, jira, run) : initial;
+  const initial = parse(data === undefined ? [] : data);
+  const found = key && partial(initial) ? older(initial, key, jira, run) : initial;
   const all = mask(found.rows.map((r) => r.body).join("\n")).trim();
   const comments = full
     ? all
