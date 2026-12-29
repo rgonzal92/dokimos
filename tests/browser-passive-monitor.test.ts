@@ -642,6 +642,41 @@ test.each([
       expect(result.rules.find((row) => row.rule === "button-name")?.outcome).toBe("violation");
   },
 );
+const child = "<iframe id=child src='/child'></iframe>";
+const outside = `<div slot=other>${child}</div>`;
+const shadowHost = (shadow: string, content = "") =>
+  `<x-row><template shadowrootmode=open>${shadow}</template>${content}</x-row>`;
+const panel = (content: string) =>
+  shadowHost(
+    "<section id=cart><button>Save</button><slot></slot></section><slot name=other></slot>",
+    content,
+  );
+
+test.each([
+  [
+    "an ordinary descendant",
+    `<section id=cart><button>Save</button>${child}</section>`,
+    [],
+    "frames omitted",
+  ],
+  ["a projected frame", panel(child), [], "frames omitted"],
+  ["a projected wrapper", panel(`<div>${child}</div>`), [], "frames omitted"],
+  ["an opaque frame", panel("<iframe sandbox src='/child'></iframe>"), [], "frames omitted"],
+  ["nested slots", shadowHost(panel("<slot></slot>"), child), [], "frames omitted"],
+  ["an open shadow tree", panel(shadowHost(child)), [], "frames omitted"],
+  ["too many ancestors", panel("<div>".repeat(64) + child + "</div>".repeat(64)), [], "unavailable"],
+  ["a sibling slot", panel(outside), [], ["passed"]],
+  ["an unnamed slotted control", panel(`<button></button>${outside}`), [], ["passed", "violation"]],
+  ["an explicitly selected frame", panel(child), ["#child"], ["violation"]],
+] as const)("a required scan respects the selected area with %s", async (_, content, frames, expected) => {
+  serve("/scan", `<!doctype html><link rel=icon href="data:,">${content}`);
+  serve("/child", "<section id=cart><button></button></section>");
+  await page.goto(`${base}/scan`);
+  const result = await monitor.scan({ region: "#cart", required: "button-name", frames });
+  const buttons = result.rules.filter((row) => row.rule === "button-name");
+  expect(result.gap || buttons.map((row) => row.outcome).sort()).toEqual(expected);
+  expect(received).toEqual(["/scan", "/child"]);
+});
 test("a UI state replaced during a checkpoint is unable to earn scan credit", async () => {
   serve("/scan", "<dialog open><button>Save</button></dialog>");
   await page.goto(`${base}/scan`);
