@@ -55,6 +55,8 @@ export function call(args: string[], seconds: number, run = sandboxed("acli")) {
     const code = (e as NodeJS.ErrnoException)?.code;
     if (code === "ETIMEDOUT") return { reason: `timed out after ${seconds} seconds` };
     if (code === "ENOENT") return { reason: "missing acli" };
+    if (code === "ENOBUFS" || code === "ERR_ENCODING_INVALID_ENCODED_DATA")
+      return { reason: "invalid response" };
     return { reason: "command failed" };
   }
 }
@@ -90,13 +92,14 @@ export function authStatus(live: boolean, jira: Jira, run?: Runner) {
   if (!live) return run || installed("acli") ? "OK  acli present, authentication unchecked" : missing;
   const { raw, reason } = call(["auth", "status"], jira.auth_timeout_seconds, run);
   if (reason) return reason === "missing acli" ? missing : `WARN  Jira status ${reason}`;
-  const status = "OK  acli authentication",
+  const status = "OK  acli status succeeded. Issue access unchecked.",
     site = siteFrom(raw ?? "");
-  if (!site) return status;
-  const details = [`Authenticated Jira site ${site}.`];
+  if (!site)
+    return "WARN  acli status succeeded but did not identify a single valid Jira site. Issue access unchecked.";
+  const details = [`Reported Jira site ${site}.`];
   if (jira.trusted_criteria.length)
     details.push(
-      `Workspace criteria for ${jira.project_key} ${site === jira.trusted_criteria_site ? "matched" : "site mismatch"}.`,
+      `Workspace criteria site for ${jira.project_key} ${site === jira.trusted_criteria_site ? "matched" : "did not match"}.`,
     );
   details.push(grantStatus(site, jira));
   return `${status}\n${fence(details.join("\n"))}`;
