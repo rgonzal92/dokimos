@@ -100,9 +100,7 @@ export function validateAct(cmd: Act) {
     throw new UiError("Use 1 to 80 nonblank characters for find.");
   if (cmd.burst && steps.some((s) => s.op === "eval" || (s.op === "press" && !s.target?.trim())))
     throw new UiError("Burst requires scoped actions.");
+  for (const step of steps) validateDialog(step);
   if (steps.some((s) => s.op === "scroll" || s.op === "field_state")) return single(cmd, filtered);
-  for (const step of steps) {
-    validateDialog(step);
-    validateStep(step);
-  }
+  for (const step of steps) validateStep(step);
 }
