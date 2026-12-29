@@ -5,7 +5,7 @@ import { knownId, loadConfig } from "../core/config.ts";
 import { act, mapQuery, reset, snapshot } from "../core/models.ts";
 import type { BrowserPort, Options } from "./_protocol.ts";
 import { content, error, hint, installedBuild, object, type Payload, stale } from "./_protocol.ts";
-import { lookupMap } from "./map-lookup.ts";
+import { mapReply } from "./map-lookup.ts";
 
 const discovery = v.strictObject({
   ...mapQuery.entries,
@@ -80,7 +80,7 @@ export class Dispatch {
   }
   #lookup({ plan_id: plan, ...query }: v.InferOutput<typeof discovery>) {
     const read = () => {
-      const lookup = this.#options.lookup ?? lookupMap;
+      const lookup = this.#options.lookup ?? mapReply;
       const answer = lookup(this.#map, join(this.#workspace, ".dokimos/ledger.db"), query);
       return typeof answer === "string" ? { text: answer, failed: false } : answer;
     };

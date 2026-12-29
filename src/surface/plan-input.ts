@@ -106,25 +106,32 @@ function lookup(
   const result = v.parse(inventory, { gaps });
   const { map, ledger } = paths(),
     brief: string[] = [];
+  if (o.details) {
+    const text = lookupMap(
+      map,
+      ledger,
+      { mode: "context", target: o.target, details: true },
+      { strict: true, gaps },
+    );
+    return { data: result, display: () => text, key, ticket, cfg };
+  }
   if (ticket)
     brief.push(
       fence([ticket.summary, ticket.description, ticket.cited_criteria, ticket.cited_comments].join("\n")),
     );
   for (const target of items) {
-    if (plain && !o.details && !o.inventory) {
+    if (plain && !o.inventory) {
       brief.push(lookupMap(map, ledger, { mode: "context", target }));
       continue;
     }
-    const row = answer(map, ledger, { mode: "context", target, inventory: !o.details, details: o.details });
+    const row = answer(map, ledger, { mode: "context", target, inventory: true });
     if (row.outcome === "invalid") throw new Error(row.text);
     if (row.outcome !== "ok") result.gaps.push(row.text);
     else merge(result, v.parse(inventory, row.data));
   }
   const data = unique(result);
   const display = () =>
-    o.details || o.inventory
-      ? fenceJson({ schema_version: 1, ...data })
-      : [...brief, ...data.gaps].join("\n");
+    o.inventory ? fenceJson({ schema_version: 1, ...data }) : [...brief, ...data.gaps].join("\n");
   return { data, display, key, ticket, cfg };
 }
 export function intent(

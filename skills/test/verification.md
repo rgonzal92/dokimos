@@ -79,10 +79,12 @@ direct reads. Stop at the first limit, even if the partial counter has room.
 Record a Gap on exhaustion. Never switch IDs or omit the field to continue.
 
 **Which lookup?** Use the saved map and never refresh it during discovery.
-Before file reads, get the affected Page dossier with `map_query`,
-`mode="context"`, `target="<route>"` and `details=true`, or
-`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --details "<route>"`.
-Reuse it for controls, handlers, constraints, prerequisites, requests,
+Before file reads, get one dossier per affected Page and Generation in this
+investigation. Use `map_query` with `plan_id`, `mode="context"`,
+`target="/orders"` and `details=true`. If MCP is offline, run
+`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync --details "/orders"`.
+Replace `/orders` with the actual route. Reuse the dossier for controls,
+handlers, constraints, prerequisites, requests,
 sample routes, Findings and Existing Tests. Check omissions and Gaps.
 Read cited files for remaining questions and assertion verification.
 
@@ -94,9 +96,11 @@ Read cited files for remaining questions and assertion verification.
 - A stopped traversal leaves unknown paths even with an empty preview.
   At a depth cutoff try Find on the exact name and Trace the resulting
   route with the named focus. At a caller cutoff target that helper directly.
-  At a time, node or link limit repeat that lookup once with `timeout` 5 and
-  `max_nodes` 50000, charged as one lookup. If it is still partial, stop the
-  affected branch. Use Unresolved for
+  At a time, node or link limit retry Find or Trace once with `timeout` 5 and
+  `max_nodes` 50000, charged as one lookup. Stop the affected branch if still
+  partial. For Context or Impact keep the Gap. Never send these overrides.
+  Narrow the question with a supported lookup only when justified and within
+  budget. Use Unresolved for
   saved warning counts. A warning page cannot finish a graph walk.
 - For a clipped trace use its citation and next proof page or narrow to
   a definition. For clipped ticket text use the same ticket reader and key
@@ -190,7 +194,7 @@ For a suspected defect, incidental symptom or recheck of an existing Finding, re
 ## Saved evidence
 
 Use the existing Context Packet's map. If MCP is connected, use `map_query`.
-For a known route use mode=context with target alone. Correct invalid arguments
+For a known route follow the Page dossier instructions above. Correct invalid arguments
 once within budget. A confirmed missing map ends all map probes. Keep the gap.
 If MCP is offline, use the launcher forms in `${CLAUDE_PLUGIN_ROOT}/skills/explain/SKILL.md`.
 Count every lookup, failure and proof page toward the shared discovery budget. Check cited

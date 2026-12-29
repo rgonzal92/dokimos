@@ -102,15 +102,15 @@ function inventory({ pages, general, generation, more, gaps }: Dossier, details:
   };
 }
 
-export function emptyInventory(gap: string) {
-  return fenceJson(inventory({ pages: [], general: [], generation: "", more: [], gaps: [gap] }, false));
+export function emptyInventory(gaps: string[]) {
+  return fenceJson(inventory({ pages: [], general: [], generation: "", more: [], gaps }, false));
 }
 
 export function report(map: Lookup, q: { target: string | null; inventory: boolean; details: boolean }) {
   const dossier = packetPages(map, q.target ?? "", q.details);
   if (q.details || q.inventory) {
     const data = inventory(dossier, q.details);
-    return { outcome: "ok" as const, text: fenceJson(data), data };
+    return { outcome: "ok" as const, text: q.details ? "" : fenceJson(data), data };
   }
   return { outcome: "ok" as const, text: packet(dossier), saved: map.saved };
 }
