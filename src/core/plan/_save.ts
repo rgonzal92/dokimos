@@ -24,7 +24,7 @@ export function checked(value: unknown) {
       reconsider = true;
     }
   }
-  if (reconsider) settle(plan, clean(edit, {}), () => false);
+  if (reconsider) settle(plan, clean(edit, {}));
   return plan;
 }
 
@@ -110,29 +110,33 @@ function merge(cases: Iterable<Planned>, merges?: Merges) {
   return [...unique.values()];
 }
 const pageWarning = "Some Pages remain unchecked.";
-function decide(row: Item, r: Edits["dispositions"][number], cases: Planned[], proof: Proof) {
+function decide(row: Item, r: Edits["dispositions"][number], cases: Planned[]) {
   const { ids, ...fields } = r;
   const { disposition: d, citation } = fields;
   insist(
     d !== "unknown" && (d === "covered" || d === "automated" || r.reason.trim()),
     "Name the disposition and its reason.",
   );
-  if (d === "automated") {
-    const page = citation && pageRoute(citation.page);
-    insist(
-      citation?.check && [row.page, ...row.also].some((p) => p && pageRoute(p) === page) && proof(citation),
-      "Check the exact current test, assertion, Page and revision.",
-    );
-  } else {
+  if (d !== "automated") {
     insist(!citation);
     insist(
       d === "partial" ? cases.length : d === "covered" ? row.disposition === "covered" : !cases.length,
       "A linked case decides coverage.",
     );
-    insist((d === "outside_browser") === !!r.outside);
   }
-  Object.assign(row, fields);
+  insist((d === "outside_browser") === !!r.outside);
+  Object.assign(row, fields, { citation });
   row.manual_partial = d === "partial" && r.reason === pageWarning ? true : undefined;
+}
+function verify(row: Item, proof: Proof) {
+  const { citation } = row;
+  const page = citation && pageRoute(citation.page);
+  insist(
+    citation?.check.trim() &&
+      [row.page, ...row.also].some((p) => p && pageRoute(p) === page) &&
+      proof(citation),
+    "Check the exact current test, assertion, Page and revision. Revise the decision before retrying.",
+  );
 }
 function casesByObligation(cases: Planned[]) {
   const links = new Map<string, Planned[]>();
@@ -173,7 +177,7 @@ function applyRest(rows: Item[], rest: Edits["rest"], links: Map<string, Planned
   }
 }
 
-function settle(plan: Plan, changes: Edits, proof: Proof, prior?: Set<string>) {
+function settle(plan: Plan, changes: Edits, proof?: Proof, prior?: Set<string>) {
   const decisions = new Map<string, Edits["dispositions"][number]>();
   for (const d of changes.dispositions)
     for (const id of d.ids) {
@@ -185,7 +189,9 @@ function settle(plan: Plan, changes: Edits, proof: Proof, prior?: Set<string>) {
     const linked = links.get(row.id) ?? [];
     const d = decisions.get(row.id);
     coverage(row, linked, d?.disposition === "covered", prior?.has(row.id));
-    if (d) decide(row, d, linked, proof);
+    if (d) decide(row, d, linked);
+    if (row.disposition !== "automated") row.citation = undefined;
+    else if (proof && (d || plan.final)) verify(row, proof);
     decisions.delete(row.id);
   }
   applyRest(plan.obligations, changes.rest, links, prior);
@@ -229,7 +235,7 @@ export function update(original: Plan, input: unknown, proof: Proof = () => fals
   settle(plan, changes, proof, new Set(original.cases.flatMap((c) => c.obligation_ids)));
   return checked(plan);
 }
-export function confirm(original: Plan, input: unknown, merges?: Merges) {
+export function confirm(original: Plan, input: unknown, merges?: Merges, proof: Proof = () => false) {
   const edits = clean(answers, input),
     plan = structuredClone(original);
   const rows = new Map(plan.obligations.map((o) => [o.id, o]));
@@ -259,12 +265,12 @@ export function confirm(original: Plan, input: unknown, merges?: Merges) {
     c.requested = false;
   }
   plan.cases = merge(plan.cases, merges);
-  settle(plan, clean(edit, {}), () => false);
+  settle(plan, clean(edit, {}), proof);
   return checked(plan);
 }
 
 function coverage(row: Item, linked: Planned[], release: boolean, wasLinked?: boolean) {
-  if (linked.length && row.disposition !== "automated") {
+  if (linked.length && (release || row.disposition !== "automated")) {
     row.outside = "";
     if (!release && row.disposition === "partial" && (row.manual_partial || row.reason !== pageWarning))
       return;

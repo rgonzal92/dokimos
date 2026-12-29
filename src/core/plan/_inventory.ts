@@ -108,7 +108,8 @@ export function compareInventory(plan: Plan, input: unknown, incomplete: boolean
 }
 export function checkPlan(plan: Plan, input: unknown, proof: Proof = () => false) {
   const { changed, added, gaps } = compareInventory(plan, input, false);
-  for (const row of plan.obligations) if (row.citation && !proof(row.citation)) changed.add(row.id);
+  for (const row of plan.obligations)
+    if (row.disposition === "automated" && (!row.citation || !proof(row.citation))) changed.add(row.id);
   const stale = plan.cases.filter((c) => c.obligation_ids.some((k) => changed.has(k))).map((c) => c.id);
   return { changed: [...changed], stale, added, gaps };
 }
