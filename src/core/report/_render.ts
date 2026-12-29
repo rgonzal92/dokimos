@@ -2,15 +2,17 @@ import { pageRoute } from "../endpoints.ts";
 import { MAX_RUN } from "../files.ts";
 import { fence, fenceJson } from "../sanitize.ts";
 import { exceeded } from "../stability.ts";
+import { huntPage } from "./_hunt.ts";
 import type { Evaluation } from "./_outcomes.ts";
 import { activity, sessionActivity } from "./_state.ts";
 import type { Batch, Entry, Observation, Session } from "./_types.ts";
 
 function coverage({ results, s: { start } }: Evaluation) {
+  const page = start.command === "bug-hunt" ? huntPage : pageRoute;
   const checked = new Set(results.filter((r) => r.verdict !== "BLOCKED").map((r) => r.c.id));
   const missing: string[] = [];
   function links(field: "criteria" | "pages") {
-    const key = (text: string) => (field === "pages" ? pageRoute(text) : text);
+    const key = (text: string) => (field === "pages" ? page(text) : text);
     const rows = new Map<string, [label: string, ids: string[]]>();
     for (const text of start[field]) {
       const name = key(text);

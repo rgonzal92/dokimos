@@ -143,7 +143,12 @@ test("one call plans and acts, and resending it never repeats the click, even af
   expect(clicked).toMatchObject({ ok: true, batch: expect.stringMatching(/^b\.[0-9a-f]{12}\.trial$/) });
   expect(clicked.snapshot).toBeUndefined();
   const saved = readRun(db, "trial");
-  expect((await send(next, add)).error).toContain(`already ran ${clicked.batch}`);
+  const stale = await send(next, add);
+  expect(stale.error).toMatch(/already ran.*report RUN.*Never replay/);
+  expect(stale.error).not.toMatch(/trial|Nothing was sent or saved/);
+  expect(saved.filter((e) => e.kind === "batch" && e.turn === next)).toMatchObject([
+    { batch: clicked.batch },
+  ]);
   expect((await send(first, add)).error).toContain("already ran");
   await client.close();
   client = new Browser(workspace);

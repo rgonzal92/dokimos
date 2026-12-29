@@ -227,7 +227,7 @@ function failure(result: Result, b: Began) {
   return halt(result, b.ops) ?? (read ? "read_interrupted" : "execution");
 }
 function observation(began: Began, r: Result, extras: Record<string, unknown>, category?: string) {
-  return decode({
+  const item = decode({
     ...extras,
     kind: "observation",
     began,
@@ -243,6 +243,8 @@ function observation(began: Began, r: Result, extras: Record<string, unknown>, c
     covered: r.covered,
     stop_screenshot: r.stop_screenshot,
   });
+  ensure(item.kind === "observation", "Invalid browser observation.");
+  return item;
 }
 function safetyFault({ binding: b }: Began) {
   return decode({
@@ -320,7 +322,7 @@ function reservation(
     });
   }
   function observe(result: Result, extras: Record<string, unknown> = {}) {
-    write(db, () => {
+    return write(db, () => {
       ensure(began && isDeepStrictEqual(saved(db, run).at(-1), began), "Interrupted attempt. Never replay.");
       const { safety, ...proof } = extras;
       const base = decision.general?.application.replace(/\/+$/, "");
@@ -337,15 +339,18 @@ function reservation(
       const entries: Entry[] = [transition ? comparison(workspace, run, prior[0], item) : item];
       if (safety) entries.push(safetyFault(began));
       persist(db, run, entries);
+      return item;
     });
   }
   function refusal(r: Result, category: "safety" | "preflight" | "execution", ops: string[]) {
-    write(db, () => {
+    return write(db, () => {
       ensure(atRunPosition(db, run, length), "Batch no longer active. Never replay.");
       const e: Began = { kind: "began", binding: b, at: Date.now(), ops };
-      const entries: Entry[] = [...planned, e, observation(e, r, {}, category)];
+      const item = observation(e, r, {}, category);
+      const entries: Entry[] = [...planned, e, item];
       if (category === "safety") entries.push(safetyFault(e));
       persist(db, run, entries);
+      return item;
     });
   }
   return {
@@ -416,11 +421,8 @@ type Plan = Pick<Options, "authorize"> & { data: unknown; turn: string };
 export function planBatch(db: Database, workspace: string, run: string, { data, turn, ...o }: Plan) {
   const events = saved(db, run),
     group = inputs(data);
-  const used = events.findLast((e) => e.kind === "began" && e.binding.turn === turn && !isPassive(e.ops));
-  if (used?.kind === "began")
-    throw new AdmissionStop(
-      `This snapshot_id already ran ${used.binding.batch}. Check report ${run}. Never replay.`,
-    );
+  if (events.some((e) => e.kind === "began" && e.binding.turn === turn && !isPassive(e.ops)))
+    throw new AdmissionStop("This snapshot_id already ran a batch. Check report RUN. Never replay.");
   ensure(group.at(-1)?.kind === "batch", "Send one batch in plan, or a decision with its first batch.");
   const options = { ...o, workspace, read: proofReader(workspace, run) };
   const planned = group.map((e) => {
@@ -435,7 +437,8 @@ export function planBatch(db: Database, workspace: string, run: string, { data, 
 export function prepareBatch(db: Database, workspace: string, id: string) {
   const run = id.slice(15),
     s = active(saved(db, run), run);
-  ensure(s.last?.kind === "batch" && s.last.batch === id, "No active batch with that ID. Never replay.");
+  if (s.last?.kind !== "batch" || s.last.batch !== id)
+    throw new AdmissionStop("No active batch with that ID. Check report RUN. Never replay.");
   return reservation(db, run, s, workspace);
 }
 

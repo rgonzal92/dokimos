@@ -39,7 +39,7 @@ export function mask(text: string) {
 }
 
 export function evidenceField(text: string) {
-  return !/^(?:unknown|pending|unverified|ambiguous)?$/i.test(text.replace(invisible, "").trim());
+  return !/^(?:unknown|pending|unverified|ambiguous)?$/i.test(clean(text).replace(invisible, "").trim());
 }
 
 export function evidenceText(text: string) {

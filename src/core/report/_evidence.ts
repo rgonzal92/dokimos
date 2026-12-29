@@ -16,6 +16,15 @@ export function suggestionRevision(d: Decision, b: Batch, bound = true) {
   );
 }
 
+export function checkCase({ blocked, api }: Case, d: Decision) {
+  requireAdmission(!blocked || d.rule === "Prerequisite", "The case is blocked.");
+  if (api)
+    requireAdmission(
+      api.requires === "status" && api.status >= 200 && api.status < 300,
+      "API Gap. Only a 2xx status can be checked. Body values and independent reads remain unverified.",
+    );
+}
+
 export function checkDecision(start: Start, c: Case, d: Decision, b: Batch) {
   const hunt = start.command === "bug-hunt";
   if (hunt && c.intent === "UNCONFIRMED" && d.rule !== "Prerequisite")
@@ -36,7 +45,7 @@ export function checkDecision(start: Start, c: Case, d: Decision, b: Batch) {
       d.source.trim(),
     "Verify the expectation, source, prerequisites and authority before requesting a batch.",
   );
-  requireAdmission(!c.blocked || d.rule === "Prerequisite", "The case is blocked.");
+  checkCase(c, d);
   if (b.navigation)
     requireAdmission(
       ["Ticket + Code", "Suggestion"].includes(d.rule) &&

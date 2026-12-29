@@ -227,11 +227,6 @@ function stability(d: Decision, b: Batch) {
 
 function special(c: Case, d: Decision, b: Batch) {
   const { api, accessibility: scan } = c;
-  if (api)
-    ensure(
-      api.requires === "status" && api.status >= 200 && api.status < 300,
-      "API Gap. Body values and independent reads remain unverified.",
-    );
   if (b.scan || b.verify_api)
     ensure(
       b.scan !== b.verify_api &&
@@ -388,7 +383,8 @@ export function actions(s: State, b: Batch, ops: string[], accepting = false) {
   if (b.verify_api || d.rule === "Preparation")
     ensure(ops.length === 1 && ops[0] === "click", "Use one approved click.");
   if (b.stability) oneMeasurement(d, ops);
-  if (b.scan || d.intermittent) ensure(ops.length === 1 && ops[0] === "check", "Use one UI Check.");
+  if (b.scan || d.intermittent || (s.start.command === "bug-hunt" && b.checks.length))
+    requireAdmission(ops.length === 1 && ops[0] === "check", "Use one UI Check.");
   if (d.live)
     ensure(
       ops.slice(0, -1).every((op) => op === "check") && ["check", "click"].includes(ops.at(-1) ?? ""),

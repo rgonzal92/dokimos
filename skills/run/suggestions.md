@@ -10,7 +10,8 @@ For a safe read, record a separate Suggestion with its basis in `source`,
 
    Keep each observation pending until the end question. If the user
    confirms this exact rule in this run, recheck the conditions and
-   deployment. Assess the original batch with the same four values,
+   deployment. Require the same Dokimos build. Assess the case’s last
+   batch with the exact original expectation, revision, checkpoint and conditions,
    e.g. `"confirmation":{"expected":"No accessible Delete button","revision":"abc","checkpoint":"Item form","conditions":"Viewer"}`.
    Dokimos supplies the build. Resolve opening questions separately.
    Missing or changed evidence leaves the Attempt BLOCKED. Never replay
