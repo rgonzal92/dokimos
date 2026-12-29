@@ -23,7 +23,8 @@ Replace only `<lock>`, unquoted. Add no `setup`, `cd`, variable, pipe, redirect,
 The Guard must show the real `--install` command and fingerprint for approval. If it refuses the form,
 correct it and retry once. If approval is missing, declined, unanswered or changed, report that nothing
 was installed and stop. Never substitute a direct install, bypass certificate checks or install system
-tools. On READY rerun preflight.
+tools. On READY rerun preflight. If npm fails, report the supplied code and hint.
+Keep registry settings intact and never request credentials or raw npm logs.
 
 Require `status=ready` before collecting private details. This confirms Git exclusion.
 Never initialize Git. A ready preflight alone proves no browser access.

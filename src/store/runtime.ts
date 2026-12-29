@@ -91,6 +91,37 @@ function verifyPackages(root: string) {
   verifiedBinding(root);
 }
 
+function installHint(cause: unknown) {
+  const error = cause as { status?: number; stderr?: Buffer | string; code?: string } | null;
+  const stderr = error?.stderr?.slice(0, 8192).toString() ?? "";
+  const code = /^npm (?:error|ERR!) code ([A-Z0-9_]+)[ \t]*\r?$/m.exec(stderr)?.[1] ?? error?.code ?? "";
+  const exit = Number.isInteger(error?.status) ? ` (exit ${error?.status})` : "";
+  const reason = installReason(code);
+  return `npm could not install the locked packages${exit}, so nothing was kept. ${reason} Then request the install again.`;
+}
+
+function installReason(code: string) {
+  if (["E404", "ETARGET"].includes(code))
+    return `${code} — package or version not found. Check the configured registry.`;
+  if (["E401", "E403", "ENEEDAUTH"].includes(code))
+    return `${code} — check registry authentication and access.`;
+  if (["EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "ENETUNREACH", "ECONNRESET", "EHOSTUNREACH"].includes(code))
+    return `${code} — check network access to the registry.`;
+  if (
+    [
+      "CERT_HAS_EXPIRED",
+      "SELF_SIGNED_CERT_IN_CHAIN",
+      "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+      "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+    ].includes(code)
+  )
+    return `${code} — check registry certificate trust.`;
+  if (code === "ETIMEDOUT") return "ETIMEDOUT — the install timed out. Check network access to the registry.";
+  if (code === "ENOENT") return "ENOENT — check npm and required files.";
+  if (code === "EINTEGRITY") return "EINTEGRITY — check registry package integrity.";
+  return "Check that npm runs and can reach its registry.";
+}
+
 function stage(draft: string, lock: string, run: typeof execFileSync) {
   for (const name of shippedFiles(source)) {
     const path = join(draft, name);
@@ -99,16 +130,16 @@ function stage(draft: string, lock: string, run: typeof execFileSync) {
     copyFileSync(join(source, name), path);
   }
   if (lockDigest(draft) !== lock) throw new SetupError(wrongLock);
-  withHint(
-    "npm could not install the locked packages, so nothing was kept. Check that npm runs and can reach its registry, then request the install again.",
-    () =>
-      run("npm", ["ci", "--ignore-scripts", "--omit=dev", "--no-bin-links", "--no-audit", "--no-fund"], {
-        cwd: draft,
-        timeout: 180000,
-        stdio: "pipe",
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
-      }),
-  );
+  try {
+    run("npm", ["ci", "--ignore-scripts", "--omit=dev", "--no-bin-links", "--no-audit", "--no-fund"], {
+      cwd: draft,
+      timeout: 180000,
+      stdio: "pipe",
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
+    });
+  } catch (cause) {
+    throw new SetupError(installHint(cause), { cause });
+  }
   if (lockDigest(source) !== lock || lockDigest(draft) !== lock) throw new SetupError(wrongLock);
   if (buildHash(draft) !== buildHash(source))
     throw new SetupError("The plugin changed during installation, so nothing was kept. Run /dokimos:setup.");

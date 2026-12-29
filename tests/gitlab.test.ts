@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { loadConfig } from "../src/core/config.ts";
 import { fetchVersions } from "../src/gitlab/client.ts";
-import { authStatus } from "../src/jira/client.ts";
+import { authStatus, readTicket } from "../src/jira/client.ts";
 
 const sha = "a".repeat(40),
   merge = "b".repeat(40);
@@ -65,10 +65,7 @@ test("only a successful staging deployment links merged work and complete key to
     ].map((path) => ["api", "--hostname", "gitlab.example.test", `projects/team%2Fweb/${path}`]),
   );
 });
-test("real sandboxes expose only the selected read-only settings and hide the workspace and ambient variables", ({
-  onTestFinished,
-  skip,
-}) => {
+function requireSandbox(skip: (reason: string) => void) {
   if (!existsSync("/usr/bin/bwrap")) skip("Bubblewrap unavailable");
   const probe = spawnSync(
     "/usr/bin/bwrap",
@@ -76,6 +73,12 @@ test("real sandboxes expose only the selected read-only settings and hide the wo
     { cwd: "/", env: {}, timeout: 3000 },
   );
   if (!probe.stdout.length && probe.stderr.includes("namespace")) skip("Host does not allow user namespaces");
+}
+test("real sandboxes expose only the selected read-only settings and hide the workspace and ambient variables", ({
+  onTestFinished,
+  skip,
+}) => {
+  requireSandbox(skip);
   const root = mkdtempSync(join(tmpdir(), "tool-glab-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const path = process.env.PATH;
@@ -194,3 +197,39 @@ test("one timed out component leaves the next its share of the total timeout", (
     api: "GitLab did not answer in time.",
   });
 });
+
+test.for([
+  ["Read-only file system", "read-only filesystem"],
+  ["failed to open keyring", "keyring unavailable"],
+  ["HTTP 401 Unauthorized", "authorization failed"],
+  ["dial tcp: no such host", "network failure"],
+  ["bwrap: creating new namespace failed", "sandbox startup failed"],
+  ["other failure", "command failed"],
+] as const)(
+  "the sandbox reduces %s to a safe reason for status and ticket reads",
+  ([detail, reason], { skip, onTestFinished }) => {
+    requireSandbox(skip);
+    const root = mkdtempSync(join(tmpdir(), "tool-acli-"));
+    const path = process.env.PATH;
+    onTestFinished(() => {
+      process.env.PATH = path;
+      rmSync(root, { recursive: true, force: true });
+    });
+    const { jira } = config(web);
+    writeFileSync(
+      join(root, "acli"),
+      `#!/bin/sh
+echo '${detail} https://private.invalid?token=secret' >&2
+exit 3
+`,
+      { mode: 0o700 },
+    );
+    process.env.PATH = root;
+    expect(authStatus(true, jira)).toBe(`WARN  Jira status (acli auth status) ${reason}`);
+    expect(readTicket("DEMO-1", jira)).toMatchObject({
+      failed: true,
+      claims: [],
+      summary: `[WARN] Jira read unavailable (acli jira workitem view, ${reason}). Use --paste @file.`,
+    });
+  },
+);

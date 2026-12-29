@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
 import type { loadConfig } from "../core/config.ts";
 import { readAllowlist } from "../core/files.ts";
-import { installed, type Runner, sandboxed } from "../core/remote.ts";
+import { type AcliCode, installed, type Runner, sandboxed } from "../core/remote.ts";
 import { fence } from "../core/sanitize.ts";
 export type Jira = ReturnType<typeof loadConfig>["jira"];
 export const field = /^customfield_\d+$/;
@@ -48,12 +48,21 @@ export function criteriaConfigured(key: string, jira: Jira) {
     (jira.trusted_criteria.length > 0 && jira.project_key === key.split("-")[0]) || grants().hashes.size > 0
   );
 }
+const reasons: Record<AcliCode, string> = {
+  ACLI_SANDBOX: "sandbox startup failed",
+  ACLI_READONLY: "read-only filesystem",
+  ACLI_KEYRING: "keyring unavailable",
+  ACLI_AUTH: "authorization failed",
+  ACLI_NETWORK: "network failure",
+  ACLI_FAILED: "command failed",
+};
 export function call(args: string[], seconds: number, run = sandboxed("acli")) {
   try {
     const raw = run(args, seconds * 1000);
     return Buffer.byteLength(raw) <= 4 * 1024 * 1024 ? { raw } : { reason: "invalid response" };
   } catch (e) {
     const code = (e as NodeJS.ErrnoException)?.code;
+    if (code && Object.hasOwn(reasons, code)) return { reason: reasons[code as AcliCode], sandboxed: true };
     if (code === "ETIMEDOUT") return { reason: `timed out after ${seconds} seconds` };
     if (code === "ENOENT") return { reason: "missing acli" };
     if (code === "ENOBUFS" || code === "ERR_ENCODING_INVALID_ENCODED_DATA")
@@ -94,7 +103,8 @@ function grantStatus(site: string, jira: Jira) {
 export function authStatus(live: boolean, jira: Jira, run?: Runner) {
   const missing = "WARN  Jira unavailable. Missing acli.";
   if (!live) return run || installed("acli") ? "OK  acli present, authentication unchecked" : missing;
-  const { raw, reason } = call(["auth", "status"], jira.auth_timeout_seconds, run);
+  const { raw, reason, sandboxed: failed } = call(["auth", "status"], jira.auth_timeout_seconds, run);
+  if (failed) return `WARN  Jira status (acli auth status) ${reason}`;
   if (reason) return reason === "missing acli" ? missing : `WARN  Jira status ${reason}`;
   const status = "OK  acli status succeeded. Issue access unchecked.",
     site = siteFrom(raw ?? "");
