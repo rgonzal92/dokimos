@@ -378,6 +378,16 @@ test("only an Attempt that ran entirely after a matching Start Check earns a ver
   expect(verdict(3, step(3, false))).toBe("BLOCKED");
   expect(verdict(4, step(4))).toBe("PASS");
 });
+
+function reopen(item: string, entry: number) {
+  return {
+    kind: "review",
+    item,
+    source: "correction",
+    reference: `trial:${entry}`,
+    evidence: "Recheck the answer",
+  };
+}
 test("a correction reopens exactly one requirement and requires a fresh dependent decision", () => {
   const { db, root } = workspace();
   startRun(db, "trial", { ...start, gaps: ["Viewer policy"], requirements: { g1: "C1" } }, root);
@@ -392,13 +402,7 @@ test("a correction reopens exactly one requirement and requires a fresh dependen
   };
   append(answer);
   append(decision);
-  const amend = {
-    kind: "review",
-    item: "g1",
-    source: "correction",
-    reference: "trial:2",
-    evidence: "Role changed",
-  };
+  const amend = reopen(answer.item, 2);
   expect(() => append({ ...amend, reference: "trial:3" })).toThrow(/reference/);
   const correction = append(amend);
   expect(() => append(batch)).toThrow(/reopened/);
@@ -411,6 +415,54 @@ test("a correction reopens exactly one requirement and requires a fresh dependen
     ]).batch,
   ).toBeTruthy();
 });
+test("correcting a requirement invalidates only its case until a fresh Attempt passes", async () => {
+  const { db, root } = workspace();
+  const cases = [order, { ...order, id: "C2" }];
+  const questions = ["Viewer policy?"];
+  startRun(
+    db,
+    "trial",
+    { ...start, cases, selected: ["C1", "C2"], questions, requirements: { q1: "C1" } },
+    root,
+  );
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const check = (id: string, attempt: number) => {
+    const key = { case: id, attempt };
+    const receipt = append([
+      { ...decision, ...key },
+      { ...batch, ...key, record: id },
+    ]);
+    const view = prepareBatch(db, root, receipt.batch);
+    view.claim(["check"]);
+    view.observe(result(shot(root, "trial", `${id}-${attempt}`)));
+    append({ ...assess(receipt.batch), ...key });
+  };
+  const answer = {
+    kind: "review",
+    item: "q1",
+    source: "user",
+    reference: "Use Viewer",
+    evidence: "Allowed",
+    resolved: questions,
+  };
+  const first = append(answer);
+  check("C1", 1);
+  check("C2", 1);
+  expect(completedCases(db, "trial", root)).toEqual(["C1", "C2"]);
+  const changed = append(reopen(answer.item, first.entry));
+  expect(completedCases(db, "trial", root)).toEqual(["C2"]);
+  const reopened = await report(["trial"], "", root);
+  expect(reopened).toContain('"q1":"Viewer policy?"');
+  expect(reopened).toContain("Ticket verdict BLOCKED");
+  append({ ...answer, after: changed.entry });
+  const answered = evaluateRun(db, "trial", root);
+  expect(answered.review.unresolved).toEqual([]);
+  expect(answered.results.map((r) => r.verdict)).toEqual(["BLOCKED", "PASS"]);
+  check("C1", 2);
+  const latest = evaluateRun(db, "trial", root);
+  expect(latest.results.map((r) => [...r.assessed.values()])).toEqual([["BLOCKED", "PASS"], ["PASS"]]);
+  expect(await report(["trial"], "", root)).toContain("Ticket verdict PASS");
+});
 test("an opening review needs a passing observation, exact batch and actual result", () => {
   const { db, root } = workspace();
   startRun(db, "trial", { ...start, gaps: ["Visible?"], observations: { g1: "C1" } }, root);
@@ -418,7 +470,8 @@ test("an opening review needs a passing observation, exact batch and actual resu
   const id = append([decision, batch]).batch,
     view = prepareBatch(db, root, id);
   view.claim(["check"]);
-  view.observe(result(shot(root)));
+  const path = shot(root);
+  view.observe(result(path));
   append(assess(id));
   const answer = {
     kind: "review",
@@ -429,7 +482,14 @@ test("an opening review needs a passing observation, exact batch and actual resu
     evidence: "Submit visible",
   };
   expect(() => append({ ...answer, evidence: "Other" })).toThrow(/exact/);
-  append(answer);
+  const first = append(answer);
+  const correction = append(reopen(answer.item, first.entry));
+  expect(completedCases(db, "trial", root)).toEqual(["C1"]);
+  const revised = { ...answer, after: correction.entry };
+  writeFileSync(join(root, path), "damaged");
+  expect(() => append(revised)).toThrow(/passing observation/);
+  shot(root);
+  append(revised);
   expect(evaluateRun(db, "trial", root).review.unresolved).toEqual([]);
 });
 

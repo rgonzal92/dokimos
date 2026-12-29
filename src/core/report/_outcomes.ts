@@ -66,9 +66,9 @@ export function reviews(s: State) {
   const unresolved = Array.from(items).filter(([k]) => (answers.get(k) ?? 0) <= 0);
   return { items, answers, accepted, pending, incidental, unresolved };
 }
-function corrected(s: State, id: string) {
+function corrected(s: State, id: string, answers: ReadonlyMap<string, number>) {
   let last = 0;
-  for (const [item, n] of reviews(s).answers) {
+  for (const [item, n] of answers) {
     if (s.start.observations[item] || (s.start.requirements[item] ?? id) !== id) continue;
     const e = s.events[n - 1];
     if (n < 0 || (e?.kind === "review" && e.after)) last = Math.max(last, Math.abs(n));
@@ -183,10 +183,10 @@ function fixed(s: State, c: Case, old: Attempt, now: Attempt) {
     before.revision !== checked.revision
   );
 }
-function clear(s: State, c: Case, a: Attempt, accepted: Map<string, number>) {
+function clear(s: State, c: Case, a: Attempt, { answers, accepted }: ReturnType<typeof reviews>) {
   const b = a.proof.at(-1)?.began.binding;
   if (!b || !settings(s, c, a.decision, b)) return false;
-  if (corrected(s, c.id) > s.events.indexOf(a.decision)) return false;
+  if (corrected(s, c.id, answers) > s.events.indexOf(a.decision)) return false;
   if (!s.start.scoped) return true;
   for (const o of a.proof)
     for (const kind of activity(o))
@@ -213,7 +213,7 @@ export function outcome(s: State, id: string, read: ReadImage, review = reviews(
       if (valid && current) confirmed ??= a;
     } else if (
       verdict === "PASS" &&
-      (!clear(s, c, a, review.accepted) || failures.some((f) => !images(f.proof, read) || !fixed(s, c, f, a)))
+      (!clear(s, c, a, review) || failures.some((f) => !images(f.proof, read) || !fixed(s, c, f, a)))
     )
       verdict = "BLOCKED";
     assessed.set(a, verdict);
