@@ -9,7 +9,6 @@ import { buildHash } from "../core/build.ts";
 import { knownId } from "../core/config.ts";
 import { emptyTicket, jiraNotice } from "../core/jira-notice.ts";
 import {
-  checkPlan,
   completeSelection,
   confirm,
   describe,
@@ -40,6 +39,7 @@ import {
 import { readRun } from "../store/report.ts";
 import { requireOption as check, paths } from "./map-cli.ts";
 import { generationLabel } from "./map-lookup.ts";
+import { freshness } from "./plan-check.ts";
 import { type Discovery, gather, intent, prepare } from "./plan-input.ts";
 import {
   completedCases,
@@ -212,24 +212,8 @@ async function create(args: string[], context: boolean, services: Services) {
 async function compare(plan: Plan, args: string[], services: Services) {
   const { values: v } = parseArgs({ args, options: { paste: word, "no-sync": flag } });
   check(!plan.pasted || v.paste, "Supply the same local ticket with --paste.");
-  const { data, ticket } = await gather({ ...v, target: plan.target, base: plan.base }, services);
-  const result = checkPlan(plan, data, citations(process.cwd()));
-  const changed = new Set(result.changed);
-  if (ticket && !ticket.failed) {
-    const current = [ticket.description, ticket.criteria, ticket.comments, ticket.summary]
-      .join("\n")
-      .replace(/\s+/g, " ");
-    for (const o of plan.obligations) if (o.origin === "jira" && !current.includes(o.text)) changed.add(o.id);
-  }
-  const stale = plan.cases.filter((c) => c.obligation_ids.some((k) => changed.has(k))).map((c) => c.id);
-  return fence(
-    [
-      `Stale Cases (${stale.length}): ${stale.join(", ")}`,
-      `Changed: ${[...changed].join(", ")}`,
-      `New: ${result.added.join(", ")}`,
-      ...result.gaps.map((g) => g.text),
-    ].join("\n"),
-  );
+  const context = await gather({ ...v, target: plan.target, base: plan.base }, services);
+  return freshness(plan, context);
 }
 function prior(db: Database, plan: Plan, runs: string[]) {
   const done = new Set<string>();

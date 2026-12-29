@@ -2,7 +2,7 @@ import { fence, mask } from "../sanitize.ts";
 import { digest, type Item, insist, type Plan, type Planned } from "./_model.ts";
 import { blocked } from "./_save.ts";
 
-export { checkPlan, seed, trialId } from "./_inventory.ts";
+export { checkPlan, compareInventory, seed, trialId } from "./_inventory.ts";
 export {
   activeFindings,
   type Citation,
