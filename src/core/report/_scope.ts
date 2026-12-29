@@ -1,3 +1,4 @@
+import { publicScanScope } from "../accessibility.ts";
 import { MAX_ENTRY } from "../files.ts";
 import { isPrivate, mask } from "../sanitize.ts";
 import { HUNT_PAGE_LIMIT, huntPage } from "./_hunt.ts";
@@ -150,13 +151,5 @@ function passive(c: Start["cases"][number]) {
       "Use one public API path with an explicit non-redirect HTTP status.",
     );
   }
-  if (accessibility) {
-    const { frames, region } = accessibility;
-    const selectors = region && region !== "dialog" ? [...frames, region] : frames;
-    ensure(
-      frames.length <= 4 &&
-        selectors.every((key) => /^#[a-z][a-z0-9_-]{0,39}$/i.test(key) && !isPrivate(key)),
-      "Use public accessibility region and frame IDs.",
-    );
-  }
+  if (accessibility) ensure(publicScanScope(accessibility), "Use public accessibility region and frame IDs.");
 }
