@@ -5,7 +5,12 @@ import { parse } from "valibot";
 import { outcome } from "../src/core/models.ts";
 import type { prepareBatch } from "../src/store/report.ts";
 
-export function observeItems(live: ReturnType<typeof prepareBatch>, root: string, run: string) {
+export function observeItems(
+  live: ReturnType<typeof prepareBatch>,
+  root: string,
+  run: string,
+  route = "/items",
+) {
   const dir = join(".dokimos/runs", run);
   mkdirSync(join(root, dir), { recursive: true, mode: 0o700 });
   const screenshot_path = join(dir, "proof.png");
@@ -17,7 +22,7 @@ export function observeItems(live: ReturnType<typeof prepareBatch>, root: string
       ok: true,
       steps_completed: 1,
       current_url: "",
-      matched_route: "/items",
+      matched_route: route,
       screenshot_path,
       evidence: {
         console: 0,

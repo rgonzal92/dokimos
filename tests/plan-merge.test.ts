@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
@@ -6,7 +6,8 @@ import { confirm, seed, select, update } from "../src/core/plan/index.ts";
 import { render } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { savePlan } from "../src/store/plans.ts";
-import { evaluateRun, prepareBatch, record, startRun } from "../src/store/report.ts";
+import { evaluateRun, prepareBatch, readRun, record, startRun } from "../src/store/report.ts";
+import { report } from "../src/surface/report/index.ts";
 import { discoveryCommand } from "./discovery-command.ts";
 import { observeItems } from "./plan-observation.ts";
 
@@ -82,7 +83,10 @@ test("save reports only merged IDs and leaves distinct wording and evidence sepa
   expect(cli("save", "--record", "{}")).not.toContain('"merged"');
 });
 
-function complete({ cwd, db }: ReturnType<typeof workspace>, rule = "Current") {
+function complete(
+  { cwd, db }: ReturnType<typeof workspace>,
+  { rule = "Current", route = "/items", failed = false } = {},
+) {
   const append = (data: unknown) => record(db, "trial", data, { workspace: cwd });
   const attempt = { case: "C1", attempt: 1 };
   const { batch } = append([
@@ -101,17 +105,89 @@ function complete({ cwd, db }: ReturnType<typeof workspace>, rule = "Current") {
   const live = prepareBatch(db, cwd, batch);
   if (rule === "Prerequisite") expect(() => live.claim(["click"])).toThrow("Read-only action required.");
   expect(live.claim(["check"])).toBe(true);
-  observeItems(live, cwd, "trial");
+  observeItems(live, cwd, "trial", route);
   append({
     ...attempt,
     kind: "assessment",
     batch,
-    actual: entry.expected,
+    actual: failed ? "Submit hidden" : entry.expected,
     decisive: true,
-    conclusion: "match",
+    conclusion: failed ? "contradiction" : "match",
     viewed: true,
   });
 }
+
+const itemCase = {
+  id: "C1",
+  intent: entry.intent,
+  criteria: [entry.expected],
+  pages: ["/items/:id"],
+  prerequisites: [],
+};
+const ticket = {
+  kind: "start",
+  command: "test",
+  ticket: "ABC-1",
+  criteria: itemCase.criteria,
+  pages: ["catalog:/items/:name/", "/items/:id"],
+  cases: [itemCase],
+  selected: ["C1"],
+};
+
+test("one passing case covers equivalent Page names in the ticket and concise finish", async () => {
+  const env = workspace();
+  startRun(env.db, "trial", { ...ticket, outside_browser: ["Check API", "Inspect logs"] }, env.cwd);
+  complete(env, { route: "/items/:id" });
+  const summary = JSON.parse(await report(["trial", "--finish", "--summary-only"], "", env.cwd));
+  const text = readFileSync(join(env.cwd, ".dokimos/runs/trial/report.md"), "utf8");
+  expect(text).toContain("## C1 · PASS");
+  expect(text).toContain('"pages":["/items/:id"]');
+  expect(text).toContain('"pages":{"catalog:/items/:name/":["C1"]}');
+  expect(text).toContain('"Uncovered":[]');
+  expect(summary).toMatchObject({
+    verdict: "PASS",
+    label: "Ticket verdict PASS · 2 outside-browser checks remaining",
+  });
+  expect(text).toContain(summary.label);
+  expect(readRun(env.db, "trial")[0]).toMatchObject(ticket);
+});
+
+test("a wrong final Page leaves one uncovered Page listing each selected case once in selection order", () => {
+  const env = workspace();
+  const cases = [
+    { ...itemCase, pages: ticket.pages },
+    { ...itemCase, id: "C2" },
+  ];
+  startRun(env.db, "trial", { ...ticket, cases, selected: ["C2", "C1"] }, env.cwd);
+  complete(env, { route: "/basket" });
+  const { summary, text } = render("trial", evaluateRun(env.db, "trial", env.cwd));
+  expect(text).toContain("## C1 · BLOCKED");
+  expect(summary.label).toBe("Ticket verdict BLOCKED · 2 uncovered");
+  expect(text).toContain('"Uncovered":["Submit visible uncovered","catalog:/items/:name/ uncovered"]');
+  expect(text).toContain('"pages":{"catalog:/items/:name/":["C2","C1"]}');
+});
+
+test.each([
+  { command: "test", label: "Ticket verdict BLOCKED · 4 uncovered" },
+  { command: "test", label: "Ticket verdict FAIL", failed: true },
+  { command: "run", label: "Execution Scope PASS · Ticket Not reassessed" },
+  { command: "bug-hunt", label: "Hunt Result No confirmed defects found" },
+])("unlinked criteria and distinct Pages in $command leave $label", ({ command, label, failed }) => {
+  const env = workspace();
+  const criteria = [...ticket.criteria, "Submit visible/"];
+  const pages = [...ticket.pages, "/items/2025", "/items/:id?", "/other"];
+  startRun(env.db, "trial", { ...ticket, command, criteria, pages }, env.cwd);
+  complete(env, { route: "/items/:id", failed });
+  const { summary, text } = render("trial", evaluateRun(env.db, "trial", env.cwd));
+  expect(summary.label).toBe(label);
+  const missing = [
+    "Submit visible/ uncovered",
+    "/items/2025 uncovered",
+    "/items/:id? uncovered",
+    "/other uncovered",
+  ];
+  expect(text).toContain(`"Uncovered":${JSON.stringify(command === "run" ? [] : missing)}`);
+});
 
 test("a completed case reappears in the next batch after a matching suggestion is confirmed", () => {
   const env = workspace();
@@ -239,7 +315,7 @@ test("reviewing a ticket blocker still allows only read-only Prerequisites witho
     { workspace: env.cwd },
   );
   expect(() => complete(env)).toThrow("The case is blocked.");
-  expect(() => complete(env, "Prerequisite")).toThrow("Setup cannot earn a verdict.");
+  expect(() => complete(env, { rule: "Prerequisite" })).toThrow("Setup cannot earn a verdict.");
   const result = evaluateRun(env.db, "trial", env.cwd);
   expect(result.review.unresolved).toEqual([]);
   expect(result.results.map((r) => [r.c.id, r.verdict])).toEqual([["C1", "BLOCKED"]]);
