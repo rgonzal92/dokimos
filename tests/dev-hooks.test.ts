@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 
 function workspace() {
@@ -24,6 +25,7 @@ function workspace() {
     "dev-hooks.ts",
     "budget.ts",
     "review.ts",
+    "pr-requests.ts",
     "budget-guard",
     "check-before-review",
     "check-before-stop",
@@ -38,6 +40,8 @@ function workspace() {
   ]) {
     copyFileSync(join("scripts", file), join(app, "scripts", file));
   }
+  cpSync("dist", join(app, "dist"), { recursive: true });
+  symlinkSync(resolve("node_modules"), join(root, "node_modules"));
   const run = (script: string, event: object, env: Record<string, string> = {}) =>
     spawnSync(process.execPath, [join(app, "scripts", script)], {
       input: JSON.stringify({ cwd: app, session_id: "session", turn_id: "before", ...event }),
@@ -132,26 +136,33 @@ test("review hooks check a real Git worktree and compare both refs through a loc
   expect(runReview("gh pr merge --rebase 42", { headRefOid: "wrong" }).status).toBe(2);
   expect(runReview("gh pr merge --rebase 42", { baseRefOid: "wrong" }).status).toBe(2);
   for (const cmd of [
-    "gh pr merge 42 --rebase 2>&1",
     "gh pr merge 42 --rebase 2>&1 | tail -3",
-    "gh pr merge 42 --rebase >result.txt",
-    "gh pr merge 42 --rebase &>> 'my result.txt'",
-    "gh pr merge 2> errors.txt 42 --rebase",
     "2>/dev/null gh pr merge 42 --rebase",
-    "gh pr merge 42 --subject 'explain 2>&1 and > file'",
+    "{ gh pr merge 42; }",
+    "cd . && gh pr merge 42 --body-file - <<'EOF'\nDon't stop\nEOF",
+    'gh pr merge 42 "--subject=$S"',
+    "gh pr merge -sd 42 -t title",
   ]) {
     expect(runReview(cmd).stderr, cmd).toBe("");
     expect(runReview(cmd, { headRefOid: "wrong" }).stderr, cmd).toContain("PR head differs");
   }
   for (const cmd of [
     "gh pr merge > >(tee log) 99",
-    "gh pr merge 42 > >(tee log) --repo other/repo",
-    "gh pr merge 42 >$(mktemp) --repo other/repo",
-    "gh pr merge 99>out",
     "gh pr merge 42 99>out",
+    "{ gh pr merge 99; }",
+    "gh pr --repo other/repo merge 42",
+    "gh pr merge 42 -Rother/repo",
+    "gh pr merge -sRother/repo 42",
+    'gh pr merge 42 "--repo=$R"',
+    'gh pr create "--head=$BR" --fill',
+    "gh pr merge -s 99",
+    "gh pr merge -m 99",
+    "cd / && gh pr merge 42",
+    "export GH_REPO=other/repo; gh pr merge 42",
   ])
     expect(runReview(cmd).status, cmd).toBe(2);
   expect(runReview("gh pr merge 42 --body-file <(echo hi)").stderr).toBe("");
+  expect(runReview("f() { gh pr merge 42; }").stderr).toContain("plain gh pr command");
   expect(runReview("gh pr merge 42 43 2>&1").stderr).toContain('Unexpected argument "43"');
   expect(runReview("gh pr merge 42 '>'").stderr).toContain('Unexpected argument ">"');
   expect(runReview("GH_REPO=other/repo gh pr ready 1").status).toBe(2);
@@ -159,19 +170,28 @@ test("review hooks check a real Git worktree and compare both refs through a loc
   writeFileSync(join(linked, "pending.ts"), "hello");
   for (const cmd of [
     "gh pr create --draft",
+    "gh pr create -fd",
+    "gh pr create --draft --body-file - <<'EOF'\nhi\nEOF",
     "gh pr create --dry-run",
     "echo 'gh pr merge 42'",
     "gh pr ready --undo",
+    "gh pr create --draft --body-file <(echo hi)",
   ])
-    expect(runReview(cmd).status).toBe(0);
+    expect(runReview(cmd).stderr, cmd).toBe("");
   for (const cmd of [
     "true && gh pr create --draft=false --title 'quoted --draft'",
     "gh pr ready 42",
     "gh pr merge --rebase 42",
     "gh pr merge --rebase 42 2>&1",
+    "gh pr create --title $(date +%F)-feed --body x",
+    "gh pr create -d=false --fill",
   ])
-    expect(runReview(cmd).stderr).toContain("clean worktree");
-}, 20000);
+    expect(runReview(cmd).stderr, cmd).toContain("clean worktree");
+  rmSync(join(root, "node_modules"));
+  expect(runReview("gh pr merge 42").status).toBe(2);
+  expect(runReview("gh pr merge 42").stderr).toContain("npm ci");
+  expect(runReview("gh pr view 42").status).toBe(0);
+}, 30000);
 
 test("Codex and Claude use the same four Node hooks, including the approval capture for Codex", () => {
   const commands = (path: string) => {

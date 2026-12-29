@@ -52,7 +52,7 @@ try {
       budget(root, event);
       break;
     case "check-before-review":
-      review(root, event);
+      await review(root, event);
       break;
     case "check-before-stop":
       stop(event);
