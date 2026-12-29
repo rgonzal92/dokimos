@@ -4,6 +4,7 @@ import type * as v from "valibot";
 import { buildHash } from "../core/build.ts";
 import { allowed, currentSourceLine, knownId, loadConfig, signInUrl } from "../core/config.ts";
 import { declaredPageRoute, normalizeRoute } from "../core/endpoints.ts";
+import type { Evidence } from "../core/jira-notice.ts";
 import type { act } from "../core/models.ts";
 import {
   admit,
@@ -24,7 +25,6 @@ import {
   type State,
   selected,
   settings,
-  type Ticket,
   validateResume,
 } from "../core/report/index.ts";
 import { readMap } from "./codemap/lookup.ts";
@@ -36,7 +36,7 @@ export type Options = {
   build?: () => string;
   token?: () => string;
   authorize?: (p: ReturnType<typeof preparations>) => Record<string, string>;
-  ticket?: (start: Start) => Ticket;
+  ticket?: (start: Start) => Evidence;
   history?: { components: Deployment[]; unrecorded: Record<string, string> };
 };
 type Command = v.InferOutput<typeof act>;
@@ -267,10 +267,6 @@ export function supply(run: string, s: State, e: Entry, o: Options, continuing =
   }
   if (e.kind === "assessment" && e.confirmation) e.confirmation.build = (o.build ?? buildHash)();
   if (e.kind === "deployment") stamp(s, e, o);
-  if (e.kind === "refresh-jira") {
-    ensure(s.start.ticket, "Refresh Jira only on a ticket run.");
-    e.jira = o.ticket?.(s.start) ?? { site: "", claims: [], inferred: {} };
-  }
   if (e.kind === "decision") basis(s, e, o.workspace);
   source(s, e, o.workspace);
   if (e.kind === "review")

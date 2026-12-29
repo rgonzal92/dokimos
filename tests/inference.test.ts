@@ -112,17 +112,33 @@ ${deployment ? '[[gitlab.components]]\nhost="gitlab.example.test"\nproject="team
   const start = (id: string, command = "test") =>
     cli("plans", "start", "demo", "--command", command, "--run", id);
   const stamp = () => previous(join(folder, "map.db"), true).stamp;
-  function stored(id: string) {
+  function events(id: string) {
     const db = connectLedger(join(folder, "ledger.db"));
     try {
-      return readRun(db, id)[0];
+      return readRun(db, id);
     } finally {
       db.close();
     }
   }
+  const stored = (id: string) => events(id)[0];
   const journal = (id: string) => stored(id)?.jira;
   const preview = () => cli("plans", "start", "demo", "--command", "test", "--emit-only");
-  return { start, read, stamp, path, settings, journal, respond, stored, preview, cli, row, folder, launch };
+  return {
+    events,
+    start,
+    read,
+    stamp,
+    path,
+    settings,
+    journal,
+    respond,
+    stored,
+    preview,
+    cli,
+    row,
+    folder,
+    launch,
+  };
 }
 function message(text: string) {
   return JSON.parse(text.trim().split("\n").at(-2) ?? "");
@@ -142,12 +158,14 @@ test("inference removes only resolved questions from both the reply and the open
   expect(stored("partial")).toMatchObject({ questions: reply.questions, gaps: reply.gaps });
   settings(true);
   const declined = message(start("declined"));
+  expect(declined.jira_notice).toEqual({ no_match: ["C1", "C10"] });
   expect(declined.questions).toEqual(all);
   expect(stored("declined")).toMatchObject({ questions: declined.questions, gaps: declined.gaps });
 }, 20000);
 test("successful inference reports no unresolved questions", () => {
   const { start, stored } = scenario();
   const reply = message(start("resolved"));
+  expect(reply.jira_notice).toBeUndefined();
   expect(reply.questions).toEqual([]);
   expect(stored("resolved")).toMatchObject({ questions: reply.questions });
 });
@@ -162,14 +180,18 @@ test("ticket starts verify current source without republishing the map", () => {
   }
 }, 20000);
 test("unusable ticket replies are read once and cannot revive inferred authority", () => {
-  const { start, read, respond } = scenario();
+  const { start, read, respond, stored } = scenario();
   for (const [name, raw] of [
     ["partial", JSON.stringify({ ...live, fields: { ...live.fields, comment: { total: 1, comments: [] } } })],
-    ["noSite", JSON.stringify({ ...live, self: "" })],
-    ["bad", "invalid response"],
+    ["unverifiable", JSON.stringify({ ...live, self: "" })],
+    ["unavailable", "invalid response"],
   ] as const) {
     respond(raw);
-    expect(start(name)).not.toContain("Ticket + Code");
+    const reply = message(start(name));
+    expect(reply.inferred).toEqual({});
+    expect(reply.jira_notice).toEqual({ [name]: ["C1"] });
+    expect(stored(name)).not.toHaveProperty("jira_notice");
+    expect(stored(name)).toMatchObject({ gaps: reply.gaps, questions: reply.questions });
     expect(read()).toBe(1);
   }
 }, 20000);
@@ -200,7 +222,7 @@ test("strict confirmation and standalone starts keep approved Jira claims but ne
 }, 20000);
 test("a pasted plan cannot establish live authority", () => {
   const { start, read, journal } = scenario(true);
-  expect(start("copy")).not.toContain("Ticket + Code");
+  expect(message(start("copy")).jira_notice).toEqual({ pasted: ["C1"] });
   expect(journal("copy")).toEqual({ site: "", claims: [], inferred: {} });
   start("solo", "run");
   expect(journal("solo")).toEqual({ site: "", claims: [], inferred: {} });
@@ -224,23 +246,27 @@ test("a requested case retains its exact approved citation but still asks about 
     "--record",
     JSON.stringify([{ id: row.id, expected, source: "Previous answer" }]),
   );
-  cli(
-    "plans",
-    "save",
-    "demo",
-    "--record",
-    JSON.stringify({ cases: [{ ...row, intent: "UNCONFIRMED", source }], final: true }),
-  );
+  const save = (source?: string) =>
+    cli(
+      "plans",
+      "save",
+      "demo",
+      "--record",
+      JSON.stringify({ cases: [{ ...row, intent: "UNCONFIRMED", source }], final: true }),
+    );
+  save("jira discussion");
+  expect(message(start("note")).jira_notice).toBeUndefined();
+  save(source);
   for (const mode of ["test", "run"]) {
     const reply = message(start(mode, mode));
+    expect(reply.jira_notice).toBeUndefined();
     expect(reply.questions).toEqual(["Confirm the intent for C1"]);
     expect(stored(mode)).toMatchObject({ questions: reply.questions });
   }
   respond(criteria("\nShow prices"));
-  expect(message(start("changed")).questions).toEqual([
-    "Confirm the intent for C1",
-    "Confirm the expected result for C1",
-  ]);
+  const changed = message(start("changed"));
+  expect(changed.jira_notice).toEqual({ citation_changed: ["C1"] });
+  expect(changed.questions).toEqual(["Confirm the intent for C1", "Confirm the expected result for C1"]);
 }, 20000);
 
 test("a file changed during deployment lookup cannot resolve the expected result", () => {
@@ -278,4 +304,96 @@ test("a busy ledger requires a fresh start before accepting inferred evidence", 
   }
   expect(stored("busy")).toBeUndefined();
   expect(start("busy")).toContain("Ticket + Code");
+}, 20000);
+
+test("direct starts explain incomplete evidence without recording the notice or claiming drift", () => {
+  const { preview, cli, respond, read, stored } = scenario();
+  const input = JSON.stringify(message(preview()));
+  respond(JSON.stringify({ ...live, fields: { ...live.fields, comment: { total: 1, comments: [] } } }));
+  const reply = cli("report", "direct", "--record", input);
+  expect(reply).toContain("Jira evidence incomplete. Confirm the expected result.");
+  expect(reply).not.toContain("citation");
+  expect(stored("direct")).not.toHaveProperty("jira_notice");
+  expect(read()).toBe(1);
+});
+
+test("a failed refresh retires inference once and preserves the start for offline rendering", () => {
+  const { start, cli, stored, read, respond } = scenario();
+  start("trial");
+  const original = stored("trial");
+  respond("denied");
+  const refresh = () => cli("report", "trial", "--record", '{"kind":"refresh-jira"}');
+  const first = refresh();
+  expect(first).toContain("Jira evidence unavailable.");
+  expect(first).toContain("Retired 1 Ticket + Code expectation. Start a new test to recompute");
+  expect(first).not.toContain("citation");
+  expect(refresh()).toBe(
+    "Recorded refresh-jira (entry 3). Jira evidence unavailable. Confirm the expected result.\n",
+  );
+  expect(stored("trial")).toEqual(original);
+  cli("report", "trial");
+  expect(read()).toBe(2);
+});
+
+test("refresh compares only matching trusted citations and forgets an unavailable comparison", () => {
+  const { start, cli, respond, read } = scenario();
+  const criteria = (suffix = "") =>
+    respond(
+      JSON.stringify({
+        ...live,
+        fields: { ...live.fields, description: `Acceptance Criteria:\n${expected}${suffix}` },
+      }),
+    );
+  const refresh = () => cli("report", "drift", "--record", '{"kind":"refresh-jira"}');
+  criteria();
+  start("drift");
+  expect(refresh()).toBe("Recorded refresh-jira (entry 2).\n");
+  criteria("\nShow prices");
+  expect(refresh()).toContain("The Jira citation changed.");
+  expect(read()).toBe(1);
+  respond("denied");
+  expect(refresh()).not.toContain("citation");
+  criteria();
+  expect(refresh()).toBe("Recorded refresh-jira (entry 5).\n");
+  criteria("\nHide orders");
+  expect(refresh()).toContain("Trusted Jira criteria conflict.");
+});
+
+test("changed trust affects new decisions after refresh while earlier decisions keep their source", () => {
+  const { start, cli, respond, read, journal, folder, events } = scenario();
+  respond(
+    JSON.stringify({ ...live, fields: { ...live.fields, description: `Acceptance Criteria:\n${expected}` } }),
+  );
+  start("frozen");
+  start("updated");
+  const { claims } = journal("frozen") as { claims: { source: string }[] };
+  const source = claims[0]?.source;
+  const decide = (id: string) =>
+    cli(
+      "report",
+      id,
+      "--record",
+      JSON.stringify({
+        kind: "decision",
+        case: "C1",
+        attempt: 1,
+        rule: "Current",
+        expected,
+        source,
+        note: "Viewed heading",
+        verified: true,
+        authorized: false,
+      }),
+    );
+  writeFileSync(join(folder, "config.toml"), '[app]\nbase_url="https://app.test"\n');
+  decide("frozen");
+  for (const id of ["frozen", "updated"]) {
+    const reply = cli("report", id, "--record", '{"kind":"refresh-jira"}');
+    expect(reply).toContain("Jira check skipped.");
+    expect(reply).not.toMatch(/revoked|citation/i);
+  }
+  decide("updated");
+  expect(events("frozen")[1]).toMatchObject({ rule: "Current", source });
+  expect(events("updated").at(-1)).toMatchObject({ rule: "Gap" });
+  expect(read()).toBe(2);
 }, 20000);

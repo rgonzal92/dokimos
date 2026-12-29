@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Database } from "better-sqlite3";
 import { InvalidApplicationRevision, loadConfig, pageLabel } from "../core/config.ts";
 import { MAX_RUN } from "../core/files.ts";
+import { type Evidence, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
 import { ensure, identifier, validateStart } from "../core/report/index.ts";
 import { mask } from "../core/sanitize.ts";
 import { compareTransition, runImage } from "../core/visual.ts";
@@ -186,13 +187,26 @@ export function record(db: Database, run: string, data: unknown, o: Options) {
   return write(db, () => {
     const events = saved(db, run);
     let batch = "";
+    let jira_notice: JiraNotice | undefined;
     for (const e of group) {
       ensure(e.kind !== "start", "A run can have only one start.");
-      events.push(supply(run, active(events, run), e, { ...o, read: proofReader(o.workspace, run) }));
+      const state = active(events, run);
+      if (e.kind === "refresh-jira") {
+        ensure(state.start.ticket, "Refresh Jira only on a ticket run.");
+        const evidence: Evidence = o.ticket?.(state.start) ?? {
+          snapshot: { site: "", claims: [], inferred: {} },
+          reason: "skipped",
+        };
+        e.jira = evidence.snapshot;
+        jira_notice = jiraNotice(evidence, state.start, state.jira);
+        const retired = Object.keys(state.jira?.inferred ?? {}).length;
+        if (retired) jira_notice = { ...jira_notice, retired };
+      }
+      events.push(supply(run, state, e, { ...o, read: proofReader(o.workspace, run) }));
       if (e.kind === "batch") batch = e.batch;
     }
     persist(db, run, events.slice(-group.length));
-    return { batch, entry: events.length };
+    return { batch, entry: events.length, jira_notice };
   });
 }
 function halt({ halted, steps_completed }: Result, ops: string[]) {

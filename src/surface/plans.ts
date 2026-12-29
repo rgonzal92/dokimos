@@ -7,6 +7,7 @@ type Database = ReturnType<typeof connectLedger>;
 
 import { buildHash } from "../core/build.ts";
 import { knownId } from "../core/config.ts";
+import { jiraNotice } from "../core/jira-notice.ts";
 import {
   checkPlan,
   completeSelection,
@@ -30,6 +31,7 @@ import { requireOption as check, paths } from "./map-cli.ts";
 import { gather, intent } from "./plan-input.ts";
 import {
   completedCases,
+  emptyTicket,
   type StartServices,
   snapshot as snapshotForRun,
   startContext,
@@ -236,23 +238,24 @@ async function start(db: Database, plan: Plan, args: string[], services: StartSe
   }
   const draft = prepareSelection(plan, opts);
   const context = startContext(process.cwd(), services);
-  const { inferred, snapshot } =
+  const evidence =
     choice.command === "test"
       ? await (await import("./inference.ts")).infer(plan, draft)
-      : {
-          inferred: {},
-          snapshot: snapshotForRun(process.cwd(), { ...draft, ticket: plan.pasted ? "" : draft.ticket }),
-        };
+      : plan.pasted
+        ? emptyTicket("pasted")
+        : snapshotForRun(process.cwd(), draft);
+  const { snapshot } = evidence;
+  const { inferred } = snapshot;
   const opened = completeSelection(draft, resolvedRules(plan, draft, snapshot));
   const { plan_link, ...content } = opened;
   const linked = { ...plan, run_ids: [...plan.run_ids, run], run_links: [...plan.run_links, link] };
-  const commit = startPlan(opened, context, inferred, snapshot);
+  const commit = startPlan(opened, context, evidence);
   commitStart(db, inferred, () => {
     linkPlan(db, plan, run, link, opened.selected);
     commit(db, run);
     savePlan(db, linked, plan);
   });
-  return `${show(linked)}\n${fenceJson({ run, ...content, inferred })}`;
+  return `${show(linked)}\n${fenceJson({ run, ...content, inferred, jira_notice: jiraNotice(evidence, draft, plan) })}`;
 }
 function commitStart(db: Database, inferred: Ticket["inferred"], persist: () => void) {
   const immediate = Object.keys(inferred).length > 0;
