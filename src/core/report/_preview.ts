@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import { knownId } from "../config.ts";
 import { fence } from "../sanitize.ts";
+import { HUNT_PAGE_LIMIT, huntPage } from "./_hunt.ts";
 import { identifier } from "./_scope.ts";
 import { deployment, ensure, intent, parse } from "./_types.ts";
 
@@ -45,15 +46,12 @@ type Preview = {
   now: number;
   verify: (p: v.InferOutput<typeof assertion>) => boolean;
 };
-function slot(p: Plan, c: Candidate, slots: Map<string, string>, progress: boolean) {
-  const key = p.mode === "bug-hunt" ? c.page : c.id;
+const limits = { smoke: [7, 7], regression: [20, 24], "bug-hunt": [10, HUNT_PAGE_LIMIT] } as const;
+function slot(p: Plan, c: Candidate, key: string, slots: Map<string, string>, progress: boolean) {
   const found = slots.get(key);
   if (found) return found;
   if (p.mode === "smoke" && c.priority > "P1") return "Gap smoke priority";
-  const [initial, maximum] = { smoke: [7, 7], regression: [20, 24], "bug-hunt": [10, 15] }[p.mode] as [
-    number,
-    number,
-  ];
+  const [initial, maximum] = limits[p.mode];
   if (slots.size >= maximum) return "Gap cap";
   if (slots.size >= initial) {
     if (p.stop) return `Gap ${p.stop}`;
@@ -64,17 +62,18 @@ function slot(p: Plan, c: Candidate, slots: Map<string, string>, progress: boole
   slots.set(key, label);
   return label;
 }
-function coverage(c: Candidate, ctx: Preview, files: Set<string>) {
+function coverage(c: Candidate, ctx: Preview, files: Set<string>, page: string, hunt: boolean) {
   const p = c.assertion;
   if (!p) return ["unknown", ""] as const;
   if (!files.has(p.file) && files.size >= 20) return ["unknown", " | Citation not checked"] as const;
   files.add(p.file);
   if (!ctx.verify(p) || !p.revision.trim() || p.line < 1)
     return ["unknown", " | No direct assertion in cited test"] as const;
-  if (p.page !== c.page || p.risk !== c.risk) return ["unrelated", ""] as const;
+  if ((hunt ? huntPage(p.page) : p.page) !== page || p.risk !== c.risk) return ["unrelated", ""] as const;
   return [p.conditions === c.conditions && p.checkpoint === c.checkpoint ? "full" : "partial", ""] as const;
 }
-function goal(c: Candidate, ctx: Preview) {
+function goal(c: Candidate, ctx: Preview, hunt: boolean) {
+  if (hunt && !c.goal) return { intent: "CHECK BEHAVIOR", blocked: false };
   const d = c.deployment;
   const deployed =
     d &&
@@ -96,6 +95,7 @@ export function preview(data: unknown, ctx: Preview) {
     ids = new Set<string>(),
     seen = new Map<string, string>(),
     slots = new Map<string, string>();
+  const hunt = p.mode === "bug-hunt";
   const cases = p.cases.map((c) => {
     identifier(c.id);
     ensure(
@@ -103,21 +103,22 @@ export function preview(data: unknown, ctx: Preview) {
       "Use unique case IDs and nonblank check details.",
     );
     ids.add(c.id);
-    const [rating, note] = coverage(c, ctx, files);
-    return { c, rating, note, rank: c.priority + Number(!c.required) + Number(rating === "full") };
+    const page = hunt ? huntPage(c.page) : c.page;
+    const [rating, note] = coverage(c, ctx, files, page, hunt);
+    return { c, page, rating, note, rank: c.priority + Number(!c.required) + Number(rating === "full") };
   });
   let progress = false;
   const rows = [];
-  for (const { c, rating, note } of cases.sort((a, b) => a.rank.localeCompare(b.rank))) {
-    const { intent, blocked } = goal(c, ctx);
-    const key = JSON.stringify([intent, c.page, c.risk, c.conditions, c.checkpoint, c.outside ?? ""]);
+  for (const { c, page, rating, note } of cases.sort((a, b) => a.rank.localeCompare(b.rank))) {
+    const { intent, blocked } = goal(c, ctx, hunt);
+    const key = JSON.stringify([intent, page, c.risk, c.conditions, c.checkpoint, c.outside ?? ""]);
     const first = seen.get(key);
     const label = first
       ? `duplicate ${first}`
       : c.outside
         ? `outside ${c.outside}`
-        : slot(p, c, slots, progress);
-    if (!first) seen.set(key, c.id);
+        : slot(p, c, hunt ? page : c.id, slots, progress);
+    if (!first && (!hunt || c.outside || slots.has(page))) seen.set(key, c.id);
     if (label === "selected" && p.progress[c.id]?.trim()) progress = true;
     rows.push(`${c.id} | ${intent} | ${rating} | ${label}${blocked ? " | BLOCKED deployment" : ""}${note}`);
   }
