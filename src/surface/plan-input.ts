@@ -6,7 +6,7 @@ import { evidenceText, fence, fenceJson, printable } from "../core/sanitize.ts";
 import { fetchVersions } from "../gitlab/client.ts";
 import { readTicket, type Ticket, ticketKey } from "../jira/client.ts";
 import { paths, refresh, requireOption } from "./map-cli.ts";
-import { answer, lookupMap } from "./map-lookup.ts";
+import { answer, contextTarget, lookupMap } from "./map-lookup.ts";
 
 type Config = ReturnType<typeof loadConfig>;
 type Data = v.InferOutput<typeof inventory>;
@@ -75,13 +75,36 @@ function unique(data: Data) {
   }
   return data;
 }
-export async function gather(o: Scope, plain = false) {
+function validRoute(target: string) {
+  const path = target.split(/[?#]/, 1)[0] ?? "";
+  try {
+    const decoded = decodeURIComponent(target);
+    return (
+      printable(decoded) &&
+      evidenceText(decoded) === decoded &&
+      !/\s|%2f/i.test(path) &&
+      !/\\|\/\/|\/\.{1,2}(?:\/|$)/.test(decodeURIComponent(path))
+    );
+  } catch {
+    return false;
+  }
+}
+export function prepare(o: Scope, goal?: string) {
   const cfg = loadConfig(undefined, { safe: true });
   requireOption(
     !!o.base !== !!o.target && printable(o.target || o.base || "") && evidenceText(o.target) === o.target,
   );
   const key = o.base ? "" : ticketKey(o.target, cfg.jira);
-  requireOption(!o.paste || key);
+  requireOption(o.paste === undefined || (o.paste && key));
+  requireOption(goal === undefined || key, "Use a ticket with --goal.");
+  if (!key && !o.base) {
+    requireOption(contextTarget(o), "Use a route, symbol or file.");
+    if (o.target.startsWith("/")) requireOption(validRoute(o.target), "Use a safe application route.");
+  }
+  return { cfg, key, goal: requestedGoal(goal) } as const;
+}
+
+export async function gather(o: Scope, plain = false, { cfg, key } = prepare(o)) {
   const ticket = key ? readTicket(key, cfg.jira, o.paste) : undefined;
   const { items, gaps } = targets(o, cfg, ticket);
   if (!o["no-sync"] && cfg.repos.length) gaps.push(...(await refresh()).split("\n").slice(1));
@@ -134,15 +157,25 @@ function lookup(
     o.inventory ? fenceJson({ schema_version: 1, ...data }) : [...brief, ...data.gaps].join("\n");
   return { data, display, key, ticket, cfg };
 }
+function requestedGoal(goal?: string) {
+  requireOption(
+    goal === undefined ||
+      goal === "auto" ||
+      goal === "CHECK BEHAVIOR" ||
+      goal === "REPRODUCE" ||
+      goal === "VERIFY FIX",
+    "Check --goal.",
+  );
+  return goal;
+}
 export function intent(
-  goal: string | undefined,
+  goal: ReturnType<typeof requestedGoal>,
   found: Awaited<ReturnType<typeof gather>>,
 ): Plan["default_goal"] {
   if (!goal) return;
   const { key, ticket, cfg } = found;
   requireOption(key && ticket, "Use a ticket with --goal.");
   if (goal !== "auto") {
-    requireOption(goal === "CHECK BEHAVIOR" || goal === "REPRODUCE" || goal === "VERIFY FIX");
     return [goal, "User command"];
   }
   const basis = `Inferred from Jira ${ticket.issuetype || "unknown type"} (${ticket.status || "unknown status"})`;

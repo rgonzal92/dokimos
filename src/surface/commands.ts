@@ -115,7 +115,6 @@ export async function main(args: string[]) {
 
 function needsLedger(cmd: string, args: string[]) {
   if (cmd === "map") return args[0] === "sync";
-  if (cmd === "context")
-    return !args.includes("--no-sync") || args.some((a) => a === "--seed" || a.startsWith("--seed="));
-  return ["report", "finding", "plans"].includes(cmd);
+  if (cmd === "plans") return args[0] !== "seed" && !args.includes("--inspect");
+  return ["report", "finding"].includes(cmd);
 }

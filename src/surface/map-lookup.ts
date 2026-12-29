@@ -72,7 +72,7 @@ export function mapReply(
   return result.text;
 }
 
-function contextTarget(q: Query) {
+export function contextTarget(q: { target: string | null; details?: boolean }) {
   const value = q.target ?? "";
   if (value.startsWith("/")) return true;
   const file =

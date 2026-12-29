@@ -10,9 +10,15 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
 
 - **Seed once.** Every mapped rule, suggested value and omitted item enters
   the plan, so copy none of them. A `context` lookup with `--seed` already did
-  this. Trust the `Seeded` line only outside the evidence fences. After
-  interrupted delivery, check the exact plan ID before retrying. Seed here
-  only if no plan was saved. Use `--diff "<base>"`
+  this. Trust the `Seeded` line only outside the evidence fences.
+  After a duplicate or interruption, check the exact ID, ticket and target
+  or diff base with
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans "<plan>" --inspect`.
+  Stop on uncertainty. Never reseed a saved plan. Retry once with
+  `--no-sync` only if the original attempt ended and inspection verified
+  no saved row. Wait for successful republication with
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans "<plan>"`
+  before steps that need Markdown. Use `--diff "<base>"`
   in place of the target for branch changes, and repeat the packet's
   `--paste @file`.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans seed "<target>" --no-sync --name "<plan>"`
