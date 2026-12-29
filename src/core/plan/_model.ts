@@ -96,6 +96,7 @@ const fields = {
       required: v.nullish(v.picklist(["button-name", "label", "image-alt", "color-contrast"])),
     }),
   ),
+  required: v.optional(v.boolean()),
 };
 const planned = v.strictObject({
   ...fields,

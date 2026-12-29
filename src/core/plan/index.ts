@@ -71,17 +71,28 @@ function choose(plan: Plan, { mode = "regression", size = 0, named, done, comman
     );
     return named;
   }
+  const linked = ticketLinks(plan);
+  const required = (c: Planned) => Number(c.required || linked(c));
   const automated = new Set(plan.obligations.filter((o) => o.disposition === "automated").map((o) => o.id));
-  const rank = (c: Planned) => Number(c.obligation_ids.every((id) => automated.has(id)));
+  const fullyAutomated = (c: Planned) => Number(c.obligation_ids.every((id) => automated.has(id)));
   const all = eligible
     .filter((c) => !done?.has(c.id) && c.priority <= lowest[mode])
-    .sort((a, b) => a.priority.localeCompare(b.priority) || rank(a) - rank(b));
+    .sort(
+      (a, b) =>
+        a.priority.localeCompare(b.priority) ||
+        required(b) - required(a) ||
+        fullyAutomated(a) - fullyAutomated(b),
+    );
   const limit = size || (mode === "smoke" ? Math.max(7, all.filter((c) => c.priority === "P0").length) : 20);
   insist(all.length, "No eligible case remains in this mode.");
   return all.slice(0, limit).map((c) => c.id);
 }
 function ticketClaim(o: Item) {
   return o.origin === "jira" && !["excluded", "outside_browser"].includes(o.disposition);
+}
+function ticketLinks(plan: Plan) {
+  const claims = new Set(plan.obligations.filter(ticketClaim).map((o) => o.id));
+  return (c: Planned) => c.obligation_ids.some((id) => claims.has(id));
 }
 export function select(plan: Plan, opts: Choice = {}) {
   return completeSelection(prepareSelection(plan, opts));
@@ -125,7 +136,7 @@ export function render(plan: Plan) {
   for (const c of plan.cases) {
     out.push(
       "",
-      `### ${c.id} · ${c.priority} · ${c.status} · ${c.intent}`,
+      `### ${c.id} · ${c.priority} · ${c.status} · ${c.intent}${c.required ? " · Required" : ""}`,
       `Checks ${c.obligation_ids.join(", ")} on ${c.pages.join(", ")}`,
     );
     for (const field of ["prerequisites", "steps", "expected", "source", "proof", "reason"] as const)
@@ -164,11 +175,10 @@ export function describe(plan: Plan) {
 
 function scope(plan: Plan, named?: string[], done?: Set<string>) {
   insist(!named && !done && plan.ticket, "Use the full ticket scope.");
-  const claims = new Set(plan.obligations.filter(ticketClaim).map((o) => o.id));
-  const linked = (c: Planned) => c.obligation_ids.some((id) => claims.has(id));
+  const linked = ticketLinks(plan);
   insist(plan.cases.some(linked), "Include at least one ticket claim.");
   return plan.cases
-    .filter((c) => c.status !== "UNCONFIRMED" || c.requested || c.rule_confirmed || linked(c))
+    .filter((c) => c.status !== "UNCONFIRMED" || c.required || c.requested || c.rule_confirmed || linked(c))
     .map((c) => c.id);
 }
 

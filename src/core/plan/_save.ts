@@ -17,6 +17,7 @@ export function checked(value: unknown) {
   const plan = parse(value);
   let reconsider = false;
   for (const c of plan.cases) {
+    if (c.required === false) c.required = undefined;
     if (c.status === "PLANNED" && (!c.rule_confirmed || c.intent === "UNCONFIRMED")) {
       c.requested = true;
       c.status = "UNCONFIRMED";
@@ -74,12 +75,13 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
     }
     const c = {
       ...item,
+      required: (item.required ?? known?.required) || undefined,
       rule_confirmed: confirmed(item, known),
       requested:
         item.status === "UNCONFIRMED" && !!known && (known.requested || known.status !== "UNCONFIRMED"),
-      edited: plan.final || !!known?.edited,
-      after_runs: plan.run_ids.length,
       deferred: "",
+      after_runs: plan.run_ids.length,
+      edited: plan.final || !!known?.edited,
     };
     if (known && digest({ ...c, after_runs: known.after_runs, edited: known.edited }) === digest(known))
       continue;
