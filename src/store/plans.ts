@@ -120,7 +120,7 @@ function current(workspace: string, db: Database, c: Citation, diagnose: boolean
       return;
     }
     const file = readRegular(target, { limit: 2_000_000, private: false });
-    return hash("sha256", file) === row.digest ? row.digest : "changed";
+    return { live: hash("sha256", file), indexed: row.digest };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     closeSync(openDirectory(row.root));
@@ -128,17 +128,21 @@ function current(workspace: string, db: Database, c: Citation, diagnose: boolean
   }
 }
 export function citationStatus(workspace: string, diagnose = true) {
-  const seen = new Map<string, string | undefined>();
+  const seen = new Map<string, ReturnType<typeof current>>();
   return (c: Citation): "current" | "changed" | "unchecked" => {
     try {
       const db = openDatabase(join(workspace, ".dokimos/map.db"), true);
       try {
-        if (!seen.has(c.file) && seen.size < 20) seen.set(c.file, current(workspace, db, c, diagnose));
+        if (!seen.has(c.file) && seen.size < 20) {
+          seen.set(c.file, undefined);
+          seen.set(c.file, current(workspace, db, c, diagnose));
+        }
         const digest = seen.get(c.file);
         if (!digest) return "unchecked";
-        if (digest === "changed" || (c.revision !== digest && c.revision !== digest.slice(0, 16)))
-          return "changed";
-        return asserted(db, c) ? "current" : "unchecked";
+        if (digest === "changed") return "changed";
+        const { live, indexed } = digest;
+        if (c.revision !== live && c.revision !== live.slice(0, 16)) return "changed";
+        return live === indexed && asserted(db, c) ? "current" : "unchecked";
       } finally {
         db.close();
       }

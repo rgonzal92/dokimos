@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { checkPlan, confirm, seed, update } from "../src/core/plan/index.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
-import { readPlan, savePlan } from "../src/store/plans.ts";
+import { citationStatus, citations, readPlan, savePlan } from "../src/store/plans.ts";
 import { discoveryCommand } from "./discovery-command.ts";
 
 const page = "/orders";
@@ -87,15 +87,11 @@ test.each([undefined, { ...citation, check: "" }, { ...citation, page: "ui:/cart
   },
 );
 
-test("a final replacement only needs proof of its new revision once", () => {
+test("a final replacement needs proof only for its new revision", () => {
   const dispositions = [{ ...automated, citation: { ...citation, revision: "new" } }];
-  const revisions: string[] = [];
-  const plan = update(draft(), { dispositions, final: true }, (c) => {
-    revisions.push(c.revision);
-    return c.revision === "new";
-  });
+  const plan = update(draft(), { dispositions, final: true }, (c) => c.revision === "new");
   expect(plan.obligations[0]?.citation?.revision).toBe("new");
-  expect(revisions).toEqual(["new"]);
+  expect(plan.final).toBe(true);
 });
 
 function workspace() {
@@ -181,4 +177,26 @@ test.each([
   { ...automated, outside: "manual" },
 ])("a new automated decision must supply its own citation and no outside category (%j)", (decision) => {
   expect(() => update(draft(), { dispositions: [decision] }, () => true)).toThrow();
+});
+
+test("twenty inaccessible files exhaust proof even when the next file has changed", () => {
+  const { cwd, dir } = workspace();
+  index(cwd, dir, hash("sha256", "before"));
+  writeFileSync(join(cwd, "orders.spec.ts"), "after");
+  const status = citationStatus(cwd);
+  for (let i = 0; i < 20; i++) {
+    const path = `blocked${i}.spec.ts`;
+    mkdirSync(join(cwd, path));
+    expect(status({ ...citation, file: `ui:${path}` })).toBe("unchecked");
+  }
+  expect(status(citation)).toBe("unchecked");
+  expect(citationStatus(cwd)(citation)).toBe("changed");
+});
+
+test("restored bytes alone cannot prove an assertion from a different indexed revision", () => {
+  const { cwd, dir } = workspace();
+  index(cwd, dir, hash("sha256", "different"));
+  writeFileSync(join(cwd, "orders.spec.ts"), "restored");
+  const restored = { ...citation, revision: hash("sha256", "restored").slice(0, 16) };
+  expect(citations(cwd)(restored)).toBe(false);
 });

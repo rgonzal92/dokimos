@@ -24,6 +24,7 @@ const entry = {
 function scenario(
   record: unknown = { obligations: [claim], cases: [entry] },
   inventory: unknown = { pages: [] },
+  target = "QA-1",
 ) {
   const cwd = mkdtempSync(join(tmpdir(), "plan-check-"));
   onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
@@ -35,7 +36,11 @@ function scenario(
   );
   const db = connectLedger(join(cwd, ".dokimos/ledger.db"));
   try {
-    const plan = seed("demo", "QA-1", inventory, { ticket: "QA-1", build: "release", now: 42 });
+    const plan = seed("demo", target, inventory, {
+      ticket: target === "QA-1" ? target : "",
+      build: "release",
+      now: 42,
+    });
     savePlan(
       db,
       update(plan, record, () => true),
@@ -101,6 +106,11 @@ test("unavailable proof needs review while changed or removed tests count as dri
   expect(report()).toContain("Unchecked Cases: C1");
   chmodSync(join(cwd, "Order.test.ts"), 0o600);
   expect(report()).toContain("Stale Cases (1): C1");
+  sync();
+  file("Order.test.ts", source);
+  const restored = report();
+  expect(restored).toContain("Stale Cases (0)");
+  expect(restored).toContain("Unchecked Cases: C1");
   rmSync(join(cwd, "Order.test.ts"));
   expect(report()).toContain("Stale Cases (1): C1");
   sync();
@@ -139,3 +149,40 @@ test("a partial ticket leaves missing targets unchecked alongside verified map c
   expect(report).toContain("Unchecked: other, AC");
   expect(report).toContain("Unchecked Cases: C1");
 });
+
+test.each([
+  { also: [], changed: 0, unchecked: 1 },
+  { also: ["/three"], changed: 1, unchecked: 0 },
+])(
+  "a partial ticket distinguishes missing and new Pages for a shared rule ($also)",
+  ({ also, changed, unchecked }) => {
+    const rule = { kind: "rule", id: "limit", digest: "same", text: "Limited" };
+    const { check } = scenario(
+      { cases: [{ ...entry, obligation_ids: ["limit"] }] },
+      { pages: [{ route: "/one", obligations: [{ ...rule, also: ["/two"] }] }] },
+    );
+    const generation = "a".repeat(64);
+    const data = { generation, pages: [{ route: "/one", obligations: [{ ...rule, also }] }] };
+    const report = check({ summary: "Check /one", comment: { comments: [], total: 1 } }, [
+      { outcome: "ok", generation, data, text: "" },
+    ]);
+    expect(report).toContain(`Stale Cases (${changed})`);
+    expect(report).toContain(`Unchecked Cases (${unchecked})`);
+  },
+);
+
+test.each([undefined, [{ outcome: "failed", text: "Gap: lookup failed" }]])(
+  "a missing map or failed direct lookup leaves mapped cases unchecked (%j)",
+  (replies) => {
+    const rule = { kind: "rule", id: "limit", digest: "same", text: "Limited" };
+    const { check } = scenario(
+      { cases: [{ ...entry, obligation_ids: ["limit"] }] },
+      { pages: [{ route: "/one", obligations: [rule] }] },
+      "/one",
+    );
+    const report = check(null, replies);
+    expect(report).toContain("Stale Cases (0)");
+    expect(report).toContain("Unchecked: limit");
+    expect(report).toContain("Unchecked Cases: C1");
+  },
+);
