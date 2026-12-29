@@ -1,5 +1,5 @@
 import { chain, type Fact } from "../codemap/trace/facts.ts";
-import { obligations } from "../codemap/trace/inventory.ts";
+import { identityConflict, obligations } from "../codemap/trace/inventory.ts";
 import { evidenceText, fence, fenceJson, isPrivate, shown } from "../core/sanitize.ts";
 import type { Lookup } from "../store/codemap/lookup.ts";
 import { type Dossier, packetPages } from "./packet-pages.ts";
@@ -69,8 +69,11 @@ function packet({ pages, general, gaps }: Dossier) {
   return fence(parts.join("\n\n"), { maxBytes: 23600, maxChars: 24000, maxLines: 2000, wholeLines: true });
 }
 
-function inventory({ pages, general, generation, more, gaps }: Dossier, details: boolean) {
-  const { list, omitted } = obligations(pages, general);
+function inventory(
+  { pages, general, generation, more, gaps }: Dossier,
+  details: boolean,
+  { list, omitted } = obligations(pages, general),
+) {
   const counts = { pages: more.length, obligations: omitted, tests: 0, findings: 0 };
   const shownPages = pages.map(({ route, component, reason, views, details: data, frame, nodes }) => {
     const { tests, findings, samples, controls } = data;
@@ -109,8 +112,14 @@ export function emptyInventory(gaps: string[]) {
 export function report(map: Lookup, q: { target: string | null; inventory: boolean; details: boolean }) {
   const dossier = packetPages(map, q.target ?? "", q.details);
   if (q.details || q.inventory) {
-    const data = inventory(dossier, q.details);
-    return { outcome: "ok" as const, text: q.details ? "" : fenceJson(data), data };
+    const rows = obligations(dossier.pages, dossier.general);
+    if (!rows.bases) return { outcome: "invalid" as const, text: identityConflict };
+    const data = inventory(dossier, q.details, rows);
+    return {
+      outcome: "ok" as const,
+      text: q.details ? "" : fenceJson(data),
+      data: q.details ? data : { ...data, bases: rows.bases },
+    };
   }
   return { outcome: "ok" as const, text: packet(dossier), saved: map.saved };
 }

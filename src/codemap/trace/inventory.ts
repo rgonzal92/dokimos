@@ -2,9 +2,14 @@ import { hash } from "node:crypto";
 import type { Fact } from "./facts.ts";
 import { seeds } from "./seeds.ts";
 
+export const identityConflict = "Plan comparison unavailable. Conflicting rule identities need review.";
 const kinds = ["declaration", "rule", "prerequisite", "request", "effect", "condition", "display"];
 function fingerprint(...parts: unknown[]) {
   return hash("sha256", JSON.stringify(parts)).slice(0, 16);
+}
+
+export function variant(base: string, index: number) {
+  return index ? fingerprint(base, index) : base;
 }
 
 function entry(fact: Fact) {
@@ -23,7 +28,7 @@ type Item = ReturnType<typeof entry> & { also?: string[] };
 type Group = { route: string; facts: Fact[] };
 
 function grouped(groups: Group[]) {
-  const unique = new Map<string, { item: Item; route: string }>();
+  const unique = new Map<string, { item: Item; route: string; base: string }>();
   const versions = new Map<string, number>();
   for (const { facts, route } of groups) {
     for (const fact of facts) {
@@ -40,8 +45,9 @@ function grouped(groups: Group[]) {
       }
       const n = versions.get(item.id) ?? 0;
       versions.set(item.id, n + 1);
-      if (n) item.id = fingerprint(item.id, n);
-      unique.set(key, { item, route });
+      const base = item.id;
+      item.id = variant(base, n);
+      unique.set(key, { item, route, base });
     }
   }
   return [...unique.values()].sort((a, b) => kinds.indexOf(a.item.kind) - kinds.indexOf(b.item.kind));
@@ -56,5 +62,6 @@ export function obligations(pages: Group[], general: Fact[]) {
     omitted[kind] = (omitted[kind] ?? 0) + 1;
   const visible = ranked.slice(0, 150);
   const list = (route: string) => visible.filter((row) => row.route === route).map((row) => row.item);
-  return { list, omitted };
+  const bases = Object.fromEntries(visible.map(({ item, base }) => [item.id, base]));
+  return { list, omitted, bases: Object.keys(bases).length === visible.length ? bases : null };
 }

@@ -147,7 +147,7 @@ const detailsFacts = v.array(
     seeds: v.optional(v.array(proposed)),
   }),
 );
-const existingTests = v.array(
+export const existingTests = v.array(
   v.strictObject({
     file: text,
     title: text,
@@ -157,7 +157,9 @@ const existingTests = v.array(
     link: v.optional(text),
   }),
 );
-const activeFindings = v.array(v.strictObject({ id: text, title: text, severity: text, status: text }));
+export const activeFindings = v.array(
+  v.strictObject({ id: text, title: text, severity: text, status: text }),
+);
 const detailPage = v.strictObject({
   route: required,
   component: text,
