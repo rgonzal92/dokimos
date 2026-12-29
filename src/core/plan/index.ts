@@ -12,7 +12,7 @@ export {
   type Plan,
   publicInventory,
 } from "./_model.ts";
-export { checked, confirm, update } from "./_save.ts";
+export { checked, confirm, type Merges, update } from "./_save.ts";
 
 type Choice = {
   mode?: "smoke" | "regression" | "comprehensive";

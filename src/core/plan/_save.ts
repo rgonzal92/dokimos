@@ -92,7 +92,7 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
   }
   return cases.values();
 }
-type Merges = { discarded: string; retained: string }[];
+export type Merges = { discarded: string; retained: string }[];
 function merge(cases: Iterable<Planned>, merges?: Merges) {
   const unique = new Map<string, Planned>();
   for (const c of cases) {
