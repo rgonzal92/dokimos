@@ -198,59 +198,58 @@ export function recovery(s: State, b: Batch) {
   }
   return retry;
 }
-function consecutive(events: Attempt[], category: string) {
-  const ids = new Set<string>();
-  const cause = events.at(-1)?.fault?.cause;
-  for (let i = events.length - 1; i >= 0; i--) {
-    const f = events[i]?.fault;
-    if (!f || f.category !== category || cause !== f.cause) break;
-    ids.add(f.case);
-  }
-  return ids.size >= 3;
-}
-export function stops(s: State, c?: Case) {
-  const blocked = new Set<string>(),
+type Reset = (a: Attempt) => boolean;
+function consecutive(start: Start, events: Attempt[], last: Fault, reset: Reset) {
+  const ids = new Set<string>(),
     pages = new Set<string>(),
-    unknown = new Set<string>(),
-    unplaced = new Set<string>();
+    between: Attempt[] = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const a = events[i];
+    if (!a) continue;
+    const f = a.fault;
+    if (!f) {
+      between.push(a);
+      continue;
+    }
+    if (f.category !== last.category || (f.category !== "unknown" && f.cause !== last.cause)) break;
+    const declared = f.category === "unknown" ? selected(start, f.case).pages : [];
+    if (declared.length) for (const p of declared) pages.add(pageRoute(p));
+    else ids.add(f.case);
+    if (ids.size >= 3 || pages.size >= 3) return !between.some(reset);
+  }
+  return false;
+}
+function faultPages(c: Case) {
+  return c.pages.length ? c.pages.map(pageRoute) : [""];
+}
+export function stops(s: State, reset: Reset, c?: Case) {
+  if (!s.events.some((e) => e.kind === "fault")) return;
   const attempts = [...s.attempts.values()]
     .flat()
+    .filter((a) => a.fault || (a.assessment?.decisive && a.assessment.conclusion !== "uncertain"))
     .sort((a, b) => s.events.indexOf(a.decision) - s.events.indexOf(b.decision));
+  const reason = "Safety or environment fault stops the run.";
+  ensure(!attempts.some((a) => a.fault?.category === "safety"), reason);
   const prior: Attempt[] = [],
     byPage = new Map<string, Attempt[]>();
+  if (c) for (const p of faultPages(c)) byPage.set(p, []);
+  const blocked = attempts.some(({ fault }) => fault?.category === "unknown" && fault.case === c?.id);
+  let pageBlocked = false;
   for (const a of attempts) {
-    const f = a.fault,
-      declared = selected(s.start, a.decision.case);
-    if (!f && !(a.assessment?.decisive && a.assessment.conclusion !== "uncertain")) continue;
+    const f = a.fault;
     prior.push(a);
-    if (f?.category !== "unknown") {
-      unknown.clear();
-      unplaced.clear();
-    } else {
-      blocked.add(f.case);
-      if (!declared.pages.length) unplaced.add(f.case);
-      for (const page of declared.pages) unknown.add(pageRoute(page));
-    }
-    ensure(
-      f?.category !== "safety" && unknown.size < 3 && unplaced.size < 3 && !consecutive(prior, "environment"),
-      "Safety or environment fault stops the run.",
-    );
-    for (const p of declared.pages.length ? declared.pages : [""]) {
-      const page = pageRoute(p),
-        group = byPage.get(page) ?? [];
+    if (f?.category === "unknown" || f?.category === "environment")
+      ensure(!consecutive(s.start, prior, f, reset), reason);
+    if (!c || blocked || pageBlocked) continue;
+    for (const p of faultPages(selected(s.start, a.decision.case))) {
+      const group = byPage.get(p);
+      if (!group) continue;
       group.push(a);
-      byPage.set(page, group);
-      if (consecutive(group, "automation")) pages.add(page);
+      if (f?.category === "automation" && consecutive(s.start, group, f, reset)) pageBlocked = true;
     }
   }
-  if (c) checkStop(c, blocked, pages);
-}
-function checkStop(c: Case, blocked: Set<string>, pages: Set<string>) {
-  ensure(!blocked.has(c.id), "Unknown fault blocks this case.");
-  ensure(
-    !(c.pages.length ? c.pages : [""]).some((p) => pages.has(pageRoute(p))),
-    "Repeated automation faults block this Page.",
-  );
+  ensure(!blocked, "Unknown fault blocks this case.");
+  ensure(!pageBlocked, "Repeated automation faults block this Page.");
 }
 export function validateSaved(events: Entry[], run: string) {
   const first = events[0];

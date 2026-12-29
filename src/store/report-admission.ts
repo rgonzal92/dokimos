@@ -20,6 +20,7 @@ import {
   group,
   identifier,
   preparations,
+  type ReadImage,
   type Rollout,
   type Start,
   type State,
@@ -30,7 +31,7 @@ import {
 import { readMap } from "./codemap/lookup.ts";
 
 export type Options = {
-  read?: (p: string) => boolean;
+  read?: ReadImage;
   workspace: string;
   now?: () => number;
   build?: () => string;
@@ -281,7 +282,7 @@ export function supply(run: string, s: State, e: Entry, o: Options, continuing =
       },
     });
   if (e.kind === "batch") dependent(s, exact(s, e).decision);
-  admit(s, e);
+  admit(s, e, o.read);
   if (e.kind === "batch") {
     if (!continuing) group(s, exact(s, e).decision, e);
     bind(s, e, o);

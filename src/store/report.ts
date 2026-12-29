@@ -188,6 +188,7 @@ export function record(db: Database, run: string, data: unknown, o: Options) {
   const group = inputs(data);
   return write(db, () => {
     const events = saved(db, run);
+    const options = { ...o, read: proofReader(o.workspace, run) };
     let batch = "";
     let jira_notice: JiraNotice | undefined;
     for (const e of group) {
@@ -201,7 +202,7 @@ export function record(db: Database, run: string, data: unknown, o: Options) {
         const retired = Object.keys(state.jira?.inferred ?? {}).length;
         if (retired) jira_notice = { ...jira_notice, retired };
       }
-      events.push(supply(run, state, e, { ...o, read: proofReader(o.workspace, run) }));
+      events.push(supply(run, state, e, options));
       if (e.kind === "batch") batch = e.batch;
     }
     persist(db, run, events.slice(-group.length));
@@ -412,8 +413,9 @@ export function planBatch(db: Database, workspace: string, run: string, { data, 
   if (used?.kind === "began")
     throw new Error(`This snapshot_id already ran ${used.binding.batch}. Check report ${run}. Never replay.`);
   ensure(group.at(-1)?.kind === "batch", "Send one batch in plan, or a decision with its first batch.");
+  const options = { ...o, workspace, read: proofReader(workspace, run) };
   const planned = group.map((e) => {
-    const item = supply(run, active(events, run), e, { ...o, workspace });
+    const item = supply(run, active(events, run), e, options);
     if (item.kind === "batch") item.turn = turn;
     validateEntry(JSON.stringify(item));
     events.push(item);
@@ -471,7 +473,7 @@ export function nextCheck(db: Database, workspace: string, id: string) {
     if (!next) return;
     const [d, b] = next;
     events.push(d);
-    const item = supply(run, active(events, run), b, { workspace }, true);
+    const item = supply(run, active(events, run), b, { workspace, read: proofReader(workspace, run) }, true);
     persist(db, run, [d, item]);
     return prepareBatch(db, workspace, b.batch);
   });
