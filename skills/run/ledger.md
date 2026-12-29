@@ -217,6 +217,13 @@ Choose a batch and record its start in one command.
   `observations`. Record it with the report command, and name that run in
   `--prior-runs` when you continue the plan.
 
+The start keeps every declared case, including safeguards on deferred
+cases. The manual JSON and the saved entry must each fit in 64 KiB.
+Even when a preview fits, manual additions, live Jira evidence or
+deployment details can push the entry over the limit. If refused,
+shorten wording without changing the rules, evidence or required scope.
+Keep every required check. Do not split the ticket to fit.
+
 With `--next-batch --prior-runs RUN1 RUN2`, list every earlier run you
 want to count. This list replaces the plan's linked runs for this start.
 A run name always wins. Only here, when no run has that name, a full
