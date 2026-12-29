@@ -116,8 +116,13 @@ export function reconcile(raw: unknown[], gaps: string[]) {
   for (const next of parts) merge(result, groups, next);
   for (const next of parts) retain(groups, next.bases, next.general, result.general);
   assign(groups, parts.length > 1);
+  const leads = new Set(parts.flatMap((part) => part.shared_leads ?? []));
   const missing = new Set(result.omitted_routes);
-  for (const page of result.pages) missing.delete(page.route);
+  for (const page of result.pages) {
+    leads.delete(page.route);
+    missing.delete(page.route);
+  }
+  if (leads.size) result.shared_leads = [...leads];
   result.omitted_routes = [...missing];
   if (missing.size || result.omitted.pages !== undefined) result.omitted.pages = missing.size;
   if (parts.length > 1 && Object.entries(result.omitted).some(([k, n]) => k !== "pages" && n))

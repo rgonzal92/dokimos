@@ -32,7 +32,7 @@ function scenario() {
   const issue = {
     key: "QA-1",
     self: "https://jira.example.test/rest/api/3/issue/QA-1",
-    fields: { summary: "Check /one", description: "Allow at most 5 seats" },
+    fields: { summary: "Check /one /two", description: "Allow at most 5 seats" },
   };
   const args = ["QA-1", "--paste", "@ticket", "--no-sync"];
   function run(replies: unknown[] | undefined, ...args: string[]) {

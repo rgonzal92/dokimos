@@ -20,6 +20,7 @@ export function packetPages(map: Lookup, target: string, details: boolean) {
     const views = nodes.filter((n) => n.kind === "component").map(label);
     return {
       route: shownPattern(hit.route),
+      shared: hit.shared,
       reason: hit.reason,
       component: views[0] ?? "",
       views,

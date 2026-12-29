@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { beforeAll, expect, test } from "vitest";
+import { savedPlan } from "../src/store/plans.ts";
 
 let cwd: string, base: string;
 function cli(...args: string[]) {
@@ -53,13 +54,25 @@ root="other"
   page("other/src/orders/Index.tsx", "HistoryView", "/history");
   for (const repo of ["ui", "other"])
     execFileSync("git", ["add", "src/orders/Index.tsx"], { cwd: join(cwd, repo) });
+  writeFileSync(
+    join(cwd, "ui/shared.tsx"),
+    `function Banner(){return <input name="shared" required/>}
+     function Pay(){return <><Banner/><input name="seats" required/></>}
+     function Info(){return <><Banner/><input name="visitors" required/></>}
+     const pay=<Route path="/pay" element={<Pay/>}/>
+     const info=<Route path="/info" element={<Info/>}/>`,
+  );
   cli("map", "sync");
   return () => rmSync(cwd, { recursive: true, force: true });
 });
 function inventory(...args: string[]) {
   const output = cli("context", ...args, "--inventory", "--no-sync");
-  const data = JSON.parse(output.split("\n")[1] ?? "") as { pages: { route: string }[]; gaps: string[] };
-  return { routes: data.pages.map((p) => p.route), gaps: data.gaps };
+  const data = JSON.parse(output.split("\n")[1] ?? "") as {
+    pages: { route: string; obligations: { text: string; also: string[] }[] }[];
+    gaps: string[];
+    shared_leads?: string[];
+  };
+  return { routes: data.pages.map((p) => p.route), ...data };
 }
 function ticket(fields: object) {
   writeFileSync(join(cwd, "issue.txt"), JSON.stringify(fields));
@@ -132,4 +145,39 @@ test("rejects ambiguous paths without rescuing any basename or query hint", () =
   const found = ticket({ summary });
   expect(found.routes).toEqual([]);
   expect(found.gaps.join()).toContain("no specific source target");
+});
+test("shared-only consumers stay visible outside the ticket inventory", () => {
+  const direct = inventory("/pay");
+  expect(direct.routes).toEqual(["/pay", "/info"]);
+  expect(direct).not.toHaveProperty("shared_leads");
+  const found = ticket({ summary: "Check /pay" });
+  expect(found.routes).toEqual(["/pay"]);
+  expect(found.shared_leads).toEqual(["/info"]);
+  expect(found.pages[0]?.obligations.map((row) => row.text).sort()).toEqual([
+    "seats required",
+    "shared required",
+  ]);
+  expect(found.pages[0]?.obligations.flatMap((row) => row.also)).toEqual([]);
+});
+test("the saved draft labels a shared lead while missing required scope still blocks", () => {
+  writeFileSync(join(cwd, "issue.txt"), "Check /pay /missing");
+  const args = ["--paste", "@issue.txt", "--no-sync"];
+  cli("plans", "seed", "QA-1", "--name", "sales", ...args);
+  const plan = savedPlan(join(cwd, ".dokimos/ledger.db"), "sales");
+  expect(plan?.pages.map((p) => p.route)).toEqual(["/pay"]);
+  expect(plan?.gaps).toContainEqual({ text: expect.stringMatching(/shared.*\/info/i), advisory: "lead" });
+  expect(plan?.gaps).toContainEqual({ text: expect.stringContaining("No matching Page"), advisory: "" });
+  expect(cli("plans", "check", "sales", ...args)).toMatch(/shared.*\/info/i);
+});
+test.each(["/pay /info", "/info /pay"])("direct matches supersede shared leads in %s", (summary) => {
+  const found = ticket({ summary });
+  expect(found.routes).toEqual(summary.split(" "));
+  expect(found).not.toHaveProperty("shared_leads");
+  const rows = found.pages.flatMap((page) => page.obligations);
+  expect(rows.map((row) => row.text).sort()).toEqual([
+    "seats required",
+    "shared required",
+    "visitors required",
+  ]);
+  expect(rows.find((row) => row.text === "shared required")?.also).toEqual(found.routes.slice(1));
 });

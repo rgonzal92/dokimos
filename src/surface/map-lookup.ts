@@ -30,12 +30,13 @@ export function answer(
   ledger: string,
   input: v.InferInput<typeof schema>,
   run: Runner = spawnSync,
+  forTicket?: boolean,
 ): Answer {
   const parsed = v.safeParse(schema, input);
   if (!parsed.success) return { text: "Check the Map Lookup options.", outcome: "invalid" };
   const q = parsed.output;
   const error = invalid(q);
-  return error ? { text: error, outcome: "invalid" } : guarded({ map, ledger, q }, run);
+  return error ? { text: error, outcome: "invalid" } : guarded({ map, ledger, q, forTicket }, run);
 }
 
 type Options = { strict?: boolean; clock?: () => number; run?: Runner; gaps?: string[] };

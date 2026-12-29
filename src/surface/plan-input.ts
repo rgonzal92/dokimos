@@ -139,7 +139,7 @@ function lookup(o: Scope, plain: boolean, input: Inputs) {
   if (plain && !o.inventory)
     return { data: reconcile([], gaps), display: () => plainContext(input), key, ticket, cfg };
   for (const target of items) {
-    const row = answer(map, ledger, { mode: "context", target, inventory: true });
+    const row = answer(map, ledger, { mode: "context", target, inventory: true }, undefined, !!ticket);
     if (row.outcome === "invalid") throw new Error(row.text);
     if (row.outcome !== "ok") gaps.push(row.text);
     else parts.push(row.data);
