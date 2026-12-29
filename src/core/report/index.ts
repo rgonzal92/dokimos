@@ -9,6 +9,7 @@ export { pendingResume, resumes, validateResume } from "./_resume.ts";
 export { dependent, review } from "./_review.ts";
 export {
   batchRun,
+  checkHuntScope,
   compactCases,
   identifier,
   isIdentifier,
