@@ -629,3 +629,32 @@ timed-out wait can still block credit. Preserve the user's narrow option
 to accept eligible opening activity. When no permitted review can explain
 a Gap, keep the run blocked and start a separately authorized run for new
 credit. Never repeat an action whose effects are uncertain.
+
+## Bind new Case Evidence to the captured PNG
+
+A different valid PNG at the same path used to preserve a verdict. The
+browser now hashes the masked bytes in memory and checks the private file
+against those bytes. The fingerprint travels only with that action's
+result and path. A safety stop that replaces the result drops its ordinary
+picture. Refusals, stop pictures and tab pictures provide no Case Evidence.
+
+For each new ordinary screenshot, including intermediate batches and
+samples, record its SHA-256 as `screenshot_sha256`. A direct ledger
+observation without a browser producer fingerprints the validated private
+run file at recording. A live result with no matching capture cannot use
+this fallback. Record `image_gap` when the original cannot be established
+or its binding cannot fit. That Gap survives file repair. Omit optional
+journey details or counted diagnostics before losing evidence. A batch
+without an optional picture needs neither field.
+
+Check both transition originals before comparing dimensions. Keep the
+existing comparison fields and Gaps. Recheck each binding at grading and
+again when hashing the original images for a Finding. A changed image
+blocks the affected Attempt until the exact private original returns.
+Preserve unresolved contradictions and independent Attempts.
+
+Older entries without fingerprints retain their earlier validation rules,
+including optional `last_clean` evidence. Leave saved entries and Finding
+identity unchanged. Keep hashing the raw entries and original image digests
+in order under the existing 64 MiB total limit. Grading checks the diff
+file separately. These checks cannot detect a rewrite of the ledger itself.

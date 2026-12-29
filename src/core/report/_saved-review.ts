@@ -1,5 +1,5 @@
 import { checkAuthority } from "./_evidence.ts";
-import { hasCounts, incomplete, type ReadImage } from "./_grade.ts";
+import { hasCounts, imageDigest, incomplete, type ReadImage } from "./_grade.ts";
 import { activity, type State, same, sameTarget, selected, sessionActivity, sessionEntry } from "./_state.ts";
 import type { Decision, Observation, Review } from "./_types.ts";
 
@@ -101,7 +101,8 @@ function explanation(s: State, e: Review, o: Observation, read?: ReadImage) {
     !hasCounts(check) ||
     activity(check).length ||
     !check.screenshot ||
-    (read && !read(check.screenshot))
+    check.image_gap ||
+    (read && !read(check.screenshot, imageDigest(check)))
   )
     return "Use a decisive clean check.";
 }

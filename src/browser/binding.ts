@@ -4,6 +4,7 @@ import type { JourneyStep } from "../core/journey.ts";
 import type { Batch, Decision, Live } from "../core/report/index.ts";
 import { isPrivate } from "../core/sanitize.ts";
 import type { Stability } from "../core/stability.ts";
+import type { Capture } from "../store/report-images.ts";
 import { ApprovalError, type Approvals, type Preparation } from "./approval.ts";
 import type { AccessibilityCheck, ApiCheck, ApiResult, Monitor, ScanResult } from "./passive/index.ts";
 import type { Act, PointerGate, Step } from "./types.ts";
@@ -31,6 +32,7 @@ export type Binding = Observed & {
   checks?: { transitionRead: boolean; batch: Batch; decision: Decision; verified?: boolean };
   // The run journal must commit this claim before any action. A stopped attempt is consumed.
   claim: (operations: string[]) => boolean;
+  captured?: (image: Capture) => void;
   claimed?: boolean;
   interrupted?: boolean;
   recorded?: (journey: JourneyStep[]) => void;

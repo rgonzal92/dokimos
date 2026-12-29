@@ -267,7 +267,10 @@ export class LivePage {
             )
           : await this.#run(cmd, result);
         this.#connected();
-        if (cmd.steps[0]?.op !== "field_state") await this.#evidence(cmd, result);
+        if (cmd.steps[0]?.op !== "field_state") {
+          const image = await this.#evidence(cmd, result);
+          if (image) binding?.captured?.(image);
+        }
         await this.#check();
         if (binding?.accessibility && scan) {
           binding.scanned(result.error ? { ...scan, gap: "changed state", rules: [] } : scan);
@@ -429,7 +432,7 @@ export class LivePage {
       );
     if (result.current_url && (cmd.screenshot || result.error)) {
       await this.#check();
-      await capture(this.#target(this.#page, runOf(cmd)), result, {
+      return capture(this.#target(this.#page, runOf(cmd)), result, {
         verify: async () => {
           await this.#check();
           return this.#view.verified();

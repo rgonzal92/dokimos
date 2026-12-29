@@ -7,6 +7,7 @@ import {
   type Case,
   type Evaluation,
   ensure,
+  imageDigest,
   type Rollout,
   type Start,
   scope,
@@ -17,16 +18,21 @@ import { evaluateRun, readRun } from "./report.ts";
 
 type Verdict = CaseEvidence["verdict"];
 type Result = Evaluation["results"][number];
-function images(run: string, workspace: string, a: Attempt) {
+function images(run: string, workspace: string, a: Attempt, read: typeof readPng) {
   let remaining = 64 * 1024 * 1024;
   const digests: string[] = [];
   for (const o of a.proof)
-    for (const path of [o.screenshot, o.last_clean?.[1]]) {
+    for (const [path, expected] of [
+      [o.screenshot, imageDigest(o)],
+      [o.last_clean?.[1], undefined],
+    ]) {
       if (!path) continue;
       ensure(runImage(run, path), "Use original report images.");
-      const bytes = readPng(join(workspace, path), { private: true, limit: remaining });
+      const bytes = read(join(workspace, path), { private: true, limit: remaining });
       remaining -= bytes.length;
-      digests.push(hash("sha256", bytes));
+      const digest = hash("sha256", bytes);
+      if (expected && digest !== expected) return;
+      digests.push(digest);
     }
   return digests;
 }
@@ -125,7 +131,7 @@ function original(
     deployment: r ? raw(r) : null,
   };
 }
-function load(db: Database, workspace: string, run: string, batch?: string) {
+function load(db: Database, workspace: string, run: string, read: typeof readPng, batch?: string) {
   const { s, results } = evaluateRun(db, run, workspace);
   const data = readRun(db, run),
     rows: CaseEvidence[] = [];
@@ -136,16 +142,16 @@ function load(db: Database, workspace: string, run: string, batch?: string) {
         ? s.deployments[a.epoch - 1]
         : undefined;
       const item = original(data, s, result, a, verdict, r);
-      const digest =
-        verdict === "BLOCKED" ? "" : hash("sha256", JSON.stringify([item, images(run, workspace, a)]));
-      const valid = batch || (result.verdict === verdict && result.attempts.at(-1) === a);
+      const hashes = verdict === "BLOCKED" ? undefined : images(run, workspace, a, read);
+      const digest = hashes ? hash("sha256", JSON.stringify([item, hashes])) : "";
+      const valid = digest && (batch || (result.verdict === verdict && result.attempts.at(-1) === a));
       rows.push(evidence(s.start, result.c, a, valid ? verdict : "BLOCKED", digest, r));
     }
   return rows;
 }
-export function evidenceSource(db: Database, workspace: string) {
+export function evidenceSource(db: Database, workspace: string, read = readPng) {
   return {
-    read: (batch: string) => load(db, workspace, batch.slice(15), batch)[0],
-    loadRun: (run: string) => load(db, workspace, run),
+    read: (batch: string) => load(db, workspace, batch.slice(15), read, batch)[0],
+    loadRun: (run: string) => load(db, workspace, run, read),
   };
 }

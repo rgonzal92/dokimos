@@ -314,6 +314,8 @@ const observation = v.strictObject({
   changed_pixels: v.optional(num),
   total_pixels: v.optional(positive),
   changed_bbox: v.nullish(v.strictObject({ x: num, y: num, width: positive, height: positive })),
+  screenshot_sha256: fingerprint,
+  image_gap: v.optional(v.literal(true)),
   before_sha256: fingerprint,
   after_sha256: fingerprint,
   diff_sha256: fingerprint,

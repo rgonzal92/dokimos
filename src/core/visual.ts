@@ -62,7 +62,7 @@ export function compareTransition(
   before: string,
   after: string,
   now = Date.now,
-  expectedBefore?: string,
+  expected?: { before: string; after: string | undefined },
 ) {
   if (!runImage(run, before) || !runImage(run, after) || before === after)
     throw Error("Use separate screenshots from this run.");
@@ -70,7 +70,12 @@ export function compareTransition(
   const a = readPng(join(workspace, before));
   const b = readPng(join(workspace, after));
   const before_sha256 = hash("sha256", a);
-  if (expectedBefore && before_sha256 !== expectedBefore) throw Error("The first screenshot changed.");
+  const after_sha256 = hash("sha256", b);
+  if (
+    expected &&
+    (before_sha256 !== expected.before || (expected.after !== undefined && after_sha256 !== expected.after))
+  )
+    throw Error("A screenshot changed.");
   if (!a.subarray(16, 24).equals(b.subarray(16, 24))) return { dimension_mismatch: true } as const;
   const width = a.readUInt32BE(16),
     height = a.readUInt32BE(20);
@@ -90,7 +95,7 @@ export function compareTransition(
     total_pixels: width * height,
     changed_bbox: highlight(output),
     before_sha256,
-    after_sha256: hash("sha256", b),
+    after_sha256,
     diff_sha256: hash("sha256", bytes),
   };
 }

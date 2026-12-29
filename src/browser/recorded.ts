@@ -14,6 +14,7 @@ import {
   startCheck,
   verifyChecks,
 } from "../store/report.ts";
+import type { Capture } from "../store/report-images.ts";
 import { ApprovalError, Approvals, authorizer } from "./approval.ts";
 import type { Binding, Observed } from "./binding.ts";
 import type { LivePage } from "./session.ts";
@@ -102,6 +103,10 @@ async function perform(live: LivePage, request: Request, workspace: string, rece
     tried = true;
     return p.claim(ops, single, live.address(single.steps[0]));
   });
+  let capture: Capture | null = null;
+  bound.captured = (image) => {
+    capture = image;
+  };
   const out = await live.executeRecorded(single, bound);
   const r = out.result;
   if (!r) throw new Error();
@@ -124,7 +129,7 @@ async function perform(live: LivePage, request: Request, workspace: string, rece
   }
   if (safety) extras.safety = true;
   extras.interrupted = bound.interrupted;
-  return { out, item: p.observe(r, extras) };
+  return { out, item: p.observe(r, extras, capture) };
 }
 type Ledger = ReturnType<typeof connectLedger>;
 function checkRequest(live: LivePage, cmd: Act, p: Pending, index = 0) {

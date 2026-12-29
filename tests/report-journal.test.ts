@@ -1,9 +1,21 @@
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { hash } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { flock } from "../src/core/linux.ts";
+import { readPng } from "../src/core/png.ts";
 import { active, decode, review } from "../src/core/report/index.ts";
 import { connectLedger, runLedger } from "../src/store/db.ts";
 import { allowUnrecorded, readRun, startRun } from "../src/store/report.ts";
@@ -144,6 +156,91 @@ function pendingPlan() {
   return { root, db, writer, pending, refuse };
 }
 
+test.each(["missing", "wrong path", "other result"])(
+  "a live image cannot use a caller digest or adopt the file (binding %s)",
+  (change) => {
+    const { root, db, pending } = pendingPlan();
+    pending.claim(["check"]);
+    const path = shot(root);
+    const live = result(path);
+    const digest = hash("sha256", png);
+    const capture =
+      change === "missing"
+        ? null
+        : {
+            result: change === "other result" ? { ...live } : live,
+            path: change === "wrong path" ? shot(root, "trial", "other") : path,
+            digest,
+          };
+    pending.observe(live, { screenshot_sha256: digest, before_sha256: digest }, capture);
+    const row = readRun(db, "trial").at(-1);
+    expect(row).toMatchObject({ kind: "observation", screenshot: path, image_gap: true });
+    expect(row).not.toHaveProperty("screenshot_sha256");
+    expect(row).not.toHaveProperty("before_sha256");
+    record(db, "trial", assess(pending.batch.batch), { workspace: root });
+    expect(completedCases(db, "trial", root)).toEqual([]);
+  },
+);
+
+test("a refusal carrying an ordinary picture keeps the safety Fault without making proof", () => {
+  const { root, db, pending } = pendingPlan();
+  pending.refusal(result(shot(root), { ok: false, steps_completed: 0 }), "safety", ["check"]);
+  expect(readRun(db, "trial").slice(-2)).toMatchObject([
+    { kind: "observation", screenshot: null, error: "safety" },
+    { kind: "fault", category: "safety" },
+  ]);
+});
+
+test.each(["details", "errors"])(
+  "a near-limit observation with large %s keeps a fingerprint or permanent Gap and the safety Fault",
+  (large) => {
+    const { root, db, pending } = pendingPlan();
+    pending.claim(["check"]);
+    const path = shot(root);
+    const text = "é".repeat(32330);
+    const details = large === "details";
+    pending.observe(result(path, { errors_observed: details ? [] : [text] }), {
+      safety: true,
+      dropped: 2,
+      diagnostics: details ? [{ text }] : [],
+    });
+    const history = readRun(db, "trial");
+    const receipt = history.at(-2);
+    expect(receipt).toMatchObject({ kind: "observation", screenshot: path, error: "safety" });
+    expect(Buffer.byteLength(JSON.stringify(receipt))).toBeLessThanOrEqual(65536);
+    if (details)
+      expect(receipt).toMatchObject({ dropped: 3, diagnostics: [], screenshot_sha256: hash("sha256", png) });
+    else expect(receipt).toMatchObject({ image_gap: true });
+    expect(history.at(-1)).toMatchObject({ kind: "fault", category: "safety" });
+    expect(pending.claim(["check"])).toBe(false);
+  },
+);
+
+test("a full safety receipt keeps its path and Gap without inventing errors or losing a tab", () => {
+  function save(tab: string) {
+    const { root, db, pending } = pendingPlan();
+    pending.claim(["check"]);
+    const path = shot(root);
+    pending.observe(result(path, { tabs: [tab] }), { safety: true });
+    const history = readRun(db, "trial");
+    expect(history.at(-1)).toMatchObject({ kind: "fault", category: "safety" });
+    return history.at(-2) ?? {};
+  }
+  const { screenshot_sha256, ...base } = save("");
+  const tab = "x".repeat(65532 - Buffer.byteLength(JSON.stringify(base)));
+  const row = save(tab);
+  expect(Buffer.byteLength(JSON.stringify(row))).toBeLessThanOrEqual(65536);
+  expect(decode(row)).toMatchObject({
+    kind: "observation",
+    screenshot: base.screenshot,
+    image_gap: true,
+    error: "safety",
+    errors_observed: [],
+    dropped: 0,
+    tabs: [tab],
+  });
+});
+
 test.each(["a missing run", "a gap"])("a pending claim and refusal stop on %s in the journal", (damage) => {
   const { db, writer, pending, refuse } = pendingPlan();
   if (damage === "a missing run")
@@ -192,11 +289,40 @@ test("ticket PASS needs a decisive screenshot on the target Page, still availabl
   control(root);
   expect(() => exportSpec(["spec", "trial"], root)).toThrow(/steps/);
   writeFileSync(join(root, path), "not PNG");
-  expect(await report(["trial", "--finish"], "", root)).toContain("Ticket verdict BLOCKED");
+  const damaged = await report(["trial", "--finish"], "", root);
+  expect(damaged).toContain("Ticket verdict BLOCKED");
+  expect(damaged).toContain("A recorded screenshot is unavailable or changed.");
   expect(completedCases(db, "trial", root)).toEqual([]);
   allowUnrecorded(db);
   await expect(append({ ...decision, attempt: 2 })).rejects.toThrow(/closed/);
 });
+
+test.each(["missing", "damaged", "unsafe", "oversized", "stop-", "tab-"])(
+  "a screenshot Gap at observation (%s) keeps the failed Attempt unresolved after repair",
+  async (problem) => {
+    const t = retries();
+    const id = t.append([decision, batch]).batch;
+    const pending = prepareBatch(t.db, t.root, id);
+    expect(pending.claim(["check"])).toBe(true);
+    const name = problem.endsWith("-") ? `${problem}picture` : "proof";
+    const path = problem === "missing" ? ".dokimos/runs/trial/proof.png" : shot(t.root, "trial", name);
+    const file = join(t.root, path);
+    if (problem === "damaged") writeFileSync(file, "not an image");
+    if (problem === "unsafe") chmodSync(file, 0o644);
+    if (problem === "oversized") truncateSync(file, 64 * 1024 * 1024 + 1);
+    pending.observe(result(path, { ok: false, check_failed: true, steps_completed: 0 }));
+    shot(t.root, "trial", name);
+    chmodSync(file, 0o600);
+    t.append({ ...assess(id), conclusion: "contradiction" });
+    expect(t.grade().results[0]?.verdict).toBe("BLOCKED");
+    t.check(2);
+    const document = await report(["trial"], "", t.root);
+    expect(document).toContain("Ticket verdict BLOCKED");
+    expect(document).toContain(path);
+    expect(document).toContain("Gap. The screenshot");
+    expect(document).not.toContain("transition screenshots");
+  },
+);
 
 test("summary-only finish publishes the complete report and preserves the full grade", async () => {
   const { root, db } = workspace();
@@ -319,7 +445,8 @@ test.each([
     const cmd = v.parse(act, { steps: [{ op: "check", target: "css:#status", value: "text=Ready" }] });
     const trial = prepareBatch(db, root, id);
     trial.claim(["check"], cmd);
-    trial.observe(result(shot(root)), { generation: 3, live_checked: true });
+    const first = shot(root);
+    trial.observe(result(first), { generation: 3, live_checked: true });
     const second = nextCheck(db, root, id);
     expect(second?.decision).toMatchObject({
       attempt: 2,
@@ -332,6 +459,14 @@ test.each([
     expect(nextCheck(db, root, second.batch.batch)).toBeUndefined();
     append({ ...assess(second.batch.batch), attempt: 2, viewed });
     expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe(verdict);
+    if (viewed) {
+      writeFileSync(join(root, first), readFileSync(join(root, white(root, "trial"))));
+      expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe("BLOCKED");
+      expect(evidenceSource(db, root).read(second.batch.batch)).toMatchObject({
+        verdict: "BLOCKED",
+        digest: "",
+      });
+    }
   },
 );
 
@@ -508,6 +643,7 @@ test("an opening review needs a passing observation, exact batch and actual resu
   expect(evaluateRun(db, "trial", root).review.unresolved).toEqual([]);
 });
 
+import { evidenceSource } from "../src/store/report-evidence.ts";
 import { finding } from "../src/surface/report/index.ts";
 
 test("Finding records require the matching failed batch and recheck every original image", async () => {
@@ -536,7 +672,15 @@ test("Finding records require the matching failed batch and recheck every origin
     "--trigger",
     "Load",
   ];
+  const other = readFileSync(join(root, white(root, "trial")));
+  writeFileSync(join(root, path), other);
+  await expect(finding(add, "", root)).rejects.toThrow(/failure/);
+  writeFileSync(join(root, path), png);
   const key = await finding(add, "", root);
+  writeFileSync(join(root, path), other);
+  expect(await finding(["show", key], "", root)).toContain("Evidence unavailable");
+  await expect(finding(add, "", root)).rejects.toThrow(/failure/);
+  writeFileSync(join(root, path), png);
   expect(await finding(add, "", root)).toEqual(key);
   expect(await finding(["list", "--route", "/items"], "", root)).toContain(`${key} OPEN`);
   expect(await finding(["show", key], "", root)).toContain("Submit hidden");
@@ -1020,11 +1164,22 @@ test("a report from before pictures were optional keeps its verdict", () => {
   current.observe(result(shot(root)));
   append({ ...assess(id), viewed: false });
   expect(completedCases(db, "trial", root)).toEqual([]);
-  const older = readRun(db, "trial").map(({ viewed, ...entry }) => entry);
   const copy = workspace();
   shot(copy.root);
+  const previous = shot(copy.root, "trial", "previous");
+  const older = readRun(db, "trial").map(({ viewed, screenshot_sha256, ...entry }) =>
+    entry.kind === "observation" ? { ...entry, last_clean: [id, previous] } : entry,
+  );
   importRun(copy.db, "trial", older);
+  const history = evidenceSource(copy.db, copy.root);
+  const original = history.read(id);
+  expect(original?.verdict).toBe("PASS");
   expect(completedCases(copy.db, "trial", copy.root)).toEqual(["C1"]);
+  writeFileSync(join(copy.root, previous), "missing previous sample");
+  expect(history.read(id)).toMatchObject({ verdict: "BLOCKED", digest: "" });
+  writeFileSync(join(copy.root, previous), png);
+  expect(history.read(id)).toEqual(original);
+  expect(readRun(copy.db, "trial").slice(0, -1)).toEqual(older);
 });
 test("never credit an attempt with missing observations, even after a successful second batch", () => {
   const { db, root } = workspace();
@@ -1595,6 +1750,86 @@ function retries(opening = {}) {
   }
   return { db, root, append, observe, check, grade };
 }
+
+test.each([
+  ["first", false, "PASS"],
+  ["last", true, "PASS"],
+  ["last", false, "FAIL"],
+] as const)("a different %s screenshot blocks a visual=%s %s until restored", (which, visual, verdict) => {
+  const t = retries({ cases: [{ ...order, visual }] });
+  t.append(decision);
+  const first = t.observe(1);
+  const failed = verdict === "FAIL";
+  const last = t.observe(
+    1,
+    {},
+    ["check"],
+    {},
+    failed ? { ok: false, check_failed: true, steps_completed: 0 } : {},
+  );
+  t.append({ ...assess(last), conclusion: failed ? "contradiction" : "match" });
+  const history = evidenceSource(t.db, t.root);
+  const original = history.read(last);
+  expect(original?.verdict).toBe(verdict);
+  const path = join(t.root, ".dokimos/runs/trial", `${which === "first" ? first : last}.png`);
+  writeFileSync(path, readFileSync(join(t.root, white(t.root, "trial"))));
+  expect(t.grade().results[0]?.verdict).toBe("BLOCKED");
+  expect(history.read(last)).toMatchObject({ verdict: "BLOCKED", digest: "" });
+  writeFileSync(path, png);
+  chmodSync(path, 0o644);
+  expect(t.grade().results[0]?.verdict).toBe("BLOCKED");
+  chmodSync(path, 0o600);
+  expect(history.read(last)).toEqual(original);
+});
+
+test("an optional intermediate batch without a picture leaves no image Gap", () => {
+  const t = retries();
+  t.append(decision);
+  t.observe(1, {}, ["goto"], {}, { screenshot_path: null });
+  const last = t.observe(1);
+  t.append(assess(last));
+  expect(t.grade().results[0]?.verdict).toBe("PASS");
+  expect(evidenceSource(t.db, t.root).read(last)?.verdict).toBe("PASS");
+});
+
+test("a changed clean screenshot cannot support an independent activity explanation", () => {
+  const t = retries();
+  t.append(decision);
+  const key = `console in ${t.observe(1, { console: 1 })}`;
+  const reference = t.observe(1);
+  const evidence = `Independent check explains ${key}`;
+  t.append({ ...assess(reference), independent_evidence: evidence });
+  const explanation = { kind: "review", resolved: [key], source: "observation", reference, evidence };
+  const path = join(t.root, ".dokimos/runs/trial", `${reference}.png`);
+  writeFileSync(path, readFileSync(join(t.root, white(t.root, "trial"))));
+  expect(() => t.append(explanation)).toThrow(/decisive clean check/);
+  writeFileSync(path, png);
+  t.append(explanation);
+  expect(t.grade().review.pending.size).toBe(0);
+});
+
+test("a switch on the second Finding read blocks only the changed Attempt and withholds its digest", () => {
+  const t = retries({ cases: [order, { ...order, id: "C2" }], selected: ["C1", "C2"] });
+  const first = t.check(1);
+  t.append({ ...decision, case: "C2" });
+  const sibling = t.observe(1, {}, ["check"], { case: "C2" });
+  t.append({ ...assess(sibling), case: "C2" });
+  const old = evidenceSource(t.db, t.root);
+  const original = old.read(sibling);
+  expect(original?.verdict).toBe("PASS");
+  const changed = join(t.root, ".dokimos/runs/trial", `${first}.png`);
+  const other = readFileSync(join(t.root, white(t.root, "trial")));
+  const during = evidenceSource(t.db, t.root, (file, options) => {
+    if (file === changed) writeFileSync(file, other);
+    return readPng(file, options);
+  });
+  const blocked = { batch: first, digest: "", verdict: "BLOCKED" };
+  const rows = during.loadRun("trial");
+  expect(rows[0]).toMatchObject(blocked);
+  expect(rows[1]).toEqual(original);
+  writeFileSync(changed, png);
+  expect(during.read(first)).toMatchObject(blocked);
+});
 
 test.each(["decision", "fault", "interrupted claim"])(
   "a retry ending at %s keeps the warning open",
