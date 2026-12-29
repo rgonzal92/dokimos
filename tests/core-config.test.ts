@@ -66,6 +66,7 @@ test.each([
   'base_url = "https://app.example.test"\n[start_check]\npath = "/home/:id"\nrole = ["#role", "Viewer"]',
   'base_url = "https://app.example.test"\n[start_check]\npath = "//other.example.test/"\nrole = ["#role", "Viewer"]',
   'base_url = "https://app.example.test"\n[start_check]\npath = "/login"\nrole = ["#role", "Viewer"]',
+  'base_url = "https://app.example.test"\n[start_check]\npath = "/account/log_in"\nrole = ["#role", "Viewer"]',
   'base_url = "https://app.example.test"\n[browser]\nmask_selectors = [".card >"]',
   'base_url = "https://app.example.test"\n[browser]\nmask_selectors = ["[data-id=7]"]',
   'base_url = "https://app.example.test"\nbackground_operations = ["query { me }"]',
@@ -80,8 +81,10 @@ test("simple mask selectors are accepted", () => {
   const valid = mask_selectors.filter((s) => !s.includes("'"));
   expect(load(`[browser]\nmask_selectors=${JSON.stringify(valid)}`).browser.mask_selectors).toEqual(valid);
 });
+
+const hosts = 'allowed_hosts=["cdn.example.test:443"]\nauth_hosts=["login.example.test:443"]';
 test("sign-in and application origins stay separate, including implied default ports", () => {
-  const target = load('allowed_hosts=["cdn.example.test:443"]\nauth_hosts=["login.example.test:443"]').app;
+  const target = load(hosts).app;
   for (const url of ["https://app.example.test:443/page", "https://cdn.example.test/!"])
     expect(allowed(target, url)).toBe(true);
   for (const url of [
@@ -112,6 +115,29 @@ test("sign-in and application origins stay separate, including implied default p
   expect(() => load('auth_hosts=["other.test"]\nallowed_hosts=["other.test"]')).toThrow(
     /Keep auth_hosts separate/,
   );
+});
+
+test("application URLs require a complete sign-in or sign-out path segment", () => {
+  const target = load(hosts).app;
+  for (const path of [
+    "LoG-In/next",
+    "log_in",
+    "login",
+    "sign_in",
+    "signin",
+    "log-out",
+    "logout",
+    "log_out",
+    "sign-out",
+    "signout",
+    "sign_out",
+  ])
+    expect(signInUrl(target, `https://app.example.test/account/${path}`), path).toBe(true);
+  for (const path of ["log-ins", "log_in_help", "catalog-in", "log--in", "?next=/log-in", "#/log_in"])
+    expect(signInUrl(target, `https://app.example.test/${path}`), path).toBe(false);
+  expect(signInUrl(target, "https://cdn.example.test/log-in")).toBe(true);
+  expect(signInUrl(target, "https://cdn.example.test:8443/log-in")).toBe(false);
+  expect(signInUrl(target, "https://login.example.test/session")).toBe(true);
 });
 
 test("reject unverified and private revisions without echoing the value", () => {
