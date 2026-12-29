@@ -7,7 +7,7 @@ import { openDirectory } from "../core/files.ts";
 import { createDirectoryAt, openAt } from "../core/linux.ts";
 import { readPng } from "../core/png.ts";
 import { isPrivate, mask } from "../core/sanitize.ts";
-import { mappedRoute } from "../store/navigation.ts";
+import { browserRoute } from "../store/navigation.ts";
 import { type Box, shoot } from "./_mask.ts";
 import { bounded, type clock, timeLeft } from "./_timeout.ts";
 import type { MapDb, StepResult } from "./types.ts";
@@ -75,7 +75,9 @@ export function location(cfg: ReturnType<typeof loadConfig>, map: MapDb, page: P
     }
   if (keys.size) result.query_keys = [...keys].sort();
   result.current_url = address;
-  result.matched_route = mappedRoute(map, result.current_url);
+  const { route, declared } = browserRoute(map, address);
+  result.matched_route = route;
+  result.route_status = declared ? undefined : "unmapped";
 }
 type Target = {
   time: typeof clock;

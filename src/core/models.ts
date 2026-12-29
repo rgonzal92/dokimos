@@ -238,6 +238,7 @@ const stepResult = v.object({
   steps_completed: int,
   current_url: text,
   matched_route: optionalText,
+  route_status: v.optional(v.literal("unmapped")),
   healed_locators: strings,
   errors_observed: strings,
   screenshot_path: optionalText,

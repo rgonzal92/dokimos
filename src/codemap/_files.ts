@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path";
 import { openDirectory, openRegular, readBounded, readRegular } from "../core/files.ts";
 import { sourceExtension } from "../core/models.ts";
 import { isPrivate, mask } from "../core/sanitize.ts";
-import type { Repo, Warning } from "../store/codemap/types.ts";
+import { oversizedFile, type Repo, type Warning } from "../store/codemap/types.ts";
 
 const skip = new Set([".git", ".dokimos", "node_modules"]);
 const build = new Set(["dist", "build", "bin", "obj", ".venv"]);
@@ -104,12 +104,17 @@ function safeInput(path: string) {
     mask(path) === path
   );
 }
-function read(path: string) {
-  const fd = openRegular(path);
+function read(repo: Repo, path: string, stamps: Map<string, string>, warnings: Warning[]) {
+  const name = resolve(repo.root, path);
+  if (!lstatSync(name, { throwIfNoEntry: false })?.isFile()) return;
+  const fd = openRegular(name);
   try {
     const info = fstatSync(fd, { bigint: true });
-    if (info.size > 32n * 1024n * 1024n)
-      throw new Error("A source file exceeds 32 MiB. Split or exclude it.");
+    if (info.size > 32n * 1024n * 1024n) {
+      stamps.set(path, oversizedFile);
+      warnings.push({ repo: repo.id, path, line: 1, reason: oversizedFile });
+      return;
+    }
     const bytes = readBounded(fd, Number(info.size));
     if (info.ctimeNs !== fstatSync(fd, { bigint: true }).ctimeNs) throw new Error("Map inputs changed.");
     const { dev, ino, ctimeNs, mtimeNs, size } = info;
@@ -176,7 +181,6 @@ function collect(repo: Repo, paths: string[], warnings: Warning[], cited: Readon
       /(?:^|\/)(?:openapi|swagger)\.(?:json|ya?ml)$/i.test(path) ||
       (requested.has(path) && /\.(?:json|ya?ml)$/i.test(path));
     if (!eligible(path, warnings, repo.id, cited, contract)) continue;
-    const name = resolve(repo.root, path);
     if (contract) {
       requested.delete(path);
       const doc = readContract(repo, path, warnings);
@@ -186,9 +190,9 @@ function collect(repo: Repo, paths: string[], warnings: Warning[], cited: Readon
       stamps.set(path, doc.hash);
       continue;
     }
-    const info = lstatSync(name, { throwIfNoEntry: false });
-    if (!info?.isFile()) continue;
-    const { bytes, stamp } = read(name);
+    const result = read(repo, path, stamps, warnings);
+    if (!result) continue;
+    const { bytes, stamp } = result;
     const hash = digest(bytes);
     hashes.set(path, hash);
     stamps.set(path, `${stamp}:${hash}`);
@@ -251,8 +255,9 @@ export function capture(input: Repo, known: boolean, run: Git = git, cited: Read
       line: 0,
       reason: root ? "Note: Git history unavailable" : "Gap: repository unavailable",
     });
+  const skipped = warnings.filter((w) => w.reason === oversizedFile).map((w) => w.path);
   const generation = digest(
-    JSON.stringify([repo, root, listed.tracked, stats.head, [...data.hashes], [...stats.churn]]),
+    JSON.stringify([repo, root, listed.tracked, stats.head, [...data.hashes], skipped, [...stats.churn]]),
   );
   function validate() {
     if (identity(repo.root) !== root) throw new Error("Repository changed during scan.");

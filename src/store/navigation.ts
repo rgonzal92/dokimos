@@ -124,8 +124,7 @@ function matchPattern(db: Database, path: string, ignoreCase: boolean) {
   return selected;
 }
 
-export function mappedRoute(db: Database, url: string, { ignoreCase = false, literalOnly = false } = {}) {
-  if (literalOnly) return literal(db, declaredPageRoute(url), false, ignoreCase) ?? null;
+export function browserRoute(db: Database, url: string, ignoreCase = false) {
   const path = declaredPageRoute(urlPath(url));
   const alternatives = new Set([
     url.startsWith("/") && url.includes("?") ? declaredPageRoute(url) : path,
@@ -133,19 +132,24 @@ export function mappedRoute(db: Database, url: string, { ignoreCase = false, lit
   ]);
   for (const route of alternatives) {
     const found = literal(db, route, true, ignoreCase);
-    if (found !== undefined) return found;
+    if (found !== undefined) return { route: found, declared: found !== null };
   }
-  const match = matchPattern(db, path, ignoreCase);
-  if (match !== undefined) return match;
+  const pattern = matchPattern(db, path, ignoreCase);
+  if (pattern !== undefined) return { route: pattern, declared: pattern !== null };
   const saved = normalizeRoute(url);
   if (ignoreCase) {
     if (saved.includes("#")) alternatives.clear();
     for (const route of alternatives.add(saved)) {
       const found = literal(db, route, false, true);
-      if (found !== undefined) return found;
+      if (found !== undefined) return { route: found, declared: false };
     }
   }
-  return saved;
+  return { route: saved, declared: false };
+}
+
+export function mappedRoute(db: Database, url: string, { ignoreCase = false, literalOnly = false } = {}) {
+  if (literalOnly) return literal(db, declaredPageRoute(url), false, ignoreCase) ?? null;
+  return browserRoute(db, url, ignoreCase).route;
 }
 
 const fields = "page_id,p.intent,area,frame_chain,test_id,aria_role,aria_name,stable_selector";

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { beforeEach, expect, test } from "vitest";
@@ -15,8 +15,9 @@ beforeEach(() => {
   );
   return () => rmSync(cwd, { recursive: true, force: true });
 });
-function sync(...args: string[]) {
-  return spawnSync(process.execPath, [resolve("src/surface/cli.ts"), "map", "sync", ...args], {
+const sync = (...args: string[]) => map("sync", ...args);
+function map(...args: string[]) {
+  return spawnSync(process.execPath, [resolve("src/surface/cli.ts"), "map", ...args], {
     cwd,
     encoding: "utf8",
     env: { HOME: cwd, PATH: `${cwd}:${process.env.PATH}` },
@@ -78,4 +79,48 @@ exit 0
   const result = sync("--json");
   expect(result.status).toBe(1);
   expect(JSON.parse(result.stdout)).toEqual({ status: "blocked" });
+});
+
+test("oversized inputs leave both sources indexed and identify only the eligible file", () => {
+  writeFileSync(join(cwd, ".dokimos/config.toml"), '[[repos]]\nid="second"\nrole="backend"\nroot="other"\n', {
+    flag: "a",
+  });
+  mkdirSync(join(cwd, "ui/data"), { recursive: true });
+  mkdirSync(join(cwd, "other"));
+  writeFileSync(join(cwd, "ui/view.tsx"), 'const view = <Route path="/view" element={<Home/>}/>;');
+  writeFileSync(join(cwd, "other/server.ts"), "export const x=1");
+  for (const name of ["ui/data/huge.json", "other/seed.sql", "ui/private.json"]) {
+    const path = join(cwd, name);
+    writeFileSync(path, "");
+    truncateSync(path, 33 * 1024 * 1024);
+  }
+  const result = sync();
+  expect(result.status, result.stderr).toBe(0);
+  const setup = JSON.parse(sync("--json").stdout);
+  expect(setup.status).toBe("synced");
+  for (const output of [result.stdout, setup.report]) {
+    expect(output).toMatch(/pages=1/);
+    expect(output).toContain("Source 1 files=1");
+    expect(output).toContain("Source 2 files=1");
+    expect(output).toMatch(/Note: Source 1 .*data\/huge.json.*32 MiB/);
+    expect(output).not.toMatch(/seed.sql|private.json/);
+    expect(output).not.toContain(cwd);
+  }
+});
+
+test("oversized path summaries stay bounded and omitted files can be reviewed", () => {
+  mkdirSync(join(cwd, "ui"));
+  for (let i = 0; i < 22; i++) {
+    const path = join(cwd, "ui", i === 0 ? "a space.json" : `data${i}.json`);
+    writeFileSync(path, "");
+    truncateSync(path, 32 * 1024 * 1024 + 1);
+  }
+  const report = sync().stdout;
+  expect(report.match(/over 32 MiB/g)).toHaveLength(20);
+  expect(report).toContain("2 more oversized paths omitted");
+  const details = map("unresolved", "--source", "1", "--files");
+  expect(details.status, details.stderr).toBe(0);
+  expect(details.stdout.match(/over 32 MiB/g)).toHaveLength(22);
+  expect(details.stdout).toContain("[withheld]");
+  expect(report + details.stdout).not.toContain("a space.json");
 });

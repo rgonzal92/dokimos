@@ -9,9 +9,11 @@ import { createInterface } from "node:readline";
 import koffi from "koffi";
 import { expect, test } from "vitest";
 import { control, profileId } from "../src/browser/hosts/index.ts";
+import { syncMap } from "../src/codemap/sync.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { connectMap } from "../src/store/db.ts";
+import { ensurePage } from "../src/store/navigation.ts";
 import { browserPath } from "./browser-path.ts";
 
 function project(shared: boolean, url: string) {
@@ -92,7 +94,12 @@ test.each([false, true])(
         expect(await client.call("browser_reset", { reload_auth: true })).toContain("Verify sign-in");
         expect(await info(root, client)).toContain(shared ? "mode=shared" : "profile=owned");
         const visit = await client.call("browser_act", { steps: [{ op: "goto", target: "/" }] });
-        expect(JSON.parse(visit)).toMatchObject({ ok: true });
+        expect(JSON.parse(visit)).toMatchObject({
+          ok: true,
+          route_status: "unmapped",
+          current_url: expect.stringMatching(/^http:/),
+        });
+        expect(JSON.parse(visit)).not.toHaveProperty("matched_route");
         writer.exec("BEGIN IMMEDIATE");
         expect(await info(root, client)).toContain(shared ? "page=unknown" : "page=open");
       } finally {
@@ -149,5 +156,49 @@ test("losing both MCP pipes during a shared action stops later steps and queued 
     app.close();
     expect((await control("release", root)).ok).toBe(true);
     rmSync(root, { recursive: true });
+  }
+}, 30000);
+
+test("a browser-learned shell stays unmapped while a declared module reports its Page", async () => {
+  const app = createServer((req, res) =>
+    res.end(
+      req.url === "/portal/plans/day" ? '<iframe src="/module/plans/day"></iframe>' : "<title>Plans</title>",
+    ),
+  );
+  app.listen(0, "127.0.0.1");
+  await once(app, "listening");
+  const root = project(false, `http://127.0.0.1:${(app.address() as AddressInfo).port}`);
+  const client = connect(root);
+  try {
+    const path = join(root, ".dokimos/map.db");
+    const repo = join(root, "ui");
+    mkdirSync(repo);
+    writeFileSync(
+      join(repo, "app.tsx"),
+      'export const tab = <Route path="/module/plans/:tabId" element={<Plans/>}/>;',
+    );
+    syncMap(path, [{ id: "ui", role: "frontend", root: repo }]);
+    const db = connectMap(path);
+    try {
+      ensurePage(db, "/portal/plans/day");
+    } finally {
+      db.close();
+    }
+    const go = async (target: string) =>
+      JSON.parse(await client.call("browser_act", { steps: [{ op: "goto", target }] }));
+    const shell = await go("/portal/plans/day");
+    expect(shell).toMatchObject({
+      ok: true,
+      route_status: "unmapped",
+      current_url: expect.stringContaining("/portal/plans/day"),
+    });
+    expect(shell).not.toHaveProperty("matched_route");
+    const module = await go("/module/plans/day");
+    expect(module).toMatchObject({ ok: true, matched_route: "/module/plans/:id" });
+    expect(module).not.toHaveProperty("route_status");
+  } finally {
+    app.close();
+    await client.close();
+    rmSync(root, { recursive: true, force: true });
   }
 }, 30000);

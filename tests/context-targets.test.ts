@@ -48,6 +48,7 @@ root="other"
 
     base = git("mktree").trim();
   }
+  page("ui/module/Plans.tsx", "PlanView", "/module/plans/:tabId");
   page("ui/Index.tsx", "RootView", "/root");
   page("ui/src/orders/Index.tsx", "OrderView", "/orders");
   page("ui/src/billing/Index.tsx", "BillingView", "/billing");
@@ -195,4 +196,11 @@ test.each(["/pay /info", "/info /pay"])("direct matches supersede shared leads i
     "visitors required",
   ]);
   expect(rows.find((row) => row.text === "shared required")?.also).toEqual(found.routes.slice(1));
+});
+
+test("a shell address points to a separate module lookup without inventing a match", () => {
+  const shell = inventory("/portal/plans/day");
+  expect(shell.routes).toEqual([]);
+  expect(shell.gaps.join()).toMatch(/No matching Page.*module route separately/);
+  expect(inventory("/module/plans/:tabId").routes).toEqual(["/module/plans/:id"]);
 });
