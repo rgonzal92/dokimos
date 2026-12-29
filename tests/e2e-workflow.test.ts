@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { hash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -323,6 +324,25 @@ test("setup describes the supported verification modes and the same CLI responds
     expect(proc.status, proc.stderr).toBe(0);
     expect(proc.stdout).toMatch(args[0] === "auth" ? /--no-verify/ : /doctor/);
   }
+});
+
+test("the setup guide's own install request gets the Guard's approval prompt", () => {
+  const requests = body("setup/SKILL")
+    .split("\n")
+    .filter((line) => line.startsWith(`${launcher} --request-install`));
+  expect(requests).toHaveLength(1);
+  const lock = hash("sha256", readFileSync("package-lock.json"));
+  const command = requests[0]?.replace("<lock>", lock);
+  const input = JSON.stringify({ tool_name: "Bash", tool_input: { command } });
+  const { stdout } = spawnSync(process.execPath, ["dist/guard.mjs"], {
+    input,
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  expect(JSON.parse(stdout).hookSpecificOutput).toMatchObject({
+    permissionDecision: "ask",
+    updatedInput: { command: `${launcher} --install ${lock}` },
+  });
 });
 
 test("login hands off to one saved visit and visible checks even when the probe succeeds", () => {

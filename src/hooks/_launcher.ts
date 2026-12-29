@@ -1,6 +1,6 @@
 import { hash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { Paths } from "./_paths.ts";
 import type { Decision } from "./_policy.ts";
 
@@ -69,7 +69,23 @@ export function installRequest(
   const command = `${prefix} --install ${request[1]}`;
   return [
     "ask",
-    `Install locked npm packages in private plugin storage with install scripts disabled?\n${command}`,
+    `Install locked npm packages in private plugin storage with install scripts disabled? Choosing No installs nothing.\n${command}`,
     { command },
+  ];
+}
+
+function strayRequest(words: string[]) {
+  const position = words.findIndex((word) => basename(word) === "dokimos");
+  const shell = ["bash", "sh"].includes(basename(words[0] ?? ""));
+  if (position < 0 || (position > 0 && !shell)) return false;
+  const args = words.slice(position + 1);
+  const end = args.includes("--") ? args.indexOf("--") : args.length;
+  return args.slice(0, end).some((arg) => /^--request-install(?:=|$)/.test(arg));
+}
+export function malformedRequest(calls: string[][]): Decision | undefined {
+  if (!calls.some(strayRequest)) return;
+  return [
+    "deny",
+    'Nothing was installed. The Guard reviews an install request in one form only: "<plugin>/scripts/dokimos" "<data>" "<project>" --request-install <lock>. Run it as its own command from the project folder with full paths, an unquoted lock and nothing added. If it already looks like this, ask the user to reopen the project.',
   ];
 }

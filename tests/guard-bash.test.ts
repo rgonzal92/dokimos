@@ -441,11 +441,43 @@ it.each([
   request.replace(data, cwd),
   request.replace(launcher, "/tmp/dokimos"),
   request.slice(0, -1),
+  request.replace(digest, `"${digest}"`),
+  request.replace("--request", "setup --request"),
+  request.replace("--request", "setup preflight --json --request"),
+  request.replace("--request", "preflight --json --request"),
+  request.replace("install ", "install="),
+  `"${launcher}" --request-install ${digest}`,
   `${request} extra`,
   `echo ok && ${request}`,
+  `cd ${cwd} && ${request}`,
+  `bash -x ${request}`,
+  `${request}; git push --force`,
+  `${request}; echo x > .dokimos/config.toml`,
+  `${request} "`,
+  `${request}; echo "exit=$?"`,
+  `${request} | tail -5`,
+  `${request} 2>&1`,
   `${request} > output`,
-])("leaves unverified requests inert for %s", async (command) => {
-  expect(await bash(command)).toBeUndefined();
+])("refuses a malformed install request without rewriting it for %s", async (command) => {
+  expect(await bash(command)).toEqual(["deny", expect.stringContaining("--request-install <lock>")]);
+});
+it("refuses an exact install request from outside the project folder", async () => {
+  const event = { tool_name: "Bash", tool_input: { command: request } };
+  expect(await decide(event, plugin, tmpdir())).toEqual(["deny", expect.stringContaining("project folder")]);
+});
+it.each([
+  [`${prefix}find -- "--request-install"`, "allow"],
+  [`${prefix}find -- "--request-install" | head`, ""],
+  ["grep -rn -- --request-install skills", ""],
+  [`echo ${request}`, ""],
+  [`${prefix}setup preflight --json`, ""],
+])("keeps other commands that mention the request available for %s", async (command, expected) => {
+  expect((await bash(command))?.[0] ?? "").toBe(expected);
+});
+it("keeps every other Bash field when an approved request becomes an install", async () => {
+  const fields = { description: "Request the install", timeout: 300000, dangerouslyDisableSandbox: true };
+  const event = { tool_name: "Bash", tool_input: { command: request, ...fields } };
+  expect((await decide(event, plugin, cwd))?.[2]).toEqual({ command: install, ...fields });
 });
 it.each([
   install,
@@ -453,6 +485,8 @@ it.each([
   `bash ${install}`,
   `${install} && echo ok`,
   `node scripts/node-runtime.mjs data project --install ${digest}`,
+  `P=${launcher}; "$P" data project --install ${digest}`,
+  `P=${launcher}; K=${digest}; "$P" data project --install "$K"`,
 ])("reviews direct installs without rewriting %s", async (command) => {
   expect(await bash(command)).toEqual(["ask", expect.stringContaining(command)]);
 });

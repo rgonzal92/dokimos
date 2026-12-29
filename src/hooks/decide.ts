@@ -17,9 +17,8 @@ export async function decide(
   )
     return jira;
   if (tool === "Bash" && record(event.tool_input)) {
-    const { command, timeout } = event.tool_input;
-    const answer = await shell(command, pluginRoot, cwd);
-    if (answer?.[2] && typeof timeout === "number") answer[2].timeout = timeout;
+    const answer = await shell(event.tool_input.command, pluginRoot, cwd);
+    if (answer?.[2]) answer[2] = { ...event.tool_input, ...answer[2] };
     return answer;
   }
   if (dokimos.test(tool)) return ["allow", "Dokimos MCP tool."];
