@@ -22,8 +22,9 @@ export function origin(doc: Record<string, unknown>, key: string) {
   if (!key || doc.key !== key || typeof self !== "string" || !object(fields)) return "";
   const project = fields.project === undefined ? {} : fields.project;
   if (!object(project) || ("key" in project && project.key !== key.split("-")[0])) return "";
-  const [, site, id] = /^(https:\/\/[A-Za-z0-9.-]+)\/rest\/api\/[23]\/issue\/([A-Z0-9_-]+)$/.exec(self) ?? [];
-  if (site && id && (id === key || (/^\d+$/.test(id) && id === doc.id))) return site.toLowerCase();
+  const [, site, id] = /^https:\/\/([A-Za-z0-9.-]+)\/rest\/api\/[23]\/issue\/([A-Z0-9_-]+)$/.exec(self) ?? [];
+  if (site && id && (id === key || (/^\d+$/.test(id) && id === doc.id)))
+    return verifiedSite(site.toLowerCase());
   return "";
 }
 export function grants() {
@@ -69,7 +70,10 @@ function siteFrom(text: string) {
     .toLowerCase()
     .replace(/^https:\/\//, "")
     .replace(/\/$/, "");
-  if (!site || sites.length !== 1 || site.length > 253 || !site.includes(".")) return "";
+  return sites.length === 1 && site ? verifiedSite(site) : "";
+}
+function verifiedSite(site: string) {
+  if (site.length > 253 || !site.includes(".")) return "";
   if (site.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
     return `https://${site}`;
   return "";
@@ -95,7 +99,7 @@ export function authStatus(live: boolean, jira: Jira, run?: Runner) {
   const status = "OK  acli status succeeded. Issue access unchecked.",
     site = siteFrom(raw ?? "");
   if (!site)
-    return "WARN  acli status succeeded but did not identify a single valid Jira site. Issue access unchecked.";
+    return "WARN  acli status succeeded but did not identify a single valid Jira site. Issue access unchecked. Run ticket <KEY> to check access.";
   const details = [`Reported Jira site ${site}.`];
   if (jira.trusted_criteria.length)
     details.push(

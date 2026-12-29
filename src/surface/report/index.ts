@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 type Database = ReturnType<typeof connectLedger>;
 
 import { authorizer } from "../../browser/approval.ts";
-import { type Evidence, type JiraNotice, jiraNotice } from "../../core/jira-notice.ts";
+import { type Evidence, emptyTicket, type JiraNotice, jiraNotice } from "../../core/jira-notice.ts";
 import { privateFolder, publishText } from "../../core/private.ts";
 import { ensure, identifier, inputs, render, type Start, validateStart } from "../../core/report/index.ts";
 import { fetchVersions } from "../../gitlab/client.ts";
@@ -13,9 +13,6 @@ import { type connectLedger, runLedger, write } from "../../store/db.ts";
 import { evaluateRun, finishRun, record, startRun } from "../../store/report.ts";
 import { environment, type Options } from "../../store/report-admission.ts";
 
-export function emptyTicket(reason: Evidence["reason"]): Evidence {
-  return { snapshot: { site: "", claims: [], inferred: {} }, reason };
-}
 export function ticketSnapshot(criteria: string[], ticket: ReturnType<typeof readTicket>): Evidence {
   if (ticket.failed) return emptyTicket("unavailable");
   if (ticket.partial) return emptyTicket("partial");

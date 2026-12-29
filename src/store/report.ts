@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Database } from "better-sqlite3";
 import { InvalidApplicationRevision, loadConfig, pageLabel } from "../core/config.ts";
 import { MAX_RUN } from "../core/files.ts";
-import { type Evidence, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
+import { emptyTicket, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
 import { ensure, identifier, validateStart } from "../core/report/index.ts";
 import { mask } from "../core/sanitize.ts";
 import { compareTransition, runImage } from "../core/visual.ts";
@@ -193,10 +193,7 @@ export function record(db: Database, run: string, data: unknown, o: Options) {
       const state = active(events, run);
       if (e.kind === "refresh-jira") {
         ensure(state.start.ticket, "Refresh Jira only on a ticket run.");
-        const evidence: Evidence = o.ticket?.(state.start) ?? {
-          snapshot: { site: "", claims: [], inferred: {} },
-          reason: "skipped",
-        };
+        const evidence = o.ticket?.(state.start) ?? emptyTicket("skipped");
         e.jira = evidence.snapshot;
         jira_notice = jiraNotice(evidence, state.start, state.jira);
         const retired = Object.keys(state.jira?.inferred ?? {}).length;

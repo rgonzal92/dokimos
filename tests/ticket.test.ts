@@ -6,6 +6,7 @@ import { expect, test, vi } from "vitest";
 import { personalStorage } from "../src/core/files.ts";
 import { flock } from "../src/core/linux.ts";
 import { ticket } from "../src/surface/ticket.ts";
+import { after } from "./ticket-cursor.ts";
 
 const jira = {
   project_key: "QA",
@@ -84,7 +85,6 @@ test("invalid reads stop safely", async () => {
 });
 
 const question = ["--question", "Require a carrier?"];
-const after = (text: string) => ["--after", /Use --after (v2-[0-9a-f]{24})/.exec(text)?.[1] ?? ""];
 const linked = (key: string) => ({ outwardIssue: { key, fields: { summary: "Route fees" } } });
 test.each([49, 50])("the root and %i links respect the 50-key question limit", async (count) => {
   const issuelinks = Array.from({ length: count }, (_, i) => linked(`QA-${i + 2}`));
@@ -505,17 +505,25 @@ test("private continuations refuse unsafe permissions and busy files before Jira
     commands.push(args);
     return issue("QA-2");
   };
-  const follow = () => ticket(["QA-2", ...question, ...cursor], "", { jira, workspace, run });
+  let elapsed = 0;
+  const wait = (ms: number) => {
+    elapsed += ms;
+  };
+  const follow = () =>
+    ticket(["QA-2", ...question, ...cursor], "", {
+      jira,
+      workspace,
+      run,
+      retry: { clock: () => elapsed, wait },
+    });
   chmodSync(file, 0o644);
   await expect(follow()).rejects.toThrow("private Jira");
   chmodSync(file, 0o600);
   const fd = openSync(`${file}.lock`, "r+");
   try {
     flock(fd, { nonblocking: true });
-    const start = performance.now();
-    await expect(follow()).rejects.toThrow("private Jira");
-    expect(performance.now() - start).toBeGreaterThanOrEqual(240);
-    expect(performance.now() - start).toBeLessThan(1500);
+    await expect(follow()).rejects.toThrow("file is busy");
+    expect(elapsed).toBe(250);
   } finally {
     closeSync(fd);
   }
@@ -529,6 +537,8 @@ test.each([
   { total: "1", comments: [] },
   { total: null, comments: [] },
   { total: -1, comments: [] },
+  ...[-1, "0", null, 0.5].map((startAt) => ({ startAt, comments: [{ body: "First" }] })),
+  { startAt: 1, total: 1, comments: [{ body: "First" }] },
   { total: 1.5, comments: [] },
   { total: 0, comments: [{ body: "First" }] },
 ])("invalid comment data %j keeps a gap after pagination", async (comment) => {

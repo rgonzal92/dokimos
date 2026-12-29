@@ -161,18 +161,23 @@ function update<T>(dir: number, name: string, now: number, visit: Visit<T>, io: 
   }
 }
 
-function acquire(fd: number, hint: string) {
-  const deadline = performance.now() + 250;
-  const delay = new Int32Array(new SharedArrayBuffer(4));
+const delay = new Int32Array(new SharedArrayBuffer(4));
+export type Retry = { clock(): number; wait(ms: number): void };
+const retry: Retry = {
+  clock: () => performance.now(),
+  wait: (ms) => Atomics.wait(delay, 0, 0, ms),
+};
+function acquire(fd: number, hint: string, { clock, wait }: Retry = retry) {
+  const deadline = clock() + 250;
   do {
     try {
       return flock(fd, { nonblocking: true });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "EAGAIN" && code !== "EWOULDBLOCK") throw error;
-      Atomics.wait(delay, 0, 0, Math.min(10, Math.max(0, deadline - performance.now())));
+      wait(Math.min(10, Math.max(0, deadline - clock())));
     }
-  } while (performance.now() < deadline);
+  } while (clock() < deadline);
   throw new Gap(`Gap. The private Jira investigation file is busy.${hint}`);
 }
 
@@ -182,6 +187,7 @@ export function sessions<T>(
   visit: Visit<T>,
   after?: string,
   io: Publication = fs,
+  retry?: Retry,
 ) {
   const hint = after && cursor.test(after) ? " If blocked, close this question with --done." : "";
   try {
@@ -197,7 +203,7 @@ export function sessions<T>(
       const lock = `${name}.lock`;
       const fd = openAt(dir, lock, constants.O_CREAT | constants.O_RDWR);
       try {
-        acquire(fd, hint);
+        acquire(fd, hint, retry);
         if (!matches(dir, lock, fd)) throw new Error();
         clearDraft(dir, `.${name}.draft`);
         return update(dir, name, now(), visit, io);
