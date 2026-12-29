@@ -4,7 +4,7 @@ import { PNG } from "pngjs";
 import { placed } from "./_frames.ts";
 import { bounded } from "./_timeout.ts";
 
-const personal = ["input[type=password]", "[data-pii]", '[autocomplete*="cc-"]'];
+const personal = ["input[type=password]", "[data-pii]", '[autocomplete*="cc-" i]'];
 const inputs = ["input", "textarea", "select", "[contenteditable]"];
 export type Box = { left: number; top: number; right: number; bottom: number };
 type Shot = { extra: readonly string[]; everyField?: boolean; timeout?: number; patience?: number };
@@ -12,8 +12,7 @@ type Shot = { extra: readonly string[]; everyField?: boolean; timeout?: number; 
 type Area = Box | null;
 
 function measure(found: Node | Element[]) {
-  type Rect = { left: number; top: number; right: number; bottom: number };
-  const areas: (Rect | null)[] = [],
+  const areas: Area[] = [],
     seen = new Set<Element>();
   let visible = 0;
   const above = (el: Element) => {
@@ -24,15 +23,19 @@ function measure(found: Node | Element[]) {
   const cuts = (overflow: string, margin: string) =>
     overflow !== "visible" && !(overflow === "clip" && margin && margin !== "0px");
   const anchors = (s: CSSStyleDeclaration) =>
-    s.position !== "static" || s.transform !== "none" || s.filter !== "none" || s.contain !== "none";
-  function clip(el: Element, box: Rect, own: boolean): Rect {
+    s.position !== "static" ||
+    s.transform !== "none" ||
+    s.filter !== "none" ||
+    /\b(layout|paint|strict|content)\b/.test(s.contain);
+  function clip(el: Element, box: Box, own: boolean, position?: string): Box {
+    position ??= own ? "static" : getComputedStyle(el).position;
     let { left, top, right, bottom } = box;
     let at: Element | null = own ? el : above(el),
-      floating = !own && getComputedStyle(el).position === "absolute";
-    if (!own && getComputedStyle(el).position === "fixed") return box;
+      floating = position === "absolute";
+    if (position === "fixed") return box;
     for (; at && at !== document.body && at !== document.documentElement; at = above(at)) {
       const style = getComputedStyle(at);
-      if (floating && !anchors(style)) continue;
+      if (style.display === "contents" || (floating && !anchors(style))) continue;
       if (clips.test(style.display)) {
         const edge = at.getBoundingClientRect(),
           margin = style.getPropertyValue("overflow-clip-margin");
@@ -46,30 +49,79 @@ function measure(found: Node | Element[]) {
     }
     return { left, top, right, bottom };
   }
-  const outside = (box: Rect) =>
+  const outside = (box: Box) =>
     box.right - box.left < 0.5 ||
     box.bottom - box.top < 0.5 ||
     box.right < 0 ||
     box.bottom < 0 ||
     box.left > innerWidth ||
     box.top > innerHeight;
-  const inside = (box: Rect, outer?: Rect) =>
+  const inside = (box: Box, outer?: Box) =>
     outer &&
     box.left >= outer.left &&
     box.top >= outer.top &&
     box.right <= outer.right &&
     box.bottom <= outer.bottom;
-  const add = (el: Element, rect: Rect, own: boolean, outer?: Rect) => {
-    const box = outside(rect) ? rect : clip(el, rect, own);
+  function record(box: Box, outer?: Box) {
     const shown = !outside(box) && !inside(box, outer);
     if (shown && ++visible > 5000) throw new Error("Too many private areas.");
     const { left, top, right, bottom } = box;
     areas.push(shown ? { left, top, right, bottom } : null);
     return outside(box) ? undefined : box;
-  };
-  const pictured = (el: Element) =>
-    el.matches("img,svg,canvas,video,input,textarea,select,iframe,object,embed") ||
-    getComputedStyle(el).backgroundImage.includes("url(");
+  }
+  function add(el: Element, rect: Box, own: boolean, outer?: Box) {
+    return record(outside(rect) ? rect : clip(el, rect, own), outer);
+  }
+  const colored = (value: string) => !/^rgba\(.*?, 0\)$/.test(value) && !value.endsWith(" / 0)");
+  function pictured(el: Element, style: CSSStyleDeclaration) {
+    if (el.matches("img,svg,canvas,video,input,textarea,select,iframe,object,embed")) return true;
+    if (style.opacity === "0" || style.visibility === "hidden") return false;
+    return (
+      style.backgroundImage !== "none" ||
+      colored(style.backgroundColor) ||
+      style.borderImageSource !== "none" ||
+      ["top", "right", "bottom", "left"].some(
+        (side) =>
+          style.getPropertyValue(`border-${side}-width`) !== "0px" &&
+          colored(style.getPropertyValue(`border-${side}-color`)),
+      )
+    );
+  }
+  function hasText(node: Node) {
+    return node.nodeType === Node.TEXT_NODE && node.textContent?.trim();
+  }
+  function inspect(el: Element, first: Element, outer?: Box) {
+    const style = getComputedStyle(el),
+      nodes = parts(el);
+    if (style.display === "none") return nodes;
+    if (el !== first && pictured(el, style)) add(el, el.getBoundingClientRect(), false, outer);
+    const check = (position: string) => {
+      const all = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+      const bounds = clip(el, all, true, position);
+      if (outside(bounds) || inside(bounds, outer)) return;
+      if (!inside(bounds, el.getBoundingClientRect())) throw new Error("Unbounded private lettering.");
+      record(bounds);
+    };
+    if (
+      style.textShadow !== "none" &&
+      style.visibility === "visible" &&
+      (nodes.some(hasText) || el.matches("input,textarea,select"))
+    )
+      check("static");
+    for (const pseudo of ["::before", "::after", "::marker", "::first-letter", "::first-line"]) {
+      if (pseudo === "::marker" && !style.display.includes("list-item")) continue;
+      const decoration = getComputedStyle(el, pseudo);
+      const lettering = !["", "none", "normal", '""'].includes(decoration.content);
+      const shadow =
+        pseudo !== "::before" &&
+        pseudo !== "::after" &&
+        decoration.textShadow !== "none" &&
+        decoration.textShadow !== style.textShadow;
+      if ((lettering || shadow) && decoration.display !== "none" && decoration.visibility === "visible")
+        check(decoration.position);
+    }
+    return nodes;
+  }
   const parts = (el: Element): Node[] => {
     const slotted = el instanceof HTMLSlotElement ? el.assignedNodes({ flatten: true }) : [];
     return slotted.length ? slotted : [...el.childNodes, ...(el.shadowRoot?.childNodes ?? [])];
@@ -78,13 +130,13 @@ function measure(found: Node | Element[]) {
   for (const first of [found].flat()) {
     if (!(first instanceof Element) || seen.has(first)) continue;
     const outer = add(first, first.getBoundingClientRect(), false);
+    if (!Array.isArray(found)) return areas;
     const waiting = [first];
     for (let el = waiting.pop(); el; el = waiting.pop()) {
       seen.add(el);
-      if (el !== first && pictured(el)) add(el, el.getBoundingClientRect(), false, outer);
-      for (const child of parts(el)) {
+      for (const child of inspect(el, first, outer)) {
         if (child instanceof Element && !seen.has(child)) waiting.push(child);
-        if (child.nodeType !== Node.TEXT_NODE || !child.textContent?.trim()) continue;
+        if (!hasText(child)) continue;
         range.selectNodeContents(child);
         for (const line of range.getClientRects()) add(el, line, true, outer);
       }
