@@ -3,6 +3,9 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
+import { profileId } from "../src/browser/hosts/index.ts";
+import { loadConfig } from "../src/core/config.ts";
+import { personalStorage } from "../src/core/files.ts";
 import { Server } from "../src/surface/mcp.ts";
 import { VERSION } from "../src/version.ts";
 
@@ -291,11 +294,23 @@ test("setup describes the supported verification modes and the same CLI responds
   const cwd = workspace();
   const guide = body("setup/sign-in");
   const normal = section(guide, "Default mode");
-  for (const item of ["UNCHECKED", "`auth login --no-verify`", "`reload_auth=true`", "`goto`"])
+  for (const item of [
+    "MISSING",
+    "UNCHECKED",
+    "`auth login --no-verify`",
+    "`browser_reset`",
+    "**Visible verification**",
+  ])
     expect(normal).toContain(item);
+  expect(normal.match(/`reload_auth=true`/g)).toHaveLength(1);
   expect(normal).not.toContain("auth status --live");
-  for (const name of ["Shared Browser", "After expiry"])
-    expect(section(guide, name)).toContain("`auth status --live`");
+  for (const name of ["Shared Browser", "After expiry"]) {
+    const path = section(guide, name);
+    expect(path.match(/`auth status --live`/g)).toHaveLength(1);
+    const states = ["VALID", "EXPIRED", "INCONCLUSIVE", "BLOCKED"];
+    for (const item of [...states, "`reload_auth=true`", "**Visible verification**"])
+      expect(path, name).toContain(item);
+  }
   for (const args of [
     ["doctor", "--jira", "--help"],
     ["auth", "login", "--help"],
@@ -310,27 +325,61 @@ test("setup describes the supported verification modes and the same CLI responds
   }
 });
 
-test("login checks before opening a window and continues when no Saved Profile exists", () => {
+test("login hands off to one saved visit and visible checks even when the probe succeeds", () => {
+  const login = body("login/SKILL");
+  const guide = body("setup/sign-in");
+  expect(login).toContain(`${plugin}/skills/setup/sign-in.md`);
+  expect(login).not.toMatch(/\bVALID\b|auth status --live/);
+  for (const name of ["Before closing tabs", "Visible verification"]) expect(login).toContain(`**${name}**`);
+  const before = section(guide, "Before closing tabs");
+  expect(before).toContain("`auth status`");
+  expect(before).not.toContain("auth status --live");
+  const visible = section(guide, "Visible verification");
+  expect(guide.match(/`goto`/g)).toHaveLength(1);
+  for (const item of [
+    "`browser_act`",
+    "`goto`",
+    "`base_url`",
+    "`snapshot=true`",
+    "`auth_expired`",
+    "**After expiry**",
+    "`evidence.http`",
+    "`errors_observed`",
+    "**Account**",
+    "**Agency**",
+    "`target_agency`",
+    "`[standing_approval].agency`",
+    "BLOCKED",
+  ])
+    expect(visible).toContain(item);
+});
+
+test.each(["MISSING", "UNCHECKED"])("login carries offline %s into the Saved Profile guide", (state) => {
   const guide = body("login/SKILL");
   const commands = guide
     .split(`\x60${launcher} `)
     .slice(1)
     .map((tail) => tail.split("\x60")[0] ?? "");
-  expect(commands).toEqual(["doctor", "auth status --live"]);
+  expect(commands).toEqual(["doctor", "auth status"]);
   const cwd = workspace();
   mkdirSync(join(cwd, ".dokimos"), { mode: 0o700 });
-  writeFileSync(join(cwd, ".dokimos/config.toml"), '[app]\nbase_url = "https://app.example.test"\n', {
-    mode: 0o600,
-  });
-  const [, checked] = commands.map((command) =>
+  const settings = join(cwd, ".dokimos/config.toml");
+  writeFileSync(settings, '[app]\nbase_url = "https://app.example.test"\n', { mode: 0o600 });
+  if (state === "UNCHECKED") {
+    const profile = profileId(loadConfig(settings), cwd);
+    mkdirSync(join(personalStorage(true), "profiles", profile), { recursive: true, mode: 0o700 });
+  }
+  const [doctor, checked] = commands.map((command) =>
     spawnSync(process.execPath, [resolve("src/surface/cli.ts"), ...command.split(" ")], {
       cwd,
       encoding: "utf8",
       timeout: 5000,
     }),
   );
-  const state = checked?.stdout.split(".")[0];
-  expect(state, checked?.stderr).toBe("MISSING");
+  expect(doctor?.status, doctor?.stderr).toBe(0);
+  expect(doctor?.stdout).toContain("browser default");
+  expect(checked?.status, checked?.stderr).toBe(1);
+  expect(checked?.stdout.trim().split(".")[0]).toBe(state);
   expect(guide).toContain(state);
 });
 

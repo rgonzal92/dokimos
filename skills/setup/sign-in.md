@@ -13,9 +13,10 @@ or restored tabs, follow `skills/setup/recovery.md` before proceeding. Stop on u
 permissions, symlinks (including a linked home) or unexpected errors. Never read credentials,
 profile files or old login data.
 
-Skip redundant resets and live checks only while tools, build and identity remain verified in
-this conversation on this connection. Recheck visible sign-in and Agency after reconnecting.
-Never reset a healthy shared page just to reconnect.
+Skip redundant resets and live checks on a verified connection in this conversation.
+Ask before reconnecting. Recheck tools, mode and build, then repeat **Visible verification**
+before use. Only for a routine reconnect to a healthy Shared Browser, keep its page and go
+straight to those visible checks with a fresh Snapshot. Discard old Refs and approvals.
 
 ## Before closing tabs
 
@@ -23,14 +24,16 @@ On `page=none` or `page=blank` skip the close prompt. On blank with `profile=own
 the live check and verify visibly unless a fresh login was requested. Reuse the tab unless
 `settings=changed` requires a saved reload first.
 
-In default mode without `profile=owned`, run `auth status` for the offline Saved Profile status
-unless current preflight or a live check already gave it. For MISSING skip the live check. Before any approval
-covering login explain the private profile under ~/.local/share/dokimos/profiles. It can retain
-history and site data. Cookies may lack OS keyring protection. Existing encrypted sign-ins
-remain untouched.
+In default mode without `profile=owned`, reuse the Saved Profile status from the current
+preflight or `/dokimos:login`. If neither supplied a status, run `auth status` once offline.
+For MISSING skip the live check.
 
-In default mode on `page=open` with `headless=true`, reset directly without asking about
-drafts. This does not approve login. Never inspect the prior page.
+Before any approval covering login explain the private profile under ~/.local/share/dokimos/profiles.
+It can retain history and site data. Cookies may lack OS keyring protection. Existing encrypted
+sign-ins remain untouched.
+
+In default mode on `page=open` with `headless=true`, skip the draft prompt.
+This does not approve login. Never inspect the prior page.
 
 On `page=open` with `headless=false` or in Shared Browser mode (`page=unknown`), let the user
 save drafts. Closing tabs can lose drafts and session-only sign-in. Shared checks can open a
@@ -42,8 +45,9 @@ For MISSING, EXPIRED or a requested fresh login, get one explicit approval for p
 creation if needed, personal login and reload unless already covered above. Typing
 `/dokimos:login` gives this approval. Still explain a new profile before creating it. Typing
 the command never covers closing tabs that can hold drafts. Never ask twice.
-Have the user sign in personally promptly. The nine-minute limit includes startup and cleanup. Run each `auth login` with a 600000 ms
-shell timeout. The shorter default closes the window early.
+Only the user signs in. Run each `auth login` with a 600000 ms shell timeout. The nine-minute
+limit includes startup and cleanup. If the configured page fails to open or offers no usable
+sign-in, stop as BLOCKED for personal correction. Never try another address.
 
 After any required approval, use `browser_reset` with `reload_auth=false` to free the profile
 on open or unknown, or for a requested fresh login on an owned blank tab. Otherwise skip
@@ -53,29 +57,31 @@ Never visit protected pages in temporary mode.
 ## Default mode
 
 For MISSING, EXPIRED or a requested fresh login run `auth login --no-verify` only after
-approval. Have the user close the window. Require UNCHECKED or stop as BLOCKED.
+approval. Have the user close the window. Require UNCHECKED or stop as BLOCKED. The CLI's
+plain `auth login` reopens the profile to check persistence. Here the saved browser does that.
 
 For UNCHECKED on `page=none` or `page=blank` without `profile=owned`, open the Saved Profile
 with `browser_reset` and `reload_auth=true` once. Do the same after login or after freeing
 this connection's Saved Profile. Skip the separate live check.
 
-On the blank saved tab use `browser_act` with `goto` to the configured `base_url` and request
-a snapshot. Verify visible sign-in and Agency below. On `auth_expired` follow After expiry.
+Continue with **Visible verification**.
 
 ## Shared Browser
 
-Unless login is already needed, run `auth status --live` once while idle. Only a confirmed expiry counts as EXPIRED. Stop on INCONCLUSIVE or an unverified sign-in.
-For MISSING, EXPIRED or a requested fresh login run `auth login` only after approval. Have the
-user close only the sign-in tab and any provider tabs, keeping Chrome open.
-Login verifies sign-in itself. Require VALID from the check or login before reloading once
-with `reload_auth=true`.
+Unless login is already needed, run `auth status --live` once while idle. For MISSING,
+confirmed EXPIRED or a requested fresh login, run `auth login` only after approval. Have
+the user close only the sign-in and provider tabs, keeping Chrome open.
+Require VALID from the check or login. Stop as BLOCKED on INCONCLUSIVE or any other
+unverified result. Reload once with `reload_auth=true` and follow **Visible verification**.
 
 ## After expiry
 
-Stop the interrupted action. Never replay. Default mode already closed the browser and freed
-the profile. Run `auth status --live` once with the profile free or Shared Browser idle.
-On VALID reload once with `reload_auth=true`. On EXPIRED follow the approved login flow
-for the configured mode. Stop as BLOCKED on repeat expiry or inconclusive verification.
+Stop the interrupted action. Never replay. On repeat expiry stop as BLOCKED.
+Default mode already closed the browser and freed the profile. Run `auth status --live`
+once with the profile free or Shared Browser idle. On EXPIRED follow the approved personal
+login flow for the configured mode. On VALID reload once with `reload_auth=true` after
+any required draft consent. On INCONCLUSIVE or any other result stop as BLOCKED.
+Never use the old page. Repeat **Visible verification** on the new saved tab.
 
 ## After every reset
 
@@ -86,14 +92,22 @@ failure or mismatch. Record prior counts outside cases. For anything beyond back
 
 ## Visible verification
 
-On a blank saved tab open the approved application page. Verify visible sign-in. Stop on
-disagreement. Keep details local.
+On a blank saved tab use `browser_act` once with `goto` to the configured `base_url` and
+`snapshot=true`. On `auth_expired` follow **After expiry**. Otherwise stop as BLOCKED on
+a failed landing, HTTP errors (including 401 or 503 in `errors_observed`), a nonzero
+`evidence.http` count or an application error, even if the browser call succeeded.
 
-On every path, including after reset, reconnect, login, expiry or a switch, check the visible
-active selection in the correct tab first. Check the root `target_agency` in
-`.dokimos/config.toml` for standalone login or if preflight masked the value.
-If configured, compare the exact visible Agency with it. Stop on conflicting
-expectations. A unique visible match needs no Agency question in either browser mode.
+VALID means the live check found no sign-in failure. It proves no identity or permission.
+After login, reset, recovery, reconnect or a switch, check the account and Agency in the current tab.
+
+**Account** — Verify the visible signed-in account. On public content, a sign-in prompt,
+unclear identity or disagreement with the check, stop as BLOCKED for personal correction.
+Keep details local.
+
+**Agency** — Verify the active selection. For standalone login or a masked preflight value,
+check the root `target_agency` in `.dokimos/config.toml`. If configured, compare it with
+the exact visible Agency. Stop on conflicting expectations. A unique visible match needs
+no Agency question in either browser mode.
 
 In default mode with Standing Approval verify `[standing_approval].agency` against the
 Info-only Check. Only this approval permits switching to its unique visible Agency without
