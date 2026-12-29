@@ -1,9 +1,10 @@
-import { changedFiles, currentGeneration } from "../codemap/changes.ts";
+import { currentGeneration } from "../codemap/changes.ts";
 import { loadConfig } from "../core/config.ts";
 import type { Plan } from "../core/plan/index.ts";
 import { evidenceText, fence, fenceJson, printable } from "../core/sanitize.ts";
 import { fetchVersions } from "../gitlab/client.ts";
 import { readTicket, type Ticket, ticketKey } from "../jira/client.ts";
+import { targets } from "./_targets.ts";
 import { paths, refresh, requireOption } from "./map-cli.ts";
 import { answer, contextTarget, lookupMap } from "./map-lookup.ts";
 import { reconcile } from "./reconcile.ts";
@@ -17,29 +18,6 @@ type Scope = {
   inventory?: boolean;
   "no-sync"?: boolean;
 };
-function targets(o: Scope, cfg: Config, ticket?: Ticket) {
-  const gaps: string[] = [],
-    items: string[] = [];
-  if (o.base) {
-    for (const repo of cfg.repos) {
-      const files = changedFiles(repo.root, o.base);
-      if (!files) gaps.push(`Gap: could not read branch changes for ${repo.id}`);
-      else items.push(...files.map((p) => `${repo.id}:${p}`));
-    }
-  } else if (ticket) {
-    const text = [ticket.summary, ticket.description, ticket.criteria, ticket.comments].join("\n");
-    items.push(
-      ...(text.match(
-        /(?:^|(?<=\s))\/[\w/:-]+|\b\w+\.(?:tsx?|jsx?|cs|graphql)\b|\b[A-Z][a-z]+(?:[A-Z]\w+)+\b/gm,
-      ) ?? []),
-    );
-    if (ticket.failed || ticket.partial) gaps.push("Gap: ticket unavailable or incomplete.");
-  } else items.push(o.target);
-  const unique = [...new Set(items)];
-  if (!unique.length) gaps.push("Gap: no specific source target. Verify Pages with Find and Trace.");
-  if (unique.length > 20) gaps.push(`Gap: ${unique.length - 20} additional targets unchecked.`);
-  return { items: unique.slice(0, 20), gaps };
-}
 function validRoute(target: string) {
   const path = target.split(/[?#]/, 1)[0] ?? "";
   try {
