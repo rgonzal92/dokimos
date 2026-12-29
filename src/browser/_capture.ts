@@ -111,15 +111,33 @@ export async function capture(
   result.screenshot_path = path;
   return { result, path, digest };
 }
+async function diagnostic(page: Page, extra: readonly string[], everyField: boolean) {
+  const budget = everyField ? 1500 : 2500;
+  const end = performance.now() + budget;
+  const controller = new AbortController();
+  const remaining = (max = Infinity) => {
+    const left = Math.floor(end - performance.now());
+    if (left <= 0 || controller.signal.aborted) throw new Error("timeout");
+    return Math.min(max, left);
+  };
+  const deadline = { remaining, signal: controller.signal };
+  try {
+    const task = shoot(page, { extra, everyField, patience: everyField ? 200 : 300, deadline });
+    const shot = await bounded(task, budget);
+    remaining();
+    return { bytes: shot.bytes, end };
+  } finally {
+    controller.abort();
+  }
+}
 export async function tabPicture({ page, workspace, run, selectors, active }: Target) {
-  const { bytes } = await bounded(shoot(page, { extra: selectors, timeout: 1200, patience: 300 }), 2500);
+  const { bytes } = await diagnostic(page, selectors, false);
   return () => (active() ? save(workspace, run, bytes, "tab-") : "");
 }
 export async function stopPicture({ page, workspace, run, selectors, active }: Target) {
   try {
-    const shot = shoot(page, { extra: selectors, everyField: true, timeout: 1200, patience: 200 });
-    const { bytes } = await bounded(shot, 1500);
-    if (active()) return save(workspace, run, bytes, "stop-");
+    const { bytes, end } = await diagnostic(page, selectors, true);
+    if (active() && performance.now() < end) return save(workspace, run, bytes, "stop-");
   } catch {
     return;
   }
