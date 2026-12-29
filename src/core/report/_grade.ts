@@ -239,11 +239,14 @@ export function grade(s: State, c: Case, attempt: Attempt): Verdict {
   if (measured !== "PASS") return measured;
   return a.conclusion === "contradiction" ? "FAIL" : passive(c, proof);
 }
+export function imageDigest(o: Observation) {
+  return o.screenshot_sha256 ?? o.after_sha256 ?? o.before_sha256;
+}
 export function images(proof: Observation[], readImage: ReadImage) {
   const before = proof[0]?.screenshot;
   return proof.every((o) => {
-    if (o.visual_gap || o.dimension_mismatch) return false;
-    if (o.screenshot && !readImage(o.screenshot, o.after_sha256 ?? o.before_sha256)) return false;
+    if (o.image_gap || o.visual_gap || o.dimension_mismatch) return false;
+    if (o.screenshot && !readImage(o.screenshot, imageDigest(o))) return false;
     if (o.last_clean && !readImage(o.last_clean[1])) return false;
     if (!o.diff_path) return true;
     return !!(

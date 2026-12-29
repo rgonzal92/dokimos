@@ -87,6 +87,7 @@ function describeStability(o: Observation) {
 }
 function describeComparison(o: Observation) {
   const rows = [];
+  if (o.image_gap) rows.push("Gap. The screenshot could not be verified when recorded.");
   if (o.dimension_mismatch) rows.push("Gap. Transition screenshots have different dimensions.");
   if (o.visual_gap) rows.push("Gap. The transition screenshots could not be compared safely.");
   if (o.diff_path) {
@@ -187,7 +188,7 @@ function event(e: Entry) {
       return fence(JSON.stringify(e), { maxChars: 65536 });
   }
 }
-function caseLines({ c, attempts, verdict, confirmed }: Evaluation["results"][number]) {
+function caseLines({ c, attempts, verdict, confirmed, missingImage }: Evaluation["results"][number]) {
   const rows = [
     `## ${c.id} · ${verdict}`,
     fenceJson({ intent: c.intent, criteria: c.criteria, pages: c.pages, prerequisites: c.prerequisites }),
@@ -215,6 +216,7 @@ function caseLines({ c, attempts, verdict, confirmed }: Evaluation["results"][nu
     const claim = a.claims.at(-1);
     if (claim && claim.binding.batch !== a.proof.at(-1)?.began.binding.batch)
       rows.push("Interrupted record. Never replay.");
+    else if (missingImage) rows.push("Gap. A recorded screenshot is unavailable or changed.");
     else if (c.transition && a.assessment?.conclusion === "match" && !a.proof.at(-1)?.diff_path)
       rows.push("Gap. No saved pixel comparison for this transition. Keep the original evidence.");
     else

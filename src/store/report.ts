@@ -5,8 +5,9 @@ import { InvalidApplicationRevision, loadConfig, pageLabel } from "../core/confi
 import { MAX_RUN } from "../core/files.ts";
 import { emptyTicket, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
 import { compactCases, ensure, identifier, validateEntry, validateStart } from "../core/report/index.ts";
-import { compareTransition, runImage } from "../core/visual.ts";
+import { runImage } from "../core/visual.ts";
 import { write } from "./db.ts";
+import { bindImage, type Capture } from "./report-images.ts";
 
 function persist(db: Database, run: string, events: unknown[], legacy = false) {
   const used = db
@@ -133,7 +134,6 @@ import {
   isPassive,
   isRead,
   mismatched,
-  type Observation,
   pendingResume,
   preparations,
   requireAdmission,
@@ -228,7 +228,16 @@ function failure(result: Result, b: Began) {
 }
 function observation(began: Began, r: Result, extras: Record<string, unknown>, category?: string) {
   const item = decode({
-    ...extras,
+    journey: extras.journey,
+    diagnostics: extras.diagnostics,
+    dropped: extras.dropped,
+    raw_console: extras.raw_console,
+    live_checked: extras.live_checked,
+    generation: extras.generation,
+    setting_result: extras.setting_result,
+    api: extras.api,
+    scan: extras.scan,
+    stability: extras.stability,
     kind: "observation",
     began,
     duration_ms: Math.max(0, Date.now() - began.at),
@@ -255,27 +264,6 @@ function safetyFault({ binding: b }: Began) {
     attempt: b.attempt,
     basis: "Safety stop.",
   });
-}
-function comparison(workspace: string, run: string, first: Observation | undefined, item: Entry) {
-  if (item.kind !== "observation" || !item.screenshot) return item;
-  const after = item.screenshot;
-  try {
-    if (!runImage(run, after) || Buffer.byteLength(JSON.stringify(item)) > 65536 - 1024) throw new Error();
-    if (!first) {
-      const bytes = readPng(join(workspace, after), { private: true });
-      return { ...item, before_sha256: hash("sha256", bytes) };
-    }
-    if (!first.screenshot || !first.before_sha256) throw new Error();
-    const visual = compareTransition(workspace, run, first.screenshot, after, Date.now, first.before_sha256);
-    return { ...item, ...visual };
-  } catch {
-    const gap = { ...item, visual_gap: true as const };
-    if (Buffer.byteLength(JSON.stringify(gap)) > 65536) {
-      gap.dropped += gap.diagnostics.length;
-      gap.diagnostics = [];
-    }
-    return gap;
-  }
 }
 function reservation(
   db: Database,
@@ -321,7 +309,7 @@ function reservation(
       return true;
     });
   }
-  function observe(result: Result, extras: Record<string, unknown> = {}) {
+  function observe(result: Result, extras: Record<string, unknown> = {}, capture?: Capture | null) {
     return write(db, () => {
       ensure(began && isDeepStrictEqual(saved(db, run).at(-1), began), "Interrupted attempt. Never replay.");
       const { safety, interrupted, ...proof } = extras;
@@ -342,7 +330,9 @@ function reservation(
           Buffer.byteLength(JSON.stringify(item)) > 65536 - 1024)
       )
         item = observation(began, result, rest, reason);
-      const entries: Entry[] = [transition ? comparison(workspace, run, prior[0], item) : item];
+      const entries: unknown[] = [
+        bindImage(workspace, run, item, result, capture, transition ? prior : undefined),
+      ];
       if (safety) entries.push(safetyFault(began));
       persist(db, run, entries);
       return item;
@@ -352,7 +342,7 @@ function reservation(
     return write(db, () => {
       ensure(atRunPosition(db, run, length), "Batch no longer active. Never replay.");
       const e: Began = { kind: "began", binding: b, at: Date.now(), ops };
-      const item = observation(e, r, {}, category);
+      const item = observation(e, { ...r, screenshot_path: null }, {}, category);
       const entries: Entry[] = [...planned, e, item];
       if (category === "safety") entries.push(safetyFault(e));
       persist(db, run, entries);

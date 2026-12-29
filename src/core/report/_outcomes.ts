@@ -292,6 +292,7 @@ export function outcome(s: State, id: string, read: ReadImage, review: Facts = r
   let verdict: Verdict = "BLOCKED",
     confirmed: Attempt | undefined;
   const prior = history(s, c, review);
+  let missingImage = false;
   for (const a of attempts) {
     const b = a.proof.at(-1)?.began.binding;
     verdict = "BLOCKED";
@@ -301,6 +302,7 @@ export function outcome(s: State, id: string, read: ReadImage, review: Facts = r
     }
     const result = grade(s, c, a),
       valid = images(a.proof, read);
+    missingImage ||= !valid && !c.transition && !a.proof.some((o) => o.image_gap);
     verdict = valid ? result : "BLOCKED";
     const current = onCurrent(s, c, a, b);
     if (result === "FAIL") {
@@ -317,7 +319,7 @@ export function outcome(s: State, id: string, read: ReadImage, review: Facts = r
     if (!eligible) verdict = "BLOCKED";
   }
   if (confirmed) verdict = "FAIL";
-  return { verdict, confirmed, assessed, c, attempts, superseded: prior.superseded };
+  return { verdict, confirmed, assessed, c, attempts, missingImage, superseded: prior.superseded };
 }
 export function evaluate(s: State, read: ReadImage) {
   const review = reviews(s, read);

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
@@ -50,7 +50,8 @@ function save(workspace: string, run: string, bytes: Buffer, prefix = "") {
   } finally {
     closeSync(base);
   }
-  readPng(join(workspace, path));
+  if (!readPng(join(workspace, path), { private: true }).equals(bytes))
+    throw new Error("Screenshot changed.");
   return path;
 }
 
@@ -105,7 +106,10 @@ export async function capture(
   if (await proof.hides(shot.boxes)) result.covered = "proof";
   else if (shot.hidden) result.covered = "frame";
   if (!active()) return;
-  result.screenshot_path = save(workspace, run, shot.bytes, result.error ? "fail-" : "");
+  const digest = hash("sha256", shot.bytes);
+  const path = save(workspace, run, shot.bytes, result.error ? "fail-" : "");
+  result.screenshot_path = path;
+  return { result, path, digest };
 }
 export async function tabPicture({ page, workspace, run, selectors, active }: Target) {
   const { bytes } = await bounded(shoot(page, { extra: selectors, timeout: 1200, patience: 300 }), 2500);

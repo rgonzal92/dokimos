@@ -1,7 +1,7 @@
 export { actions, admit, checkFaults } from "./_admission.ts";
 export { continuation, group, inputs, verifyChecks } from "./_checks.ts";
 export { approvedClaim, checkAuthority, checkBoundRevision, checkDecision } from "./_evidence.ts";
-export type { ReadImage } from "./_grade.ts";
+export { imageDigest, type ReadImage } from "./_grade.ts";
 export { type Evaluation, evaluate, scope } from "./_outcomes.ts";
 export { preview } from "./_preview.ts";
 export { render } from "./_render.ts";
