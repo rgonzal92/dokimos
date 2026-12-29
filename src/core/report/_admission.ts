@@ -3,7 +3,19 @@ import { knownId } from "../config.ts";
 import { uniqueClaim } from "../jira-claims.ts";
 import { interaction, snapshotId } from "../operations.ts";
 import { isPrivate, printable } from "../sanitize.ts";
-import { exact, isRead, recovery, type State, same, selected, stops } from "./_state.ts";
+import type { ReadImage } from "./_grade.ts";
+import { outcome } from "./_outcomes.ts";
+import {
+  type Attempt,
+  active,
+  exact,
+  isRead,
+  recovery,
+  type State,
+  same,
+  selected,
+  stops,
+} from "./_state.ts";
 import {
   type Assessment,
   type Batch,
@@ -343,12 +355,34 @@ function fault(s: State, f: Fault) {
       "Provide independent evidence or use unknown.",
     );
 }
-export function admit(s: State, e: Entry) {
+function supportedResult(s: State, a: Attempt, read: ReadImage) {
+  if (!a.assessment || !same(a.assessment, a.decision)) return false;
+  if (["Prerequisite", "Preparation"].includes(a.decision.rule)) return false;
+  let end = s.events.indexOf(a.assessment) + 1;
+  if (!end) return false;
+  while (end < s.events.length) {
+    const e = s.events[end];
+    if (e?.kind !== "review" || e.source === "correction") break;
+    end++;
+  }
+  const prefix = active(s.events.slice(0, end), s.run);
+  const { attempts, assessed } = outcome(prefix, a.decision.case, read);
+  const attempt = attempts.at(-1);
+  if (attempt?.decision !== a.decision) return false;
+  const result = assessed.get(attempt);
+  return result === "PASS" || result === "FAIL";
+}
+export function admit(s: State, e: Entry, read: ReadImage = () => false) {
   ensure(!s.closed, "Run is closed. Never replay.");
   if (e.kind === "fault") return fault(s, e);
-  if (!("case" in e)) return stops(s);
+  const checked = new Map<Attempt, boolean>();
+  const reset = (a: Attempt) => {
+    if (!checked.has(a)) checked.set(a, supportedResult(s, a, read));
+    return checked.get(a) === true;
+  };
+  if (!("case" in e)) return stops(s, reset);
   const c = selected(s.start, e.case);
-  stops(s, c);
+  stops(s, reset, c);
   if (e.kind === "decision") decide(s, c, e);
   if (e.kind === "batch") issue(s, c, e);
   if (e.kind === "assessment") assess(s, c, e);
