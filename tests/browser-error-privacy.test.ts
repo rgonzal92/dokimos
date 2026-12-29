@@ -1,0 +1,72 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "vitest";
+import { readRun } from "../src/store/report.ts";
+import { recordedRun } from "./run-client.ts";
+
+const html = `<!doctype html><link rel=icon href="data:,">
+<script>console.error('failed for violet sparrow')</script>
+<script>throw new TypeError('failed for violet sparrow 5379 "load" network, retry')</script>
+<script>throw Object.assign(new Error('connection denied for orchid oak'), {name:'OrchidOak'})</script>
+<script>fetch('/graphql', { method: 'POST', body: JSON.stringify([
+  {query: 'query Items { count }'}, {query: 'query Stock { available }'}
+]) })</script>`;
+
+const response = [
+  {
+    data: { count: null },
+    errors: [{ message: "failed for violet sparrow" }, { message: 'denied "error" for marigold' }],
+  },
+  {
+    errors: [
+      { message: "warning: network 5379" },
+      { message: "timeout at marigold" },
+      { message: "startup" },
+    ],
+  },
+];
+
+test.each([false, true])(
+  "page and batched GraphQL errors keep only safe names and previews with keep_raw_console=%s",
+  async (raw) => {
+    const { db, workspace, reset, send, decision, batch } = await recordedRun(
+      (req, res) => {
+        if (req.url === "/graphql")
+          res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(response));
+        else res.writeHead(200, { "content-type": "text/html" }).end(html);
+      },
+      { pages: ["/items"], settings: `keep_raw_console=${raw}` },
+    );
+    const result = await send(await reset(), [{ op: "goto", target: "/items" }], [decision(), batch()]);
+    const saved = readRun(db, "trial");
+    const counts = { console: 1, page: 2, graphql_checked: 1, graphql_errors: 5, graphql_incomplete: 0 };
+    expect(result).toMatchObject({ ok: true, evidence: counts });
+    expect(saved.at(-1)).toMatchObject({
+      kind: "observation",
+      counts,
+      raw_console: raw,
+      diagnostics: [
+        { kind: "console", message: "failed for [withheld]" },
+        { kind: "page", name: "TypeError", message: "failed for [withheld] retry" },
+        { kind: "page", name: "[withheld]", message: "connection denied for [withheld]" },
+        {
+          kind: "graphql",
+          status: 200,
+          reason: "errors",
+          message:
+            "failed for [withheld] | denied [withheld] for [withheld] | [withheld] network [withheld] | timeout at [withheld]",
+        },
+      ],
+    });
+    expect(JSON.stringify([result, saved])).not.toMatch(/violet|sparrow|orchid|marigold|\b5379\b/i);
+    const log = join(workspace, ".dokimos/runs/trial/console-raw.jsonl");
+    expect(existsSync(log)).toBe(raw);
+    if (raw) {
+      expect(statSync(log).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(readFileSync(log, "utf8"))).toMatchObject({
+        kind: "console",
+        text: "failed for violet sparrow",
+      });
+    }
+  },
+);

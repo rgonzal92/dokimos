@@ -17,6 +17,13 @@ export type State = {
   noted?: boolean;
 };
 const withheld = "[withheld]";
+const errorNames = new Set(
+  (
+    "Error TypeError RangeError ReferenceError SyntaxError URIError EvalError AggregateError " +
+    "DOMException AbortError SecurityError NetworkError TimeoutError NotFoundError NotAllowedError " +
+    "InvalidStateError NotSupportedError QuotaExceededError DataCloneError"
+  ).split(" "),
+);
 const words = new Set(
   (
     "at blocked connection denied deprecated error expected failed for found from invalid load memory " +
@@ -25,16 +32,13 @@ const words = new Set(
   ).split(" "),
 );
 
-function message(text: string) {
+function preview(text: string) {
   if (text.length > 2048 || /\b[A-Z0-9_]{6,}\b|[{}<>]/.test(text) || isPrivate(text) || mask(text) !== text)
     return withheld;
-  return text
+  const fields = text
     .replace(/\s+/g, " ")
     .replace(/"[^"]*"|'[^']*'|`[^`]*`|\S*[=?:%/\\@.]\S*|[\w-]{24,}|\b\w*\d\w*\b/g, withheld)
-    .slice(0, 200);
-}
-function preview(text: string) {
-  const fields = message(text)
+    .slice(0, 200)
     .toLowerCase()
     .split(" ")
     .map((word) => (words.has(word) ? word : withheld));
@@ -122,8 +126,11 @@ export class Events {
       }
     }
   }
-  page(kind: string, at: number, phase: string, error: Error) {
-    this.#keep(kind, at, phase, { name: label(error.name), message: message(error.message) });
+  page(kind: string, at: number, phase: string, { name, message }: Error) {
+    this.#keep(kind, at, phase, {
+      name: errorNames.has(name) ? name : withheld,
+      message: preview(message),
+    });
   }
   console(kind: string, at: number, phase: string, msg: ConsoleMessage) {
     const loc = msg.location(),
@@ -188,7 +195,7 @@ export function graph(body: unknown) {
     if (!Array.isArray(list) || (row.data == null ? !list.length : !object(row.data))) return;
     errors += list.length;
     for (const error of list.slice(0, 4 - messages.length)) {
-      if (object(error) && typeof error.message === "string") messages.push(message(error.message));
+      if (object(error) && typeof error.message === "string") messages.push(preview(error.message));
     }
   }
   return { errors, detail: messages.join(" | ") };
