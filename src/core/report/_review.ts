@@ -23,10 +23,11 @@ function rule(s: State, e: Review, id: string, auth: Authority, o?: Observation)
     );
 }
 function item(s: State, e: Review, auth: Authority, run: string) {
-  const { answers, items } = reviews(s);
-  const position = answers.get(e.item) ?? 0;
+  const status = reviews(s);
+  const text = status.items.get(e.item);
+  const position = status.answers.get(e.item) ?? 0;
   ensure(
-    items.has(e.item) && e.evidence.trim() && e.reference.trim() && !e.acknowledged.length,
+    text !== undefined && e.evidence.trim() && e.reference.trim() && !e.acknowledged.length,
     "Identify one open gap with evidence and reference.",
   );
   if (e.source === "correction") {
@@ -37,7 +38,7 @@ function item(s: State, e: Review, auth: Authority, run: string) {
     return;
   }
   ensure(
-    position <= 0 && e.after === -position && e.resolved.length === 1 && e.resolved[0] === items.get(e.item),
+    position <= 0 && e.after === -position && e.resolved.length === 1 && e.resolved[0] === text,
     "Copy one unresolved item exactly, with review.after for a reopened item.",
   );
   if (e.source === "user") return;
@@ -45,7 +46,7 @@ function item(s: State, e: Review, auth: Authority, run: string) {
   if (e.source === "rule" && key) return rule(s, e, key, auth);
   const id = s.start.observations[e.item];
   ensure(
-    e.source === "observation" && id && outcome(s, id, auth.read).verdict === "PASS",
+    e.source === "observation" && id && outcome(s, id, auth.read, status).verdict === "PASS",
     "Use a bound passing observation.",
   );
   const claim = s.attempts.get(id)?.at(-1)?.assessment;
