@@ -834,12 +834,128 @@ test("a slow response is awaited to its end, and a stuck one only once", async (
   expect(Date.now() - start).toBeLessThan(500);
   expect(monitor.take().counts).toMatchObject({ incomplete_requests: 1 });
 }, 15000);
-test("verification fails closed for an empty unauthorized reply and a sign-in redirect chain", async () => {
+
+function verificationClock(...events: [number, () => Promise<void>][]) {
+  let elapsed = 0;
+  return {
+    now: () => elapsed,
+    async sleep(ms: number, signal: AbortSignal) {
+      const until = elapsed + ms;
+      for (const [at, run] of events) {
+        if (at <= elapsed || at > until) continue;
+        await run();
+        elapsed = at;
+        signal.throwIfAborted();
+      }
+      elapsed = until;
+    },
+  };
+}
+
+async function startFetch(path: string) {
+  await Promise.all([page.waitForRequest(base + path), page.evaluate((url) => void fetch(url), path)]);
+}
+
+test("live verification catches a first-party 401 that starts 170 ms after the document is ready", async () => {
+  serve("/account", "expired", 401);
+  const clock = verificationClock([
+    170,
+    async () => {
+      await page.evaluate(() => fetch("/account").then((r) => r.status));
+    },
+  ]);
+  await expect(verifyPage(page, config(), clock)).resolves.toBe("EXPIRED");
+  expect(clock.now()).toBe(170);
+});
+
+test("a healthy landing observes startup for 250 ms even with unfinished noise", async () => {
+  routes.set("/noise/report", () => {});
+  const clock = verificationClock([170, () => startFetch("/noise/report")]);
+  await expect(verifyPage(page, config(), clock)).resolves.toBe("VALID");
+  expect(clock.now()).toBe(250);
+});
+
+test.each([
+  [200, "VALID"],
+  [401, "EXPIRED"],
+] as const)(
+  "live verification waits for a startup request that returns %i after 250 ms",
+  async (status, result) => {
+    const reply = Promise.withResolvers<ServerResponse>();
+    routes.set("/account", reply.resolve);
+    const clock = verificationClock(
+      [170, () => startFetch("/account")],
+      [
+        350,
+        async () => {
+          const done = page.waitForEvent("requestfinished", (r) => r.url() === `${base}/account`);
+          (await reply.promise).writeHead(status).end();
+          await done;
+        },
+      ],
+    );
+    await expect(verifyPage(page, config(), clock)).resolves.toBe(result);
+    expect(clock.now()).toBe(350);
+  },
+);
+
+test("a late wake-up with a pending request cannot extend the verification deadline", async () => {
+  routes.set("/account", () => {});
+  const clock = verificationClock([170, () => startFetch("/account")]);
+  const now = () => (clock.now() === 0 ? 0 : clock.now() + 13);
+  await expect(verifyPage(page, config(), { ...clock, now })).rejects.toThrow("Verification did not finish.");
+  expect(now()).toBe(2000);
+});
+
+test.each(["close", "crash"])(
+  "a page %s interrupts live verification without confirming sign-in",
+  async (event) => {
+    const clock = verificationClock([
+      170,
+      async () => {
+        if (event === "close") return page.close();
+        const session = await page.context().newCDPSession(page);
+        const crashed = page.waitForEvent("crash");
+        void session.send("Page.crash").catch(() => {});
+        await crashed;
+      },
+    ]);
+    await expect(verifyPage(page, config(), clock)).rejects.toThrow("Cannot verify sign-in.");
+    expect(clock.now()).toBe(170);
+  },
+  15000,
+);
+
+test("a late 401 stops the next Test Case without assigning the old request to it", async () => {
+  serve("/", "expired", 401);
+  const reply = Promise.withResolvers<ServerResponse>();
+  routes.set("/account", reply.resolve);
+  await page.goto(`${base}/orders`);
+  await startFetch("/account");
+  expect(monitor.take().counts.incomplete_requests).toBe(1);
+  const late = page.waitForResponse(`${base}/account`);
+  (await reply.promise).writeHead(401).end();
+  await late;
+  monitor.begin("next");
+  await expect(monitor.check()).rejects.toThrow(/HTTP 401 during idle/);
+  expect(monitor.take().counts).toMatchObject({ http: 0, unassigned_http: 1 });
+});
+
+test("verification fails immediately for an empty unauthorized reply and a sign-in redirect chain", async () => {
+  const clock = verificationClock();
   serve("/", "", 401);
-  await expect(verifyPage(page, config())).resolves.toBe("EXPIRED");
+  await expect(verifyPage(page, config(), clock)).resolves.toBe("EXPIRED");
   routes.set("/", (res) => res.writeHead(302, { location: "/login" }).end());
   routes.set("/login", (res) => res.writeHead(302, { location: "/home" }).end());
-  await expect(verifyPage(page, config())).resolves.toBe("EXPIRED");
+  await expect(verifyPage(page, config(), clock)).resolves.toBe("EXPIRED");
+  expect(clock.now()).toBe(0);
+});
+
+test("an unavailable landing is inconclusive without waiting for startup traffic", async () => {
+  serve("/", "unavailable", 503);
+  const clock = verificationClock();
+  await expect(verifyPage(page, config(), clock)).rejects.toThrow("HTTP 503");
+  expect(clock.now()).toBe(0);
 });
 
 test("a disabled readback cannot cause a navigation to verify sign-in", async () => {
