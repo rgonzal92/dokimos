@@ -25,6 +25,13 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   in place of the target for branch changes, and repeat the packet's
   `--paste @file`.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans seed "<target>" --no-sync --name "<plan>"`
+- **Before preparing each save or confirmation**, read the current plan and
+  take its `revision` from the reply or `--inspect`. Pass that exact value
+  with the record. It covers the whole saved plan, including run links.
+  The map generation and inventory Cursor serve different purposes.
+  After a conflict or lost reply, inspect again, render the current plan
+  and reconcile it with the intended changes. Retry only missing changes
+  with the new revision. Replaying a save can duplicate Gaps.
 - **Verify separate map evidence.** Before combining it with the saved plan,
   verify the identity with `--inspect`, including `pasted` and `created_ms`.
   Compare the full 64-digit hexadecimal `generation=` outside each map reply's
@@ -45,7 +52,7 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   Use the surviving ID and check the links on its Checks line. Never reuse
   a discarded ID. Saving a known ID replaces the case, so include every
   intended link in `obligation_ids` and keep all other intended fields.
-  `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans save "<plan>" --record '<JSON>'`
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans save "<plan>" --record '<JSON>' --expected-revision "<revision>"`
 - **Finish** with `"final":true`. The save is refused while any Obligation is
   `unknown`, and it names them. Decide those, then save again.
 
@@ -143,7 +150,7 @@ Answer in either order or send both together. A goal alone leaves the rule
 open. Never promote a suggestion through `plans save`. For older plans,
 recheck any unconfirmed rule against current authority. No answer grants
 permission for a Live Effect.
-`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans confirm "<plan>" --record '[{"id":"C2","expected":"Delete is hidden","source":"No Delete for Viewers"}]'`
+`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans confirm "<plan>" --record '[{"id":"C2","expected":"Delete is hidden","source":"No Delete for Viewers"}]' --expected-revision "<revision>"`
 
 If validation rejects a batch, it saves no answers from that batch. You can
 submit independent valid answers separately. For missing steps or a missing

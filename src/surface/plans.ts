@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { hash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
@@ -78,6 +78,7 @@ function checkIdentity({
     "Stop. The plan target and ticket do not match.",
   );
 }
+const revision = (plan: Plan) => hash("sha256", JSON.stringify(plan));
 function identity(plan: Plan) {
   const { plan_id, ticket, target, base, pasted, created_ms, final, generation, obligations } = plan;
   return fenceJson({
@@ -89,6 +90,7 @@ function identity(plan: Plan) {
     created_ms,
     status: final ? "final" : "draft",
     generation: generationLabel(generation),
+    revision: revision(plan),
     obligations: obligations.length,
   });
 }
@@ -350,6 +352,23 @@ function commitStart(db: Database, inferred: Ticket["inferred"], persist: () => 
     release();
   }
 }
+function editRecord(plan: Plan, args: string[]): unknown {
+  const { values, tokens } = parseArgs({
+    args,
+    tokens: true,
+    options: { record: word, "expected-revision": word },
+  });
+  check(values.record && tokens.length === Object.keys(values).length);
+  const expected = values["expected-revision"];
+  if (expected !== undefined) {
+    check(/^[a-f0-9]{64}$/.test(expected), "Use the revision from --inspect.");
+    check(
+      expected === revision(plan),
+      `The plan changed. Check plans ${plan.plan_id} --inspect and reconcile before retrying.`,
+    );
+  }
+  return JSON.parse(values.record);
+}
 function existing(db: Database, [op, ...args]: string[], services: Services) {
   if (!op || op === "--init") {
     check(!args.length);
@@ -367,8 +386,7 @@ function existing(db: Database, [op, ...args]: string[], services: Services) {
   }
   if (op === "check") return compare(plan, args, services);
   if (op === "start") return start(db, plan, args, services);
-  check(args.length === 2 && args[0] === "--record" && args[1]);
-  const data = JSON.parse(args[1]);
+  const data = editRecord(plan, args);
   const merges: Merges = [];
   const edited =
     op === "save" ? update(plan, data, citations(process.cwd()), merges) : confirm(plan, data, merges);
