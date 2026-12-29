@@ -1,5 +1,6 @@
 import { hash } from "node:crypto";
 import * as v from "valibot";
+import { accessibilityRules } from "../accessibility.ts";
 import { knownId } from "../config.ts";
 import { mask } from "../sanitize.ts";
 
@@ -94,7 +95,7 @@ const fields = {
     v.strictObject({
       region: blank,
       frames: list,
-      required: v.nullish(v.picklist(["button-name", "label", "image-alt", "color-contrast"])),
+      required: v.nullish(v.picklist(accessibilityRules)),
     }),
   ),
   required: v.optional(v.boolean()),

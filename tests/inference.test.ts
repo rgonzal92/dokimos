@@ -101,6 +101,7 @@ ${deployment ? '[[gitlab.components]]\nhost="gitlab.example.test"\nproject="team
               intent: "UNCONFIRMED",
               infer: false,
               api: { method: "POST", path: "/submit", status: 200 },
+              accessibility: { required: "button-name", frames: ["#outer", "#inner"], region: "dialog" },
             },
           ]
         : [row],
@@ -148,7 +149,8 @@ test("inference removes only resolved questions from both the reply and the open
   const other = [
     "Confirm the intent for C10",
     "Confirm the expected result for C10",
-    "C10: confirm the API status for this run. Approve Live Effects separately.",
+    "C10: confirm API POST /submit 200 for this run. Approve Live Effects separately.",
+    "C10: confirm Accessibility button-name in #outer > #inner > dialog for this run. Approve Live Effects separately.",
   ];
   const all = ["Confirm the expected result for C1", ...other];
   expect(message(preview()).questions).toEqual(all);

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { supportedApi } from "../api.ts";
 import { applicationBase, knownId } from "../config.ts";
 import { checkpoints, generalPage } from "../general.ts";
 import { uniqueClaim } from "../jira-claims.ts";
@@ -45,7 +46,7 @@ export function checkCase({ blocked, api }: Case, d: Decision) {
   requireAdmission(!blocked || d.rule === "Prerequisite", "The case is blocked.");
   if (api)
     requireAdmission(
-      api.requires === "status" && api.status >= 200 && api.status < 300,
+      supportedApi(api),
       "API Gap. Only a 2xx status can be checked. Body values and independent reads remain unverified.",
     );
 }

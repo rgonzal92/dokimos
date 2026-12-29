@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
+import { publicScanScope, scanExpectation, scanScope } from "../accessibility.ts";
+import { apiExpectation, publicApi, supportedApi } from "../api.ts";
 import { type Case, openingMatches, type Start } from "../report/index.ts";
 import { fence, mask, shown, specText } from "../sanitize.ts";
 import { digest, type Item, insist, type Plan, type Planned } from "./_model.ts";
@@ -182,6 +184,8 @@ export function render(plan: Plan) {
     );
     for (const field of ["prerequisites", "steps", "expected", "source", "proof", "reason"] as const)
       if (c[field].length) out.push("", `**${field}** ${String(c[field])}`);
+    for (const { kind, label, reason } of proofs(c))
+      out.push("", `**${proofTitle[kind]}** \`${label}\`${reason ?? ""}`);
   }
   out.push("", "## Coverage Ledger");
   for (const o of plan.obligations)
@@ -256,6 +260,28 @@ function notices(plan: Plan, selected: string[], opts: Choice) {
   });
   return { exclusions, outside_browser, questions, advisories, gaps, caseNotices };
 }
+const proofTitle = { required: "Required proof", advisory: "Advisory", blocked: "BLOCKED" };
+function proofs({ api, accessibility }: Planned) {
+  const checks: { kind: keyof typeof proofTitle; label: string; reason?: string }[] = [];
+  if (api && !publicApi(api)) checks.push({ kind: "blocked", label: "API [withheld]" });
+  else if (api) {
+    const label = apiExpectation(api);
+    if (supportedApi(api)) checks.push({ kind: "required", label });
+    else
+      checks.push({
+        kind: "blocked",
+        label,
+        reason: ` requires ${api.requires}. Only 2xx status checks are supported.`,
+      });
+  }
+  if (accessibility && !publicScanScope(accessibility))
+    checks.push({ kind: "blocked", label: "Accessibility [withheld]" });
+  else if (accessibility) {
+    if (accessibility.required) checks.push({ kind: "required", label: scanExpectation(accessibility) });
+    else checks.push({ kind: "advisory", label: `Accessibility scan in ${scanScope(accessibility)}` });
+  }
+  return checks;
+}
 function prompts(
   plan: Plan,
   selected: string[],
@@ -277,12 +303,13 @@ function prompts(
       result.push({ id: c.id, kind: "intent", prompt: `Confirm the intent for ${c.id}` });
     if (c.status === "UNCONFIRMED" && !c.rule_confirmed)
       result.push({ id: c.id, kind: "expected", prompt: `Confirm the expected result for ${c.id}` });
-    if (c.api || c.accessibility?.required)
-      result.push({
-        id: c.id,
-        kind: "proof",
-        prompt: `${c.id}: confirm ${c.api ? "the API status" : "the accessibility rule"} for this run. Approve Live Effects separately.`,
-      });
+    for (const { kind, label } of proofs(c))
+      if (kind === "required")
+        result.push({
+          id: c.id,
+          kind: "proof",
+          prompt: `${c.id}: confirm ${label} for this run. Approve Live Effects separately.`,
+        });
   }
   return result;
 }

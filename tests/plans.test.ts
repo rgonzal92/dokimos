@@ -123,6 +123,74 @@ const risk = { id: "R1", origin: "ai", text: "Unexpected quantity" };
 const claim = { id: "AC", origin: "jira", text: "Order limit" };
 const rest = [{ disposition: "uncovered", reason: "Later" }];
 
+test("the plan shows advisory scopes but asks only about required checks in selected cases", () => {
+  const api = { method: "POST", path: "/submit", status: 201 };
+  const p = update(plan(), {
+    cases: [
+      entry,
+      { ...entry, id: "C2", api },
+      { ...entry, id: "C3", accessibility: { required: "image-alt" } },
+      { ...entry, id: "C4", accessibility: {} },
+      { ...entry, id: "C5", api, accessibility: { frames: ["#orders"], region: "#total" } },
+      { ...entry, id: "C6", accessibility: { required: "color-contrast", region: "#total" } },
+    ],
+    rest,
+    final: true,
+  });
+  const start = select(p, { size: 5 });
+  expect(start.questions).toEqual([
+    "C2: confirm API POST /submit 201 for this run. Approve Live Effects separately.",
+    "C3: confirm Accessibility image-alt in document for this run. Approve Live Effects separately.",
+    "C5: confirm API POST /submit 201 for this run. Approve Live Effects separately.",
+  ]);
+  const markdown = render(p);
+  expect(markdown).toContain("**Advisory** `Accessibility scan in document`");
+  expect(markdown).toContain("**Advisory** `Accessibility scan in #orders > #total`");
+  expect(markdown).toContain("**Required proof** `Accessibility image-alt in document`");
+  expect(markdown).toContain("**Required proof** `Accessibility color-contrast in #total`");
+});
+
+test.each([
+  ["readback", 200],
+  ["json", 201],
+  ["graphql", 204],
+  ["status", 409],
+] as const)(
+  "an unsupported API %s check stays blocked without requesting confirmation",
+  (requires, status) => {
+    const api = { method: "PUT", path: "/orders/:id", status, requires };
+    const p = update(ticket(), {
+      obligations: [claim],
+      cases: [{ ...entry, status: "UNCONFIRMED", obligation_ids: ["AC"], api }],
+      rest,
+      final: true,
+    });
+    const start = validateStart(select(p, { command: "test" }));
+    expect(start.questions).toEqual(["Confirm the expected result for C1"]);
+    expect(start.gaps).toContain("C1 is BLOCKED: Unsupported API proof.");
+    expect(start.cases[0]?.blocked).toBe(true);
+    expect(render(p)).toContain(`**BLOCKED** \`API PUT /orders/:id ${status}\` requires ${requires}.`);
+  },
+);
+
+test.each([
+  { path: "/items/secret", region: "#privateToken", frames: [] },
+  { path: "/login", region: "div[id]", frames: [] },
+  { path: "/items/:id/:id", region: "dialog", frames: ["#cookie"] },
+  { path: "/items?view=list", region: "#panel", frames: ["#a", "#b", "#c", "#d", "#extra"] },
+])("private or invalid details stay out of the plan and questions for $path", ({ path, region, frames }) => {
+  const api = { method: "POST", path, status: 200 };
+  const accessibility = { required: "label", region, frames };
+  const p = update(plan(), { cases: [{ ...entry, api, accessibility }], rest, final: true });
+  const markdown = render(p);
+  expect(markdown).toContain("**BLOCKED** `API [withheld]`");
+  expect(markdown).toContain("**BLOCKED** `Accessibility [withheld]`");
+  for (const value of [path, region, ...frames]) expect(markdown).not.toContain(value);
+  const start = select(p);
+  expect(start.questions).toEqual([]);
+  expect(() => validateStart(start)).toThrow("public API path");
+});
+
 test.each(["UNCONFIRMED", "PLANNED", "BLOCKED"])(
   "ticket scope rejects %s AI cases without a linked Jira claim",
   (status) => {

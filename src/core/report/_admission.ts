@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { scanExpectation } from "../accessibility.ts";
+import { apiExpectation } from "../api.ts";
 import { knownId } from "../config.ts";
 import { interaction, snapshotId } from "../operations.ts";
 import { isPrivate, printable } from "../sanitize.ts";
@@ -181,7 +182,7 @@ function special(c: Case, d: Decision, b: Batch) {
   if (b.scan || b.verify_api) ensure(passiveBatch(d, b), "Use one current Snapshot for a passive check.");
   if (b.verify_api) {
     ensure(api, "Declare the API expectation first.");
-    single(d, b, `API ${api.method} ${api.path} ${api.status}`);
+    single(d, b, apiExpectation(api));
   }
   if (b.scan) {
     ensure(scan && !isSetup(d), "Declare an accessibility check first.");
