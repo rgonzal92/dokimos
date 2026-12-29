@@ -1,3 +1,4 @@
+import { pageRoute } from "../endpoints.ts";
 import { MAX_RUN } from "../files.ts";
 import { fence, fenceJson } from "../sanitize.ts";
 import { exceeded } from "../stability.ts";
@@ -9,10 +10,15 @@ function coverage({ results, s: { start } }: Evaluation) {
   const checked = new Set(results.filter((r) => r.verdict !== "BLOCKED").map((r) => r.c.id));
   const missing: string[] = [];
   function links(field: "criteria" | "pages") {
-    const rows = start[field].map(
-      (text) => [text, results.filter((r) => r.c[field].includes(text)).map((r) => r.c.id)] as const,
-    );
-    const linked = rows.filter(([, ids]) => ids.length || start.command !== "run");
+    const key = (text: string) => (field === "pages" ? pageRoute(text) : text);
+    const rows = new Map<string, [label: string, ids: string[]]>();
+    for (const text of start[field]) {
+      const name = key(text);
+      if (!rows.has(name)) rows.set(name, [text, []]);
+    }
+    for (const { c } of results)
+      for (const name of new Set(c[field].map(key))) rows.get(name)?.[1].push(c.id);
+    const linked = [...rows.values()].filter(([, ids]) => ids.length || start.command !== "run");
     for (const [text, ids] of linked)
       if (!ids.some((id) => checked.has(id))) missing.push(`${text} uncovered`);
     return Object.fromEntries(linked);
