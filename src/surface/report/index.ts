@@ -4,40 +4,39 @@ import { isDeepStrictEqual } from "node:util";
 type Database = ReturnType<typeof connectLedger>;
 
 import { authorizer } from "../../browser/approval.ts";
+import { type Evidence, type JiraNotice, jiraNotice } from "../../core/jira-notice.ts";
 import { privateFolder, publishText } from "../../core/private.ts";
-import {
-  ensure,
-  identifier,
-  inputs,
-  render,
-  type Start,
-  type Ticket,
-  validateStart,
-} from "../../core/report/index.ts";
+import { ensure, identifier, inputs, render, type Start, validateStart } from "../../core/report/index.ts";
 import { fetchVersions } from "../../gitlab/client.ts";
 import { criteriaConfigured, readTicket } from "../../jira/client.ts";
 import { type connectLedger, runLedger, write } from "../../store/db.ts";
 import { evaluateRun, finishRun, record, startRun } from "../../store/report.ts";
 import { environment, type Options } from "../../store/report-admission.ts";
 
-export function ticketSnapshot(criteria: string[], ticket?: ReturnType<typeof readTicket>): Ticket {
-  if (!ticket?.site || ticket.partial || ticket.failed) return { site: "", claims: [], inferred: {} };
+export function emptyTicket(reason: Evidence["reason"]): Evidence {
+  return { snapshot: { site: "", claims: [], inferred: {} }, reason };
+}
+export function ticketSnapshot(criteria: string[], ticket: ReturnType<typeof readTicket>): Evidence {
+  if (ticket.failed) return emptyTicket("unavailable");
+  if (ticket.partial) return emptyTicket("partial");
+  if (!ticket.site) return emptyTicket("unverifiable");
   return {
-    site: ticket.site,
-    claims: ticket.claims.filter((c) => c.status !== "Lead" && criteria.includes(c.expected)),
-    inferred: {},
+    snapshot: {
+      site: ticket.site,
+      claims: ticket.claims.filter((c) => c.status !== "Lead" && criteria.includes(c.expected)),
+      inferred: {},
+    },
   };
 }
-export function snapshot(workspace: string, start: Pick<Start, "ticket" | "criteria">): Ticket {
+export function snapshot(workspace: string, start: Pick<Start, "ticket" | "criteria">): Evidence {
   const jira = settings(workspace)?.jira;
-  if (jira && start.ticket && criteriaConfigured(start.ticket, jira)) {
-    try {
-      return ticketSnapshot(start.criteria, readTicket(start.ticket, jira));
-    } catch {
-      return ticketSnapshot([]);
-    }
+  if (!jira) return emptyTicket("unavailable");
+  if (!start.ticket || !criteriaConfigured(start.ticket, jira)) return emptyTicket("skipped");
+  try {
+    return ticketSnapshot(start.criteria, readTicket(start.ticket, jira));
+  } catch {
+    return emptyTicket("unavailable");
   }
-  return ticketSnapshot([]);
 }
 function settings(workspace: string) {
   try {
@@ -82,15 +81,11 @@ function verify(context: ReturnType<typeof startContext>, start: Start) {
     "Missing or stale deployment during start.",
   );
 }
-export function startPlan(
-  data: unknown,
-  context: ReturnType<typeof startContext>,
-  inferred: Record<string, [string, string]> = {},
-  fresh?: Ticket,
-) {
+export function startPlan(data: unknown, context: ReturnType<typeof startContext>, fresh?: Evidence) {
   const start = validateStart(data);
   const { workspace, at, versions } = context;
-  start.jira = { ...(fresh ?? snapshot(workspace, start)), inferred };
+  const evidence = fresh ?? snapshot(workspace, start);
+  start.jira = evidence.snapshot;
   start.versions = versions?.components ?? [];
   start.unrecorded = versions?.unrecorded ?? {};
   return (db: Database, run: string) =>
@@ -104,7 +99,7 @@ export function startPlan(
           { kind: "deployment", reason: "start", components: [] },
           { workspace, history: versions },
         );
-      return opened;
+      return { opened, evidence };
     });
 }
 export function completedCases(db: Database, run: string, workspace = process.cwd()) {
@@ -119,22 +114,47 @@ function options(workspace: string, rollout: boolean): Options {
     authorize: authorizer(workspace, () => environment(workspace)),
   };
 }
+function explain(notice?: JiraNotice) {
+  if (!notice) return "";
+  const messages = {
+    partial: "Jira evidence incomplete.",
+    unavailable: "Jira evidence unavailable.",
+    unverifiable: "Could not verify the Jira issue.",
+    skipped: "Jira check skipped.",
+    pasted: "A pasted Jira issue cannot establish a rule.",
+    conflict: "Trusted Jira criteria conflict.",
+    no_match: "No applicable trusted Jira criterion matched.",
+    citation_changed: "The Jira citation changed.",
+  };
+  const { retired, ...issues } = notice;
+  const reasons = Object.keys(issues) as (keyof typeof messages)[];
+  const warning = reasons.length
+    ? ` ${reasons.map((reason) => messages[reason]).join(" ")} Confirm the expected result.`
+    : "";
+  return retired
+    ? warning +
+        ` Retired ${retired} Ticket + Code expectation${retired === 1 ? "" : "s"}. Start a new test to recompute.`
+    : warning;
+}
 function append(db: Database, run: string, data: unknown, workspace: string) {
   const group = inputs(data),
     e = group[0];
   ensure(e, "Missing report entry.");
   if (e.kind === "start") {
-    const start = startPlan(e, startContext(workspace))(db, run);
+    const { opened: start, evidence } = startPlan(e, startContext(workspace))(db, run);
     const n = start.selected.length;
-    return `Recorded start for ${run} (${n} selected case${n === 1 ? "" : "s"}, entry 1, started_ms ${start.started_ms}).`;
+    return (
+      `Recorded start for ${run} (${n} selected case${n === 1 ? "" : "s"}, entry 1, started_ms ${start.started_ms}).` +
+      explain(jiraNotice(evidence, start))
+    );
   }
   ensure(e.kind !== "deployment" || e.reason !== "start", "Use deployment change or resume after the start.");
-  const { batch, entry } = record(db, run, data, options(workspace, e.kind === "deployment"));
+  const { batch, entry, jira_notice } = record(db, run, data, options(workspace, e.kind === "deployment"));
   if (batch) return batch;
   if (group.length > 1)
     return `Recorded ${group.length} reviews (entries ${entry - group.length + 1}–${entry}).`;
   const detail = "case" in e ? ` for ${e.case} attempt ${e.attempt}` : "";
-  return `Recorded ${e.kind}${detail} (entry ${entry}).`;
+  return `Recorded ${e.kind}${detail} (entry ${entry}).${explain(jira_notice)}`;
 }
 function show(db: Database, run: string, workspace: string, finish: boolean, concise: boolean) {
   if (finish) write(db, () => finishRun(db, run));

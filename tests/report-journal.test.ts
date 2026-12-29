@@ -214,6 +214,9 @@ test("a deferred commit failure leaves the preview intact and the run open", asy
       END;`);
     return ledger;
   };
+  await expect(report(["trial", "--record", '{"kind":"refresh-jira"}'], "", root, fault)).rejects.toThrow(
+    /FOREIGN KEY/,
+  );
   await expect(report(["trial", "--finish"], "", root, fault)).rejects.toThrow(/FOREIGN KEY/);
   expect(readFileSync(path, "utf8")).toBe(before);
   expect(readRun(db, "trial").map((e) => e.kind)).toEqual(["start"]);
@@ -735,7 +738,11 @@ test("ticket inference allows only the linked read, refresh removes that authori
   expect(() => issued.claim(["click"])).toThrow(/read-only/i);
   expect(issued.claim(["check"])).toBe(true);
   issued.observe(result(shot(root)));
-  append({ kind: "refresh-jira" });
+  expect(append({ kind: "refresh-jira" }).jira_notice).toEqual({ skipped: ["C1"], retired: 1 });
+  expect(readRun(db, "trial").at(-1)).toEqual({
+    kind: "refresh-jira",
+    jira: { site: "", claims: [], inferred: {} },
+  });
   append(assess(id));
   expect(completedCases(db, "trial", root)).toEqual([]);
   expect(() =>
