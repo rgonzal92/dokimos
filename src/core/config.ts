@@ -353,7 +353,7 @@ export function allowed(app: App, value: string, baseOnly = false) {
 }
 
 export function signInUrl(app: App, value: string) {
-  const login = /\/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)(?:\/|$)/i;
+  const login = /\/(?:log|sign)[-_]?(?:in|out)(?:\/|$)/i;
   return signingIn(app, value) || (allowed(app, value) && login.test(new URL(value).pathname));
 }
 
