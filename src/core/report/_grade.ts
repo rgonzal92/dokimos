@@ -4,7 +4,7 @@ import { pageRoute } from "../endpoints.ts";
 import { interaction } from "../operations.ts";
 import { exceeded } from "../stability.ts";
 import { hasEvidence, suggestionRevision } from "./_evidence.ts";
-import { type Attempt, activity, isPassive, mismatched, type State } from "./_state.ts";
+import { type Attempt, activity, isPassive, mismatched, type State, sameTarget } from "./_state.ts";
 import type { Assessment, Batch, Case, Decision, Observation, Start } from "./_types.ts";
 
 export type Verdict = "PASS" | "FAIL" | "BLOCKED";
@@ -165,15 +165,7 @@ function consistent(s: State, c: Case, attempt: Attempt, a: Assessment, last: Ba
   const { decision: d, proof } = attempt;
   for (const o of proof) {
     const b = o.began.binding;
-    if (
-      !complete(o, a, o === proof.at(-1)) ||
-      b.record !== last.record ||
-      b.build !== last.build ||
-      b.revision !== last.revision ||
-      b.environment !== last.environment ||
-      !isDeepStrictEqual(b.components, last.components) ||
-      !revision(s.start, c, d, b)
-    )
+    if (!complete(o, a, o === proof.at(-1)) || !sameTarget(b, last) || !revision(s.start, c, d, b))
       return false;
     if (d.live && (!o.live_checked || !b.snapshot_id)) return false;
   }

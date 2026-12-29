@@ -473,3 +473,48 @@ test("a supported result on a different Page separates unknown faults while the 
   expect(() => t.append(decision("A", 2))).toThrow(/Unknown fault/);
   expect(() => t.append(decision("next"))).not.toThrow();
 });
+
+test.each([true, false])(
+  "a retry supports an opening answer and interrupts a fault streak only on the same record (same %s)",
+  (same) => {
+    const t = trial({ gaps: ["Items shown?"], observations: { g1: "check" } });
+    t.fault("A");
+    t.fault("B");
+    const initial = t.check([decision("check"), batch("check")], { errors: 1 });
+    t.append(assessment(initial));
+    const retry = t.check([
+      decision("check", 2),
+      { ...batch("check", 2), record: same ? "check" : "changed" },
+    ]);
+    t.append({ ...assessment(retry), attempt: 2 });
+    const state = active(t.journal().map(decode), run);
+    expect(() =>
+      admit(state, decode(decision("next")), () => {
+        throw new Error("No third fault requires a proof read");
+      }),
+    ).not.toThrow();
+    const answer = () =>
+      t.append({
+        kind: "review",
+        item: "g1",
+        source: "observation",
+        reference: retry,
+        evidence: expected,
+        resolved: ["Items shown?"],
+      });
+    if (same) expect(answer).not.toThrow();
+    else expect(answer).toThrow(/passing observation/);
+    t.fault("C");
+    const issue = () => t.append([decision("next"), batch("next")]).batch;
+    if (!same) {
+      expect(issue).toThrow(/automation faults/);
+      return;
+    }
+    const pending = prepareBatch(t.db, t.workspace, issue());
+    const path = join(t.workspace, ".dokimos/runs", run, `${initial}.png`);
+    renameSync(path, `${path}.moved`);
+    expect(() => pending.claim(["check"])).toThrow(/automation faults/);
+    renameSync(`${path}.moved`, path);
+    expect(pending.claim(["check"])).toBe(true);
+  },
+);

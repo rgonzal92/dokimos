@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import { knownId } from "../config.ts";
+import { uniqueClaim } from "../jira-claims.ts";
 import { evidenceField } from "../sanitize.ts";
-import { type Batch, type Case, type Decision, requireAdmission, type Start } from "./_types.ts";
+import { type Batch, type Case, type Decision, requireAdmission, type Start, type Ticket } from "./_types.ts";
 
 export function hasEvidence(d: Decision) {
   return [d.expected, d.source, d.conditions, d.checkpoint].every(evidenceField);
@@ -59,4 +61,51 @@ export function checkDecision(start: Start, c: Case, d: Decision, b: Batch) {
 
 export function checkBoundRevision(d: Decision, b: Batch) {
   if (d.rule === "Suggestion") requireAdmission(suggestionRevision(d, b), revisionHint);
+}
+
+export function approvedClaim(
+  ticket: Ticket,
+  key: string,
+  criteria: string[],
+  expected: string,
+  source: string,
+) {
+  if (
+    !ticket.site ||
+    criteria.length !== 1 ||
+    criteria[0] !== expected ||
+    !source.startsWith(`jira ${ticket.site} ${key} `)
+  )
+    return false;
+  const claim = uniqueClaim(ticket, expected);
+  return claim?.status === "Approved" && claim.source === source;
+}
+export function checkAuthority(
+  s: { start: Start; jira: Start["jira"] },
+  c: Case,
+  d: Decision,
+  general: boolean,
+) {
+  if (d.rule === "Ticket + Code" || d.source.startsWith("Ticket + Code")) {
+    return (
+      d.rule === "Ticket + Code" &&
+      !d.general &&
+      !d.live &&
+      !c.protected &&
+      c.criteria.length === 1 &&
+      c.criteria[0] === d.expected &&
+      isDeepStrictEqual(s.jira?.inferred[c.id], [d.expected, d.source])
+    );
+  }
+  if (/\bjira\b/i.test(d.source)) {
+    const ticket = s.jira;
+    return (
+      !!ticket?.site &&
+      d.rule === "Current" &&
+      !d.general &&
+      (c.intent !== "UNCONFIRMED" || !!d.confirmed_intent) &&
+      approvedClaim(ticket, s.start.ticket, c.criteria, d.expected, d.source)
+    );
+  }
+  return !d.general || (d.rule === "Current" && general);
 }

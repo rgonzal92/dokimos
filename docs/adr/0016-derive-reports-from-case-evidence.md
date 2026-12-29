@@ -600,3 +600,32 @@ the first one of a transition, must end with a UI Check that Dokimos ran. A
 `visual` case or series always needs the picture and stays BLOCKED when its checked
 control is covered. Assessments from earlier releases have no such field and keep their
 verdicts.
+
+## Amendment on unresolved activity across Attempts
+
+In a scoped run, unexplained activity assigned to a Test Case blocks a
+PASS for that case and the run. Keep confirmed failures, unrelated cases,
+unassigned activity, Start Checks and older unscoped reports under their
+existing rules. Starting another Attempt or acknowledging a signal cannot
+clear it. Use the same case result for completion, opening observations and
+deciding whether a result interrupts a sequence of faults.
+
+One exception applies to a console warning on an otherwise passing read.
+A later independently passing read can make it incidental. Both Attempts
+must have matching rules, expectations, sources, conditions, checkpoints,
+scope, record and known deployment on the same Dokimos build. Require
+valid screenshots and complete read-only work in every batch. Exclude
+faults, interrupted work, setup, protected actions, intermittent samples,
+navigation approvals and required or special checks. Leave the original
+warning and blocked assessment visible. Recheck the evidence when grading.
+
+Apply the same structural checks to saved activity reviews as to new ones,
+using the authority and evidence available at the review entry. An
+unsupported review leaves a visible Gap. Keep the journal unchanged.
+
+Recovery still permits an authorized fresh read after a recoverable stop.
+Assigned HTTP errors on an interrupted read and unfinished requests on a
+timed-out wait can still block credit. Preserve the user's narrow option
+to accept eligible opening activity. When no permitted review can explain
+a Gap, keep the run blocked and start a separately authorized run for new
+credit. Never repeat an action whose effects are uncertain.
