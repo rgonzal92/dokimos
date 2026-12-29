@@ -5,7 +5,7 @@ import type * as v from "valibot";
 import { trace } from "../codemap/trace/index.ts";
 import type { mapQuery } from "../core/models.ts";
 import { capLines, evidenceText, fence, fenceJson, isPrivate, shown } from "../core/sanitize.ts";
-import { type Lookup, readMap } from "../store/codemap/lookup.ts";
+import { type Lookup, MapUnavailable, readMap } from "../store/codemap/lookup.ts";
 import type { Warning } from "../store/codemap/types.ts";
 import { impactData, impactJson, pageRow, sections } from "./impact-report.ts";
 
@@ -205,7 +205,7 @@ export type Answer = {
   saved?: number;
   generation?: string;
   text: string;
-  outcome: "ok" | "invalid" | "failed" | "timeout";
+  outcome: "ok" | "invalid" | "failed" | "timeout" | "unavailable";
 };
 
 type LookupRequest = {
@@ -242,7 +242,8 @@ if (import.meta.main) {
       }),
     );
     process.stdout.write(JSON.stringify(result));
-  } catch {
-    process.exitCode = 1;
+  } catch (error) {
+    if (error instanceof MapUnavailable) process.stdout.write(JSON.stringify({ unavailable: error.reason }));
+    else process.exitCode = 1;
   }
 }

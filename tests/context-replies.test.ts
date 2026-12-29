@@ -28,7 +28,7 @@ registerHooks({load(url, context, next) {
   return {format:"module",shortCircuit:true,source:\`
     import {appendFileSync, readFileSync} from "node:fs";
     let replies;
-    export function runReader() {
+    export const readAsync=runReader; export function runReader() {
       replies ??= JSON.parse(readFileSync("responses","utf8")); appendFileSync("calls","x");
       return {status:0,stdout:JSON.stringify(replies.shift())};
     }
@@ -40,15 +40,14 @@ registerHooks({load(url, context, next) {
 });
 
 function cli(...args: string[]) {
-  return spawnSync(
-    process.execPath,
-    ["--import", file("reader.mjs"), resolve("src/surface/cli.ts"), ...args],
-    {
-      cwd,
-      encoding: "utf8",
-      env: { HOME: cwd, PATH: process.env.PATH },
-    },
-  );
+  return command({}, "--import", file("reader.mjs"), resolve("src/surface/cli.ts"), ...args);
+}
+function command(env: Record<string, string>, ...args: string[]) {
+  return spawnSync(process.execPath, args, {
+    cwd,
+    encoding: "utf8",
+    env: { HOME: cwd, PATH: process.env.PATH, ...env },
+  });
 }
 function run(...args: string[]) {
   const result = cli(...args);
@@ -204,4 +203,126 @@ test("retain complete additional test references before an oversized lead", () =
   expect(evidence(brief)["additional tests"]).toEqual([{ page: "/orders", test: tests[1] }]);
   expect(brief).toMatch(/omitted.*additional tests/);
   expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(24000);
+});
+
+function interrupted(mode: string) {
+  save("copy", { summary: "/first /slow /fast /last" });
+  writeFileSync(
+    file("probe.mjs"),
+    `
+const fs = await import("node:fs");
+if(process.argv[1].endsWith("/cli.ts")) fs.writeFileSync("owner",String(process.pid));
+if(process.argv[1].endsWith("map-report.mjs")){
+  const {q:{target:route}}=JSON.parse(fs.readFileSync(0,"utf8"));
+  const mode=process.env.PROBE;
+  fs.appendFileSync("started",process.pid+" "+route+"\\n");
+  const until=Date.now()+2000;
+  const pause=()=>{
+    if(Date.now()>=until) process.exit(1);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5);
+  };
+  if(route==="/slow"&&mode==="oversize"){
+    const generation="a".repeat(64);
+    await new Promise(resolve=>process.stdout.write(JSON.stringify({outcome:"ok",text:"魚".repeat(350000),generation,data:{generation,pages:[{route}]}}),resolve));
+    process.exit(0);
+  }
+  if(route==="/slow"){
+    fs.writeFileSync("waiting","");
+    while(mode!=="order"||!fs.existsSync("done")) pause();
+  }
+  let generation="a".repeat(64);
+  if(route==="/fast"){
+    if(mode==="cancel"){
+      while(!fs.existsSync("waiting")) pause();
+      const owner=Number(fs.readFileSync("owner","utf8"));
+      if(owner>1&&owner===process.ppid) process.kill(owner,"SIGTERM");
+      while(true) pause();
+    }
+    if(mode==="conflict") generation="b".repeat(64);
+    fs.writeFileSync("done","");
+  }
+  fs.writeFileSync(1,JSON.stringify({outcome:"ok",text:"",generation,data:{generation,pages:[{route}]}}));
+  process.exit(0);
+}`,
+  );
+  const result = command(
+    { NODE_OPTIONS: "--import=./probe.mjs", PROBE: mode },
+    resolve("src/surface/cli.ts"),
+    ...ticket,
+    "--inventory",
+  );
+  const started = readFileSync(file("started"), "utf8").trim().split("\n");
+  for (const row of started) expect(() => process.kill(Number(row.split(" ")[0]), 0)).toThrow(/ESRCH/);
+  return { result, started };
+}
+test("the first answer waits for its faster sibling without reversing page order", () => {
+  const { result } = interrupted("order");
+  expect(result.status, result.stderr).toBe(0);
+  expect(evidence(result.stdout).pages.map((p: { route: string }) => p.route)).toEqual([
+    "/first",
+    "/slow",
+    "/fast",
+    "/last",
+  ]);
+});
+
+test.each([
+  ["cancel", "Lookup interrupted"],
+  ["conflict", "Map changed"],
+])("a %s stops both readers before returning, without serving a partial inventory", (mode, why) => {
+  const { result, started } = interrupted(mode);
+  expect(result.stdout).toBe("");
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(why);
+  expect(started.join()).not.toContain("/last");
+});
+
+test.each([
+  ["timeout", "250 ms deadline"],
+  ["oversize", "Could not read"],
+])("an isolated %s leaves the faster answer and later targets available", (mode, hint) => {
+  const { result } = interrupted(mode);
+  expect(result.status, result.stderr).toBe(0);
+  expect(evidence(result.stdout)).toMatchObject({
+    pages: [{ route: "/first" }, { route: "/fast" }, { route: "/last" }],
+    gaps: [expect.stringContaining(hint)],
+  });
+});
+
+test("losing the map during a pair retains completed evidence and counts all unresolved targets", () => {
+  save("copy", { summary: "/one /two /three /four" });
+  const row = (route: string) => ({
+    outcome: "ok",
+    text: "",
+    generation,
+    data: { generation, pages: [{ route }] },
+  });
+  save("responses", [row("/one"), { unavailable: "absent" }, row("/three")]);
+  expect(evidence(run(...ticket, "--inventory"))).toMatchObject({
+    pages: [{ route: "/one" }, { route: "/three" }],
+    gaps: [expect.stringContaining("2 targets unchecked")],
+  });
+});
+
+test("a malformed unavailability notice cannot suppress a later successful lookup", () => {
+  save("copy", { summary: "/one /two /three" });
+  save("responses", [
+    { unavailable: "absent", data: {} },
+    { outcome: "unavailable", text: "private" },
+    { outcome: "ok", text: "", generation, data: { generation, pages: [{ route: "/three" }] } },
+  ]);
+  const data = evidence(run(...ticket, "--inventory"));
+  expect(data.pages).toMatchObject([{ route: "/three" }]);
+  expect(data.gaps).toEqual([expect.stringContaining("Target 1."), expect.stringContaining("Target 2.")]);
+  expect(JSON.stringify(data)).not.toContain("private");
+});
+
+test.each([
+  ["absent", []],
+  ["incompatible", ["--inventory"]],
+] as const)("an %s map stops further requests for this ticket", (unavailable, options) => {
+  save("copy", { summary: "/one /two /three" });
+  save("responses", [{ unavailable }]);
+  expect(run(...ticket, ...options)).toContain("3 targets unchecked");
+  expect(readFileSync(file("calls"), "utf8")).toBe("x");
 });

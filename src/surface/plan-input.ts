@@ -6,7 +6,16 @@ import { fetchVersions } from "../gitlab/client.ts";
 import { readTicket, type Ticket, ticketKey } from "../jira/client.ts";
 import { targets } from "./_targets.ts";
 import { paths, refresh, requireOption } from "./map-cli.ts";
-import { answer, contextTarget, generationLabel, lookupMap, mapText } from "./map-lookup.ts";
+import {
+  answer,
+  contextReaders,
+  contextTarget,
+  generationLabel,
+  lookupMap,
+  mapText,
+  readInventories,
+} from "./map-lookup.ts";
+import type { Answer } from "./map-report.ts";
 import { reconcile } from "./reconcile.ts";
 
 type Config = ReturnType<typeof loadConfig>;
@@ -52,13 +61,44 @@ export async function gather(o: Scope, plain = false, { cfg, key } = prepare(o))
   const scope = targets(o, cfg, ticket);
   const synced = !o["no-sync"] && cfg.repos.length ? await refresh() : undefined;
   if (synced?.lines) scope.gaps.push(...synced.lines.slice(1));
-  return lookup(o, plain, { cfg, key, ticket, ...scope, synced: synced?.generation });
+  const input = { cfg, key, ticket, ...scope, synced: synced?.generation };
+  if (o.details) {
+    const { map, ledger } = paths();
+    const text = lookupMap(
+      map,
+      ledger,
+      { mode: "context", target: o.target, details: true },
+      { strict: true, gaps: scope.gaps },
+    );
+    return { data: reconcile([], scope.gaps), display: () => text, key, ticket, cfg };
+  }
+  if (plain && !o.inventory)
+    return { data: reconcile([], scope.gaps), display: () => plainContext(input), key, ticket, cfg };
+  const jobs = inventoryJobs(input);
+  const rows = jobs.length > 1 ? await readInventories(jobs) : serial(jobs);
+  return lookup(input, rows);
+}
+
+function inventoryJobs({ items, ticket }: Inputs) {
+  return contextReaders(paths(), items, true, !!ticket);
+}
+
+function serial(jobs: ReturnType<typeof inventoryJobs>) {
+  const rows: Answer[] = [];
+  for (const job of jobs) {
+    const row = job.sync();
+    if (row.outcome === "invalid") throw new Error(row.text);
+    rows.push(row);
+    if (row.outcome === "unavailable") break;
+  }
+  return rows;
 }
 
 export function savedTicket(cfg: Config, ticket: Ticket) {
   const o = { target: ticket.key };
   try {
-    const found = lookup(o, false, { cfg, key: ticket.key, ticket, ...targets(o, cfg, ticket) });
+    const input = { cfg, key: ticket.key, ticket, ...targets(o, cfg, ticket) };
+    const found = lookup(input, serial(inventoryJobs(input)));
     if (currentGeneration(paths().map, cfg.repos, found.data.generation)) return found;
   } catch {
     return;
@@ -92,9 +132,13 @@ function introduction({ ticket, items, gaps, sources }: Inputs, full = false) {
   return start;
 }
 
+function unchecked(text: string, count: number) {
+  return `${text} ${count} target${count === 1 ? "" : "s"} unchecked.`;
+}
+
 function plainContext(input: Inputs) {
-  const { map, ledger } = paths();
   const { items } = input;
+  const jobs = contextReaders(paths(), items, false);
   let brief = introduction(input, items.length < 2);
   let generation: string | undefined;
   const notice = (i: number) =>
@@ -103,8 +147,8 @@ function plainContext(input: Inputs) {
       : `Gap: ${items.length - i} targets omitted. Run context --no-sync "<target>" for one remaining target at a time.\n${fence(`Next target: ${shown(items[i] ?? "")}`)}`;
   const remaining = () => 30000 - brief.reduce((n, line) => n + Buffer.byteLength(line) + 1, 0);
   let room = remaining();
-  for (const [i, target] of items.entries()) {
-    const packet = answer(map, ledger, { mode: "context", target });
+  for (const [i, job] of jobs.entries()) {
+    const packet = job.sync();
     if (packet.outcome === "ok") {
       const current = generationLabel(packet.generation);
       requireOption(
@@ -113,7 +157,8 @@ function plainContext(input: Inputs) {
       );
       generation = current;
     }
-    const text = mapText(packet, true);
+    const text =
+      packet.outcome === "unavailable" ? unchecked(packet.text, items.length - i) : mapText(packet, true);
     const size = Buffer.byteLength(text) + 1;
     if (items.length === 1 && size > room) {
       brief = introduction(input);
@@ -125,33 +170,25 @@ function plainContext(input: Inputs) {
       break;
     }
     brief.push(text);
+    if (packet.outcome === "unavailable") break;
   }
   return brief.join("\n");
 }
 
-function lookup(o: Scope, plain: boolean, input: Inputs) {
+function lookup(input: Inputs, rows: Answer[]) {
   const { cfg, key, ticket, items, gaps } = input;
   const parts: unknown[] = [];
-  const { map, ledger } = paths();
-  if (o.details) {
-    const text = lookupMap(
-      map,
-      ledger,
-      { mode: "context", target: o.target, details: true },
-      { strict: true, gaps },
-    );
-    return { data: reconcile([], gaps), display: () => text, key, ticket, cfg };
-  }
-  if (plain && !o.inventory)
-    return { data: reconcile([], gaps), display: () => plainContext(input), key, ticket, cfg };
-  for (const target of items) {
-    const row = answer(map, ledger, { mode: "context", target, inventory: true }, undefined, !!ticket);
-    if (row.outcome === "invalid") throw new Error(row.text);
-    if (row.outcome !== "ok") gaps.push(row.text);
-    else parts.push(row.data);
+  const unavailable = rows.filter((r) => r.outcome === "unavailable");
+  if (unavailable[0])
+    gaps.push(unchecked(unavailable[0].text, items.length - rows.length + unavailable.length));
+  for (const [i, row] of rows.entries()) {
+    if (row.outcome === "ok") parts.push(row.data);
+    else if (row.outcome !== "unavailable")
+      gaps.push(items.length > 1 ? `${row.text} Target ${i + 1}.` : row.text);
   }
   const data = reconcile(parts, gaps);
   if (!items.length && cfg.repos.length) {
+    const { map, ledger } = paths();
     data.generation = input.synced ?? answer(map, ledger, "generation").generation ?? "";
   }
   const display = () => fenceJson({ schema_version: 1, ...data });

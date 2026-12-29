@@ -4,7 +4,7 @@ import { buildHash } from "../core/build.ts";
 import { mapQuery } from "../core/models.ts";
 import { dossier } from "../core/plan/index.ts";
 import { fence, fenceJson } from "../core/sanitize.ts";
-import { type Runner, runReader } from "../store/read-process.ts";
+import { type Reply, type Runner, readAsync, runReader } from "../store/read-process.ts";
 import { VERSION } from "../version.ts";
 import { emptyInventory } from "./context-packet.ts";
 import type { Answer, Request } from "./map-report.ts";
@@ -30,14 +30,34 @@ export function answer(
   ledger: string,
   input: v.InferInput<typeof schema> | "generation",
   run: Runner = spawnSync,
-  forTicket?: boolean,
 ): Answer {
-  if (input === "generation") return guarded({ map }, run);
+  const job = prepare(map, ledger, input);
+  return typeof job === "string" ? { text: job, outcome: "invalid" } : job.sync(run);
+}
+
+function prepare(
+  map: string,
+  ledger: string,
+  input: v.InferInput<typeof schema> | "generation",
+  forTicket?: boolean,
+) {
+  if (input === "generation") return guarded({ map });
   const parsed = v.safeParse(schema, input);
-  if (!parsed.success) return { text: "Check the Map Lookup options.", outcome: "invalid" };
+  if (!parsed.success) return "Check the Map Lookup options.";
   const q = parsed.output;
-  const error = invalid(q);
-  return error ? { text: error, outcome: "invalid" } : guarded({ map, ledger, q, forTicket }, run);
+  return invalid(q) ?? guarded({ map, ledger, q, forTicket });
+}
+export function contextReaders(
+  { map, ledger }: { map: string; ledger: string },
+  targets: string[],
+  inventory: boolean,
+  forTicket?: boolean,
+) {
+  return targets.map((target) => {
+    const job = prepare(map, ledger, { mode: "context", target, inventory }, forTicket);
+    if (typeof job === "string") throw new Error(job);
+    return job;
+  });
 }
 
 type Options = { scoped?: boolean; strict?: boolean; clock?: () => number; run?: Runner; gaps?: string[] };
@@ -151,11 +171,18 @@ const failed = {
   text: "Gap: Could not read the saved map. Check permissions and run /dokimos:map.",
   outcome: "failed" as const,
 };
-function guarded(request: Request, run: Runner): Answer {
+function guarded(request: Request) {
   const input = JSON.stringify(request);
-  if (Buffer.byteLength(input) > 1048576) return { text: "Shorten this Map Lookup.", outcome: "invalid" };
+  if (Buffer.byteLength(input) > 1048576) return "Shorten this Map Lookup.";
   const timeout = Math.round((request.q?.timeout ?? 0.25) * 1000);
-  const result = runReader(run, "map-report", input, timeout);
+  const decode = (row: Reply) => receive(row, timeout, !!request.q?.details && request.q.mode === "context");
+  return {
+    sync: (run: Runner = spawnSync) => decode(runReader(run, "map-report", input, timeout)),
+    read: async (signal: AbortSignal) => decode(await readAsync(input, timeout, signal)),
+  };
+}
+
+function receive(result: Reply, timeout: number, details: boolean): Answer {
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
     return {
       text: `Gap: Read deadline exceeded. Lookup stopped (${timeout} ms deadline). Paths remaining unknown.`,
@@ -163,15 +190,54 @@ function guarded(request: Request, run: Runner): Answer {
     };
   if (result.status !== 0) return failed;
   try {
-    const row: Answer = JSON.parse(result.stdout);
+    const row = JSON.parse(result.stdout);
     if (
-      request.q?.mode === "context" &&
-      request.q.details &&
-      (row.outcome !== "ok" || typeof row.text !== "string")
-    )
+      (row?.unavailable === "absent" || row?.unavailable === "incompatible") &&
+      Object.keys(row).length === 1
+    ) {
+      const why = row.unavailable === "absent" ? "No saved map" : "Map extraction changed";
+      return { outcome: "unavailable", text: `Gap: ${why}. Run /dokimos:map (map sync) before lookup.` };
+    }
+    if (typeof row?.text !== "string" || !["ok", "invalid", "failed", "timeout"].includes(row.outcome))
       return failed;
+    if (details && row.outcome !== "ok") return failed;
     return row;
   } catch {
     return failed;
+  }
+}
+
+export async function readInventories(jobs: ReturnType<typeof contextReaders>) {
+  const stop = new AbortController();
+  const cancel = () => stop.abort(new Error("Lookup interrupted."));
+  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+  for (const signal of signals) process.on(signal, cancel);
+  const rows: Answer[] = [];
+  let generation: string | undefined;
+  async function read(job: (typeof jobs)[number]) {
+    const row = await job.read(stop.signal);
+    if (row.outcome === "invalid") throw new Error(row.text);
+    if (row.outcome === "ok") {
+      generation ??= row.generation;
+      if (generation !== row.generation) throw new Error("Map changed. Repeat this lookup.");
+    }
+    return row;
+  }
+  try {
+    while (rows.length < jobs.length) {
+      const pair = jobs.slice(rows.length, rows.length + (rows.length ? 2 : 1)).map(read);
+      try {
+        rows.push(...(await Promise.all(pair)));
+      } catch (error) {
+        stop.abort(error);
+        await Promise.allSettled(pair);
+        throw error;
+      }
+      stop.signal.throwIfAborted();
+      if (rows.some((r) => r.outcome === "unavailable")) break;
+    }
+    return rows;
+  } finally {
+    for (const signal of signals) process.off(signal, cancel);
   }
 }
