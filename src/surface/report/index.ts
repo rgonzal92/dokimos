@@ -7,7 +7,15 @@ import { authorizer } from "../../browser/approval.ts";
 import { type Evidence, emptyTicket, type JiraNotice, jiraNotice } from "../../core/jira-notice.ts";
 import { privateFolder, publishText } from "../../core/private.ts";
 import type { Runner } from "../../core/remote.ts";
-import { ensure, identifier, inputs, render, type Start, validateStart } from "../../core/report/index.ts";
+import {
+  checkHuntScope,
+  ensure,
+  identifier,
+  inputs,
+  render,
+  type Start,
+  validateStart,
+} from "../../core/report/index.ts";
 import { fetchVersions } from "../../gitlab/client.ts";
 import { criteriaConfigured, readTicket } from "../../jira/client.ts";
 import { type connectLedger, runLedger, write } from "../../store/db.ts";
@@ -54,7 +62,12 @@ function history(cfg: ReturnType<typeof settings>, read = fetchVersions) {
     return;
   }
 }
-export type StartServices = { build?: () => string; now?: () => number; versions?: typeof fetchVersions };
+export type StartServices = {
+  build?: () => string;
+  now?: () => number;
+  versions?: typeof fetchVersions;
+  jira?: Runner;
+};
 export function startContext(workspace: string, services: StartServices = {}) {
   const now = services.now ?? Date.now;
   const at = now();
@@ -86,7 +99,7 @@ function verify(context: ReturnType<typeof startContext>, start: Start) {
 export function startPlan(data: unknown, context: ReturnType<typeof startContext>, fresh?: Evidence) {
   const start = validateStart(data);
   const { workspace, at, versions } = context;
-  const evidence = fresh ?? snapshot(workspace, start);
+  const evidence = fresh ?? snapshot(workspace, start, context.services.jira);
   start.jira = evidence.snapshot;
   start.versions = versions?.components ?? [];
   start.unrecorded = versions?.unrecorded ?? {};
@@ -137,12 +150,13 @@ function explain(notice?: JiraNotice) {
         ` Retired ${retired} Ticket + Code expectation${retired === 1 ? "" : "s"}. Start a new test to recompute.`
     : warning;
 }
-function append(db: Database, run: string, data: unknown, workspace: string) {
+function append(db: Database, run: string, data: unknown, workspace: string, services: StartServices) {
   const group = inputs(data),
     e = group[0];
   ensure(e, "Missing report entry.");
   if (e.kind === "start") {
-    const { opened: start, evidence } = startPlan(e, startContext(workspace))(db, run);
+    checkHuntScope(e);
+    const { opened: start, evidence } = startPlan(e, startContext(workspace, services))(db, run);
     const n = start.selected.length;
     return (
       `Recorded start for ${run} (${n} selected case${n === 1 ? "" : "s"}, entry 1, started_ms ${start.started_ms}).` +
@@ -183,7 +197,13 @@ function parseJson(text: string) {
     throw new Error("Use valid JSON for the report entry.");
   }
 }
-export async function report(args: string[], input: string, workspace = process.cwd(), open = runLedger) {
+export async function report(
+  args: string[],
+  input: string,
+  workspace = process.cwd(),
+  open = runLedger,
+  services: StartServices = {},
+) {
   const [run, action, value] = args;
   const concise = action === "--finish" && args.length === 3 && value === "--summary-only";
   ensure(
@@ -202,7 +222,7 @@ export async function report(args: string[], input: string, workspace = process.
   try {
     return data === undefined
       ? show(db, run, workspace, action === "--finish", concise)
-      : append(db, run, data, workspace);
+      : append(db, run, data, workspace, services);
   } finally {
     close();
   }
