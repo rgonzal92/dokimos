@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { pageRoute } from "../endpoints.ts";
+import { batchRun } from "./_scope.ts";
 import {
   type Assessment,
   type Batch,
@@ -261,7 +262,7 @@ export function validateSaved(events: Entry[], run: string) {
     if ("case" in e) selected(first, e.case);
     if (e.kind === "batch") {
       ensure(
-        /^b\.[a-f0-9]{12}\./.test(e.batch) && e.batch.slice(15) === run && !ids.has(e.batch),
+        batchRun(e.batch) === run && !ids.has(e.batch),
         "Invalid or duplicate saved batch. Never replay.",
       );
       ids.add(e.batch);

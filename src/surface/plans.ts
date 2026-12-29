@@ -1,7 +1,7 @@
 import { hash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isDeepStrictEqual, parseArgs } from "node:util";
+import { parseArgs } from "node:util";
 
 type Database = ReturnType<typeof connectLedger>;
 
@@ -12,10 +12,10 @@ import {
   completeSelection,
   confirm,
   describe,
-  forRun,
   type Merges,
   type Plan,
   prepareSelection,
+  priorCaseMatch,
   render,
   seed,
   select,
@@ -227,18 +227,9 @@ function prior(db: Database, plan: Plan, runs: string[]) {
   const explicit = runs.length > 0;
   const names = explicit ? runs : plan.run_ids.filter((_, i) => plan.run_links[i]);
   const verify = priorRuns(db, names, explicit, (run, snapshot) => {
-    const start = validateStart(snapshot.start);
-    const i = plan.run_ids.indexOf(run);
-    check(i >= 0 || start.ticket === plan.ticket, "A run named in --prior-runs tested another ticket.");
-    if (start.ticket !== plan.ticket || start.started_ms < plan.created_ms) return;
-    const link = i < 0 ? "" : plan.run_links[i];
-    if ((i >= 0 && !link) || start.plan_link !== link) return;
-    for (const actual of completedCases(snapshot.grade())) {
-      const c = plan.cases.find((c) => c.id === actual.id);
-      if (!c || actual.blocked || (i < 0 ? c.edited : c.after_runs > i)) continue;
-      if (isDeepStrictEqual(JSON.parse(JSON.stringify(actual)), JSON.parse(JSON.stringify(forRun(plan, c)))))
-        done.add(actual.id);
-    }
+    const matches = priorCaseMatch(plan, run, validateStart(snapshot.start));
+    if (!matches) return;
+    for (const actual of completedCases(snapshot.grade())) if (matches(actual)) done.add(actual.id);
   });
   return { done, verify };
 }
@@ -294,10 +285,12 @@ function resolvedRules(plan: Plan, draft: ReturnType<typeof prepareSelection>, s
 }
 function preview({ plan_link, ...content }: ReturnType<typeof select>) {
   const body = { ...content, cases: compactCases(validateStart(content).cases) };
-  validateEntry(JSON.stringify(body));
+  const original = JSON.stringify(body);
+  validateEntry(original);
   return fenceJson(body, (json) => {
     validateEntry(json);
     validateStart(inputs(JSON.parse(json))[0]);
+    check(json === original, "Printing this start safely would change its text. Use plans start with --run.");
   });
 }
 async function start(db: Database, plan: Plan, args: string[], services: Services) {

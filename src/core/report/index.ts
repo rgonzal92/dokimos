@@ -5,7 +5,15 @@ export { preview } from "./_preview.ts";
 export { render } from "./_render.ts";
 export { pendingResume, resumes, validateResume } from "./_resume.ts";
 export { dependent, review } from "./_review.ts";
-export { compactCases, identifier, openingMatches, validateEntry, validateStart } from "./_scope.ts";
+export {
+  batchRun,
+  compactCases,
+  identifier,
+  isIdentifier,
+  openingMatches,
+  validateEntry,
+  validateStart,
+} from "./_scope.ts";
 export {
   type Attempt,
   active,
