@@ -266,7 +266,9 @@ export class LivePage {
               cmd,
               binding,
               () => this.#run(cmd, result, journey),
-              () => result.halted === "unsent",
+              () =>
+                result.halted === "unsent" ||
+                (!!binding.accessibility && !result.steps_completed && !result.check_failed),
             )
           : await this.#run(cmd, result);
         this.#connected();
@@ -276,8 +278,17 @@ export class LivePage {
         }
         await this.#check();
         if (binding?.accessibility && scan) {
-          binding.scanned(result.error ? { ...scan, gap: "changed state", rules: [] } : scan);
-          if (scan.gap) result.error ||= "Gap: accessibility evidence incomplete.";
+          const gap = (result.check_failed && scan.gap) || "changed state";
+          binding.scanned(result.error ? { ...scan, gap, rules: [] } : scan);
+          if (scan.gap === "changed state" && result.check_failed) {
+            delete result.check_failed;
+            result.error = "Page changed. Verify the current state.";
+          }
+          if (
+            scan.gap &&
+            (binding.accessibility.required || scan.gap === "changed state" || !result.steps_completed)
+          )
+            result.error ||= "Gap: accessibility evidence incomplete.";
         }
       },
       binding,
@@ -321,6 +332,7 @@ export class LivePage {
       if (stop_screenshot) result.stop_screenshot = stop_screenshot;
     }
     result.error = summary(e);
+    if (binding?.accessibility) delete result.check_failed;
     if (binding && !binding.claimed) {
       if (e instanceof HealthError && e.beforeStep) result.error = e.beforeStep;
       else if (!(e instanceof UiError || e instanceof ApprovalError)) binding.interrupted = true;
