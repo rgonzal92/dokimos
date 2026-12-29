@@ -24,9 +24,10 @@ export const listens = `path => {
 }`;
 const editable = `el => (${usable})(el) && !el.matches('[readonly]') &&
     !el.closest('[aria-readonly=true i]') && (el.matches('input,textarea') || el.isContentEditable)`;
+const textField = `el => ['email','number','password','search','tel','text','url','textarea'].includes(el.type)`;
 export const inputKind = `(el, value) => {
     const direct = ['color','date','time','datetime-local','month','range','week'].includes(el.type);
-    const text = ['email','number','password','search','tel','text','url','textarea'].includes(el.type);
+    const text = (${textField})(el);
     if (!direct && !text && !el.isContentEditable) return "rejected";
     if (el.type === "number" && isNaN(Number(value))) return "rejected";
     if (direct) {
@@ -119,11 +120,10 @@ const move = `async (el, value, current, start, valid) => {
     if (!document.execCommand('insertText', false, value)) return "rejected";
     return el.isContentEditable || !el.isConnected || el.value === value || "rejected";
 }`;
-const nativeField = "textarea,input:is([type=text],[type=search],[type=number],:not([type]))";
 export const fillProbe = `(el, [value, pattern]) => {
     const sensitive = new RegExp(pattern, 'i');
     const eligible = () => el.isConnected &&
-        el.matches('${nativeField}') &&
+        el.matches('textarea,input:is([type=text],[type=search],[type=number],:not([type]))') &&
         !el.closest('[data-private],[data-sensitive]') &&
         !sensitive.test([el.id, el.name, el.placeholder, el.getAttribute('aria-label'),
             el.getAttribute('data-testid'), ...Array.from(el.labels || [], label => label.textContent)]
@@ -202,13 +202,30 @@ export const focused = `(el, owner) => {
     }
     return false;
 }`;
+const expectedEdit = `(el, event, initial) => {
+    let start = el.selectionStart ?? initial.length, end = el.selectionEnd ?? start, change = "";
+    if (event.inputType === 'insertText' && event.data != null) change = event.data;
+    else if (event.inputType === 'insertLineBreak') change = "\\n";
+    else if (event.inputType === 'deleteContentBackward') {
+        if (start === end) start = Math.max(0, start - 1);
+    } else if (event.inputType === 'deleteContentForward') {
+        if (start === end) end++;
+    } else return;
+    return initial.slice(0, start) + change + initial.slice(end);
+}`;
 const delivery = `(el, current, text, valid) => {
     const win = el.ownerDocument.defaultView, stop = new AbortController();
     let pending, redirected = false, typed;
-    if (!text && el.matches('${nativeField}')) {
+    if (!text && el.matches('input,textarea') && (${textField})(el) && el.type !== "password") {
+        const initial = el.value;
+        let expected;
+        win.addEventListener('beforeinput', event => {
+            if (event.isTrusted && event.composedPath()[0] === el && el.value === initial)
+                expected = (${expectedEdit})(el, event, initial);
+        }, {capture:true, signal:stop.signal});
         win.addEventListener('input', event => {
-            if (event.isTrusted && event.composedPath()[0] === el && current(true, false))
-                typed = el.value;
+            if (event.isTrusted && event.composedPath()[0] === el && el.value === expected && current(true, false))
+                typed = expected;
         }, {capture:true, signal:stop.signal});
     }
     const cancel = () => {
