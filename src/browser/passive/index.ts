@@ -40,6 +40,11 @@ export class Monitor {
   async check() {
     if (this.#closed) throw new HealthError("Browser closed. Call browser_reset.");
     await this.#health.check();
+    if (this.pendingDialogs) {
+      await this.pendingDialogs;
+      await this.#health.check();
+    }
+    if (this.blockedByDialog) throw new HealthError(this.dialogError);
   }
   advance(phase: string, op?: string) {
     this.#health.phase = phase;
@@ -98,6 +103,7 @@ export class Monitor {
   get activity() {
     return (
       this.#busy ||
+      !!this.pendingDialogs ||
       [...this.#active.values()].some((item) => item.fetch) ||
       Object.values(this.#events.counts).some(Boolean)
     );
@@ -116,7 +122,9 @@ export class Monitor {
     return this.#health.children.busy || this.#frames.size > 0;
   }
   gesture(state: "waiting" | "start" | "end" | "withdrawn") {
-    if (state === "start" || state === "withdrawn") this.#dialogs.arm(state === "start");
+    if ((state === "start" || state === "waiting") && (this.pendingDialogs || this.dialogError))
+      throw new Error("Dialog answer pending or failed.");
+    if (state !== "end") this.#dialogs.arm(state === "start");
     this.#polls.gesture(state === "start" || state === "waiting");
   }
   checkpoint() {
@@ -126,15 +134,26 @@ export class Monitor {
     if (pending) counts.incomplete_requests = pending;
     return Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0));
   }
-  readonly #dialogs = new Dialogs(
-    (kind, text) => this.#events.add(this.#run ? kind : `unassigned_${kind}`, text),
-    () => !this.#run,
-  );
+  readonly #dialogs: Dialogs;
   expectDialog(rule?: string | null) {
     this.#dialogs.expect(rule);
   }
+  get pendingDialogs() {
+    return this.#dialogs.pending;
+  }
+  get blockedByDialog() {
+    return this.#dialogs.issue === "idle";
+  }
+  get dialogError() {
+    if (this.blockedByDialog)
+      return "A dialog answer between calls was unconfirmed. Inspect the current state before browser_reset. Never replay.";
+    if (!this.#dialogs.issue) return "";
+    return this.#dialogs.issue === "unconfirmed"
+      ? "The browser did not confirm the dialog answer. Inspect the current state. Never replay."
+      : "The dialog did not contain the expected text, so it was dismissed. Never replay.";
+  }
   async dialogMatched() {
-    if (await this.#dialogs.appeared(this.#cfg.browser.wait_timeout_seconds * 1000)) await this.settle();
+    if (await this.#dialogs.appeared()) await this.settle();
     return this.#dialogs.finish();
   }
   constructor(page: Page, cfg: Config, workspace: string, now = Date.now, photo?: Photo) {
@@ -143,6 +162,11 @@ export class Monitor {
     this.#now = now;
     this.#workspace = workspace;
     this.#events = new Events(now());
+    this.#dialogs = new Dialogs(
+      cfg.browser.wait_timeout_seconds * 1000,
+      (kind, text) => this.#events.add(kind, text),
+      () => !this.#run,
+    );
     this.#polls = new Background(cfg.app, now);
     this.#notices = new Notices(page, cfg.app);
     page.on("console", this.#console).on("pageerror", this.#error).on("download", this.#download);
@@ -171,6 +195,7 @@ export class Monitor {
       .off("requestfinished", this.#end)
       .off("requestfailed", this.#end)
       .off("dialog", this.#dialogs.handle);
+    this.#dialogs.take();
   }
   begin(runId: string, batch = runId, required = false) {
     this.#required = required;
@@ -197,12 +222,12 @@ export class Monitor {
       !this.unverified &&
       this.#collect(this.#page.url()) &&
       saveRaw(this.#workspace, this.#run, this.#batch, this.#events.raw());
+    const dialogs = this.#dialogs.take();
     this.#events = new Events(this.#now());
     this.#run = "";
     this.#required = false;
     this.#health.phase = "idle, no action started";
-    const dialogs = this.#dialogs.take(),
-      tabs = this.#health.children.take();
+    const tabs = this.#health.children.take();
     return { counts, errors, details, dropped, raw, dialogs, tabs };
   }
   #unfinished(request: Request, state: State) {

@@ -5,7 +5,7 @@ import { bounded } from "../_timeout.ts";
 type Expected = {
   accept: boolean;
   text: string;
-  state: "set" | "open" | "met" | "missed";
+  state: "set" | "open" | "answered";
   shown: PromiseWithResolvers<void>;
 };
 const fold = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -21,9 +21,14 @@ function redact(text: string) {
 export class Dialogs {
   #expected?: Expected;
   #rows: string[] = [];
+  readonly #pending = new Set<(confirmed: boolean) => void>();
+  #drained?: PromiseWithResolvers<void>;
+  readonly #limit: number;
+  #issue?: "unconfirmed" | "mismatch" | "idle";
   readonly #count: (kind: string, text?: string) => void;
   readonly #idle: () => boolean;
-  constructor(count: (kind: string, text?: string) => void, idle: () => boolean) {
+  constructor(limit: number, count: (kind: string, text?: string) => void, idle: () => boolean) {
+    this.#limit = limit;
     this.#count = count;
     this.#idle = idle;
   }
@@ -43,39 +48,92 @@ export class Dialogs {
     if (this.#expected?.state === from) this.#expected.state = to;
   }
   handle = (dialog: Dialog) => {
-    this.#answer(dialog, this.#expected?.state === "open" ? this.#expected : undefined);
+    void this.#answer(dialog, this.#expected?.state === "open" ? this.#expected : undefined);
   };
   stray = (dialog: Dialog) => {
-    this.#answer(dialog);
+    void this.#answer(dialog);
   };
-  #answer(dialog: Dialog, expected?: Expected) {
+  get issue() {
+    return this.#issue;
+  }
+  get pending() {
+    return this.#drained?.promise;
+  }
+  #expire() {
+    for (const finish of this.#pending) finish(false);
+  }
+  #track(record: (confirmed: boolean) => void) {
+    if (!this.#drained) {
+      const drained = Promise.withResolvers<void>();
+      this.#drained = drained;
+      void bounded(drained.promise, this.#limit).catch(() => {
+        if (this.#drained === drained) this.#expire();
+      });
+    }
+    const finish = (confirmed: boolean) => {
+      if (!this.#pending.delete(finish)) return;
+      record(confirmed);
+      if (!this.#pending.size) {
+        this.#drained?.resolve();
+        this.#drained = undefined;
+      }
+    };
+    this.#pending.add(finish);
+    return finish;
+  }
+  async #answer(dialog: Dialog, expected?: Expected) {
     const type = dialog.type();
-    const met = !!expected && fold(dialog.message()).includes(expected.text);
-    if (expected) expected.state = met ? "met" : "missed";
+    const message = dialog.message();
+    const reply = type === "prompt" ? dialog.defaultValue() : undefined;
+    const met = !this.#issue && !!expected && fold(message).includes(expected.text);
+    if (expected) expected.state = "answered";
     expected?.shown.resolve();
     const accept = met && expected.accept;
-    this.#count(met ? "dialog_expected" : "dialog", met ? "" : `dialog ${type}`);
-    const row = `${this.#idle() ? "between calls " : ""}${type} ${accept ? "accepted" : "dismissed"}: ${redact(dialog.message())}`;
-    if (this.#rows.length < 20) this.#rows.push(fence(row));
-    const reply = type === "prompt" ? dialog.defaultValue() : undefined;
-    void (accept ? dialog.accept(reply) : dialog.dismiss()).catch(() => {});
+    const idle = this.#idle();
+    const prefix = `${idle ? "between calls " : ""}${type}`;
+    const index = this.#rows.length;
+    if (index < 20) this.#rows.push(fence(`${prefix} answer unconfirmed`));
+    const finish = this.#track((confirmed) => {
+      const kind = confirmed && met ? "dialog_expected" : "dialog";
+      this.#count(idle ? `unassigned_${kind}` : kind, kind === "dialog" ? `dialog ${type}` : "");
+      if (!confirmed) {
+        this.#issue = idle || this.#issue === "idle" ? "idle" : "unconfirmed";
+        return;
+      }
+      if (expected && !met) this.#issue ??= "mismatch";
+      if (index < 20) {
+        const text = redact(reply ? message.replaceAll(reply, "[masked]") : message);
+        this.#rows[index] = fence(`${prefix} ${accept ? "accepted" : "dismissed"}: ${text}`);
+      }
+    });
+    try {
+      if (accept) await dialog.accept(reply);
+      else await dialog.dismiss();
+    } catch {
+      return finish(false);
+    }
+    finish(true);
   }
-  async appeared(ms: number) {
+  async appeared() {
     if (this.#expected?.state !== "open") return false;
-    return bounded(this.#expected.shown.promise, ms).then(
+    return bounded(this.#expected.shown.promise, this.#limit).then(
       () => true,
       () => false,
     );
   }
-  finish() {
+  async finish() {
+    if (this.pending) await this.pending;
     const state = this.#expected?.state;
     this.#expected = undefined;
     if (state === "open") this.#count("dialog_missing");
-    return state !== "missed";
+    return !this.#issue;
   }
   take() {
+    this.#expire();
+    this.#expected = undefined;
     const rows = this.#rows;
     this.#rows = [];
+    if (this.#issue !== "idle") this.#issue = undefined;
     return rows;
   }
 }

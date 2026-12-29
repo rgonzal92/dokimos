@@ -108,7 +108,10 @@ async function perform(live: LivePage, request: Request, workspace: string, rece
   const safety = r.auth_expired || live.stopped || live.unverified;
   if (!bound.claimed) {
     const reason = safety ? "safety" : bound.interrupted ? "execution" : "preflight";
-    return { out, item: tried ? undefined : stopped(request, r, reason, receipt) };
+    return {
+      out,
+      item: tried || (live.blockedByDialog && !safety) ? undefined : stopped(request, r, reason, receipt),
+    };
   }
   r.batch = p.batch.batch;
   const { live: markers, intermittent, offset } = p.decision;
@@ -120,6 +123,7 @@ async function perform(live: LivePage, request: Request, workspace: string, rece
       : (markers?.settings ?? []);
   }
   if (safety) extras.safety = true;
+  extras.interrupted = bound.interrupted;
   return { out, item: p.observe(r, extras) };
 }
 type Ledger = ReturnType<typeof connectLedger>;
@@ -218,7 +222,7 @@ async function started(db: Ledger, live: LivePage, cmd: Act, p: Pending, check?:
     opening = live.blank || cmd.steps[0]?.op === "goto";
   if (reading && !opening) return;
   const { missing, seen, result } = await live.start(cmd, check, opening);
-  const activity = recordSession(db, run, check, missing, result, seen);
+  const activity = live.blockedByDialog ? [] : recordSession(db, run, check, missing, result, seen);
   const outcome = result.error
     ? "not compared"
     : missing.length
