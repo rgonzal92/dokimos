@@ -76,7 +76,7 @@ const required: Record<string, string[]> = {
   "run/SKILL": ["run/saved-plan", "run/report"],
   "login/SKILL": ["setup/sign-in"],
   "bug-hunt/SKILL": ["run/report"],
-  "test/SKILL": ["generate-regression/SKILL", "run/SKILL"],
+  "test/SKILL": ["generate-regression/SKILL", "run/SKILL", "run/ledger"],
   "test/verification": ["test/exports", "test/recording", "test/attachments", "test/number"],
 };
 test("guide links resolve and the safety, planning and verification guides stay reachable", () => {
@@ -201,6 +201,10 @@ test("plans keep glossary names, all coverage fields and the shared discovery li
   expect(budget).toContain(`${launcher} context --no-sync --details "/orders"`);
   for (const field of ["plan_id", "generation=", "--paste", "MCP only"]) expect(budget).toContain(field);
   expect(budget).toContain(`${launcher} plans check "<plan>" --no-sync`);
+  expect(body("run/ledger")).toContain(`${launcher} plans "<plan>" --inspect`);
+  expect(body("test/SKILL")).toContain(
+    `${launcher} context --no-sync "<ticket>" --seed "<plan>" --goal=auto`,
+  );
   const cases = body("run/ledger").split("- **cases**")[1]?.split("- **dispositions**")[0] ?? "";
   for (const field of ['"shared":["setting-id"]', '"fix_components":["web"]']) expect(cases).toContain(field);
 });
