@@ -123,6 +123,7 @@ import {
   actions,
   active,
   type Began,
+  checkFaults,
   decode,
   type Entry,
   exact,
@@ -285,7 +286,8 @@ function reservation(
   );
   const b = last;
   const { decision, proof: prior } = exact(s, b);
-  const { api, accessibility, pages, transition } = selected(s.start, b.case);
+  const c = selected(s.start, b.case);
+  const { api, accessibility, pages, transition } = c;
   let began: Began | undefined;
   function check(ops: string[], cmd?: Act, address?: string) {
     verifyClaim(s, b, workspace, cmd);
@@ -306,6 +308,7 @@ function reservation(
     return write(db, () => {
       if (!atRunPosition(db, run, length)) return false;
       check(ops, cmd, address);
+      checkFaults(s, proofReader(workspace, run), c);
       const item = { kind: "began" as const, binding: b, at: Date.now(), ops: [...ops] };
       persist(db, run, [...planned, item]);
       began = item;
