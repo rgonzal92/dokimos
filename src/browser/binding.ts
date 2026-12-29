@@ -253,45 +253,49 @@ export class DispatchGuard {
     this.#view.spend(cmd.steps);
     return route;
   }
-  async run(cmd: Act, binding: Binding, execute: () => Promise<void>, unsent: () => boolean) {
+  async run(cmd: Act, binding: Binding, execute: () => Promise<void>, halted: () => boolean) {
     const initial = this.#page.url();
     const admit = () => this.#admit(cmd, binding);
     const route = binding.api ? admit : await admit();
+    const samePage = () =>
+      ensure(
+        initial === this.#page.url() && this.#route() === route,
+        "Page changed. Stop and verify. Never replay.",
+      );
     const action = (dispatch?: PointerGate) =>
       this.#view.withBinding(
         (step, dest) => this.#verify(cmd, binding, step, false, dest),
         execute,
         dispatch,
       );
+    let scan: ScanResult | undefined;
     if (binding.api) {
       const result = await this.#monitor.observeApi(binding.api, route, { guarded: action });
       binding.status(result);
-      ensure(!result.gap || unsent(), "Gap: passive API status unverified. Never replay.");
-    } else if (binding.accessibility) {
-      const result = await this.#monitor.scan(binding.accessibility, action);
-      const step = cmd.steps[0];
-      if (!result.gap && step?.target) {
-        await this.#view.validate(step.target);
-        ensure(this.#route() === route && (await this.#view.inspect(step)).main);
-      }
-      return result;
-    } else if (binding.measured)
+      ensure(!result.gap || halted(), "Gap: passive API status unverified. Never replay.");
+    } else if (binding.accessibility) scan = await this.#monitor.scan(binding.accessibility, action);
+    else if (binding.measured)
       binding.measured(
         await this.#monitor.stability(action, async () => {
-          if (unsent()) return;
+          if (halted()) return;
           await this.#preflight(cmd, binding);
-          ensure(
-            initial === this.#page.url() && this.#route() === route,
-            "Page changed. Stop and verify. Never replay.",
-          );
+          samePage();
         }),
       );
     else await action();
-    if (unsent()) return;
+    if (halted()) return scan;
     if (binding.change) await this.#record(cmd, binding.change, true);
     else if (binding.checks?.decision.live || binding.checks?.batch.visit)
       await this.#bound(cmd, binding, "after");
+    if (scan) {
+      const step = cmd.steps[0];
+      ensure(step?.target);
+      await this.#view.validate(step.target);
+      ensure((await this.#view.inspect(step)).main, "Use a current main-frame Ref.");
+      samePage();
+    }
     if (binding.checks) binding.checks.verified = true;
+    return scan;
   }
 }
 

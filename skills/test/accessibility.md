@@ -1,7 +1,7 @@
 # Accessibility at a UI Check
 
 Scan only when requested. Wait for the intended screen to settle and take a
-fresh Snapshot. Use a single visible main-page Check with its Ref, screenshot,
+fresh Snapshot. Use a single visible main-page UI Check with its Ref, screenshot,
 batch `scan: true` and current `snapshot_id`. Take a new Snapshot after any
 state change. Do not open a dialog, enter a frame or change data just to scan.
 
@@ -26,10 +26,16 @@ decision from User or User this run. Put the exact label on its own line in
 | image-alt | Images have alternatives or are marked decorative | A 1.1.1 |
 | color-contrast | Text meets minimum contrast where measurable | AA 1.4.3 |
 
-Review the screenshot and the numbered elements in the recorded state.
-Use the usual Finding review for confirmed failures. Report advisory results
-separately. A missing, changed, inaccessible or incomplete scope leaves a
-Gap. Manual review and inapplicable results cannot prove a required pass.
+Review the screenshot and the numbered elements in the private Run Report.
+Dokimos rechecks the original Ref, Page and any required live conditions,
+including account, Agency, role and readiness. Stop if they change. A
+changed state or missing screenshot leaves the Attempt BLOCKED.
+
+Report advice and its Gaps separately. A missing region, skipped frame,
+timeout or truncated scan can leave an independently verified UI Check
+intact, including a failure. A Gap, manual review or inapplicable result
+cannot prove a required pass. Use the usual Finding review for confirmed
+failures.
 
 Never claim WCAG conformance. Check keyboard operation, focus order,
 visibility and return, and screen-reader announcements separately. Review
