@@ -1,7 +1,7 @@
 import { setTimeout as wait } from "node:timers/promises";
 import type { ElementHandle, Frame, JSHandle, Locator } from "playwright-core";
 import { isPrivate, mask } from "../../core/sanitize.ts";
-import { askProbes, fillProbe, focused, inputKind, listens, select, watch } from "./_editProbes.ts";
+import { askProbes, fillProbe, focused, inputKind, listens, locate, select, watch } from "./_editProbes.ts";
 import { interactive, pathOf } from "./_probes.ts";
 import { moved } from "./_records.ts";
 import { bounded, read, script } from "./_script.ts";
@@ -10,6 +10,7 @@ import { UiError } from "./_types.ts";
 const reject = "The field did not accept the edit. Check the value before continuing.";
 type Preparation = { focus: boolean; edit?: string };
 type Watch = JSHandle<{
+  inspect: boolean;
   current: (edit: boolean, selection: boolean) => boolean | null;
   position: (options: Preparation) => Promise<void>;
   assign: (value: string) => boolean;
@@ -68,11 +69,22 @@ async function active(node: ElementHandle, seen: Watch, edit: boolean, selection
     frame = frame.parentFrame();
   }
   if (!frame || frame !== frame.page().mainFrame() || frame.isDetached()) throw new UiError(moved);
-  const current = await seen.evaluate((w, p) => w.current(p.edit, p.selection), { edit, selection });
+  const check = (inspect: boolean) =>
+    seen.evaluate((w, p) => (p.inspect && w.inspect ? "inspect" : w.current(p.edit, p.selection)), {
+      inspect,
+      edit,
+      selection,
+    });
+  let current = await check(true);
+  if (current === "inspect") {
+    if (await bounded(2000, blocked(node, "shadow")))
+      throw new UiError("Cannot verify focus inside this control. Use the field itself.");
+    current = await check(false);
+  }
   if (current == null) throw new UiError("Control unavailable. Take a fresh Snapshot.");
   return held && current === true;
 }
-async function validator(node: ElementHandle) {
+async function blocked(node: ElementHandle, reason: "validator" | "shadow") {
   const path = await read<number[]>(node, pathOf);
   let frame = await node.ownerFrame();
   if (!Array.isArray(path) || path.length > 128 || !path.every(Number.isInteger)) throw new UiError(moved);
@@ -80,19 +92,27 @@ async function validator(node: ElementHandle) {
   if (!frame) throw new UiError(moved);
   const cdp = await frame.page().context().newCDPSession(frame);
   try {
-    const expression = `(${listens})(${JSON.stringify(path)})`;
+    const validator = reason === "validator";
+    const expression = `(${validator ? listens : locate})(${JSON.stringify(path)})`;
     const { result } = await cdp.send("Runtime.evaluate", {
       expression,
-      returnByValue: true,
-      includeCommandLineAPI: true,
+      returnByValue: validator,
+      includeCommandLineAPI: validator,
     });
-    return result.value !== false;
+    if (validator) return result.value !== false;
+    if (!result.objectId) return true;
+    const { node: host } = await cdp.send("DOM.describeNode", {
+      objectId: result.objectId,
+      depth: 0,
+      pierce: true,
+    });
+    return !!host.shadowRoots?.some((root) => root.shadowRootType !== "user-agent");
   } finally {
     await cdp.detach();
   }
 }
 export async function checkInput(node: ElementHandle, value: string) {
-  if (await bounded(2000, validator(node)))
+  if (await bounded(2000, blocked(node, "validator")))
     throw new UiError("This field checks input. Take a fresh Snapshot before filling it.");
   await validateInput(node, value);
 }

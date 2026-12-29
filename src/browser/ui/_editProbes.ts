@@ -4,12 +4,17 @@ const usable = `el => (${interactive})(el) && !el.matches(':disabled') &&
     !el.closest('[aria-disabled=true i]') &&
     el.checkVisibility({visibilityProperty:true, opacityProperty:true}) &&
     el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0`;
-export const listens = `path => {
+export const locate = `path => {
     let el = document;
     for (const i of path) {
         el = i === -1 ? el.shadowRoot : i === -2 ? el.contentDocument : el.children[i];
-        if (!el) return true;
+        if (!el) return null;
     }
+    return el;
+}`;
+export const listens = `path => {
+    let el = (${locate})(path);
+    if (!el) return true;
     for (let n=0; el && n<=128; n++) {
         if (getEventListeners(el).beforeinput) return true;
         el = el.parentNode || el.host || el.defaultView;
@@ -189,6 +194,7 @@ export const watch = `el => {
     };
     return {
         current, started,
+        inspect: !el.shadowRoot && !el.matches('input,textarea,button,select,a'),
         guarded: async value => {
             try { return await (${move})(el, value, current, start); }
             finally { start(false); }

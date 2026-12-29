@@ -234,16 +234,19 @@ test("a read-only field can still receive an explicit key without editing", asyn
   expect(hits).toEqual(["/items", "/key-town", "/submit"]);
 });
 
-test.each(["", "shadow"])("a focused descendant cannot receive its container's key (%s)", async (kind) => {
-  const attach = kind ? 'host.attachShadow({mode:"open"})' : "host";
-  const { send, hits } = await site(`<div tabindex=0 id=host></div><script>
+test.each(["", "open", "closed"])(
+  "a focused descendant cannot receive its container's key (%s)",
+  async (kind) => {
+    const attach = kind ? `host.attachShadow({mode:"${kind}"})` : "host";
+    const { send, hits } = await site(`<div tabindex=0 id=host></div><script>
     const root = ${attach}; root.innerHTML = '<input onkeydown="fetch(&quot;/wrong&quot;)">';
     host.onfocus = () => root.querySelector("input").focus();
   </script>`);
-  const result = await send([press("Enter", "css:#host")]);
-  expect(hits).toEqual(["/items"]);
-  expect(result.ok).toBe(false);
-});
+    const result = await send([press("Enter", "css:#host")]);
+    expect(hits).toEqual(["/items"]);
+    expect(result.ok).toBe(false);
+  },
+);
 
 test("a field in an open shadow root keeps its key after a first fill", async () => {
   const { send, hits } = await site(`<div id=host></div><script>
@@ -253,4 +256,21 @@ test("a field in an open shadow root keeps its key after a first fill", async ()
   const result = await send([fill, press("Enter")]);
   expect(result.ok).toBe(true);
   expect(hits).toEqual(["/items", "/input", "/key"]);
+});
+
+test("a custom control without hidden focus still accepts a targeted key", async () => {
+  const { send, hits } = await site(
+    `<order-button role=button tabindex=0 onkeydown="fetch('/right')">Save</order-button>`,
+  );
+  expect((await send([press("Enter", "role:button:Save")])).ok).toBe(true);
+  expect(hits).toEqual(["/items", "/right"]);
+});
+
+test("a filled range field can still receive Tab to leave the control", async () => {
+  const { send, hits } =
+    await site(`<input aria-label=Speed type=range value=17 oninput="fetch('/input')" onkeydown="fetch('/key')">
+    <button onfocus="fetch('/next')">Next</button>`);
+  const result = await send([{ ...fill, target: "role:slider:Speed", value: "20" }, press("Tab")]);
+  expect(result.ok).toBe(true);
+  expect(hits).toEqual(["/items", "/input", "/key", "/next"]);
 });
