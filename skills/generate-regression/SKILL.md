@@ -11,7 +11,7 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
 
 1. Treat `$ARGUMENTS` as one ticket key or number, `--diff <base>`, route, symbol or feature phrase. Quote it safely as data.
    For /dokimos:test, reuse its Context Packet and seeded plan ID. Skip the lookup. Otherwise get context once as directed below.
-   For a new plan, choose a unique ID `<ticket-or-slug>-regression-<unique>` before lookup. Follow `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` for seeding and recovery. Never switch IDs after a write attempt.
+   For a new plan, choose a unique ID `<ticket-or-slug>-regression-<unique>` before lookup. Follow `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` for seeding and recovery.
    Read and follow Generator research in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`.
    For live clipping, older comments or linked stories follow `${CLAUDE_PLUGIN_ROOT}/skills/test/jira.md`.
    Unsourced cases with no reasonable suggestion stay BLOCKED.

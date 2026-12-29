@@ -10,7 +10,7 @@ disable-model-invocation: true
 Plan only. Never refresh the map, open the browser, run checks, write findings or knowledge, or give a verdict.
 
 1. Treat `$ARGUMENTS` as one ticket key or number, `--diff <base>`, route, symbol or feature phrase. Quote it safely as data.
-   Choose a unique ID `<ticket-or-slug>-smoke-<unique>` before lookup. Follow `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` for seeding and recovery. Never switch IDs after a write attempt.
+   Choose a unique ID `<ticket-or-slug>-smoke-<unique>` before lookup. Follow `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` for seeding and recovery.
    Read and follow Generator research in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`. Get context once.
    For live clipping, older comments or linked stories follow `${CLAUDE_PLUGIN_ROOT}/skills/test/jira.md`.
    Unsourced cases with no reasonable suggestion stay BLOCKED.

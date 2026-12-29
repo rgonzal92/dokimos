@@ -14,6 +14,7 @@ import {
   confirm,
   describe,
   forRun,
+  type Merges,
   type Plan,
   prepareSelection,
   render,
@@ -368,7 +369,7 @@ function existing(db: Database, [op, ...args]: string[], services: Services) {
   if (op === "start") return start(db, plan, args, services);
   check(args.length === 2 && args[0] === "--record" && args[1]);
   const data = JSON.parse(args[1]);
-  const merges: { discarded: string; retained: string }[] = [];
+  const merges: Merges = [];
   const edited =
     op === "save" ? update(plan, data, citations(process.cwd()), merges) : confirm(plan, data, merges);
   savePlan(db, edited, plan);

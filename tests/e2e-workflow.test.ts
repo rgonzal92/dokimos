@@ -201,7 +201,6 @@ test("plans keep glossary names, all coverage fields and the shared discovery li
   expect(budget).toContain(`${launcher} context --no-sync --details "/orders"`);
   for (const field of ["plan_id", "generation=", "--paste", "MCP only"]) expect(budget).toContain(field);
   expect(budget).toContain(`${launcher} plans check "<plan>" --no-sync`);
-  expect(body("run/ledger")).toContain(`${launcher} plans "<plan>" --inspect`);
   expect(body("test/SKILL")).toContain(
     `${launcher} context --no-sync "<ticket>" --seed "<plan>" --goal=auto`,
   );
@@ -209,38 +208,43 @@ test("plans keep glossary names, all coverage fields and the shared discovery li
   for (const field of ['"shared":["setting-id"]', '"fix_components":["web"]']) expect(cases).toContain(field);
 });
 
-test.each(["smoke", "regression"])(
-  "%s fixes the plan ID before lookup and defers recovery to the ledger",
-  (mode) => {
-    const guide = body(`generate-${mode}/SKILL`);
-    const beforeLookup = guide.split("Generator research")[0] ?? "";
-    expect(beforeLookup).toContain(`<ticket-or-slug>-${mode}-<unique>`);
-    expect(beforeLookup).toContain("run/ledger.md");
-    expect(guide).not.toMatch(/fresh name on collision/i);
-  },
-);
+test.each(["smoke", "regression"])("%s opens with the plan ID format and ledger link", (mode) => {
+  const first = body(`generate-${mode}/SKILL`).split(/^1\. /m)[1]?.split(/^2\. /m)[0] ?? "";
+  expect(first).toContain(`<ticket-or-slug>-${mode}-<unique>`);
+  expect(first).toContain(`${plugin}/skills/run/ledger.md`);
+});
 
-test("separate map evidence must match the inspected plan before recovery or editing", () => {
-  const plan = section(body("run/ledger"), "Plan").replace(/\s+/g, " ");
+test("plan recovery documents identity fields, inventory and the save command", () => {
+  const plan = section(body("run/ledger"), "Plan");
   expect(body("run/authoring")).toContain('plan_id="<plan>"');
-  expect(plan).toMatch(/generation=.*generation.*[Ss]top/);
-  expect(plan).toMatch(/[Rr]etry once.*verified no saved row/);
-  expect(plan).toContain("--inventory");
-  expect(plan).toMatch(/merge.*Markdown.*surviving ID.*obligation_ids/);
+  for (const field of ["pasted", "created_ms", "generation=", "generation", "obligation_ids"])
+    expect(plan).toContain(`\x60${field}\x60`);
+  expect(plan).toContain(`${launcher} plans "<plan>" --inspect`);
+  expect(plan).toContain(`${launcher} plans seed "<target>" --no-sync --name "<plan>"`);
+  expect(plan).toContain(`${launcher} plans ".dokimos/plans/<plan>.md" --inventory`);
+  expect(plan).toContain(`${launcher} plans save "<plan>" --record '<JSON>'`);
 });
 
-test("a rejected confirmation needs a corrected suggestion before retrying", () => {
-  const guide = section(body("run/ledger"), "Confirm").replace(/\s+/g, " ");
-  expect(guide).toMatch(/reject.*no answers.*steps.*Page.*UNCONFIRMED.*plans save.*plans confirm/);
-  expect(guide).toContain("separately");
+test("confirmation includes a complete rule answer and the case correction command", () => {
+  const guide = section(body("run/ledger"), "Confirm");
+  expect(guide).toContain("`plans save`");
+  const record = guide.split(`${launcher} plans confirm "<plan>" --record '`)[1]?.split("'")[0];
+  expect(JSON.parse(record ?? "")).toEqual([
+    { id: "C2", expected: expect.any(String), source: expect.any(String) },
+  ]);
 });
 
-test("standalone batch guidance accounts for deferred P0 and P3 cases", () => {
-  const start = section(body("run/ledger"), "Start").replace(/\s+/g, " ");
-  expect(start).toMatch(/smoke.*7.*all eligible P0/);
-  expect(start).toMatch(/regression.*20.*P2.*--mode=comprehensive.*20.*P3/);
-  expect(start).toMatch(/--batch-size 0.*default.*split P0/);
-  expect(start).toMatch(/Deferred cases.*Gaps/);
+test("standalone starts show all modes and batch selection flags", () => {
+  const start = section(body("run/ledger"), "Start");
+  expect(start).toContain(`${launcher} plans start "<plan>" --run "<RUN>" --mode=regression`);
+  for (const flag of [
+    "--mode=smoke",
+    "--mode=comprehensive",
+    "--batch-size 0",
+    "--next-batch",
+    "--cases C1 C3",
+  ])
+    expect(start).toContain(`\x60${flag}\x60`);
 });
 
 function workspace() {
