@@ -109,16 +109,22 @@ export function emptyInventory(gaps: string[]) {
   return fenceJson(inventory({ pages: [], general: [], generation: "", more: [], gaps }, false));
 }
 
-export function report(map: Lookup, q: { target: string | null; inventory: boolean; details: boolean }) {
+export function report(
+  map: Lookup,
+  q: { target: string | null; inventory: boolean; details: boolean },
+  forTicket = false,
+) {
   const dossier = packetPages(map, q.target ?? "", q.details);
   if (q.details || q.inventory) {
+    const leads = forTicket ? dossier.pages.filter((p) => p.shared).map((p) => p.route) : [];
+    if (leads.length) dossier.pages = dossier.pages.filter((p) => !p.shared);
     const rows = obligations(dossier.pages, dossier.general);
     if (!rows.bases) return { outcome: "invalid" as const, text: identityConflict };
     const data = inventory(dossier, q.details, rows);
     return {
       outcome: "ok" as const,
       text: q.details ? "" : fenceJson(data),
-      data: q.details ? data : { ...data, bases: rows.bases },
+      data: q.details ? data : { ...data, bases: rows.bases, shared_leads: leads },
     };
   }
   return { outcome: "ok" as const, text: packet(dossier), saved: map.saved };

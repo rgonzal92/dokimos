@@ -73,7 +73,13 @@ function fromInventory(name: string, target: string, input: unknown, opts: Optio
     generation: data.generation,
     pages: data.pages,
     obligations: entries(data, enumIds),
-    gaps,
+    gaps: [
+      ...gaps,
+      ...(data.shared_leads ?? []).map((route) => ({
+        text: `Advisory lead from a shared dependency on ${route}.`,
+        advisory: "lead",
+      })),
+    ],
   });
   return { plan, enumIds };
 }

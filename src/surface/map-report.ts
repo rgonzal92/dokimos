@@ -198,20 +198,21 @@ export type Answer = {
 };
 
 export type Request = {
+  forTicket?: boolean;
   map: string;
   ledger: string;
   q: v.InferOutput<typeof mapQuery> & { inventory: boolean };
 };
 function render(
   map: Lookup,
-  { q, map: path }: Request,
+  { q, map: path, forTicket }: Request,
   context?: typeof import("./context-packet.ts"),
 ): Answer {
   for (const id of map.offline())
     map.gaps.add(`Source ${map.sources().indexOf(id) + 1} offline. Run map sync when available.`);
   if (q.mode === "unresolved") return unresolvedReport(map, path, q);
   if (q.mode === "impact") return impactReport(map, path, q);
-  if (context) return context.report(map, q);
+  if (context) return context.report(map, q, forTicket);
   return { outcome: "ok", text: traceReport(map, path, q, trace(map, q)), saved: map.saved };
 }
 

@@ -132,6 +132,7 @@ const page = v.object({
 });
 const pages = v.optional(v.array(page), () => []);
 export const inventory = v.object({
+  shared_leads: v.optional(items),
   generation: blank,
   pages,
   general: v.optional(v.array(fact), () => []),
