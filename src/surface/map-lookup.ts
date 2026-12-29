@@ -11,6 +11,9 @@ import type { Answer, Request } from "./map-report.ts";
 
 const schema = v.strictObject({ ...mapQuery.entries, inventory: v.optional(v.boolean(), false) });
 type Query = v.InferOutput<typeof schema>;
+export function generationLabel(value?: string) {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value) ? value : "unavailable";
+}
 function traceError(q: Query) {
   if (
     q.top !== 10 ||
@@ -66,9 +69,12 @@ export function mapReply(
       return fenceJson({ ...data.output, gaps: [...new Set([...gaps, ...data.output.gaps])] });
     }
   }
+  return mapText(result, query.mode === "context", Math.round(clock() - start));
+}
+
+export function mapText(result: Answer, context: boolean, elapsed = 0) {
   if (result.outcome === "timeout") return fence(result.text);
-  if (result.saved !== undefined)
-    result.text += footer(result.saved, result.text, Math.round(clock() - start), query.mode === "context");
+  if (result.saved !== undefined) return result.text + footer(result.saved, result.text, elapsed, context);
   return result.text;
 }
 

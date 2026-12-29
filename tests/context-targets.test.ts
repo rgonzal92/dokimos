@@ -75,6 +75,11 @@ test.each([
   ["nested file", { summary: "src/billing/Index.tsx" }, ["/billing"]],
   ["repository prefix", { summary: "ui:src/orders/Index.tsx" }, ["/orders"]],
   ["bare filename", { summary: "Index.tsx" }, ["/root"]],
+  [
+    "closing tags and linked routes",
+    { summary: "</billing> /orders [history](/history)" },
+    ["/orders", "/history"],
+  ],
   ["prose", { summary: "Check OrderView today" }, ["/orders"]],
   [
     "duplicates",
