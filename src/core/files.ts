@@ -102,6 +102,15 @@ function storage(create: boolean) {
   return { path, fd };
 }
 
+export function withPersonalStorage<T>(visit: (dir: number) => T) {
+  const { fd } = storage(true);
+  try {
+    return visit(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function personalStorage(create = false) {
   const { path, fd } = storage(create);
   closeSync(fd);

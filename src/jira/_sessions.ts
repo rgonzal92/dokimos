@@ -1,62 +1,183 @@
 import { hash } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import fs, { closeSync, constants, fstatSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import * as v from "valibot";
-import { openRegular, personalStorage, readBounded, safeFile } from "../core/files.ts";
-import { flock } from "../core/linux.ts";
+import { readBounded, safeFile, verifiedRead, withPersonalStorage } from "../core/files.ts";
+import { flock, openAt } from "../core/linux.ts";
 import { ticketPattern } from "./_auth.ts";
 
 const limit = 1_048_576;
 const key = v.pipe(v.string(), v.regex(ticketPattern), v.maxLength(80));
 const session = v.strictObject({
   question: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
-  started: v.number(),
-  site: v.string(),
+  started: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+  site: v.pipe(v.string(), v.regex(/^(?:https:\/\/[a-z0-9.-]+)?$/), v.maxLength(261)),
   remaining: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(5)),
   ms: v.pipe(v.number(), v.maxValue(60_000)),
   eligible: v.record(key, v.picklist([0, 1, 2])),
-  seen: v.record(key, v.tuple([v.number(), v.string()])),
+  seen: v.record(
+    key,
+    v.tuple([
+      v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(6)),
+      v.pipe(v.string(), v.maxLength(22404)),
+    ]),
+  ),
 });
-const store = v.record(v.pipe(v.string(), v.regex(/^[a-f0-9]{24}$/)), session);
+const legacy = /^[a-f0-9]{24}$/;
+const cursor = /^v2-[a-f0-9]{24}$/;
+const ttl = 900_000;
+function decode(bytes: Buffer, pattern: RegExp) {
+  const raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  const saved = v.parse(v.record(v.pipe(v.string(), v.regex(pattern)), session), raw);
+  if (Object.keys(saved).length > 4 || !isDeepStrictEqual(raw, saved)) throw new Error();
+  return saved;
+}
 export type Session = v.InferOutput<typeof session>;
 type Active = Record<string, Session>;
 export class Gap extends Error {}
-function read(fd: number, now: number) {
-  flock(fd, { nonblocking: true });
-  const info = fstatSync(fd);
-  if (!safeFile(info, { limit })) throw new Error();
-  const saved = v.parse(store, JSON.parse(readBounded(fd, info.size).toString() || "{}"));
-  return Object.fromEntries(
-    Object.entries(saved).filter(([, state]) => now >= state.started && now - state.started < 900_000),
-  );
-}
-function write(fd: number, active: Active) {
-  const bytes = Buffer.from(JSON.stringify(active));
-  if (bytes.length > limit || writeSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) throw new Error();
-  ftruncateSync(fd, bytes.length);
-  fsyncSync(fd);
-}
-export function sessions(
-  workspace: string,
-  now: number,
-  visit: (active: Active, save: () => void) => string,
-) {
-  let fd: number | undefined;
+function existing(dir: number, name: string) {
   try {
-    const path = join(personalStorage(true), `jira-${hash("sha256", workspace)}`);
-    const file = openRegular(path, constants.O_RDWR | constants.O_CREAT);
-    fd = file;
-    const active = read(file, now);
-    const save = () => write(file, active);
+    return openAt(dir, name, constants.O_RDONLY);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+}
+function read(dir: number, name: string) {
+  const fd = existing(dir, name);
+  return fd === undefined ? undefined : verifiedRead(fd, { limit });
+}
+
+function matches(dir: number, name: string, fd: number) {
+  const info = fs.lstatSync(`/proc/self/fd/${dir}/${name}`);
+  const actual = fstatSync(fd);
+  return safeFile(info, { limit }) && info.dev === actual.dev && info.ino === actual.ino;
+}
+
+function clearDraft(dir: number, name: string) {
+  const fd = existing(dir, name);
+  if (fd === undefined) return;
+  try {
+    if (!matches(dir, name, fd)) throw new Error();
+    fs.unlinkSync(`/proc/self/fd/${dir}/${name}`);
+    fs.fsyncSync(dir);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function cleanLegacy(dir: number, name: string, now: number) {
+  try {
+    const fd = openAt(dir, name, constants.O_RDONLY);
     try {
-      return visit(active, save);
+      flock(fd, { nonblocking: true });
+      const info = fstatSync(fd);
+      if (!safeFile(info, { limit })) return;
+      const saved = decode(readBounded(fd, info.size), legacy);
+      if (Object.values(saved).every((state) => now - state.started >= ttl) && matches(dir, name, fd)) {
+        fs.unlinkSync(`/proc/self/fd/${dir}/${name}`);
+        fs.fsyncSync(dir);
+      }
     } finally {
-      save();
+      closeSync(fd);
     }
+  } catch {
+    // A missing, busy or invalid old file must never block a new question.
+  }
+}
+
+function publish(dir: number, name: string, bytes: Buffer, prior?: Buffer) {
+  if (bytes.length > limit) throw new Error();
+  const root = `/proc/self/fd/${dir}/`;
+  const draft = `.${name}.draft`;
+  const fd = openAt(dir, draft, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY);
+  let moved = false;
+  try {
+    if (!safeFile(fstatSync(fd))) throw new Error();
+    let offset = 0;
+    while (offset < bytes.length) {
+      const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
+      if (!written) throw new Error();
+      offset += written;
+    }
+    fs.fsyncSync(fd);
+    const current = read(dir, name);
+    if (prior ? !current?.equals(prior) : current) throw new Error();
+    if (!matches(dir, draft, fd) || fstatSync(fd).size !== bytes.length) throw new Error();
+    fs.renameSync(root + draft, root + name);
+    moved = true;
+    fs.fsyncSync(dir);
+  } finally {
+    try {
+      if (!moved && matches(dir, draft, fd)) fs.unlinkSync(root + draft);
+    } finally {
+      closeSync(fd);
+    }
+  }
+}
+
+type Visit = (active: Active, save: () => void) => string;
+function update(dir: number, name: string, now: number, visit: Visit) {
+  let prior = read(dir, name);
+  const active: Active = prior ? decode(prior, cursor) : {};
+  let saved = JSON.stringify(active);
+  for (const [id, state] of Object.entries(active)) {
+    if (now < state.started || now - state.started >= ttl) delete active[id];
+  }
+  const save = () => {
+    const next = JSON.stringify(active);
+    if (next === saved) return;
+    saved = next;
+    const bytes = Buffer.from(next);
+    publish(dir, name, bytes, prior);
+    prior = bytes;
+  };
+  try {
+    return visit(active, save);
+  } finally {
+    save();
+  }
+}
+
+function acquire(fd: number) {
+  const deadline = performance.now() + 250;
+  const delay = new Int32Array(new SharedArrayBuffer(4));
+  do {
+    try {
+      return flock(fd, { nonblocking: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EAGAIN" && code !== "EWOULDBLOCK") throw error;
+      Atomics.wait(delay, 0, 0, Math.min(10, Math.max(0, deadline - performance.now())));
+    }
+  } while (performance.now() < deadline);
+  throw new Gap("Gap. The private Jira investigation file is busy. Try again.");
+}
+
+export function sessions(workspace: string, now: number, visit: Visit, after?: string) {
+  try {
+    return withPersonalStorage((dir) => {
+      const id = hash("sha256", workspace);
+      cleanLegacy(dir, `jira-${id}`, now);
+      if (after !== undefined && !cursor.test(after)) {
+        if (legacy.test(after))
+          throw new Gap("Gap. This continuation is from an older version. Start a new question.");
+        throw new Gap("Gap. Use the printed continuation for this question.");
+      }
+      const name = `jira-v2-${id}`;
+      const lock = `${name}.lock`;
+      const fd = openAt(dir, lock, constants.O_CREAT | constants.O_RDWR);
+      try {
+        acquire(fd);
+        if (!matches(dir, lock, fd)) throw new Error();
+        clearDraft(dir, `.${name}.draft`);
+        return update(dir, name, now, visit);
+      } finally {
+        closeSync(fd);
+      }
+    });
   } catch (e) {
     if (e instanceof Gap) throw e;
     throw new Gap("Gap. Could not safely access private Jira investigation storage.");
-  } finally {
-    if (fd !== undefined) closeSync(fd);
   }
 }
