@@ -9,7 +9,8 @@ const readers = [
   "tests/sync-knowledge.test.ts",
 ];
 const all = ["tests/**/*.{test,spec}.ts"];
-const browser = ["tests/browser-*.test.ts", "tests/e2e*.test.ts"];
+const windows = ["tests/browser-*.test.ts"];
+const workflows = ["tests/e2e*.test.ts"];
 const mcp = ["tests/mcp*.test.ts", "tests/guard*.test.ts", "tests/runtime*.test.ts"];
 const group = process.env.DOKIMOS_TEST_GROUP;
 if (group && !["browser", "mcp", "remaining", "extra"].includes(group)) throw Error("Unexpected test group");
@@ -17,9 +18,14 @@ const parallel = {
   extends: true,
   test: {
     name: "parallel",
-    include: group === "browser" ? browser : group === "mcp" ? mcp : all,
-    exclude: group === "remaining" ? [...readers, ...browser, ...mcp] : readers,
+    include: group === "browser" ? workflows : group === "mcp" ? mcp : all,
+    exclude:
+      group === "remaining" ? [...readers, ...windows, ...workflows, ...mcp] : [...readers, ...windows],
   },
+};
+const visible = {
+  extends: true,
+  test: { name: "browser", include: windows, globalSetup: ["scripts/display.ts"] },
 };
 // Keep the real 250 ms process deadline independent of competing test workers.
 const isolated = {
@@ -31,6 +37,13 @@ export default defineConfig({
     setupFiles: ["tests/temporary-home.ts"],
     fileParallelism: true,
     maxWorkers: 2,
-    projects: group === "extra" ? [isolated] : group ? [parallel] : [parallel, isolated],
+    projects:
+      group === "extra"
+        ? [isolated]
+        : group === "browser"
+          ? [visible, parallel]
+          : group
+            ? [parallel]
+            : [visible, parallel, isolated],
   },
 });

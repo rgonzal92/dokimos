@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, realpathSync } from "node:fs";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { verifyRuntime } from "../src/store/runtime.ts";
+import { findBrowser } from "./find-browser.ts";
 import { read, readVersion } from "./release.ts";
 
 function available(path: string) {
@@ -12,15 +13,12 @@ function available(path: string) {
     return false;
   }
 }
-function check() {
+async function check() {
   const root = resolve(import.meta.dirname, "..");
   if (root !== process.cwd()) throw Error("Run scripts/check-env from this checkout.");
   if (Number(process.versions.node.split(".")[0]) < 24) throw Error("Use Node.js 24 or newer.");
   for (const cmd of ["git", "npm"]) execFileSync(cmd, ["--version"], { timeout: 5000, stdio: "pipe" });
-  const browsers = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
-  const paths = (process.env.PATH ?? "").split(delimiter);
-  if (!browsers.some((cmd) => paths.some((dir) => available(join(dir, cmd)))))
-    throw Error("Install Chrome or Chromium.");
+  findBrowser();
   readVersion(read);
   const modules = `${resolve("node_modules")}/`;
   const lock = JSON.parse(read("package-lock.json"));
@@ -41,10 +39,13 @@ function check() {
   }
   verifyRuntime(root);
   execFileSync(process.execPath, ["src/surface/cli.ts", "--help"], { timeout: 10000, stdio: "pipe" });
+  const { displayProblem } = await import("./display.ts");
+  const problem = await displayProblem();
+  if (problem) console.warn(`${problem} Other work can continue.`);
   console.log(`${root} is ready.`);
 }
 try {
-  check();
+  await check();
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Environment check failed.");
   console.error("Check the Node version and run npm ci --ignore-scripts in this checkout.");
