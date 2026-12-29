@@ -1,6 +1,6 @@
 import { type Fact, facts } from "../codemap/trace/facts.ts";
 import { type Hit, impact, label, site } from "../codemap/trace/paths.ts";
-import { evidenceText, isPrivate, mask, shown, shownPattern } from "../core/sanitize.ts";
+import { fenceJson, isPrivate, mask, shown, shownPattern } from "../core/sanitize.ts";
 import type { Control, Lookup, Node } from "../store/codemap/lookup.ts";
 
 const limits = { components: 25, contracts: 20, rules: 60, files: 40, gaps: 40 };
@@ -195,7 +195,12 @@ export function pageRow(hit: Hit) {
   return `${shownPattern(hit.route)} (30-day File Changes ${hit.churn}) ${hit.reason}`;
 }
 
-export function impactJson(map: Lookup, data: Impact, selected: Hit[], next: string | null) {
+export function impactJson(
+  map: Lookup,
+  data: Impact,
+  selected: Hit[],
+  next: (count: number) => string | null,
+) {
   const samples = examples(map, selected);
   const { starts, components: ui, contracts: apis, rules: checks, tests: specs, paths, hits, cover } = data;
   const report = {
@@ -212,7 +217,7 @@ export function impactJson(map: Lookup, data: Impact, selected: Hit[], next: str
         samples: samples.get(hit.id) ?? [],
         tests: cover.state(hit),
       })),
-      next,
+      next: next(selected.length),
     },
     components: ui,
     contracts: apis,
@@ -222,10 +227,13 @@ export function impactJson(map: Lookup, data: Impact, selected: Hit[], next: str
     gaps: [...map.gaps],
   };
   const lists = [paths.list, ui.list, checks.list, specs.list, apis.list, report.pages.list];
-  while (Buffer.byteLength(evidenceText(JSON.stringify(report))) > 28_000) {
-    const longest = lists.reduce((a, b) => (JSON.stringify(b).length > JSON.stringify(a).length ? b : a));
+  while (Buffer.byteLength(fenceJson(report)) > 28_000) {
+    const longest = lists
+      .filter((list) => list !== report.pages.list || list.length > 1)
+      .reduce((a, b) => (JSON.stringify(b).length > JSON.stringify(a).length ? b : a));
     if (!longest.length) break;
     longest.length = Math.floor(longest.length / 2);
+    if (longest === report.pages.list) report.pages.next = next(longest.length);
   }
   return report;
 }

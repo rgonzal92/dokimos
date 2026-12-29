@@ -15,7 +15,7 @@ import { join, resolve } from "node:path";
 import { beforeEach, expect, test } from "vitest";
 import { flock } from "../src/core/linux.ts";
 import { seed } from "../src/core/plan/index.ts";
-import { connectLedger } from "../src/store/db.ts";
+import { connectLedger, connectMap } from "../src/store/db.ts";
 import { savePlan } from "../src/store/plans.ts";
 import { plans } from "../src/surface/plans.ts";
 
@@ -206,3 +206,31 @@ test("preserve an explicit route fragment and query in the recovered identity", 
   expect(JSON.parse(reply.stdout.split("\n")[1] ?? "").target).toBe(route);
   expect(summary.stdout).toContain(reply.stdout);
 });
+
+test("a ticket without targets uses its refresh or one verified saved map read and keeps the Gap", () => {
+  writeFileSync(join(cwd, "issue.txt"), JSON.stringify({ summary: "Check the checkout" }));
+  const seedTicket = (id: string, ...args: string[]) =>
+    cli("context", "DEMO-1", "--paste", "@issue.txt", "--seed", id, ...args).stdout;
+  const first = seedTicket("fresh");
+  const generation = first.match(/generation=([a-f0-9]{64})$/m)?.[1];
+  expect(generation).toBeTruthy();
+  expect(first).toContain("no specific source target");
+  expect(existsSync(join(cwd, "calls"))).toBe(false);
+  expect(seedTicket("saved", "--no-sync")).toContain(`generation=${generation}`);
+  expect(cli("plans", "saved", "--inspect").stdout).toContain(generation);
+  expect(readFileSync(join(cwd, "calls"), "utf8")).toBe("worker ");
+  expect(
+    JSON.parse(cli("context", "/orders", "--details", "--no-sync").stdout.split("\n")[1] ?? ""),
+  ).toMatchObject({
+    generation,
+  });
+  const db = connectMap(file("map.db"));
+  try {
+    db.exec("UPDATE meta SET value='0' WHERE key='extraction_revision'");
+  } finally {
+    db.close();
+  }
+  expect(seedTicket("stale", "--no-sync")).toContain("generation=unavailable");
+  expect(cli("context", "/orders", "--seed", "bad", "--no-sync").stdout).toContain("generation=unavailable");
+  expect(readFileSync(join(cwd, "calls"), "utf8")).toBe("worker ".repeat(4));
+}, 10000);

@@ -28,10 +28,11 @@ function traceError(q: Query) {
 export function answer(
   map: string,
   ledger: string,
-  input: v.InferInput<typeof schema>,
+  input: v.InferInput<typeof schema> | "generation",
   run: Runner = spawnSync,
   forTicket?: boolean,
 ): Answer {
+  if (input === "generation") return guarded({ map }, run);
   const parsed = v.safeParse(schema, input);
   if (!parsed.success) return { text: "Check the Map Lookup options.", outcome: "invalid" };
   const q = parsed.output;
@@ -39,7 +40,7 @@ export function answer(
   return error ? { text: error, outcome: "invalid" } : guarded({ map, ledger, q, forTicket }, run);
 }
 
-type Options = { strict?: boolean; clock?: () => number; run?: Runner; gaps?: string[] };
+type Options = { scoped?: boolean; strict?: boolean; clock?: () => number; run?: Runner; gaps?: string[] };
 export function lookupMap(
   map: string,
   ledger: string,
@@ -56,21 +57,27 @@ export function mapReply(
   mapDbPath: string,
   ledgerDbPath: string,
   query: v.InferInput<typeof schema>,
-  { gaps = [], clock = () => performance.now(), run = spawnSync }: Options = {},
+  { scoped = false, gaps = [], clock = () => performance.now(), run = spawnSync }: Options = {},
 ) {
   const start = clock();
   const result = answer(mapDbPath, ledgerDbPath, query, run);
-  if (result.outcome === "invalid")
-    return { text: result.text, failed: query.mode === "context" && !!query.details };
+  const label = (generation?: string) => (scoped ? `\ngeneration=${generationLabel(generation)}` : "");
+  if (result.outcome === "invalid") {
+    const footer = result.generation === undefined ? "" : label(result.generation);
+    return { text: result.text + footer, failed: query.mode === "context" && !!query.details };
+  }
   if (query.mode === "context" && (query.details || query.inventory)) {
-    if (result.outcome !== "ok") return emptyInventory([...new Set([...gaps, result.text])]);
+    if (result.outcome !== "ok") return emptyInventory([...new Set([...gaps, result.text])]) + label();
     if (query.details) {
       const data = v.safeParse(dossier, result.data);
-      if (!data.success) return emptyInventory([...gaps, failed.text]);
-      return fenceJson({ ...data.output, gaps: [...new Set([...gaps, ...data.output.gaps])] });
+      if (!data.success) return emptyInventory([...gaps, failed.text]) + label();
+      return (
+        fenceJson({ ...data.output, gaps: [...new Set([...gaps, ...data.output.gaps])] }) +
+        label(result.generation)
+      );
     }
   }
-  return mapText(result, query.mode === "context", Math.round(clock() - start));
+  return mapText(result, query.mode === "context", Math.round(clock() - start)) + label(result.generation);
 }
 
 export function mapText(result: Answer, context: boolean, elapsed = 0) {
@@ -147,7 +154,7 @@ const failed = {
 function guarded(request: Request, run: Runner): Answer {
   const input = JSON.stringify(request);
   if (Buffer.byteLength(input) > 1048576) return { text: "Shorten this Map Lookup.", outcome: "invalid" };
-  const timeout = Math.round((request.q.timeout ?? 0.25) * 1000);
+  const timeout = Math.round((request.q?.timeout ?? 0.25) * 1000);
   const result = runReader(run, "map-report", input, timeout);
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
     return {
@@ -158,7 +165,7 @@ function guarded(request: Request, run: Runner): Answer {
   try {
     const row: Answer = JSON.parse(result.stdout);
     if (
-      request.q.mode === "context" &&
+      request.q?.mode === "context" &&
       request.q.details &&
       (row.outcome !== "ok" || typeof row.text !== "string")
     )

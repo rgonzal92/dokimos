@@ -128,10 +128,12 @@ permission for a Live Effect.
 
 ## Check
 
-Compare the plan with the map before a later run. It changes nothing.
+Compare the plan with the map before a later run. This diagnostic can reread
+Jira. For pasted tickets add the original `--paste @file`. It leaves the
+plan unchanged and cannot clear a Generation mismatch.
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans check "<plan>" --no-sync`
 Treat each listed Stale Case as in the report guide: keep its row and propose
-a replacement. Seed a new plan for the changed rules. Trace the rule behind
+a replacement. Start a new plan only for a separately requested investigation. Trace the rule behind
 each case listed as not checked.
 
 ## Start

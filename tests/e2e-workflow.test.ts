@@ -195,11 +195,12 @@ test("plans keep glossary names, all coverage fields and the shared discovery li
     "Proof",
     "Status",
   ]);
+  const budget = section(body("test/verification"), "Shared discovery budget");
   for (const key of ["discovery_lookups", "discovery_excerpts", "discovery_excerpt_lines"])
-    expect(section(body("test/verification"), "Shared discovery budget")).toContain(`\x60${key}\x60`);
-  expect(section(body("test/verification"), "Shared discovery budget")).toContain(
-    `${launcher} context --no-sync --details "/orders"`,
-  );
+    expect(budget).toContain(`\x60${key}\x60`);
+  expect(budget).toContain(`${launcher} context --no-sync --details "/orders"`);
+  for (const field of ["plan_id", "generation=", "--paste", "MCP only"]) expect(budget).toContain(field);
+  expect(budget).toContain(`${launcher} plans check "<plan>" --no-sync`);
   const cases = body("run/ledger").split("- **cases**")[1]?.split("- **dispositions**")[0] ?? "";
   for (const field of ['"shared":["setting-id"]', '"fix_components":["web"]']) expect(cases).toContain(field);
 });

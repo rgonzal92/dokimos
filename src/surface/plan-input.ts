@@ -50,8 +50,9 @@ export function prepare(o: Scope, goal?: string) {
 export async function gather(o: Scope, plain = false, { cfg, key } = prepare(o)) {
   const ticket = key ? readTicket(key, cfg.jira, o.paste) : undefined;
   const scope = targets(o, cfg, ticket);
-  if (!o["no-sync"] && cfg.repos.length) scope.gaps.push(...(await refresh()).split("\n").slice(1));
-  return lookup(o, plain, { cfg, key, ticket, ...scope });
+  const synced = !o["no-sync"] && cfg.repos.length ? await refresh() : undefined;
+  if (synced?.lines) scope.gaps.push(...synced.lines.slice(1));
+  return lookup(o, plain, { cfg, key, ticket, ...scope, synced: synced?.generation });
 }
 
 export function savedTicket(cfg: Config, ticket: Ticket) {
@@ -63,7 +64,12 @@ export function savedTicket(cfg: Config, ticket: Ticket) {
     return;
   }
 }
-type Inputs = ReturnType<typeof targets> & { cfg: Config; key: string; ticket?: Ticket };
+type Inputs = ReturnType<typeof targets> & {
+  cfg: Config;
+  key: string;
+  ticket?: Ticket;
+  synced?: string | null;
+};
 
 function introduction({ ticket, items, gaps, sources }: Inputs, full = false) {
   const start: string[] = [];
@@ -145,6 +151,9 @@ function lookup(o: Scope, plain: boolean, input: Inputs) {
     else parts.push(row.data);
   }
   const data = reconcile(parts, gaps);
+  if (!items.length && cfg.repos.length) {
+    data.generation = input.synced ?? answer(map, ledger, "generation").generation ?? "";
+  }
   const display = () => fenceJson({ schema_version: 1, ...data });
   return { data, display, key, ticket, cfg };
 }
