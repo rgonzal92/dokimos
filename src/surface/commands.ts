@@ -1,6 +1,7 @@
 import { mask } from "../core/sanitize.ts";
 import { buildInfo } from "./_protocol.ts";
 import { failure, isPreflight } from "./_setup.ts";
+import type { Discovery } from "./plan-input.ts";
 
 const help =
   "Dokimos · setup preflight --json [--jira] | init | doctor [--jira] | auth login [--no-verify] | auth status [--live] | browser release | map sync|unresolved | find | trace | impact | context | knowledge record | ticket | plans | report | finding | export spec ID [--case ID] [--out PATH] [--overwrite] | pdf-check | debrief-check | mcp";
@@ -36,7 +37,7 @@ async function browser(cmd: string, args: string[]) {
   if (!result.ok) process.exitCode = 1;
   return result.text;
 }
-async function workspace(cmd: string, args: string[]) {
+async function workspace(cmd: string, args: string[], services: Discovery) {
   if (cmd === "setup") {
     valid(isPreflight([cmd, ...args]));
     return JSON.stringify((await import("./preflight.ts")).preflight(args[2] === "--jira"));
@@ -52,14 +53,14 @@ async function workspace(cmd: string, args: string[]) {
   if (cmd === "auth" || cmd === "browser") return browser(cmd, args);
   if (cmd === "ticket") return (await import("./ticket.ts")).ticket(args, "");
   if (needsLedger(cmd, args)) (await import("../store/migrate.ts")).requireUpgrade(process.cwd());
-  if (cmd === "plans" || cmd === "context") return (await import("./plans.ts")).plans(cmd, args);
+  if (cmd === "plans" || cmd === "context") return (await import("./plans.ts")).plans(cmd, args, services);
   if (cmd === "report" || cmd === "finding") {
     const commands = await import("./report/index.ts");
     return commands[cmd](args, args.includes("-") ? await input() : "");
   }
   return (await import("./map-cli.ts")).mapping(cmd, args);
 }
-async function dispatch([cmd, ...args]: string[]) {
+async function dispatch([cmd, ...args]: string[], services: Discovery) {
   if (!cmd || ["--help", "-h"].includes(cmd) || args.includes("--help")) return help;
   if (cmd === "--build" && !args.length) return buildInfo();
   if (cmd === "mcp") {
@@ -73,11 +74,11 @@ async function dispatch([cmd, ...args]: string[]) {
     valid(!args.length);
     return (await import("./debrief.ts")).debrief(await input());
   }
-  return workspace(cmd, args);
+  return workspace(cmd, args, services);
 }
-export async function main(args: string[]) {
+export async function main(args: string[], services: Discovery = {}) {
   try {
-    const text = await dispatch(args);
+    const text = await dispatch(args, services);
     if (text) console.log(text);
   } catch (e) {
     if (args.length === 3 && args.join(" ") === "map sync --json") {

@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import * as v from "valibot";
 import { buildHash } from "../core/build.ts";
-import { mapQuery } from "../core/models.ts";
-import { dossier } from "../core/plan/index.ts";
-import { fence, fenceJson } from "../core/sanitize.ts";
+import { mapQuery, sourceExtension } from "../core/models.ts";
+import { dossier, publicInventory } from "../core/plan/index.ts";
+import { evidenceText, fence, fenceJson, printable } from "../core/sanitize.ts";
 import { type Reply, type Runner, readAsync, runReader } from "../store/read-process.ts";
 import { VERSION } from "../version.ts";
 import { emptyInventory } from "./context-packet.ts";
@@ -88,14 +88,12 @@ export function mapReply(
   }
   if (query.mode === "context" && (query.details || query.inventory)) {
     if (result.outcome !== "ok") return emptyInventory([...new Set([...gaps, result.text])]) + label();
-    if (query.details) {
-      const data = v.safeParse(dossier, result.data);
-      if (!data.success) return emptyInventory([...gaps, failed.text]) + label();
-      return (
-        fenceJson({ ...data.output, gaps: [...new Set([...gaps, ...data.output.gaps])] }) +
-        label(result.generation)
-      );
-    }
+    const data = v.safeParse(query.details ? dossier : publicInventory, result.data);
+    if (!data.success) return emptyInventory([...gaps, failed.text]) + label();
+    return (
+      fenceJson({ ...data.output, gaps: [...new Set([...gaps, ...data.output.gaps])] }) +
+      label(result.generation)
+    );
   }
   return mapText(result, query.mode === "context", Math.round(clock() - start)) + label(result.generation);
 }
@@ -106,12 +104,25 @@ export function mapText(result: Answer, context: boolean, elapsed = 0) {
   return result.text;
 }
 
+function validRoute(target: string) {
+  const path = target.split(/[?#]/, 1)[0] ?? "";
+  try {
+    const decoded = decodeURIComponent(target);
+    return (
+      printable(decoded) &&
+      evidenceText(decoded) === decoded &&
+      !/\s|%2f/i.test(path) &&
+      !/\\|\/\/|\/\.{1,2}(?:\/|$)/.test(decodeURIComponent(path))
+    );
+  } catch {
+    return false;
+  }
+}
 export function contextTarget(q: { target: string | null; details?: boolean }) {
   const value = q.target ?? "";
-  if (value.startsWith("/")) return true;
+  if (value.startsWith("/")) return validRoute(value);
   const file =
-    /\.(?:[mc]?[tj]sx?|cs|gql|graphql|json|ya?ml)$/i.test(value) &&
-    value.split(/[:/]/).every((part) => part && part !== "." && part !== "..");
+    sourceExtension.test(value) && value.split(/[:/]/).every((part) => part && part !== "." && part !== "..");
   const symbol = value.split(".").every((part) => /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(part));
   return !q.details && (file || symbol);
 }
@@ -178,7 +189,7 @@ function guarded(request: Request) {
   const decode = (row: Reply) => receive(row, timeout, !!request.q?.details && request.q.mode === "context");
   return {
     sync: (run: Runner = spawnSync) => decode(runReader(run, "map-report", input, timeout)),
-    read: async (signal: AbortSignal) => decode(await readAsync(input, timeout, signal)),
+    read: async (signal: AbortSignal, launch = readAsync) => decode(await launch(input, timeout, signal)),
   };
 }
 
@@ -201,13 +212,14 @@ function receive(result: Reply, timeout: number, details: boolean): Answer {
     if (typeof row?.text !== "string" || !["ok", "invalid", "failed", "timeout"].includes(row.outcome))
       return failed;
     if (details && row.outcome !== "ok") return failed;
+    if (row.data && row.data.generation !== row.generation) return failed;
     return row;
   } catch {
     return failed;
   }
 }
 
-export async function readInventories(jobs: ReturnType<typeof contextReaders>) {
+export async function readInventories(jobs: ReturnType<typeof contextReaders>, launch = readAsync) {
   const stop = new AbortController();
   const cancel = () => stop.abort(new Error("Lookup interrupted."));
   const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
@@ -215,7 +227,7 @@ export async function readInventories(jobs: ReturnType<typeof contextReaders>) {
   const rows: Answer[] = [];
   let generation: string | undefined;
   async function read(job: (typeof jobs)[number]) {
-    const row = await job.read(stop.signal);
+    const row = await job.read(stop.signal, launch);
     if (row.outcome === "invalid") throw new Error(row.text);
     if (row.outcome === "ok") {
       generation ??= row.generation;

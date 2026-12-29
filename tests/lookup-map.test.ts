@@ -314,6 +314,26 @@ test("A Page dossier adds controls, tests and samples to stable Obligations with
   expect(current.seeds[0].value).toBe("7");
 });
 
+test("a large inventory within the reader limit keeps every Existing Test and no internal IDs", () => {
+  const db = saved();
+  try {
+    const checks = JSON.stringify({ checks: [[2, "魚".repeat(2000)]] });
+    const put = db.prepare("INSERT INTO code_nodes VALUES(?,1,'test',?,'',?,?)");
+    const link = db.prepare("INSERT INTO code_edges VALUES(?,1,'visits')");
+    for (let i = 10; i < 110; i++) {
+      put.run(i, `Pay ${i}`, i, checks);
+      link.run(i);
+    }
+  } finally {
+    db.close();
+  }
+  const data = inventory("/orders/:id");
+  expect(data.pages[0]?.tests).toHaveLength(100);
+  expect(Buffer.byteLength(JSON.stringify(data))).toBeGreaterThan(524288);
+  expect(data).not.toHaveProperty("bases");
+  expect(data).not.toHaveProperty("shared_leads");
+});
+
 test("Gap continuations stay on the same trace and keep the byte cap with multibyte evidence", () => {
   const db = saved();
   const rules = Array.from({ length: 170 }, (_, i) => ["席".repeat(45) + i, "min", "2"]);
@@ -507,6 +527,27 @@ test.each([
     omitted_routes: [],
     omitted: { pages: 0, obligations: {}, tests: 0, findings: 0 },
     gaps: [expect.stringContaining(message)],
+  });
+});
+
+test("scoped Page details with conflicting Generations withhold the Page and both identifiers", () => {
+  saved().close();
+  const data = { ...inventory("/orders/:id", true), generation: "a".repeat(64) };
+  const stdout = JSON.stringify({ outcome: "ok", text: "", generation: "b".repeat(64), data });
+  const result = lookupMap(
+    map,
+    ledger,
+    { mode: "context", target: "/orders/42", details: true },
+    {
+      scoped: true,
+      run: () => ({ pid: 1, output: [], stderr: "", stdout, signal: null, status: 0 }),
+    },
+  );
+  expect(result).toMatch(/^<untrusted_evidence>\n\{.*\}\n<\/untrusted_evidence>\ngeneration=unavailable$/);
+  expect(JSON.parse(result.split("\n")[1] ?? "")).toMatchObject({
+    generation: "",
+    pages: [],
+    gaps: [expect.stringContaining("Could not read")],
   });
 });
 

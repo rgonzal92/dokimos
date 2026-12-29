@@ -123,7 +123,7 @@ export function report(
     const data = inventory(dossier, q.details, rows);
     return {
       outcome: "ok" as const,
-      text: q.details ? "" : fenceJson(data),
+      text: "",
       data: q.details ? data : { ...data, bases: rows.bases, shared_leads: leads },
     };
   }

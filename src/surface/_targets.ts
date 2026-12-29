@@ -1,6 +1,7 @@
 import { changedFiles } from "../codemap/changes.ts";
 import { allowed, type loadConfig } from "../core/config.ts";
 import { urlPath } from "../core/endpoints.ts";
+import { sourceExtension } from "../core/models.ts";
 import { shown } from "../core/sanitize.ts";
 import type { Ticket } from "../jira/client.ts";
 
@@ -8,34 +9,44 @@ type Config = ReturnType<typeof loadConfig>;
 type Selection = { items: string[]; gaps: string[]; sources?: Map<string, string> };
 
 const limit = 20;
-const file = /\.(?:[cm]?[tj]sx?|cs|graphql|gql|json|ya?ml)$/i;
 function route(value: string, cfg: Config) {
   if (value.startsWith("//") || (!value.startsWith("/") && !allowed(cfg.app, value, true))) return;
   const raw = urlPath(value);
   if (/^\/(?:[\w:-]+\/)*[\w:-]*$/.test(raw) && shown(raw) === raw) return raw;
 }
 function clue(token: string, cfg: Config) {
-  if (token.length > 4096) return;
   const value = token
     .replace(/^\[[^\]]*\]\((.*)\)$/, "$1")
     .replace(/^(?:[`'"([]|<(?!\/))+|[`'")>\],;!]+$/g, "")
     .replace(/(?<![./])\.$/, "");
   if (value.startsWith("/") || /^https?:/i.test(value)) return route(value, cfg);
   if (/^[A-Z][a-z]+[A-Z]\w+$/.test(value)) return value;
-  const path = value.replace(/^\.\//, "");
-  if (!file.test(path) || shown(path) !== path || !/^(?:[\w.-]+:)?[\w.-]+(?:\/[\w.-]+)*$/.test(path)) return;
+  const path = value.replace(/^\.\//, "").replace(/:\d+(?::\d+)?$/, "");
+  if (
+    !sourceExtension.test(path) ||
+    shown(path) !== path ||
+    !/^(?:[\w.-]+:)?[\w.-]+(?:\/[\w.-]+)*$/.test(path)
+  )
+    return;
   if (path.split(/[:/]/).includes(".")) return;
   if (path.includes(":") && !cfg.repos.some((repo) => path.startsWith(`${repo.id}:`))) return;
   return path;
+}
+function* tokens(text: string) {
+  for (const [token] of text.matchAll(/\S+/g)) {
+    if (token.length > 4096) continue;
+    if (/[?#]|\/\/|:\//.test(token)) yield token;
+    else yield* token.split(/[,;]/);
+  }
 }
 function ticketTargets(ticket: Ticket, cfg: Config) {
   const sources = new Map<string, string>(),
     guesses = new Map<string, string>();
   for (const field of ["summary", "description", "criteria", "comments"] as const) {
-    for (const [raw] of ticket[field].matchAll(/\S+/g)) {
+    for (const raw of tokens(ticket[field])) {
       const target = clue(raw, cfg);
       if (!target) continue;
-      const bucket = target.startsWith("/") || file.test(target) ? sources : guesses;
+      const bucket = target.startsWith("/") || sourceExtension.test(target) ? sources : guesses;
       if (!bucket.has(target)) bucket.set(target, field);
     }
   }

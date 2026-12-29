@@ -6,6 +6,7 @@ type Database = ReturnType<typeof connectLedger>;
 import { authorizer } from "../../browser/approval.ts";
 import { type Evidence, emptyTicket, type JiraNotice, jiraNotice } from "../../core/jira-notice.ts";
 import { privateFolder, publishText } from "../../core/private.ts";
+import type { Runner } from "../../core/remote.ts";
 import { ensure, identifier, inputs, render, type Start, validateStart } from "../../core/report/index.ts";
 import { fetchVersions } from "../../gitlab/client.ts";
 import { criteriaConfigured, readTicket } from "../../jira/client.ts";
@@ -25,12 +26,16 @@ export function ticketSnapshot(criteria: string[], ticket: ReturnType<typeof rea
     },
   };
 }
-export function snapshot(workspace: string, start: Pick<Start, "ticket" | "criteria">): Evidence {
+export function snapshot(
+  workspace: string,
+  start: Pick<Start, "ticket" | "criteria">,
+  run?: Runner,
+): Evidence {
   const jira = settings(workspace)?.jira;
   if (!jira) return emptyTicket("unavailable");
   if (!start.ticket || !criteriaConfigured(start.ticket, jira)) return emptyTicket("skipped");
   try {
-    return ticketSnapshot(start.criteria, readTicket(start.ticket, jira));
+    return ticketSnapshot(start.criteria, readTicket(start.ticket, jira, undefined, { run }));
   } catch {
     return emptyTicket("unavailable");
   }

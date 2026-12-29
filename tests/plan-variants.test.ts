@@ -1,23 +1,14 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import type { Plan } from "../src/core/plan/index.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
 import { readPlan } from "../src/store/plans.ts";
+import { discoveryCommand } from "./discovery-command.ts";
 
-const script = `
-import { registerHooks } from "node:module";
-registerHooks({load(url, context, next) {
-  if (url.endsWith("/src/core/remote.ts")) return {format:"module",shortCircuit:true,source:
-    'export const installed=()=>true,sandboxed=()=>()=>process.env.ISSUE'};
-  if (!process.env.REPLIES||!url.endsWith("/src/store/read-process.ts")) return next(url,context);
-  return {format:"module",shortCircuit:true,source:
-    'const rows=JSON.parse(process.env.REPLIES); export const runReader=()=>({status:0,stdout:JSON.stringify({outcome:"ok",text:"",data:rows.shift()})}),readAsync=runReader'};
-}});
-await import(process.argv[1]);
-`;
+type ReaderData = { generation: string; [key: string]: unknown };
 
 function scenario() {
   const cwd = mkdtempSync(join(tmpdir(), "plan-variants-"));
@@ -35,25 +26,20 @@ function scenario() {
     fields: { summary: "Check /one /two", description: "Allow at most 5 seats" },
   };
   const args = ["QA-1", "--paste", "@ticket", "--no-sync"];
-  function run(replies: unknown[] | undefined, ...args: string[]) {
-    const result = spawnSync(
-      process.execPath,
-      ["--input-type=module", "-e", script, resolve("src/surface/cli.ts"), ...args],
-      {
-        cwd,
-        encoding: "utf8",
-        env: {
-          HOME: cwd,
-          PATH: process.env.PATH,
-          ISSUE: JSON.stringify(issue),
-          REPLIES: JSON.stringify(replies),
-        },
-      },
-    );
+  function run(replies: ReaderData[] | undefined, ...args: string[]) {
+    const result = discoveryCommand(cwd, args, {
+      issue,
+      replies: replies?.map((data) => ({
+        outcome: "ok",
+        text: "",
+        generation: data.generation,
+        data,
+      })),
+    });
     if (result.status) throw Error(result.stderr);
     return result.stdout;
   }
-  const inventory = (...replies: unknown[]) =>
+  const inventory = (...replies: ReaderData[]) =>
     JSON.parse(run(replies, "context", ...args, "--inventory").split("\n")[1] ?? "") as {
       pages: Plan["pages"];
     };
@@ -174,6 +160,24 @@ test("more pages on another path clear known missing routes but never clear trav
       "Gap: traversal stopped",
       expect.stringMatching(/occurrences.*unique count unknown/i),
     ]),
+  });
+});
+
+test("withheld routes keep distinct Pages, omissions and shared leads even when labels match", () => {
+  const { inventory } = scenario();
+  const hidden = (component: string) => ({
+    ...reply(),
+    pages: [{ route: "[withheld]", component }],
+    omitted_routes: ["[withheld]"],
+    shared_leads: ["[withheld]"],
+    omitted: { pages: 1 },
+  });
+  expect(inventory(hidden("First"), hidden("Second"))).toMatchObject({
+    pages: [{ component: "First" }, { component: "Second" }],
+    omitted_routes: ["[withheld]", "[withheld]"],
+    shared_leads: ["[withheld]", "[withheld]"],
+    omitted: { pages: 2 },
+    gaps: [expect.stringMatching(/withheld.*occurrences.*unique count unknown/i)],
   });
 });
 
@@ -327,7 +331,8 @@ test("a reused parent with a different meaning makes a linked boundary stale eve
     digest: "new",
     seeds: [...initial.seeds, { case: "above", value: "7", measure: "value" }],
   };
-  const compare = (data: unknown[]) => run(data, "plans", "check", "demo", "--no-sync", "--paste", "@ticket");
+  const compare = (data: ReaderData[]) =>
+    run(data, "plans", "check", "demo", "--no-sync", "--paste", "@ticket");
   expect(compare([reply(revised), reply()])).toContain("Stale Cases (1): boundary");
   expect(() => compare([reply(initial), reply({ ...initial, text: "other" })])).toThrow(
     /comparison unavailable/i,

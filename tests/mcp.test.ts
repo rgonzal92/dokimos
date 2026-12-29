@@ -153,13 +153,20 @@ test("invalid fields never reach the browser or leak their values", async ({ onT
   }
   mkdirSync(join(root, ".dokimos"));
   writeFileSync(join(root, ".dokimos/config.toml"), '[app]\nbase_url="https://app.example.test"\n');
-  const invalid = await server.reply(
-    call("map_query", { mode: "context", details: true, target: "sensitive", plan_id: "review" }),
-  );
-  expect(invalid?.result).toMatchObject({
-    isError: true,
-    content: [{ text: expect.stringMatching(/^Context needs.*\nMCP only: 1\//) }],
-  });
+  for (const [i, target] of [
+    "sensitive",
+    "//else.example.test/orders",
+    "/orders/%2e%2e/users",
+    "/orders?token=hidden",
+  ].entries()) {
+    const invalid = await server.reply(
+      call("map_query", { mode: "context", details: true, target, plan_id: "review" }),
+    );
+    expect(invalid?.result).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringMatching(new RegExp(`^Context needs.*\nMCP only: ${i + 1}/`)) }],
+    });
+  }
   expect(execute).not.toHaveBeenCalled();
 });
 test("malformed call envelopes never reach the browser while optional protocol fields are accepted", async ({

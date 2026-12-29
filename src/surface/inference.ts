@@ -4,7 +4,7 @@ import { checkPlan, type Plan } from "../core/plan/index.ts";
 import type { Ticket } from "../core/report/index.ts";
 import { criteriaConfigured, readTicket } from "../jira/client.ts";
 import { citations } from "../store/plans.ts";
-import { savedTicket } from "./plan-input.ts";
+import { type Discovery, savedTicket } from "./plan-input.ts";
 import { ticketSnapshot } from "./report/index.ts";
 
 type Case = Plan["cases"][number];
@@ -73,18 +73,22 @@ function eligible(c: Case) {
     c.intent !== "UNCONFIRMED"
   );
 }
-export async function infer(plan: Plan, start: { criteria: string[]; gaps: string[] }) {
+export async function infer(
+  plan: Plan,
+  start: { criteria: string[]; gaps: string[] },
+  services: Discovery = {},
+) {
   if (plan.pasted || !plan.ticket) return emptyTicket(plan.pasted ? "pasted" : "skipped");
   const cfg = loadConfig(undefined, { safe: true });
   const supported = !cfg.jira.strict_confirmation && plan.cases.some(eligible);
   if (!supported && !criteriaConfigured(plan.ticket, cfg.jira)) return emptyTicket("skipped");
-  const t = readTicket(plan.ticket, cfg.jira);
+  const t = readTicket(plan.ticket, cfg.jira, undefined, { run: services.jira });
   const evidence = ticketSnapshot(start.criteria, t);
   const { snapshot } = evidence;
   if (!snapshot.site) return evidence;
   if (!supported || !plan.cases.some((c) => eligible(c) && Object.hasOwn(t.prose, c.expected)))
     return evidence;
-  const fresh = savedTicket(cfg, t);
+  const fresh = savedTicket(cfg, t, services.run);
   if (!fresh) return evidence;
   await corroborate(plan, start.gaps, fresh, t.prose, snapshot.inferred);
   return evidence;

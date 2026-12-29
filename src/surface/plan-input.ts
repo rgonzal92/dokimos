@@ -1,9 +1,11 @@
 import { currentGeneration } from "../codemap/changes.ts";
 import { loadConfig } from "../core/config.ts";
 import type { Plan } from "../core/plan/index.ts";
+import type { Runner as Jira } from "../core/remote.ts";
 import { capLines, evidenceText, fence, fenceJson, printable, shown } from "../core/sanitize.ts";
 import { fetchVersions } from "../gitlab/client.ts";
 import { readTicket, type Ticket, ticketKey } from "../jira/client.ts";
+import type { Runner, readAsync } from "../store/read-process.ts";
 import { targets } from "./_targets.ts";
 import { paths, refresh, requireOption } from "./map-cli.ts";
 import {
@@ -18,6 +20,7 @@ import {
 import type { Answer } from "./map-report.ts";
 import { reconcile } from "./reconcile.ts";
 
+export type Discovery = { jira?: Jira; run?: Runner; read?: typeof readAsync };
 type Config = ReturnType<typeof loadConfig>;
 type Scope = {
   target: string;
@@ -27,20 +30,6 @@ type Scope = {
   inventory?: boolean;
   "no-sync"?: boolean;
 };
-function validRoute(target: string) {
-  const path = target.split(/[?#]/, 1)[0] ?? "";
-  try {
-    const decoded = decodeURIComponent(target);
-    return (
-      printable(decoded) &&
-      evidenceText(decoded) === decoded &&
-      !/\s|%2f/i.test(path) &&
-      !/\\|\/\/|\/\.{1,2}(?:\/|$)/.test(decodeURIComponent(path))
-    );
-  } catch {
-    return false;
-  }
-}
 export function prepare(o: Scope, goal?: string) {
   const cfg = loadConfig(undefined, { safe: true });
   requireOption(
@@ -49,15 +38,17 @@ export function prepare(o: Scope, goal?: string) {
   const key = o.base ? "" : ticketKey(o.target, cfg.jira);
   requireOption(o.paste === undefined || (o.paste && key));
   requireOption(goal === undefined || key, "Use a ticket with --goal.");
-  if (!key && !o.base) {
-    requireOption(contextTarget(o), "Use a route, symbol or file.");
-    if (o.target.startsWith("/")) requireOption(validRoute(o.target), "Use a safe application route.");
-  }
+  if (!key && !o.base) requireOption(contextTarget(o), "Use a safe application route, symbol or file.");
   return { cfg, key, goal: requestedGoal(goal) } as const;
 }
 
-export async function gather(o: Scope, plain = false, { cfg, key } = prepare(o)) {
-  const ticket = key ? readTicket(key, cfg.jira, o.paste) : undefined;
+export async function gather(
+  o: Scope,
+  { jira, run, read }: Discovery,
+  plain = false,
+  { cfg, key } = prepare(o),
+) {
+  const ticket = key ? readTicket(key, cfg.jira, o.paste, { run: jira }) : undefined;
   const scope = targets(o, cfg, ticket);
   const synced = !o["no-sync"] && cfg.repos.length ? await refresh() : undefined;
   if (synced?.lines) scope.gaps.push(...synced.lines.slice(1));
@@ -68,25 +59,25 @@ export async function gather(o: Scope, plain = false, { cfg, key } = prepare(o))
       map,
       ledger,
       { mode: "context", target: o.target, details: true },
-      { strict: true, gaps: scope.gaps },
+      { strict: true, gaps: scope.gaps, run },
     );
     return { data: reconcile([], scope.gaps), display: () => text, key, ticket, cfg };
   }
   if (plain && !o.inventory)
-    return { data: reconcile([], scope.gaps), display: () => plainContext(input), key, ticket, cfg };
+    return { data: reconcile([], scope.gaps), display: () => plainContext(input, run), key, ticket, cfg };
   const jobs = inventoryJobs(input);
-  const rows = jobs.length > 1 ? await readInventories(jobs) : serial(jobs);
-  return lookup(input, rows);
+  const rows = jobs.length > 1 ? await readInventories(jobs, read) : serial(jobs, run);
+  return lookup(input, rows, run);
 }
 
 function inventoryJobs({ items, ticket }: Inputs) {
   return contextReaders(paths(), items, true, !!ticket);
 }
 
-function serial(jobs: ReturnType<typeof inventoryJobs>) {
+function serial(jobs: ReturnType<typeof inventoryJobs>, run?: Runner) {
   const rows: Answer[] = [];
   for (const job of jobs) {
-    const row = job.sync();
+    const row = job.sync(run);
     if (row.outcome === "invalid") throw new Error(row.text);
     rows.push(row);
     if (row.outcome === "unavailable") break;
@@ -94,11 +85,11 @@ function serial(jobs: ReturnType<typeof inventoryJobs>) {
   return rows;
 }
 
-export function savedTicket(cfg: Config, ticket: Ticket) {
+export function savedTicket(cfg: Config, ticket: Ticket, run?: Runner) {
   const o = { target: ticket.key };
   try {
     const input = { cfg, key: ticket.key, ticket, ...targets(o, cfg, ticket) };
-    const found = lookup(input, serial(inventoryJobs(input)));
+    const found = lookup(input, serial(inventoryJobs(input), run), run);
     if (currentGeneration(paths().map, cfg.repos, found.data.generation)) return found;
   } catch {
     return;
@@ -136,7 +127,7 @@ function unchecked(text: string, count: number) {
   return `${text} ${count} target${count === 1 ? "" : "s"} unchecked.`;
 }
 
-function plainContext(input: Inputs) {
+function plainContext(input: Inputs, run?: Runner) {
   const { items } = input;
   const jobs = contextReaders(paths(), items, false);
   let brief = introduction(input, items.length < 2);
@@ -148,7 +139,7 @@ function plainContext(input: Inputs) {
   const remaining = () => 30000 - brief.reduce((n, line) => n + Buffer.byteLength(line) + 1, 0);
   let room = remaining();
   for (const [i, job] of jobs.entries()) {
-    const packet = job.sync();
+    const packet = job.sync(run);
     if (packet.outcome === "ok") {
       const current = generationLabel(packet.generation);
       requireOption(
@@ -175,7 +166,7 @@ function plainContext(input: Inputs) {
   return brief.join("\n");
 }
 
-function lookup(input: Inputs, rows: Answer[]) {
+function lookup(input: Inputs, rows: Answer[], run?: Runner) {
   const { cfg, key, ticket, items, gaps } = input;
   const parts: unknown[] = [];
   const unavailable = rows.filter((r) => r.outcome === "unavailable");
@@ -189,7 +180,7 @@ function lookup(input: Inputs, rows: Answer[]) {
   const data = reconcile(parts, gaps);
   if (!items.length && cfg.repos.length) {
     const { map, ledger } = paths();
-    data.generation = input.synced ?? answer(map, ledger, "generation").generation ?? "";
+    data.generation = input.synced ?? answer(map, ledger, "generation", run).generation ?? "";
   }
   const display = () => fenceJson({ schema_version: 1, ...data });
   return { data, display, key, ticket, cfg };
