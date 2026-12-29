@@ -12,7 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { type AddressInfo, connect } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -74,14 +74,14 @@ test("offline status isolates each project and origin, and never removes a Chrom
   expect(await status()).toMatch(/Unsafe ownership/);
 });
 
-async function serve(intercept?: (path: string) => Promise<void>) {
+async function serve(intercept?: (path: string, response: ServerResponse) => Promise<void>) {
   const server = createServer(async (req, res) => {
-    await intercept?.(req.url ?? "");
+    await intercept?.(req.url ?? "", res);
     if (req.url === "/bounce") res.writeHead(302, { Location: "/login" });
     else if (req.url === "/login") res.writeHead(302, { Location: "/" });
-    else if (req.url === "/offline") res.writeHead(503);
     else if (req.url === "/reject") res.writeHead(401);
     else res.setHeader("Content-Type", "text/html");
+    if (req.url === "/draft") res.write("<script>onpagehide=()=>navigator.sendBeacon('/discard')</script>");
     res.end("<title>Example</title><label>Note<input></label><button>Go</button>");
   });
   server.listen(0, "127.0.0.1");
@@ -218,30 +218,119 @@ test("shared startup rejects WSL, headless mode, and stale Chrome locks without 
     await browser.close();
   }
 });
-test("a failed shared verification blocks actions without guessing expiry", async ({ onTestFinished }) => {
-  const app = await serve();
-  onTestFinished(() => {
-    app.close();
+test("a shared outage blocks work until a healthy check lets the driver rejoin without reset", async () => {
+  const arrived = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>();
+  let visits = 0;
+  const app = await serve(async (path, response) => {
+    if (path !== "/") return;
+    if (++visits === 1) response.statusCode = 503;
+    else {
+      arrived.resolve();
+      await resume.promise;
+    }
   });
-  setup("shared=true\nheadless=false", `${app.url}/offline`);
+  setup("shared=true\nheadless=false", app.url);
   profileDir();
-  const browser = new Browser(workspace);
+  const browser = new Browser(workspace),
+    next = new Browser(workspace);
+  const snap = v.parse(snapshot, {});
+  const check = () => control("status", workspace, { live: true });
   try {
-    const status = await control("status", workspace, { live: true });
-    expect(status.text).toMatch(/^INCONCLUSIVE/);
+    const open = v.parse(act, { steps: [{ op: "goto", target: "/app" }] });
+    expect((await browser.execute(open)).result?.ok).toBe(true);
+    expect((await check()).text).toMatch(/^INCONCLUSIVE/);
+    expect((await browser.execute(snap)).error).toMatch(/^INCONCLUSIVE/);
     expect((await browser.execute({ reload_auth: true })).error).toMatch(/^INCONCLUSIVE/);
-  } finally {
     await browser.close();
+    const pending = check();
+    await Promise.race([arrived.promise, pending]);
+    expect((await next.execute(snap)).error).toContain("BUSY. OPERATION");
+    expect((await check()).text).toContain("BUSY. OPERATION");
+    expect((await control("release", workspace)).text).toContain("BUSY. OPERATION");
+    resume.resolve();
+    expect(await pending).toEqual({ ok: true, text: "VALID" });
+    expect((await next.execute(snap)).text).toContain("Note");
+    expect(visits).toBe(2);
+  } finally {
+    resume.resolve();
+    await browser.close();
+    await next.close();
     await control("release", workspace);
+    app.close();
   }
 }, 20000);
+
+test.each(["attached", "detached"])(
+  "each live check visits the site after shared expiry (%s)",
+  async (mode) => {
+    let visits = 0,
+      status = 401,
+      discarded = false,
+      drafts = 0;
+    const app = await serve(async (path, response) => {
+      if (path === "/discard") discarded = true;
+      if (path === "/draft") drafts++;
+      if (path === "/") {
+        visits++;
+        response.statusCode = status;
+      }
+    });
+    setup("shared=true\nheadless=false", app.url);
+    profileDir();
+    const check = () => control("status", workspace, { live: true });
+    let driver = new Browser(workspace);
+    const draft = v.parse(act, { steps: [{ op: "goto", target: "/draft" }], snapshot: true });
+    try {
+      expect((await driver.execute({ reload_auth: true })).error).toBe("");
+      const opened = await driver.execute(draft);
+      const id = opened.result?.snapshot?.match(/^snapshot=(s\d+)/)?.[1];
+      expect(id).toBeTruthy();
+      if (mode === "detached") {
+        await driver.close();
+        driver = new Browser(workspace);
+      }
+      expect(await check()).toEqual({ ok: false, text: "EXPIRED" });
+      expect(visits).toBe(1);
+      if (mode === "attached") expect((await driver.execute(draft)).error).toContain("/dokimos:login");
+      expect(await check()).toEqual({ ok: false, text: "EXPIRED" });
+      expect(visits).toBe(2);
+      status = 503;
+      expect((await check()).text).toMatch(/^INCONCLUSIVE/);
+      expect(visits).toBe(3);
+      if (mode === "attached") expect((await driver.execute(draft)).error).toMatch(/^INCONCLUSIVE/);
+      status = 200;
+      expect(await check()).toEqual({ ok: true, text: "VALID" });
+      expect(visits).toBe(4);
+      expect((await driver.execute(v.parse(snapshot, {}))).error).toContain("browser_reset");
+      expect((await driver.execute(draft)).error).toContain("browser_reset");
+      expect(drafts).toBe(1);
+      expect(discarded).toBe(false);
+      expect((await driver.execute({ reload_auth: true })).text).toContain("Replaced");
+      await expect.poll(() => discarded).toBe(true);
+      expect((await driver.execute(draft)).result?.ok).toBe(true);
+      const stale = await driver.execute(
+        v.parse(act, { snapshot_id: id, steps: [{ op: "wait", target: "e1" }] }),
+      );
+      expect(stale.result?.error).toMatch(/stale/i);
+    } finally {
+      await driver.close();
+      await control("release", workspace);
+      app.close();
+    }
+  },
+  20000,
+);
 
 test.each(["cancelled", "timed out"])(
   "shared login %s preserves the owner until verified release",
   async (reason) => {
     const abort = new AbortController();
-    const app = await serve(async () => {
-      if (reason === "cancelled") abort.abort();
+    let visits = 0;
+    const app = await serve(async (path, response) => {
+      if (path !== "/") return;
+      if (++visits === 1) response.statusCode = 401;
+      else if (reason === "cancelled") abort.abort();
     });
 
     setup("shared=true\nheadless=false", app.url);
@@ -251,10 +340,16 @@ test.each(["cancelled", "timed out"])(
       expect((await browser.execute({ reload_auth: true })).error).toBe("");
       const marker = `${registry()}.json`;
       const record = readFileSync(marker, "utf8");
+      expect((await control("status", workspace, { live: true })).text).toBe("EXPIRED");
       const result = await control("login", workspace, { signal: abort.signal, timeoutMs: 1500 });
       expect(result).toEqual({ ok: false, text: `Login ${reason}.` });
       expect(readFileSync(marker, "utf8")).toBe(record);
       expect((await control("status", workspace)).text).toContain("BUSY. PROFILE");
+      await expect
+        .poll(async () => (await browser.execute(v.parse(snapshot, {}))).error, { timeout: 8000 })
+        .toMatch(/^INCONCLUSIVE/);
+      expect((await control("status", workspace, { live: true })).text).toMatch(/^INCONCLUSIVE/);
+      expect(visits).toBe(2);
       await expect
         .poll(async () => (await control("release", workspace)).text, { timeout: 8000 })
         .toBe("Shared Browser closed.");
@@ -317,8 +412,14 @@ test("one detached visible Chrome stays pinned across connections and exits on v
     ).toMatch(/stale/i);
     const expired = await b.execute(v.parse(act, { steps: [{ op: "goto", target: "/reject" }] }));
     expect(expired.result?.auth_expired).toBe(true);
-    expect((await b.execute({ reload_auth: true })).error).toMatch(/sign-in.*\/dokimos:login/);
+    const early = new Browser(workspace);
+    try {
+      expect((await early.execute({ reload_auth: true })).error).toMatch(/sign-in.*\/dokimos:login/);
+    } finally {
+      await early.close();
+    }
     expect((await control("status", workspace, { live: true })).text).toEqual("VALID");
+    expect((await b.execute(snap)).error).toContain("browser_reset");
     expect((await b.execute({ reload_auth: true })).text).toContain("Replaced");
     expect(JSON.parse(readFileSync(`${marker}.json`, "utf8"))).toEqual(record);
     const foreign = connect(socket);
@@ -328,6 +429,7 @@ test("one detached visible Chrome stays pinned across connections and exits on v
     foreign.destroy();
     setup("shared=true\nheadless=false\nwait_timeout_seconds=8", app.url);
     expect((await b.execute(snap)).error).toContain("settings or build changed");
+    expect((await control("status", workspace, { live: true })).text).toContain("settings or build changed");
     writeFileSync(settings, "[invalid");
     expect(await request()).toEqual({ text: "Shared Browser closed.", ok: true });
     expect(existsSync(`${marker}.sock`)).toBe(false);
@@ -387,6 +489,8 @@ test("disconnects stop subsequent steps, leave Chrome running and require an exp
       )
       .toBe(true);
     expect(error).toContain("browser_reset");
+    expect((await control("status", workspace, { live: true })).text).toBe("VALID");
+    expect((await b.execute(v.parse(snapshot, {}))).error).toContain("browser_reset");
     expect(replayed).toBe(false);
     expect((await b.execute({ reload_auth: true })).text).toContain("Replaced");
   } finally {
