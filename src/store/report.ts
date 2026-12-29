@@ -45,6 +45,16 @@ export function readRun(db: Database, run: string): Record<string, unknown>[] {
     return JSON.parse(event);
   });
 }
+function atRunPosition(db: Database, run: string, length: number) {
+  identifier(run);
+  const position = db
+    .prepare<[string], { count: number; last: number | null }>(
+      "SELECT count(*) count, max(event_no) last FROM runs JOIN run_events USING(run_id) WHERE run_id=?",
+    )
+    .get(run);
+  ensure(position && position.count === position.last, "Interrupted report. Never replay.");
+  return position.count === length;
+}
 export function sealedRuns(db: Database) {
   const runs = db
     .prepare<[], string>(`SELECT r.run_id FROM runs r JOIN run_events e USING(run_id)
@@ -301,7 +311,7 @@ function reservation(
   function claim(ops: string[], cmd?: Act, address?: string) {
     if (began) return false;
     return write(db, () => {
-      if (readRun(db, run).length !== length) return false;
+      if (!atRunPosition(db, run, length)) return false;
       check(ops, cmd, address);
       const item = { kind: "began" as const, binding: b, at: Date.now(), ops: [...ops] };
       persist(db, run, [...planned, item]);
@@ -331,7 +341,7 @@ function reservation(
   }
   function refusal(r: Result, category: "safety" | "preflight", ops: string[]) {
     write(db, () => {
-      ensure(readRun(db, run).length === length, "Batch no longer active. Never replay.");
+      ensure(atRunPosition(db, run, length), "Batch no longer active. Never replay.");
       const e: Began = { kind: "began", binding: b, at: Date.now(), ops };
       const entries: Entry[] = [...planned, e, observation(e, r, {}, category)];
       if (category === "safety") entries.push(safetyFault(e));
