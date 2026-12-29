@@ -3,8 +3,16 @@ import { knownId } from "../config.ts";
 import { background, grade, images, type ReadImage, type Verdict } from "./_grade.ts";
 import { supportedReview } from "./_saved-review.ts";
 import { opening } from "./_scope.ts";
-import { type Attempt, activity, type State, selected, sessionActivity, settings } from "./_state.ts";
-import type { Batch, Case, Decision, Review, Rollout } from "./_types.ts";
+import {
+  type Attempt,
+  activity,
+  isSetup,
+  type State,
+  selected,
+  sessionActivity,
+  settings,
+} from "./_state.ts";
+import type { Batch, Case, Review, Rollout } from "./_types.ts";
 
 function legacyAnswer(
   items: Map<string, string>,
@@ -29,11 +37,10 @@ export function reviews(s: State) {
     const b = o.began.binding;
     const turns = s.attempts.get(b.case) ?? [];
     const prior = turns.find((a) => a.decision.attempt === b.attempt);
-    const setup = (d: Decision) => ["Prerequisite", "Preparation"].includes(d.rule);
     const later =
       prior &&
-      !setup(prior.decision) &&
-      turns.some((a) => a.decision.attempt > b.attempt && !setup(a.decision));
+      !isSetup(prior.decision) &&
+      turns.some((a) => a.decision.attempt > b.attempt && !isSetup(a.decision));
     for (const k of activity(o)) {
       const minor = s.start.scoped && (background(k) || (later && !b.graphql_required && !o.error));
       (minor ? incidental : pending).add(`${k} in ${b.batch}`);
@@ -106,7 +113,7 @@ function onCurrent(s: State, c: Case, a: Attempt, b: Batch) {
     const decision = s.attempts
       .get(issued.case)
       ?.find((a) => a.decision.attempt === issued.attempt)?.decision;
-    return !decision || !["Prerequisite", "Preparation"].includes(decision.rule);
+    return !decision || !isSetup(decision);
   });
   return (
     latest?.kind === "began" && latest.binding.revision === b.revision && a.epoch === s.deployments.length

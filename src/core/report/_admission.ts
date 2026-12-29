@@ -10,6 +10,7 @@ import {
   active,
   exact,
   isRead,
+  isSetup,
   recovery,
   type State,
   same,
@@ -154,7 +155,7 @@ function sampling(s: State, c: Case, d: Decision) {
   const prior = s.attempts.get(c.id)?.findLast((a) => a.decision.intermittent)?.decision.intermittent;
   if (!plan) {
     ensure(
-      !prior || ["Prerequisite", "Gap", "Stale Case", "Preparation"].includes(d.rule),
+      !prior || isSetup(d) || ["Gap", "Stale Case"].includes(d.rule),
       "Keep intermittent settings across attempts.",
     );
     return;
@@ -243,10 +244,7 @@ function special(c: Case, d: Decision, b: Batch) {
     single(d, b, `API ${api.method} ${api.path} ${api.status}`);
   }
   if (b.scan) {
-    ensure(
-      scan && !["Preparation", "Prerequisite"].includes(d.rule),
-      "Declare an accessibility check first.",
-    );
+    ensure(scan && !isSetup(d), "Declare an accessibility check first.");
     if (scan.required)
       single(
         d,
@@ -324,7 +322,7 @@ function assess(s: State, c: Case, a: Assessment) {
       current.claims.at(-1)?.binding.batch === a.batch,
     "Match the latest observation and attempt. Never replay an action.",
   );
-  ensure(!["Preparation", "Prerequisite"].includes(current.decision.rule), "Setup cannot earn a verdict.");
+  ensure(!isSetup(current.decision), "Setup cannot earn a verdict.");
   ensure(
     !a.finding || (/^[0-9a-f]{16}$/.test(a.finding) && a.match_basis.trim()),
     "Explain the Finding match.",
@@ -357,7 +355,7 @@ function fault(s: State, f: Fault) {
 }
 function supportedResult(s: State, a: Attempt, read: ReadImage) {
   if (!a.assessment || !same(a.assessment, a.decision)) return false;
-  if (["Prerequisite", "Preparation"].includes(a.decision.rule)) return false;
+  if (isSetup(a.decision)) return false;
   let end = s.events.indexOf(a.assessment) + 1;
   if (!end) return false;
   while (end < s.events.length) {
@@ -372,17 +370,20 @@ function supportedResult(s: State, a: Attempt, read: ReadImage) {
   const result = assessed.get(attempt);
   return result === "PASS" || result === "FAIL";
 }
-export function admit(s: State, e: Entry, read: ReadImage = () => false) {
-  ensure(!s.closed, "Run is closed. Never replay.");
-  if (e.kind === "fault") return fault(s, e);
+export function checkFaults(s: State, read: ReadImage, c?: Case) {
   const checked = new Map<Attempt, boolean>();
   const reset = (a: Attempt) => {
     if (!checked.has(a)) checked.set(a, supportedResult(s, a, read));
     return checked.get(a) === true;
   };
-  if (!("case" in e)) return stops(s, reset);
-  const c = selected(s.start, e.case);
   stops(s, reset, c);
+}
+export function admit(s: State, e: Entry, read: ReadImage = () => false) {
+  ensure(!s.closed, "Run is closed. Never replay.");
+  if (e.kind === "fault") return fault(s, e);
+  if (!("case" in e)) return checkFaults(s, read);
+  const c = selected(s.start, e.case);
+  checkFaults(s, read, c);
   if (e.kind === "decision") decide(s, c, e);
   if (e.kind === "batch") issue(s, c, e);
   if (e.kind === "assessment") assess(s, c, e);

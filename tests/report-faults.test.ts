@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { PNG } from "pngjs";
 import { parse } from "valibot";
 import { expect, onTestFinished, test } from "vitest";
-import { act, outcome } from "../src/core/models.ts";
+import { act } from "../src/core/models.ts";
 import { active, admit, type Case, decode } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
 import {
@@ -16,6 +16,7 @@ import {
   record,
   startRun,
 } from "../src/store/report.ts";
+import { itemsResult } from "./plan-observation.ts";
 
 const run = "faults";
 const expected = "Items visible";
@@ -59,8 +60,14 @@ function trial(opening = {}, variants: Record<string, Partial<Case>> = {}) {
   }));
   const pages = [...new Set(cases.flatMap((c) => c.pages))];
   const start = { kind: "start", command: "test", ticket: "ABC-1", pages };
-  startRun(db, run, { ...start, cases, selected, criteria, ...opening }, workspace);
-  const append = (data: unknown) => record(db, run, data, { workspace });
+  const { started_ms } = startRun(
+    db,
+    run,
+    { ...start, cases, selected, criteria, ...opening },
+    workspace,
+    () => 1000,
+  );
+  const append = (data: unknown, at = started_ms) => record(db, run, data, { workspace, now: () => at });
   const journal = () => readRun(db, run);
   const grade = (id: string) => evaluateRun(db, run, workspace).results.find((r) => r.c.id === id)?.verdict;
   function fault(id: string, category = "automation", attempt = 1, cause = "renderer") {
@@ -82,25 +89,7 @@ function trial(opening = {}, variants: Record<string, Partial<Case>> = {}) {
     image.data.fill(color);
     image.data[3] = 255;
     writeFileSync(join(workspace, screenshot_path), PNG.sync.write(image), { mode: 0o600 });
-    const { result } = parse(outcome, {
-      result: {
-        ok: !fail,
-        steps_completed: fail ? 0 : 1,
-        check_failed: fail,
-        current_url: "",
-        matched_route: route,
-        screenshot_path,
-        evidence: {
-          console: errors,
-          page: 0,
-          http: 0,
-          graphql_checked: 0,
-          graphql_errors: 0,
-          graphql_incomplete: 0,
-        },
-      },
-    });
-    if (!result) throw new Error("Missing result");
+    const result = itemsResult(screenshot_path, route, { errors, fail });
     live.observe(result, generation ? { live_checked: true, generation } : {});
     return id;
   }
@@ -124,7 +113,7 @@ function trial(opening = {}, variants: Record<string, Partial<Case>> = {}) {
     });
     return result;
   }
-  return { db, workspace, append, fault, assess, journal, grade, check };
+  return { db, workspace, started_ms, append, fault, assess, journal, grade, check };
 }
 const classification = (id: string, category: string) => ({
   kind: "fault",
@@ -157,7 +146,7 @@ test.each([
   t.fault("C");
   expect(t.grade("check")).toBe("BLOCKED");
   const before = t.journal();
-  expect(() => t.append(decision("next"))).toThrow(/automation faults/);
+  expect(() => t.append(decision("next"))).toThrow(/automation faults.*Page.*report RUN/);
   expect(t.journal()).toEqual(before);
   expect(t.append(decision("other")).entry).toBe(before.length + 1);
 });
@@ -208,7 +197,7 @@ test.each(["none", "two", "independent", "other Page", "safety"])(
       admit(s, decode(next), () => {
         throw new Error("Unexpected proof read");
       });
-    if (kind === "safety") expect(check).toThrow(/safety/i);
+    if (kind === "safety") expect(check).toThrow(/safety fault stops the run.*report RUN/i);
     else expect(check).not.toThrow();
   },
 );
@@ -247,6 +236,32 @@ test.each([true, false])(
   },
 );
 
+test.each(["saved", "in-call"])("%s batches can start only once and only while proof remains", (mode) => {
+  const t = trial();
+  t.fault("A");
+  t.fault("B");
+  const earlier = t.assess();
+  t.fault("C");
+  const data = [decision("next"), batch("next")];
+  const pending =
+    mode === "saved"
+      ? prepareBatch(t.db, t.workspace, t.append(data).batch)
+      : planBatch(t.db, t.workspace, run, { data, turn: "s1" });
+  const before = t.journal();
+  const proof = join(t.workspace, ".dokimos/runs", run, `${earlier}.png`);
+  renameSync(proof, `${proof}.moved`);
+  expect(() => pending.claim(["check"])).toThrow(/automation/);
+  expect(t.journal()).toEqual(before);
+  renameSync(`${proof}.moved`, proof);
+  expect(pending.claim(["check"])).toBe(true);
+  expect(pending.claim(["check"])).toBe(false);
+  const added = t
+    .journal()
+    .slice(before.length)
+    .map((e) => e.kind);
+  expect(added).toEqual(mode === "saved" ? ["began"] : ["decision", "batch", "began"]);
+});
+
 test("a replaced transition diff blocks both saved and in-call plans without spending a batch", () => {
   const t = trial({}, { check: { transition: true } });
   t.fault("A");
@@ -267,6 +282,7 @@ test("a replaced transition diff blocks both saved and in-call plans without spe
   const otherImage = readFileSync(join(t.workspace, ".dokimos/runs", run, `${first}.png`));
   writeFileSync(diff, otherImage);
   expect(t.grade("check")).toBe("BLOCKED");
+  expect(() => pending.claim(["check"])).toThrow(/automation/);
   expect(plan).toThrow(/automation/);
   expect(() => t.append(data)).toThrow(/automation/);
   expect(t.journal()).toEqual(before);
@@ -277,6 +293,7 @@ test("a replaced transition diff blocks both saved and in-call plans without spe
   });
   const fresh = planBatch(writer, t.workspace, run, { data, turn: "s2" });
   expect(fresh.claim(["check"])).toBe(true);
+  writeFileSync(diff, otherImage);
   expect(pending.claim(["check"])).toBe(false);
   expect(fresh.claim(["check"])).toBe(false);
   expect(
@@ -366,15 +383,20 @@ test.each([
     const t = trial({}, mode === "component" ? { check: scope, next: scope } : {});
     function deploy(revision: string) {
       if (mode !== "component") return;
+      const began = t
+        .journal()
+        .map(decode)
+        .findLast((e) => e.kind === "began");
+      const observed_ms = began?.at ?? t.started_ms;
       const component = {
         component: "ui",
         source: "user",
-        observed_ms: Date.now(),
+        observed_ms,
         environment: "https://app.test",
         revision,
         correction: revision === "abc" ? "" : "fix",
       };
-      t.append({ kind: "deployment", reason: "change", components: [component] });
+      t.append({ kind: "deployment", reason: "change", components: [component] }, observed_ms);
     }
     deploy("abc");
     t.fault("A", "environment");
@@ -411,12 +433,12 @@ test.each(["Pages", "unplaced cases"])(
     t.assess({ claim: { relevance: "unknown" } });
     t.fault("C", "unknown", 1, "connection");
     const before = t.journal();
-    expect(() => t.append(decision("other"))).toThrow(/stops the run/);
+    expect(() => t.append(decision("other"))).toThrow(/unknown fault.*stops the run.*report RUN/i);
     expect(() => t.append(review)).toThrow(/stops the run/);
     expect(t.journal()).toEqual(before);
     t.append(classification("C", "independent"));
     expect(t.append(review).entry).toBe(before.length + 2);
-    expect(() => t.append(decision("A", 2))).toThrow(/Unknown fault/);
+    expect(() => t.append(decision("A", 2))).toThrow(/Unknown fault.*case.*report RUN/);
     expect(t.append(decision("next")).entry).toBe(before.length + 3);
   },
 );
@@ -434,7 +456,7 @@ test.each(["automation", "environment"])("%s needs a shared cause on three disti
     category === "automation" ? /automation/ : /stops the run/,
   );
   if (category === "automation") expect(t.append(review).entry).toBe(before.length + 1);
-  else expect(() => t.append(review)).toThrow(/stops the run/);
+  else expect(() => t.append(review)).toThrow(/environment fault.*stops the run.*report RUN/i);
 });
 
 test("a supported result on a different Page separates unknown faults while the faulty cases stay blocked", () => {

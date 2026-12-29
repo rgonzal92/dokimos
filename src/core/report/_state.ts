@@ -28,6 +28,9 @@ type Key = { case: string; attempt: number };
 export function same(a: Key, b: Key) {
   return a.case === b.case && a.attempt === b.attempt;
 }
+export function isSetup(d: Decision) {
+  return d.rule === "Prerequisite" || d.rule === "Preparation";
+}
 export function isRead(ops: string[]) {
   return ops.every((op) => ["goto", "check", "wait", "scroll", "field_state"].includes(op));
 }
@@ -222,14 +225,19 @@ function consecutive(start: Start, events: Attempt[], last: Fault, reset: Reset)
 function faultPages(c: Case) {
   return c.pages.length ? c.pages.map(pageRoute) : [""];
 }
+const inspect = "Use report RUN to inspect the result.";
+const runStop = {
+  safety: `A safety fault stops the run. ${inspect}`,
+  environment: `The same environment fault on three cases stops the run. ${inspect}`,
+  unknown: `An unknown fault on a third Page or case stops the run. ${inspect}`,
+};
 export function stops(s: State, reset: Reset, c?: Case) {
   if (!s.events.some((e) => e.kind === "fault")) return;
   const attempts = [...s.attempts.values()]
     .flat()
     .filter((a) => a.fault || (a.assessment?.decisive && a.assessment.conclusion !== "uncertain"))
     .sort((a, b) => s.events.indexOf(a.decision) - s.events.indexOf(b.decision));
-  const reason = "Safety or environment fault stops the run.";
-  ensure(!attempts.some((a) => a.fault?.category === "safety"), reason);
+  ensure(!attempts.some((a) => a.fault?.category === "safety"), runStop.safety);
   const prior: Attempt[] = [],
     byPage = new Map<string, Attempt[]>();
   if (c) for (const p of faultPages(c)) byPage.set(p, []);
@@ -239,7 +247,7 @@ export function stops(s: State, reset: Reset, c?: Case) {
     const f = a.fault;
     prior.push(a);
     if (f?.category === "unknown" || f?.category === "environment")
-      ensure(!consecutive(s.start, prior, f, reset), reason);
+      ensure(!consecutive(s.start, prior, f, reset), runStop[f.category]);
     if (!c || blocked || pageBlocked) continue;
     for (const p of faultPages(selected(s.start, a.decision.case))) {
       const group = byPage.get(p);
@@ -248,8 +256,8 @@ export function stops(s: State, reset: Reset, c?: Case) {
       if (f?.category === "automation" && consecutive(s.start, group, f, reset)) pageBlocked = true;
     }
   }
-  ensure(!blocked, "Unknown fault blocks this case.");
-  ensure(!pageBlocked, "Repeated automation faults block this Page.");
+  ensure(!blocked, `Unknown fault blocks this case. ${inspect}`);
+  ensure(!pageBlocked, `Repeated automation faults block this Page. ${inspect}`);
 }
 export function validateSaved(events: Entry[], run: string) {
   const first = events[0];

@@ -17,15 +17,20 @@ export function observeItems(
   writeFileSync(join(root, screenshot_path), PNG.sync.write(new PNG({ width: 1, height: 1 })), {
     mode: 0o600,
   });
+  live.observe(itemsResult(screenshot_path, route));
+}
+
+export function itemsResult(screenshot_path: string, route: string, { errors = 0, fail = false } = {}) {
   const { result } = parse(outcome, {
     result: {
-      ok: true,
-      steps_completed: 1,
+      ok: !fail,
+      steps_completed: fail ? 0 : 1,
+      check_failed: fail,
       current_url: "",
       matched_route: route,
       screenshot_path,
       evidence: {
-        console: 0,
+        console: errors,
         page: 0,
         http: 0,
         graphql_checked: 0,
@@ -35,5 +40,5 @@ export function observeItems(
     },
   });
   if (!result) throw new Error("Missing result");
-  live.observe(result);
+  return result;
 }
