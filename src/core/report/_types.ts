@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import { accessibilityRules, savedScan } from "../accessibility.ts";
 import { journeyStep } from "../journey.ts";
 import { stabilityResult } from "../stability.ts";
 
@@ -12,7 +13,7 @@ const num = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const positive = v.pipe(num, v.minValue(1)),
   zero = v.optional(num, 0);
 const marker = v.strictTuple([text, text]);
-const checks = v.picklist(["button-name", "label", "image-alt", "color-contrast"]);
+const checks = v.picklist(accessibilityRules);
 const api = v.strictObject({
   method: v.picklist(["POST", "PATCH", "PUT", "DELETE"]),
   path: text,
@@ -285,20 +286,6 @@ const batch = v.strictObject({
   stability: v.optional(v.literal(true)),
 });
 const began = v.strictObject({ kind: v.literal("began"), binding: batch, at: num, ops: array });
-const result = v.strictObject({
-  rule: checks,
-  outcome: v.picklist(["violation", "manual review", "passed", "inapplicable"]),
-  impact: text,
-  count: num,
-  hint: text,
-  targets: v.optional(v.array(num), () => []),
-});
-const scan = v.strictObject({
-  scope: v.optional(text, "document"),
-  version: v.optional(v.literal("4.14.1"), "4.14.1"),
-  gap: text,
-  rules: v.optional(v.array(result), () => []),
-});
 const summary = v.record(text, num);
 const fingerprint = v.optional(v.pipe(text, v.regex(/^[a-f0-9]{64}$/)));
 const observation = v.strictObject({
@@ -330,7 +317,7 @@ const observation = v.strictObject({
   diagnostics: v.optional(v.array(v.record(text, v.union([text, v.number()]))), () => []),
   dropped: zero,
   raw_console: flag,
-  scan: v.nullish(scan),
+  scan: v.nullish(savedScan),
   stability: v.optional(stabilityResult),
   api: v.nullish(v.strictObject({ status: v.nullish(num), gap: blank })),
   dialogs: v.optional(array),

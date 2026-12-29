@@ -3,10 +3,16 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CDPSession, Frame, Page } from "playwright-core";
 import * as v from "valibot";
+import {
+  type AccessibilityCheck,
+  publicScanScope,
+  scannerVersion,
+  scanScope,
+  scanSummary,
+} from "../../core/accessibility.ts";
 import { readRegular } from "../../core/files.ts";
-import { isPrivate } from "../../core/sanitize.ts";
 import { evaluate, observe, world } from "./_observe.ts";
-import { inside, owner, prepare, rules, scan } from "./_scripts.ts";
+import { inside, owner, prepare, scan } from "./_scripts.ts";
 
 const pins = {
   LICENSE: "af175b9d96ee93c21a036152e1b905b0b95304d4ae8c2c921c7609100ba8df7e",
@@ -29,36 +35,9 @@ function scanner() {
   return source;
 }
 
-type Rule = (typeof rules)[number];
-export type AccessibilityCheck = { required?: Rule | null; region?: string; frames?: readonly string[] };
-const integer = (min: number, max: number) =>
-  v.pipe(v.number(), v.safeInteger(), v.minValue(min), v.maxValue(max));
-const row = v.strictObject({
-  rule: v.picklist(rules),
-  outcome: v.picklist(["violation", "manual review", "passed", "inapplicable"]),
-  impact: v.picklist(["critical", "serious", "moderate", "minor", "none"]),
-  count: integer(0, 999),
-  hint: v.pipe(v.string(), v.regex(/^(document|element [1-9][0-9]{0,4})$/)),
-  targets: v.pipe(v.array(integer(1, 99999)), v.maxLength(32)),
-});
-const report = v.strictObject({
-  version: v.optional(v.literal("4.14.1"), "4.14.1"),
-  gap: v.picklist(["", "frames omitted", "unavailable", "truncated", "timeout", "changed state"]),
-  rules: v.optional(v.pipe(v.array(row), v.maxLength(16)), () => []),
-});
-export type ScanResult = v.InferOutput<typeof report> & { scope: string };
-
-function stable(value: unknown, scope: string): ScanResult {
-  const parsed = v.parse(report, value);
-  const found = new Set(parsed.rules.map((r) => r.rule));
-  const keys = new Set(parsed.rules.map((r) => `${r.rule}:${r.outcome}`));
-  if (keys.size !== parsed.rules.length || (!parsed.gap && found.size !== rules.length)) throw new Error();
-  for (const item of parsed.rules) {
-    if ((item.outcome === "inapplicable") !== (item.count === 0)) throw new Error();
-    if (item.count && keys.has(`${item.rule}:inapplicable`)) throw new Error();
-  }
-  return { ...parsed, scope };
-}
+export type { AccessibilityCheck } from "../../core/accessibility.ts";
+export type ScanResult = v.InferOutput<typeof scanSummary> & { scope: string };
+const earlyGap = v.strictObject({ gap: v.picklist(["truncated", "unavailable", "changed state"]) });
 
 async function contextFor(cdp: CDPSession, frames: readonly string[]) {
   let { frameId, context } = await world(cdp);
@@ -134,23 +113,16 @@ async function omitted(cdp: CDPSession, frame: Frame, path: string[], context: n
   return false;
 }
 
-function valid(region: string, frames: readonly string[]) {
-  const selectors = region && region !== "dialog" ? [region, ...frames] : frames;
-  return (
-    frames.length <= 4 &&
-    selectors.every((selector) => /^#[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(selector) && !isPrivate(selector))
-  );
-}
 export async function accessibility(
   page: Page,
   check: AccessibilityCheck,
   action: () => Promise<void>,
 ): Promise<ScanResult> {
   const { region = "", frames = [] } = check;
-  const scope = [...frames, region || "document"].join(" > ");
+  const scope = scanScope(check);
   const initial = page.url();
-  const lost = (gap: ScanResult["gap"]): ScanResult => ({ gap, scope, version: "4.14.1", rules: [] });
-  if (!valid(region, frames)) return { ...lost("unavailable"), scope: "document" };
+  const lost = (gap: ScanResult["gap"]): ScanResult => ({ gap, scope, version: scannerVersion, rules: [] });
+  if (!publicScanScope(check)) return { ...lost("unavailable"), scope: "document" };
   return observe<ScanResult>(
     page,
     action,
@@ -164,7 +136,10 @@ export async function accessibility(
         }
         if (page.url() !== initial) return lost("changed state");
         const result = await evaluate(cdp, context, `${scanner()}\n${scan}`, true);
-        const report = stable(result.value, scope);
+        const early = v.safeParse(earlyGap, result.value);
+        const report = early.success
+          ? lost(early.output.gap)
+          : { ...v.parse(scanSummary, result.value), scope };
         if (frames.length && (await contextFor(cdp, frames)).path.join("/") !== path.join("/"))
           return lost("changed state");
         if (!report.gap && page.mainFrame().childFrames().length) {

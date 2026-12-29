@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
+import { scanExpectation, scanScope } from "../accessibility.ts";
 import { knownId } from "../config.ts";
 import { pageRoute } from "../endpoints.ts";
 import { interaction } from "../operations.ts";
 import { exceeded } from "../stability.ts";
-import { hasEvidence, suggestionRevision } from "./_evidence.ts";
-import { type Attempt, activity, isPassive, mismatched, type State, sameTarget } from "./_state.ts";
+import { confirmedExpectation, hasEvidence, passiveBatch, suggestionRevision } from "./_evidence.ts";
+import { type Attempt, activity, isPassive, mismatched, type State, same, sameTarget } from "./_state.ts";
 import type { Assessment, Batch, Case, Decision, Observation, Start } from "./_types.ts";
 
 export type Verdict = "PASS" | "FAIL" | "BLOCKED";
@@ -116,33 +117,52 @@ function supported(c: Case, d: Decision, a: Assessment, proof: Observation[]) {
   const routes = new Set(c.pages.map(pageRoute));
   return routes.size !== 1 || routes.has(pageRoute(proof.at(-1)?.route ?? ""));
 }
-function passive(c: Case, proof: Observation[]): Verdict {
+function passive(c: Case, attempt: Attempt): Verdict {
   let gap = false;
   const inside = (o: Observation) => c.pages.map(pageRoute).includes(pageRoute(o.route ?? ""));
   if (c.api) {
-    const results = proof.filter((o) => o.began.binding.verify_api && o.error !== "halted");
+    const results = attempt.proof.filter((o) => o.began.binding.verify_api && o.error !== "halted");
     const r = results[0];
     if (results.length !== 1 || !r?.api?.status || r.api.gap || !inside(r)) gap = true;
     else if (c.api.status !== r.api.status) return "FAIL";
   }
-  return accessible(c, proof, gap, inside);
+  return accessible(c, attempt, gap, inside);
+}
+function eligibleScan(o: Observation, decision: Decision, label: string) {
+  const { binding: b, ops } = o.began;
+  const { live } = decision;
+  return (
+    same(b, decision) &&
+    passiveBatch(decision, b) &&
+    confirmedExpectation(decision, b, label) &&
+    !!b.build.trim() &&
+    !b.row &&
+    !b.frame &&
+    (!live || (o.route === live.route && !live.frame_origin && !live.identity && !live.state)) &&
+    ops.length === 1 &&
+    ops[0] === "check" &&
+    !o.error &&
+    !!o.screenshot
+  );
 }
 function accessible(
   c: Case,
-  proof: Observation[],
+  { decision, proof, assessment }: Attempt,
   gap: boolean,
   inside: (o: Observation) => boolean,
 ): Verdict {
-  const rule = c.accessibility?.required;
-  if (rule) {
+  const check = c.accessibility;
+  if (check?.required) {
     const scans = proof.filter((o) => o.began.binding.scan);
-    if (!scans.length) gap = true;
+    if (!scans.length || !assessment || !same(assessment, decision)) return "BLOCKED";
+    const label = scanExpectation(check),
+      scope = scanScope(check);
     for (const o of scans) {
-      if (!o.screenshot || !o.scan || o.scan.gap || !inside(o)) {
+      if (!eligibleScan(o, decision, label) || !inside(o) || o.scan?.scope !== scope || o.scan.gap) {
         gap = true;
         continue;
       }
-      const outcomes = new Set(o.scan.rules.filter((r) => r.rule === rule).map((r) => r.outcome));
+      const outcomes = new Set(o.scan.rules.filter((r) => r.rule === check.required).map((r) => r.outcome));
       if (outcomes.has("violation")) return "FAIL";
       if (outcomes.size !== 1 || !outcomes.has("passed")) gap = true;
     }
@@ -237,7 +257,7 @@ export function grade(s: State, c: Case, attempt: Attempt): Verdict {
     return "BLOCKED";
   const measured = stability(proof);
   if (measured !== "PASS") return measured;
-  return a.conclusion === "contradiction" ? "FAIL" : passive(c, proof);
+  return a.conclusion === "contradiction" ? "FAIL" : passive(c, attempt);
 }
 export function imageDigest(o: Observation) {
   return o.screenshot_sha256 ?? o.after_sha256 ?? o.before_sha256;

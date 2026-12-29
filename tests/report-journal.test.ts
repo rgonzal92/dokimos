@@ -2549,3 +2549,290 @@ test.each(["before", "corrected", "reaccepted", "after"])(
     expect([...review.pending]).toEqual([`Invalid saved review at entry ${entries.length + 1}`]);
   },
 );
+
+const passed = {
+  rule: "button-name",
+  outcome: "passed",
+  impact: "none",
+  count: 1,
+  hint: "element 12",
+  targets: [12],
+};
+const violation = { ...passed, outcome: "violation", impact: "critical" };
+const inactive = (rule: string) => ({
+  rule,
+  outcome: "inapplicable",
+  impact: "none",
+  count: 0,
+  hint: "document",
+  targets: [],
+});
+const remaining = ["label", "image-alt", "color-contrast"].map(inactive);
+const cleanScan = { scope: "#panel", version: "4.14.1", gap: "", rules: [passed, ...remaining] };
+
+function scanRun(
+  accessibility: object = { required: "button-name", region: "#panel" },
+  scope = "#panel",
+  api?: object,
+) {
+  const { db, root } = workspace();
+  startRun(db, "trial", { ...start, cases: [{ ...order, accessibility, api }] }, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  append({
+    ...decision,
+    expected: `Accessibility button-name in ${scope}${api ? "\nAPI POST /items 200" : ""}`,
+  });
+  function observe(scan: unknown, overrides = {}) {
+    const id = append({ ...batch, scan: true, snapshot_id: "s1" }).batch;
+    const pending = prepareBatch(db, root, id);
+    expect(pending.claim(["check"])).toBe(true);
+    pending.observe(result(shot(root), overrides), { scan });
+    return id;
+  }
+  const finish = (id: string, overrides = {}) => append({ ...assess(id), ...overrides });
+  return { db, root, append, observe, finish };
+}
+
+test.each([
+  ["other panel", "#other", passed],
+  ["other panel violation", "#other", violation],
+  ["reversed frames", "#inner > #outer > dialog", passed],
+] as const)("a scan of the wrong area earns no report or Finding credit (%s)", (_, scope, row) => {
+  const t = scope.includes(">")
+    ? scanRun(
+        { required: "button-name", frames: ["#outer", "#inner"], region: "dialog" },
+        "#outer > #inner > dialog",
+      )
+    : scanRun();
+  const id = t.observe({ ...cleanScan, scope, rules: [row, ...remaining] });
+  t.finish(id);
+  expect(evaluateRun(t.db, "trial", t.root).results[0]?.verdict).toBe("BLOCKED");
+  expect(evidenceSource(t.db, t.root).read(id)).toMatchObject({ verdict: "BLOCKED", digest: "" });
+});
+
+const documentScan = { ...cleanScan, scope: "document" };
+test.each([
+  ["implicit scope", { ...documentScan, scope: undefined }],
+  ["implicit version", { ...documentScan, version: undefined }],
+  ["missing rules", { ...documentScan, rules: [passed] }],
+  ["no applicable nodes", { ...documentScan, rules: [{ ...passed, count: 0 }, ...remaining] }],
+  ["too many nodes", { ...documentScan, rules: [{ ...passed, count: 1000 }, ...remaining] }],
+  ["duplicate outcome", { ...documentScan, rules: [passed, passed, ...remaining] }],
+  ["conflicting outcome", { ...documentScan, rules: [passed, inactive("button-name"), ...remaining] }],
+  ["unrecognized impact", { ...documentScan, rules: [{ ...passed, impact: "untrusted" }, ...remaining] }],
+] as const)("a required document scan cannot rely on %s", (_, scan) => {
+  const t = scanRun({ required: "button-name" }, "document");
+  const id = t.observe(scan);
+  t.finish(id);
+  expect(evidenceSource(t.db, t.root).read(id)).toMatchObject({ verdict: "BLOCKED", digest: "" });
+  expect(readRun(t.db, "trial").at(-2)).toMatchObject({ scan: { gap: "unavailable" } });
+  expect(() => prepareBatch(t.db, t.root, id)).toThrow(/replay/);
+});
+
+const positions = Array.from({ length: 32 }, (_, i) => 12 + i);
+const passSample = { ...passed, count: 34, targets: positions };
+const missingLabel = inactive("label");
+const slotted = { ...passed, impact: "critical", hint: "element 15", targets: [15] };
+test.each([
+  ["no violation positions", { ...violation, targets: [] }],
+  ["short violation sample", { ...violation, count: 2 }],
+  ["repeated position", { ...violation, count: 2, targets: [12, 12] }],
+  ["wrong first position", { ...violation, hint: "element 40" }],
+  ["document violation", { ...violation, hint: "document" }],
+  ["unmatched hint", { ...passed, targets: [] }],
+  ["impossible sample", { ...passed, targets: [12, 13] }],
+  ["document with all positions", { ...passed, hint: "document" }],
+  ["document with a full sample", { ...passSample, hint: "document" }],
+  ["inapplicable with position", { ...missingLabel, targets: [12] }],
+  ["inapplicable with hint", { ...missingLabel, hint: "element 12" }],
+  ["oversized sample", { ...passSample, targets: [...positions, 44] }],
+  ["zero position", { ...passed, targets: [0] }],
+  ["oversized position", { ...passed, hint: "element 100000", targets: [100000] }],
+] as const)("invalid scan positions cannot prove a pass or violation (%s)", (_, row) => {
+  const t = scanRun();
+  const rules = row.rule === "label" ? [passed, row, ...remaining.slice(1)] : [row, ...remaining];
+  const id = t.observe({ ...cleanScan, rules });
+  t.finish(id);
+  expect(evaluateRun(t.db, "trial", t.root).results[0]?.verdict).toBe("BLOCKED");
+  expect(readRun(t.db, "trial").at(-2)).toMatchObject({ scan: { gap: "unavailable" } });
+});
+
+function savedScanRun(change: (entry: Record<string, unknown>) => object) {
+  const t = scanRun();
+  const id = t.observe(cleanScan);
+  t.finish(id);
+  const entries = readRun(t.db, "trial").map(change);
+  const copy = workspace();
+  shot(copy.root);
+  importRun(copy.db, "trial", entries);
+  return { ...copy, id, entries };
+}
+
+test.each([
+  ["private scope", { ...cleanScan, scope: "#untrusted-token" }],
+  ["arbitrary scope", { ...cleanScan, scope: "untrusted text" }],
+  ["unknown gap", { ...cleanScan, gap: "untrusted text" }],
+  ["arbitrary hint", { ...cleanScan, rules: [{ ...passed, hint: "untrusted text" }, ...remaining] }],
+  ["missing version", { scope: "#panel", rules: cleanScan.rules, gap: "" }],
+  ["missing evidence", null],
+] as const)("an old scan with %s stays readable without publishing or crediting it", async (_, scan) => {
+  const { db, root, id, entries } = savedScanRun((e) => (e.kind === "observation" ? { ...e, scan } : e));
+  const text = await report(["trial"], "", root);
+  expect(text).not.toContain("untrusted text");
+  expect(text).not.toContain("#untrusted-token");
+  expect(text).toContain('"gap":"unavailable"');
+  expect(evidenceSource(db, root).read(id)).toMatchObject({ verdict: "BLOCKED", digest: "" });
+  expect(readRun(db, "trial").slice(0, -1)).toEqual(entries);
+});
+
+test.each([
+  { problem: "another rule", decision: { expected: "Accessibility label in #panel" } },
+  { problem: "partial approval", decision: { expected: "Accessibility button-name in #panel only" } },
+  { problem: "another source", decision: { source: "Suggestion" } },
+  { problem: "another revision", decision: { revision: "def" } },
+  { problem: "missing snapshot", batch: { snapshot_id: "" } },
+  { problem: "another live Page", decision: { live: { ...markers, route: "/other" } } },
+  { problem: "a child control", batch: { frame: "s1:f1" } },
+  { problem: "no build", batch: { build: "" } },
+  { problem: "mixed checks", batch: { verify_api: true } },
+  { problem: "no scan request", batch: { scan: false } },
+  { problem: "another operation", ops: ["wait"] },
+])("a saved scan with $problem cannot verify a Finding", ({ decision, batch, ops = ["check"] }) => {
+  const { db, root, id } = savedScanRun((original) => {
+    const e = decode(original);
+    if (e.kind === "decision") return { ...e, ...decision };
+    if (e.kind === "batch") return { ...e, ...batch };
+    if (e.kind === "began") return { ...e, ops, binding: { ...e.binding, ...batch } };
+    if (e.kind === "observation")
+      return {
+        ...e,
+        live_checked: true,
+        began: { ...e.began, ops, binding: { ...e.began.binding, ...batch } },
+      };
+    return original;
+  });
+  expect(evidenceSource(db, root).read(id)).toMatchObject({ verdict: "BLOCKED", digest: "" });
+});
+
+test("export refuses to drop a requested advisory scan with no saved result", () => {
+  const { db, root } = workspace();
+  startRun(db, "trial", { ...start, cases: [{ ...order, accessibility: {} }] }, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const id = append([decision, { ...batch, scan: true, snapshot_id: "s1" }]).batch;
+  const p = prepareBatch(db, root, id);
+  expect(p.claim(["check"])).toBe(true);
+  const journey = [captureStep({ op: "check", value: "visible" }, "/items", control(root))];
+  p.observe(result(shot(root)), { journey });
+  append(assess(id));
+  expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe("PASS");
+  expect(() => exportSpec(["spec", "trial"], root)).toThrow(/unsupported browser steps/i);
+});
+
+const contrast = { ...passed, rule: "color-contrast" };
+const mixedRows = [
+  violation,
+  slotted,
+  { ...contrast, hint: "element 15", targets: [15] },
+  ...remaining.slice(0, 2),
+];
+const tooManyViolations = { ...violation, count: 33, targets: positions };
+test.each([
+  [
+    "34 passes with 32 positions",
+    [passSample, { ...passSample, rule: "color-contrast" }, ...remaining.slice(0, 2)],
+    "",
+    "PASS",
+  ],
+  [
+    "last allowed position",
+    [{ ...passed, hint: "element 99999", targets: [99999], count: 999 }, ...remaining],
+    "",
+    "PASS",
+  ],
+  ["unindexed document node", [{ ...passed, hint: "document", targets: [] }, ...remaining], "", "PASS"],
+  [
+    "an unindexed first node in a larger sample",
+    [{ ...passSample, hint: "document", targets: positions.slice(1) }, ...remaining],
+    "",
+    "PASS",
+  ],
+  ["violation", [violation, ...remaining], "", "FAIL"],
+  ["violation alongside a pass", mixedRows, "", "FAIL"],
+  [
+    "pass with manual review",
+    [passed, { ...slotted, outcome: "manual review" }, ...remaining],
+    "",
+    "BLOCKED",
+  ],
+  ["no applicable control", [inactive("button-name"), ...remaining], "", "BLOCKED"],
+  ["33 violations with 32 positions", [tooManyViolations, ...remaining], "truncated", "BLOCKED"],
+  ["timeout", [], "timeout", "BLOCKED"],
+] as const)("a browser scan preserves %s and grades only complete evidence", (_, rules, gap, verdict) => {
+  const t = scanRun({ required: "button-name" }, "document");
+  const scan = { ...documentScan, gap, rules };
+  const id = t.observe(scan);
+  t.finish(id);
+  expect(evaluateRun(t.db, "trial", t.root).results[0]?.verdict).toBe(verdict);
+  expect(evidenceSource(t.db, t.root).read(id)?.verdict).toBe(verdict);
+  expect(readRun(t.db, "trial").at(-2)?.scan).toEqual(scan);
+});
+
+test.each([
+  ["a different scanner", { ...cleanScan, version: "5" }],
+  ["an unknown rule", { ...cleanScan, rules: [{ ...passed, rule: "unrecognized" }, ...remaining] }],
+  ["negative count", { ...cleanScan, rules: [{ ...passed, count: -1 }, ...remaining] }],
+  ["extra fields", { ...cleanScan, raw: true }],
+] as const)("structurally invalid scans keep the claim locked (%s)", (_, scan) => {
+  const t = scanRun();
+  expect(() => t.observe(scan)).toThrow(/Invalid report fields/);
+  const last = readRun(t.db, "trial").at(-1);
+  expect(last).toMatchObject({ kind: "began", ops: ["check"] });
+  expect(() => t.observe(cleanScan)).toThrow(/locked/);
+});
+
+test.each([
+  ["missing scan", undefined, {}, "BLOCKED"],
+  ["wrong route", cleanScan, { matched_route: "/elsewhere" }, "BLOCKED"],
+  ["no picture", cleanScan, { screenshot_path: null }, "BLOCKED"],
+  ["only a gap", { ...cleanScan, gap: "frames omitted" }, {}, "BLOCKED"],
+  ["wrong scope", { ...cleanScan, scope: "#elsewhere", rules: mixedRows }, {}, "BLOCKED"],
+  ["unsent scan", cleanScan, { ok: false, halted: "unsent", steps_completed: 0 }, "BLOCKED"],
+  ["matching violation", { ...cleanScan, rules: mixedRows }, {}, "FAIL"],
+] as const)("later passing scans cannot erase an earlier batch with %s", (_, scan, result, verdict) => {
+  const t = scanRun();
+  t.observe(cleanScan);
+  t.observe(scan, result);
+  const last = t.observe(cleanScan);
+  t.finish(last);
+  expect(evidenceSource(t.db, t.root).read(last)?.verdict).toBe(verdict);
+});
+
+test.each(["UI", "API"])("an invalid scan cannot hide an independent %s contradiction", (kind) => {
+  const api = kind === "API" ? { method: "POST", path: "/items", status: 200 } : undefined;
+  const t = scanRun(undefined, undefined, api);
+  if (api) {
+    const id = t.append({ ...batch, verify_api: true, snapshot_id: "s1" }).batch;
+    const p = prepareBatch(t.db, t.root, id);
+    expect(p.claim(["click"])).toBe(true);
+    p.observe(result(shot(t.root)), { api: { status: 409 } });
+  }
+  const failed = { ok: false, check_failed: true, steps_completed: 0 };
+  const last = t.observe({ ...cleanScan, scope: "#other" }, api ? {} : failed);
+  t.finish(last, api ? {} : { conclusion: "contradiction", actual: "Submit absent" });
+  expect(evidenceSource(t.db, t.root).read(last)?.verdict).toBe("FAIL");
+});
+
+test.each([
+  ["#outer > #inner > dialog", { frames: ["#outer", "#inner"], region: "dialog" }],
+  ["#a > #b > #c > #d > document", { frames: ["#a", "#b", "#c", "#d"] }],
+] as const)("a valid scan in %s keeps its original Finding evidence after import", (scope, area) => {
+  const t = scanRun({ required: "button-name", ...area }, scope);
+  const id = t.observe({ ...cleanScan, scope });
+  t.finish(id);
+  const original = evidenceSource(t.db, t.root).read(id);
+  expect(original).toMatchObject({ verdict: "PASS", digest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  const copy = workspace();
+  shot(copy.root);
+  importRun(copy.db, "trial", readRun(t.db, "trial"));
+  expect(evidenceSource(copy.db, copy.root).read(id)).toEqual(original);
+});

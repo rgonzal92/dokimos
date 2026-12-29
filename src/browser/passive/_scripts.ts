@@ -1,5 +1,5 @@
+import { accessibilityRules } from "../../core/accessibility.ts";
 import { explicitRole } from "../ui/index.ts";
-export const rules = ["button-name", "label", "image-alt", "color-contrast"] as const;
 export const prepare = `
 (() => {
  const selector = REGION, roleOf = ${explicitRole};
@@ -76,7 +76,7 @@ axe.frameMessenger({open(){}, post(){return false}});
  const initial = verify();
  if(initial) return {gap:initial};
  const report = await axe.run(root, {iframes:false, preload:false, elementRef:true,
- runOnly:{type:'rule', values:${JSON.stringify(rules)}}});
+ runOnly:{type:'rule', values:${JSON.stringify(accessibilityRules)}}});
  const rows = [];
  let gap = (root === document ? window.frames.length : root.matches('iframe,frame'))
     || root.querySelector('iframe,frame') ? 'frames omitted' : '';

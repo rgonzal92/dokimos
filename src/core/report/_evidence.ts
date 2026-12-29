@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { applicationBase, knownId } from "../config.ts";
 import { checkpoints, generalPage } from "../general.ts";
 import { uniqueClaim } from "../jira-claims.ts";
+import { snapshotId } from "../operations.ts";
 import { evidenceField } from "../sanitize.ts";
 import { type Batch, type Case, type Decision, requireAdmission, type Start, type Ticket } from "./_types.ts";
 
@@ -16,6 +17,27 @@ export function suggestionRevision(d: Decision, b: Batch, bound = true) {
     knownId(d.revision) &&
     d.revision === b.revision &&
     (!bound || (b.revision_source !== "unknown" && b.revision !== b.build))
+  );
+}
+
+export function confirmedExpectation(d: Decision, b: Batch, label: string) {
+  return (
+    d.rule === "Current" &&
+    ["User", "User this run"].includes(d.source) &&
+    !d.general &&
+    d.expected.split("\n").includes(label) &&
+    (!d.revision || d.revision === b.revision)
+  );
+}
+export function passiveBatch(d: Decision, b: Batch) {
+  return (
+    b.scan !== b.verify_api &&
+    snapshotId.test(b.snapshot_id) &&
+    !b.checks.length &&
+    !b.visit &&
+    !d.intermittent &&
+    !b.navigation &&
+    !b.stability
   );
 }
 

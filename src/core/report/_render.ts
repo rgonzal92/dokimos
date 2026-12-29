@@ -133,7 +133,7 @@ function observed(o: Observation) {
       dimension_mismatch: o.dimension_mismatch,
       last_clean: o.last_clean,
       api: o.api,
-      scan: o.scan,
+      scan: o.scan ?? (b.scan ? { gap: "unavailable" } : undefined),
       stability: o.stability,
       activity: activity(o),
       diagnostics: o.diagnostics,

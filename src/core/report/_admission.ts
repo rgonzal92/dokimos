@@ -1,8 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
+import { scanExpectation } from "../accessibility.ts";
 import { knownId } from "../config.ts";
 import { interaction, snapshotId } from "../operations.ts";
 import { isPrivate, printable } from "../sanitize.ts";
-import { checkDecision } from "./_evidence.ts";
+import { checkDecision, confirmedExpectation, passiveBatch } from "./_evidence.ts";
 import type { ReadImage } from "./_grade.ts";
 import { outcome } from "./_outcomes.ts";
 import {
@@ -156,14 +157,7 @@ function decide(s: State, c: Case, d: Decision) {
   sampling(s, c, d);
 }
 function single(d: Decision, b: Batch, label: string) {
-  ensure(
-    d.rule === "Current" &&
-      ["User", "User this run"].includes(d.source) &&
-      !d.general &&
-      d.expected.split("\n").includes(label) &&
-      (!d.revision || d.revision === b.revision),
-    "Confirm this exact expectation with the user.",
-  );
+  ensure(confirmedExpectation(d, b, label), "Confirm this exact expectation with the user.");
 }
 function stability(d: Decision, b: Batch) {
   ensure(
@@ -184,28 +178,14 @@ function stability(d: Decision, b: Batch) {
 
 function special(c: Case, d: Decision, b: Batch) {
   const { api, accessibility: scan } = c;
-  if (b.scan || b.verify_api)
-    ensure(
-      b.scan !== b.verify_api &&
-        snapshotId.test(b.snapshot_id) &&
-        !b.checks.length &&
-        !b.visit &&
-        !d.intermittent &&
-        !b.navigation,
-      "Use one current Snapshot for a passive check.",
-    );
+  if (b.scan || b.verify_api) ensure(passiveBatch(d, b), "Use one current Snapshot for a passive check.");
   if (b.verify_api) {
     ensure(api, "Declare the API expectation first.");
     single(d, b, `API ${api.method} ${api.path} ${api.status}`);
   }
   if (b.scan) {
     ensure(scan && !isSetup(d), "Declare an accessibility check first.");
-    if (scan.required)
-      single(
-        d,
-        b,
-        `Accessibility ${scan.required} in ${[...scan.frames, scan.region || "document"].join(" > ")}`,
-      );
+    if (scan.required) single(d, b, scanExpectation(scan));
   }
 }
 function liveBinding(c: Case, d: Decision, b: Batch) {
