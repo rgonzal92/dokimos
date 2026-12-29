@@ -2,11 +2,11 @@ import { hash } from "node:crypto";
 import type { ConsoleMessage, Request } from "playwright-core";
 import { fence, isPrivate, mask } from "../../core/sanitize.ts";
 import type { Traffic } from "./_background.ts";
-import { object, operations } from "./_operations.ts";
+import { type Operations, object } from "./_operations.ts";
 
 export type Detail = Record<string, string | number>;
 export type State = {
-  graph: boolean;
+  graph: ReturnType<typeof graphRequest> | undefined;
   fetch: boolean;
   load: boolean;
   assigned: boolean;
@@ -56,11 +56,12 @@ function filename(url: string) {
   const match = /([^/]+)\.(tsx?|jsx?|mjs)$/.exec(url.split(/[?#]/)[0] ?? "");
   return match ? `${label(match[1] ?? "")}.${match[2]}` : "";
 }
-function operation(req: Request) {
-  const [found, ...rest] = operations(req);
-  if (!found || rest.length || (!found.name && found.kind === "unknown"))
-    return { operation: "", operation_kind: "unknown" };
-  return { operation: found.name ? label(found.name) : "anonymous", operation_kind: found.kind };
+export function graphRequest({ batch, entries }: Operations, startup: boolean) {
+  const found = entries.length === 1 ? entries[0] : undefined;
+  const name = found?.name ? label(found.name) : "";
+  const operation_kind = found?.kind ?? "unknown";
+  const operation = !name && operation_kind !== "unknown" ? "anonymous" : name;
+  return { batch, count: entries.length, startup, info: { operation, operation_kind } };
 }
 export function segments(url: string) {
   return new URL(url).pathname
@@ -174,7 +175,7 @@ export class Events {
       reason,
       failure: !failure || /^net::ERR_[A-Z_]{1,60}$/.test(failure) ? failure : "transport failure",
     };
-    if (state.graph) Object.assign(row, operation(req), { message: detail.slice(0, 200) });
+    if (state.graph) Object.assign(row, state.graph.info, { message: detail.slice(0, 200) });
     this.#keep(kind, at, state.phase, row);
   }
 }
@@ -184,19 +185,30 @@ export function endpoint(req: Request) {
   const key = JSON.stringify([req.method(), url.protocol, url.hostname, url.port, url.pathname]);
   return `endpoint ${hash("sha256", key).slice(0, 12)}`;
 }
-export function graph(body: unknown) {
+function graphResult(row: unknown, messages: string[]) {
+  if (!object(row)) return { valid: false, errors: 0 };
+  const list = "errors" in row ? row.errors : [];
+  if (!Array.isArray(list) || ("errors" in row && !list.length)) return { valid: false, errors: 0 };
+  let errors = 0;
+  for (const error of list) {
+    if (!object(error) || typeof error.message !== "string") continue;
+    errors++;
+    if (messages.length < 4) messages.push(preview(error.message));
+  }
+  const data = row.data == null ? errors > 0 : object(row.data);
+  const extensions = !("extensions" in row) || object(row.extensions);
+  return { valid: data && extensions && errors === list.length, errors };
+}
+export function graphReply(body: unknown, expected: State["graph"]) {
   const rows = Array.isArray(body) ? body : [body];
-  if (!rows.length || rows.length > 10000) return;
+  if (!rows.length || rows.length > 10000) return { valid: false, errors: 0, detail: "" };
+  let valid = rows.length === expected?.count && Array.isArray(body) === expected.batch;
   let errors = 0;
   const messages: string[] = [];
   for (const row of rows) {
-    if (!object(row)) return;
-    const list = "errors" in row ? row.errors : [];
-    if (!Array.isArray(list) || (row.data == null ? !list.length : !object(row.data))) return;
-    errors += list.length;
-    for (const error of list.slice(0, 4 - messages.length)) {
-      if (object(error) && typeof error.message === "string") messages.push(preview(error.message));
-    }
+    const entry = graphResult(row, messages);
+    valid &&= entry.valid;
+    errors += entry.errors;
   }
-  return { errors, detail: messages.join(" | ") };
+  return { valid, errors, detail: messages.join(" | ") };
 }

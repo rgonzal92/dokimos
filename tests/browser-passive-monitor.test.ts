@@ -126,9 +126,105 @@ test("child document startup stays with a batch through async scripts and a hist
   await monitor.settle();
   expect(monitor.take().counts).toMatchObject({ graphql_checked: 1, graphql_during_load: 1 });
   monitor.begin("later");
-  await page.frames()[1]?.evaluate(() => history.replaceState({}, "", "/other"));
+  await page.frames()[1]?.evaluate(async () => {
+    history.replaceState({}, "", "/other");
+    await fetch("/gql");
+  });
   await monitor.settle();
-  expect(monitor.take().counts).not.toHaveProperty("frame_load_incomplete");
+  const { counts } = monitor.take();
+  expect(counts.graphql_checked).toBe(1);
+  expect(counts).not.toHaveProperty("graphql_during_load");
+  expect(counts).not.toHaveProperty("frame_load_incomplete");
+});
+
+async function startupDeadline() {
+  let offset = 0;
+  await monitor.close();
+  monitor = new Monitor(page, config(), root, () => Date.now() + offset);
+  monitor.begin("orders", "first", true);
+  serve("/graphql", '{"data":{"ok":true}}', 200, "application/json");
+  return () =>
+    monitor.settle(async (ms) => {
+      offset += ms;
+    });
+}
+
+test.each([false, true])(
+  "a late GraphQL body keeps only its own startup and batch with drain=%s",
+  async (drain) => {
+    const expire = await startupDeadline();
+    const pending = Promise.withResolvers<ServerResponse>();
+    serve("/home", '<script>fetch("/gql").then(r=>r.text())</script>');
+    routes.set("/gql", (res) => {
+      res.writeHead(200, { "content-type": "application/json" }).write('{"data":');
+      pending.resolve(res);
+    });
+    const [headers] = await Promise.all([page.waitForResponse(`${base}/gql`), page.goto(`${base}/home`)]);
+    await expire();
+    if (drain) {
+      const { counts } = monitor.take();
+      expect(counts).toMatchObject({ graphql_checked: 0, graphql_incomplete: 1, incomplete_reading: 1 });
+      expect(counts).not.toHaveProperty("graphql_during_load");
+      monitor.begin("orders", "second", true);
+    }
+    const finished = page.waitForEvent("requestfinished", (r) => r === headers.request());
+    (await pending.promise).end('{"ok":true}}');
+    await finished;
+    await page.evaluate(() => fetch("/graphql").then((r) => r.text()));
+    await monitor.settle();
+    const { counts } = monitor.take();
+    expect(counts).toMatchObject({ graphql_checked: drain ? 1 : 2, graphql_incomplete: 0 });
+    expect(counts.graphql_during_load ?? 0).toBe(drain ? 0 : 1);
+  },
+);
+
+test.each([false, true])(
+  "an overdue child document cannot reopen startup with redirect=%s",
+  async (redirect) => {
+    const expire = await startupDeadline();
+    const pending = Promise.withResolvers<ServerResponse>();
+    serve("/home", '<iframe src="/late"></iframe>');
+    routes.set("/late", pending.resolve);
+    await page.goto(`${base}/home`, { waitUntil: "domcontentloaded" });
+    const reply = await pending.promise;
+    await expire();
+    const finished = page.waitForEvent(
+      "requestfinished",
+      (r) => r.url() === base + (redirect ? "/final" : "/late"),
+    );
+    if (redirect) reply.writeHead(302, { location: "/final" }).end();
+    else reply.writeHead(200, { "content-type": "text/html" }).end("ready");
+    await finished;
+    await page.evaluate(() => fetch("/graphql").then((r) => r.text()));
+    await monitor.settle();
+    const { counts } = monitor.take();
+    expect(counts).toMatchObject({ graphql_checked: 1, graphql_incomplete: 0 });
+    expect(counts).not.toHaveProperty("graphql_during_load");
+  },
+);
+
+test.each([
+  ["main", "/noise/home"],
+  ["child", "/noise/move"],
+] as const)("an ignored %s document still marks the startup of its own GraphQL query", async (kind, path) => {
+  await page.goto(base);
+  await monitor.settle();
+  serve("/noise/home", '<script>fetch("/gql")</script>', 500);
+  routes.set("/noise/move", (res) => res.writeHead(302, { location: "/noise/home" }).end());
+  serve("/gql", '{"data":{"ok":true}}', 200, "application/json");
+  const query = page.waitForResponse(`${base}/gql`);
+  if (kind === "main") await page.goto(base + path);
+  else
+    await page.evaluate((src) => {
+      const frame = document.createElement("iframe");
+      frame.src = src;
+      document.body.append(frame);
+    }, path);
+  await query;
+  await monitor.settle();
+  const { counts, details } = monitor.take();
+  expect(counts).toMatchObject({ graphql_checked: 1, graphql_during_load: 1, http: 0 });
+  expect(details).toEqual([]);
 });
 
 test("unsettled requests and frames block one batch and a late HTTP failure remains unassigned", async () => {
@@ -205,6 +301,24 @@ test("a managed tab is separate from the page, and a tab a person opens stops th
   expect(own.isClosed()).toBe(false);
 });
 const local = (): string => base.replace("127.0.0.1", "localhost");
+test("a foreign frame cannot turn a first-party GraphQL check into startup traffic", async () => {
+  await page.goto(base);
+  await monitor.settle();
+  serve("/gql", '{"data":{"ok":true}}', 200, "application/json");
+  await page.evaluate(async (url) => {
+    const frame = document.createElement("iframe");
+    frame.src = url;
+    await new Promise<void>((resolve) => {
+      frame.onload = () => resolve();
+      document.body.append(frame);
+    });
+    await fetch("/gql");
+  }, `${local()}/foreign`);
+  await monitor.settle();
+  const { counts } = monitor.take();
+  expect(counts.graphql_checked).toBe(1);
+  expect(counts).not.toHaveProperty("graphql_during_load");
+});
 test.each<[string, () => string, Record<string, number>, RegExp]>([
   ["an application page", () => "/orders/42", { tab_closed: 1 }, /^tab \/orders\/:id 200$/m],
   ["a missing page", () => "/gone", { tab_closed: 1 }, /^tab \/gone 404$/m],
@@ -557,6 +671,96 @@ test("handoff counts only new background requests once", async () => {
   expect(monitor.checkpoint()).toEqual({});
 });
 
+const query = { query: "query Inventory { total }" };
+const data = { data: { total: 5 } };
+const failure = { errors: [{ message: "failed for violet sparrow" }] };
+
+async function exchange(request: unknown, response: unknown) {
+  serve("/gql", JSON.stringify(response), 200, "application/json");
+  await page.goto(base);
+  await monitor.settle();
+  await page.evaluate(
+    (body) => fetch("/gql", { method: "POST", body }).then((r) => r.text()),
+    JSON.stringify(request),
+  );
+  await monitor.settle();
+  return monitor.take();
+}
+
+test.each<[string, unknown, unknown]>([
+  ["missing result", [query, query], [failure]],
+  ["extra result", query, [data, failure]],
+  ["single reply to a batch", [query], failure],
+  ["batch reply to a single operation", query, [failure]],
+  ["empty batch", [], failure],
+  ["over 100 requests", Array(101).fill(query), [failure, ...Array(100).fill(data)]],
+  ["oversized request", { ...query, variables: { value: "x".repeat(262144) } }, failure],
+  ["missing operation", [query, null], [data, failure]],
+  ["empty operation", [query, {}], [data, failure]],
+  ["malformed query", { query: "query Broken {" }, failure],
+  ["unknown selection", { ...query, operationName: "Other" }, failure],
+  ["invalid variables", { ...query, variables: [] }, failure],
+  ["invalid persisted operation", { operationName: "not an operation" }, failure],
+  ["malformed persisted query", { operationName: "Inventory", extensions: { persistedQuery: {} } }, failure],
+  ["malformed first result", [query, query], [null, failure]],
+  ["malformed last result", [query, query], [failure, {}]],
+  ["invalid data beside an error", query, { ...failure, data: [] }],
+  ["invalid extensions beside an error", query, { ...failure, extensions: [] }],
+  ["invalid error beside a known one", query, { errors: [null, ...failure.errors] }],
+])("GraphQL %s leaves one gap and keeps the known error", async (_, request, response) => {
+  const seen = await exchange(request, response);
+  expect(seen.counts).toMatchObject({
+    graphql_checked: 0,
+    graphql_incomplete: 1,
+    incomplete_unexpected_shape: 1,
+    graphql_errors: 1,
+  });
+  expect(seen.details).toMatchObject([
+    { kind: "graphql", reason: "unexpected_shape", message: "failed for [withheld]" },
+  ]);
+  expect(JSON.stringify(seen)).not.toMatch(/violet|sparrow/);
+  expect(seen.errors).toHaveLength(1);
+});
+
+test.each<[string, unknown]>([
+  ["missing message", { data: null, errors: [{}] }],
+  ["invalid message", { data: {}, errors: [{ message: 5 }] }],
+  ["invalid error", { errors: [null] }],
+  ["empty error list", { data: {}, errors: [] }],
+  ["empty batch", []],
+  ["too many rows", [failure, ...Array(10000).fill(data)]],
+])("GraphQL reply with %s earns no check or guessed errors", async (_, response) => {
+  const { counts } = await exchange(query, response);
+  expect(counts).toMatchObject({
+    graphql_checked: 0,
+    graphql_incomplete: 1,
+    incomplete_unexpected_shape: 1,
+    graphql_errors: 0,
+  });
+});
+
+test.each<[string, unknown, unknown]>([
+  ["single result", query, data],
+  ["one-item batch", [query], [data]],
+  ["persisted operation", { operationName: "Inventory" }, data],
+  ["persisted hash", { extensions: { persistedQuery: { version: 1, sha256Hash: "a".repeat(64) } } }, data],
+  ["bounded batch", Array(100).fill(query), Array(100).fill(data)],
+  ["mixed batch", [query, { query: "mutation Count { add }" }], [data, data]],
+])("GraphQL %s earns one check per complete reply", async (_, request, response) => {
+  const { counts } = await exchange(request, response);
+  expect(counts).toMatchObject({ graphql_checked: 1, graphql_incomplete: 0, graphql_errors: 0 });
+});
+
+test("two GET query parameters cannot share one GraphQL result", async () => {
+  serve("/gql", JSON.stringify(data), 200, "application/json");
+  await page.goto(base);
+  await page.evaluate(() => fetch("/gql?query={count}&query={total}").then((r) => r.text()));
+  await monitor.settle();
+  const { counts } = monitor.take();
+  expect(counts).toMatchObject({ graphql_checked: 0, graphql_incomplete: 1, incomplete_unexpected_shape: 1 });
+  expect(counts).not.toHaveProperty("graphql_during_load");
+});
+
 test("network details distinguish unfinished from unreadable GraphQL", async () => {
   await page.goto(base);
   routes.set("/slow", () => {});
@@ -791,6 +995,39 @@ test("queries that follow or run beside a slow save are tied to it, not taken fo
   await monitor.settle();
   expect(monitor.take().counts).toMatchObject({ graphql_incomplete: 1 });
 }, 15000);
+test.each([false, true])(
+  "exempt child startup keeps a later checked reply with required=%s",
+  async (required) => {
+    const { send } = await polling('background_operations=["Audit*"]');
+    monitor.begin("orders", "orders", required);
+    serve("/home", '<iframe src="/child"></iframe>');
+    serve(
+      "/child",
+      `<script>
+    fetch("/gql", {method:"POST", body:JSON.stringify({query:"mutation AuditView{log}"})});
+    fetch("/graphql", {method:"POST", body:JSON.stringify({query:"subscription Live{alert}"})});
+  </script>`,
+    );
+    serve("/gql", JSON.stringify(failure), 503, "application/json");
+    await Promise.all([
+      page.waitForResponse(`${base}/gql`),
+      page.waitForResponse(`${base}/graphql`),
+      page.goto(`${base}/home`),
+    ]);
+    await monitor.settle();
+    await send({ query: alerts }, { act: true });
+    const { counts } = monitor.take();
+    expect(counts).toMatchObject({
+      background_failed: 1,
+      graphql_checked: 1,
+      graphql_incomplete: 0,
+      graphql_errors: 0,
+      http: 0,
+    });
+    expect(counts).not.toHaveProperty("graphql_during_load");
+  },
+);
+
 test("listed operations and subscriptions never block, even unfinished, failed or in a required batch", async () => {
   const { send } = await polling('background_operations=["Audit*"]');
   monitor.begin("orders", "orders", true);

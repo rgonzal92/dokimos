@@ -4,9 +4,13 @@ When a batch needs GraphQL evidence, include
    `"graphql_required":true` in that batch. Missing or incomplete
    checks block that Attempt even if later traffic succeeds. Verify the
    intended operation independently. A count alone cannot identify it.
-   In that batch only a listed `background_operations` entry or a subscription
-   stays out of the count. Other polls block it too.
-   The subset `graphql_during_load` cannot prove the required operation.
+   Only operations listed in `background_operations` and subscriptions
+   stay exempt in a required batch. Check other polls like any request.
+   Require `graphql_checked` above `graphql_during_load`. A `goto` alone
+   cannot rely on startup traffic from the main page or a frame.
+   Count one complete reply per request, including a batch of operations.
+   Report known errors from partial replies even with zero checked.
+   These errors cannot prove the intended operation ran.
    Keep `frame_load_incomplete` blocked even if a later read succeeds.
    For a case with `api` or `accessibility`, keep the plan fields in start.
    Confirm required checks for this run separately from any Live Effect.
