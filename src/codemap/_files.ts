@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path";
 import { openDirectory, openRegular, readBounded, readRegular } from "../core/files.ts";
 import { sourceExtension } from "../core/models.ts";
 import { isPrivate, mask } from "../core/sanitize.ts";
-import { oversizedFile, type Repo, type Warning } from "../store/codemap/types.ts";
+import type { Repo, Warning } from "../store/codemap/types.ts";
 
 const skip = new Set([".git", ".dokimos", "node_modules"]);
 const build = new Set(["dist", "build", "bin", "obj", ".venv"]);
@@ -104,15 +104,14 @@ function safeInput(path: string) {
     mask(path) === path
   );
 }
-function read(repo: Repo, path: string, stamps: Map<string, string>, warnings: Warning[]) {
+function read(repo: Repo, path: string, stamps: Map<string, string | null>) {
   const name = resolve(repo.root, path);
   if (!lstatSync(name, { throwIfNoEntry: false })?.isFile()) return;
   const fd = openRegular(name);
   try {
     const info = fstatSync(fd, { bigint: true });
     if (info.size > 32n * 1024n * 1024n) {
-      stamps.set(path, oversizedFile);
-      warnings.push({ repo: repo.id, path, line: 1, reason: oversizedFile });
+      stamps.set(path, null);
       return;
     }
     const bytes = readBounded(fd, Number(info.size));
@@ -169,12 +168,21 @@ function readContract(repo: Repo, path: string, warnings: Warning[]) {
     });
   }
 }
+function skippedPaths(stamps: Map<string, string | null>, repo: string, warnings: Warning[]) {
+  const skipped: string[] = [];
+  for (const [path, stamp] of stamps)
+    if (stamp === null) {
+      skipped.push(path);
+      warnings.push({ repo, path, line: 1, kind: "oversized", reason: "Note: file over 32 MiB skipped" });
+    }
+  return skipped;
+}
 function collect(repo: Repo, paths: string[], warnings: Warning[], cited: ReadonlySet<string>) {
   const files = new Map<string, string>(),
     hashes = new Map<string, string>();
   const contracts = new Map<string, string>();
   const requested = new Set(repo.openapi_files);
-  const stamps = new Map<string, string>();
+  const stamps = new Map<string, string | null>();
   let scip: Buffer | undefined;
   for (const path of paths) {
     const contract =
@@ -190,7 +198,7 @@ function collect(repo: Repo, paths: string[], warnings: Warning[], cited: Readon
       stamps.set(path, doc.hash);
       continue;
     }
-    const result = read(repo, path, stamps, warnings);
+    const result = read(repo, path, stamps);
     if (!result) continue;
     const { bytes, stamp } = result;
     const hash = digest(bytes);
@@ -255,7 +263,7 @@ export function capture(input: Repo, known: boolean, run: Git = git, cited: Read
       line: 0,
       reason: root ? "Note: Git history unavailable" : "Gap: repository unavailable",
     });
-  const skipped = warnings.filter((w) => w.reason === oversizedFile).map((w) => w.path);
+  const skipped = skippedPaths(data.stamps, repo.id, warnings);
   const generation = digest(
     JSON.stringify([repo, root, listed.tracked, stats.head, [...data.hashes], skipped, [...stats.churn]]),
   );

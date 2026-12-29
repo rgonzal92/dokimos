@@ -545,3 +545,18 @@ test("a file growing past the limit during validation still reports a change", (
     expect.objectContaining({ path: "order.tsx", reason: expect.stringContaining("changed during sync") }),
   );
 });
+
+test("oversized files do not consume the list of excluded build files", () => {
+  const { root, file, run } = sample();
+  for (let i = 0; i < 101; i++) {
+    const name = `data${i}.json`;
+    file(name, "");
+    truncateSync(join(root, name), 32 * 1024 * 1024 + 1);
+  }
+  mkdirSync(join(root, "dist"));
+  file("dist/a.ts", "export const value=1;");
+  const { warnings } = run();
+  expect(warnings).toContainEqual(
+    expect.objectContaining({ path: "dist/a.ts", reason: expect.stringContaining("excluded") }),
+  );
+});
