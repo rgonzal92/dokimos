@@ -18,6 +18,7 @@ import { StaleError, type StepObservation, UiError, View } from "./ui/index.ts";
 import { initial, refusal, validateAct } from "./validation.ts";
 
 type Config = ReturnType<typeof loadConfig>;
+class ClientDisconnected extends HealthError {}
 function known(error: unknown): error is Error {
   return error instanceof ApprovalError || error instanceof UiError || error instanceof HealthError;
 }
@@ -203,7 +204,7 @@ export class LivePage {
   }
   #connected() {
     if (this.undrained) throw new HealthError(this.undrained);
-    if (!this.#active()) throw new HealthError("Client disconnected. Never replay an action.");
+    if (!this.#active()) throw new ClientDisconnected("Client disconnected. Never replay an action.");
     if (this.#expiry) throw new HealthError(this.#expiry);
   }
   async #check() {
@@ -211,10 +212,13 @@ export class LivePage {
     await this.#monitor.check();
     this.#connected();
   }
+  #forget() {
+    this.#view.forget();
+    this.#matched = "";
+  }
   drain(reason?: string) {
     if (reason && !this.undrained) this.#view.clear(reason);
-    if (reason) this.#view.forget();
-    if (reason) this.#matched = "";
+    if (reason) this.#forget();
     return this.#monitor.pendingDialogs ? {} : this.#monitor.checkpoint();
   }
   async close() {
@@ -328,16 +332,12 @@ export class LivePage {
     if (e instanceof HealthError || this.#unsafe) {
       const stop_screenshot = await this.#stopped(cmd);
       this.#view.clear();
-      if (this.#unsafe) this.#view.forget();
+      if (this.#unsafe || binding?.sessionMismatch) this.#forget();
       result = { ...initial(), auth_expired: this.expired, steps_completed: prior.steps_completed };
       if (stop_screenshot) result.stop_screenshot = stop_screenshot;
     }
     result.error = summary(e);
-    if (binding?.accessibility) delete result.check_failed;
-    if (binding && !binding.claimed) {
-      if (e instanceof HealthError && e.beforeStep) result.error = e.beforeStep;
-      else if (!(e instanceof UiError || e instanceof ApprovalError)) binding.interrupted = true;
-    }
+    if (binding) interrupted(binding, e, result, cmd);
     if (e instanceof StaleError && cmd.snapshot !== false && !prior.steps_completed)
       result.snapshot = await this.#shot().catch(() => undefined);
     return result;
@@ -358,7 +358,7 @@ export class LivePage {
   }
   #receipt(result: StepResult, binding?: Binding) {
     this.#dialogFailure(result, binding);
-    const data = this.#monitor.take();
+    const data = this.#monitor.take(!binding?.sessionMismatch);
     result.errors_observed = data.errors;
     result.evidence = data.counts;
     if (data.dialogs.length) result.dialogs = data.dialogs;
@@ -376,7 +376,7 @@ export class LivePage {
     const data = this.#receipt(result, binding);
     if (result.snapshot && (result.error || data.errors.length || data.dialogs.length || data.tabs.length))
       result.snapshot = this.#view.expandPartial(result.snapshot);
-    if (!this.#unsafe && !this.undrained) {
+    if (!this.#unsafe && !binding?.sessionMismatch && !this.undrained) {
       const { details, dropped, raw } = data;
       binding?.diagnostics?.({ details, dropped, raw });
       if (journey?.length === count && (!result.error || result.check_failed)) binding?.recorded?.(journey);
@@ -459,6 +459,19 @@ export class LivePage {
   }
 }
 
+function interrupted(binding: Binding, error: unknown, result: StepResult, cmd: Act) {
+  if (binding.accessibility) delete result.check_failed;
+  if (!binding.claimed) {
+    if (error instanceof HealthError && error.beforeStep) result.error = error.beforeStep;
+    else if (!(error instanceof UiError || error instanceof ApprovalError)) binding.interrupted = true;
+  } else if (
+    binding.measured &&
+    error instanceof ClientDisconnected &&
+    cmd.steps.some((s) => interaction(s.op))
+  ) {
+    binding.interrupted = true;
+  }
+}
 function finishBurst(
   db: MapDb,
   pending: (() => StepObservation)[],

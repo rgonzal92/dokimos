@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  checked,
   checkPlan,
   completeSelection,
   confirm,
@@ -173,22 +174,137 @@ test.each([
   },
 );
 
+const apiProof = { method: "POST", path: "/Items/:id/Update", status: 200 };
+const scanProof = { required: "label", region: "#panel" };
+const invalidProof = [
+  ...[
+    "/items/secret",
+    "/login",
+    "/items?view=list",
+    "/items/:id/:id",
+    "/graphql",
+    "/api/GraphQL",
+    "/items/:ID",
+    "/items/:ID/:id",
+    "/items/:ID/:ID",
+    "/items/:Id",
+  ].map((path) => ({
+    field: "API",
+    value: path,
+    proof: { api: { ...apiProof, path } },
+  })),
+  ...[
+    { region: "#privateToken" },
+    { region: "div[id]" },
+    { frames: ["#cookie"] },
+    { frames: ["#a", "#b", "#c", "#d", "#extra"] },
+  ].map((scope) => ({
+    field: "Accessibility",
+    value: scope.region ?? scope.frames?.at(-1) ?? "",
+    proof: { accessibility: { ...scanProof, ...scope } },
+  })),
+];
+test.each(invalidProof)("a new or confirmed case cannot promise $value as proof", ({ proof, field }) => {
+  const item = { ...entry, ...proof };
+  const reason = new RegExp(`Unsupported ${field}`, "i");
+  expect(() => update(plan(), { cases: [item] })).toThrow(reason);
+  const draft = update(plan(), { cases: [{ ...item, status: "UNCONFIRMED" }] });
+  expect(() => confirm(draft, [{ id: "C1", expected: "Allowed", source: "User" }])).toThrow(reason);
+});
+
+test("mixed-case API segments keep their exact spelling and one lowercase :id", () => {
+  const saved = update(plan(), { cases: [{ ...entry, api: apiProof }], rest, final: true });
+  const start = validateStart(select(saved));
+  expect(start.questions).toEqual([
+    "C1: confirm API POST /Items/:id/Update 200 for this run. Approve Live Effects separately.",
+  ]);
+  expect(start.cases[0]).toMatchObject({ api: apiProof, blocked: false });
+});
+
+function withBlockedProof(fields: object) {
+  return update(ticket(), {
+    obligations: [claim],
+    cases: [
+      { ...entry, status: "UNCONFIRMED", obligation_ids: ["AC"], ...fields },
+      { ...entry, id: "C2", steps: "Check status" },
+    ],
+    rest,
+    final: true,
+  });
+}
+
+test.each(invalidProof)(
+  "ticket verification withholds $value and asks for the other proof",
+  ({ proof, field, value }) => {
+    const p = withBlockedProof({ api: apiProof, accessibility: scanProof, ...proof });
+    const visible = field === "API" ? "Accessibility label in #panel" : "API POST /Items/:id/Update 200";
+    const markdown = render(p);
+    expect(markdown).toContain(`**BLOCKED** \`${field} [withheld]\``);
+    expect(markdown).toContain(`**Required proof** \`${visible}\``);
+    expect(markdown).not.toContain(value);
+    const start = validateStart(select(p, { command: "test" }));
+    expect(start.selected).toEqual(["C1", "C2"]);
+    expect(start.questions).toEqual([
+      "Confirm the expected result for C1",
+      `C1: confirm ${visible} for this run. Approve Live Effects separately.`,
+    ]);
+    expect(start.cases[0]).toMatchObject({ id: "C1", blocked: true });
+    expect(start.cases[0]?.[field === "API" ? "api" : "accessibility"]).toBeUndefined();
+    expect(start.cases[0]).toMatchObject(field === "API" ? { accessibility: scanProof } : { api: apiProof });
+    expect(JSON.stringify(start)).not.toContain(value);
+    const result = evaluate(active([start]), () => true);
+    expect(result.results[0]?.verdict).toBe("BLOCKED");
+    expect(result.review.unresolved).toContainEqual([
+      expect.any(String),
+      expect.stringMatching(/C1 is BLOCKED: Unsupported/),
+    ]);
+  },
+);
+
+test.each(["PLANNED", "UNCONFIRMED"])(
+  "a saved %s case with invalid proofs cannot prevent other cases from starting",
+  (status) => {
+    const old = withBlockedProof({
+      api: { ...apiProof, path: "/graphql" },
+      accessibility: { ...scanProof, frames: ["#cookie"] },
+    });
+    const saved = checked({
+      ...old,
+      cases: old.cases.map((c) =>
+        c.id === "C1" ? { ...c, status, rule_confirmed: status === "PLANNED" } : c,
+      ),
+    });
+    const automatic = validateStart(select(saved));
+    expect(automatic.selected).toEqual(["C2"]);
+    expect(automatic.questions).toEqual([]);
+    expect(automatic.cases[0]).toMatchObject({ id: "C1", blocked: true });
+    expect(automatic.gaps).toContain("C1 deferred: Unsupported API proof.");
+    expect(() => select(saved, { named: ["C1"] })).toThrow(/C1 is BLOCKED: Unsupported API proof/);
+    const named = validateStart(select(saved, { named: ["C2"] }));
+    expect(named.selected).toEqual(["C2"]);
+    expect(named.cases).toEqual(automatic.cases);
+    expect(named.advisories[`g${named.gaps.indexOf("C1 deferred: Unsupported API proof.") + 1}`]).toBe(
+      "lead",
+    );
+    const full = validateStart(select(saved, { command: "test" }));
+    expect(full.selected).toEqual(["C1", "C2"]);
+    expect(full.cases[0]).toEqual(automatic.cases[0]);
+    expect(JSON.stringify([automatic, named, full, render(saved)])).not.toMatch(/graphql|cookie/i);
+    const original = saved.cases[0];
+    if (!original?.api) throw new Error("Missing original API proof");
+    original.api.path = "/items/:ID";
+    expect(select(saved).cases[0]?.plan_digest).not.toEqual(automatic.cases[0]?.plan_digest);
+  },
+);
+
 test.each([
-  { path: "/items/secret", region: "#privateToken", frames: [] },
-  { path: "/login", region: "div[id]", frames: [] },
-  { path: "/items/:id/:id", region: "dialog", frames: ["#cookie"] },
-  { path: "/items?view=list", region: "#panel", frames: ["#a", "#b", "#c", "#d", "#extra"] },
-])("private or invalid details stay out of the plan and questions for $path", ({ path, region, frames }) => {
-  const api = { method: "POST", path, status: 200 };
-  const accessibility = { required: "label", region, frames };
-  const p = update(plan(), { cases: [{ ...entry, api, accessibility }], rest, final: true });
-  const markdown = render(p);
-  expect(markdown).toContain("**BLOCKED** `API [withheld]`");
-  expect(markdown).toContain("**BLOCKED** `Accessibility [withheld]`");
-  for (const value of [path, region, ...frames]) expect(markdown).not.toContain(value);
-  const start = select(p);
-  expect(start.questions).toEqual([]);
-  expect(() => validateStart(start)).toThrow("public API path");
+  { api: { ...apiProof, path: "/items/:id/:id" } },
+  { accessibility: { ...scanProof, frames: ["#cookie"] } },
+])("direct starts still reject invalid proof even on a blocked case ($0)", (proof) => {
+  const start = select(final());
+  expect(() =>
+    validateStart({ ...start, cases: start.cases.map((c) => ({ ...c, blocked: true, ...proof })) }),
+  ).toThrow(/public/);
 });
 
 test.each(["UNCONFIRMED", "PLANNED", "BLOCKED"])(

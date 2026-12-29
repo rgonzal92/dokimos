@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { scanExpectation, scanScope } from "../accessibility.ts";
-import { knownId } from "../config.ts";
+import { applicationBase, knownId } from "../config.ts";
 import { pageRoute } from "../endpoints.ts";
 import { interaction } from "../operations.ts";
 import { exceeded } from "../stability.ts";
 import { confirmedExpectation, hasEvidence, passiveBatch, suggestionRevision } from "./_evidence.ts";
+import { isIdentifier } from "./_scope.ts";
 import { type Attempt, activity, isPassive, mismatched, type State, same, sameTarget } from "./_state.ts";
 import type { Assessment, Batch, Case, Decision, Observation, Start } from "./_types.ts";
 
@@ -136,6 +137,9 @@ function eligibleScan(o: Observation, decision: Decision, label: string) {
     passiveBatch(decision, b) &&
     confirmedExpectation(decision, b, label) &&
     !!b.build.trim() &&
+    isIdentifier(b.record) &&
+    !!applicationBase(b.environment) &&
+    (!b.turn || b.turn === b.snapshot_id) &&
     !b.row &&
     !b.frame &&
     (!live || (o.route === live.route && !live.frame_origin && !live.identity && !live.state)) &&

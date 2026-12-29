@@ -29,19 +29,19 @@ export function scanExpectation(check: AccessibilityCheck) {
 export const scannerVersion = "4.14.1";
 const integer = (min: number, max: number) =>
   v.pipe(v.number(), v.safeInteger(), v.minValue(min), v.maxValue(max));
-const sampleSize = 32;
+export const scanLimits = { sampleSize: 32, maxCount: 999, maxPosition: 99999 } as const;
 const row = v.strictObject({
   rule: v.picklist(accessibilityRules),
   outcome: v.picklist(["violation", "manual review", "passed", "inapplicable"]),
   impact: v.picklist(["critical", "serious", "moderate", "minor", "none"]),
-  count: integer(0, 999),
+  count: integer(0, scanLimits.maxCount),
   hint: v.pipe(v.string(), v.regex(/^(document|element [1-9][0-9]{0,4})$/)),
-  targets: v.pipe(v.array(integer(1, 99999)), v.maxLength(sampleSize)),
+  targets: v.pipe(v.array(integer(1, scanLimits.maxPosition)), v.maxLength(scanLimits.sampleSize)),
 });
 function validPositions({ targets, count, outcome, hint }: v.InferOutput<typeof row>, complete: boolean) {
   if (targets.length > count || new Set(targets).size !== targets.length) return false;
   if (complete && outcome === "violation" && targets.length !== count) return false;
-  if (hint === "document") return !count || targets.length < Math.min(count, sampleSize);
+  if (hint === "document") return !count || targets.length < Math.min(count, scanLimits.sampleSize);
   return hint === `element ${targets[0]}`;
 }
 const summary = v.strictObject({

@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as v from "valibot";
@@ -11,7 +11,7 @@ import { personalStorage } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { stabilityResult } from "../src/core/stability.ts";
 import { connectLedger } from "../src/store/db.ts";
-import { evaluateRun, finishRun, readRun, record, startRun } from "../src/store/report.ts";
+import { evaluateRun, finishRun, prepareBatch, readRun, record, startRun } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
 import { reviewGeneral } from "./general-qa.ts";
 
@@ -60,10 +60,11 @@ main { position:relative; height:70vh; margin-top:120px; background:navy; color:
 })();
 </script>`;
 
-async function serve(body: string) {
+async function serve(body: string, pressed?: (response: ServerResponse) => void) {
   const requests: string[] = [];
   const server = createServer((req, res) => {
     requests.push(req.url ?? "");
+    if (req.url === "/pressed" && pressed) return pressed(res);
     res.writeHead(200, { "content-type": "text/html" }).end(body);
   });
   server.listen(0, "127.0.0.1");
@@ -172,9 +173,14 @@ async function benchmark(shared: boolean, check: (value: string, on: boolean) =>
   console.log(JSON.stringify({ shared, baseline: summarize(baseline), stability: summarize(enabled) }));
 }
 
-async function trial(shared: boolean, expected: "Render" | "Interact", body: string) {
+async function trial(
+  shared: boolean,
+  expected: "Render" | "Interact",
+  body: string,
+  pressed?: (response: ServerResponse) => void,
+) {
   const workspace = mkdtempSync(join(tmpdir(), "qa-"));
-  const { server, requests, app } = await serve(body);
+  const { server, requests, app } = await serve(body, pressed);
   const client = new Browser(workspace);
   onTestFinished(async () => {
     await client.close();
@@ -197,7 +203,7 @@ async function trial(shared: boolean, expected: "Render" | "Interact", body: str
   onTestFinished(() => {
     run.db.close();
   });
-  return { client, requests, ...run };
+  return { client, workspace, requests, ...run };
 }
 
 function interactionPage(children: number) {
@@ -278,6 +284,53 @@ test.each([
     expect(final.result?.ok, JSON.stringify(final)).toBe(true);
     expect(assess(run_id)).toBe(blocked ? "BLOCKED" : "PASS");
     expect(requests).toEqual(blocked ? ["/items"] : ["/items", "/pressed"]);
+    finishRun(db, "trial");
+  },
+  30000,
+);
+
+test.each([false, true])(
+  "a disconnect after a measured click records an uncertain effect and refuses replay (shared %s)",
+  async (shared) => {
+    const pressed = Promise.withResolvers<ServerResponse>();
+    const { client, workspace, requests, db, issue } = await trial(
+      shared,
+      "Interact",
+      interactionPage(0),
+      pressed.resolve,
+    );
+    const { snapshot_id, target } = await ready(client);
+    const run_id = issue(true);
+    const command = v.parse(act, { run_id, snapshot_id, snapshot: false, steps: [{ op: "click", target }] });
+    const pending = client.execute(command);
+    const response = await Promise.race([pressed.promise, pending.then(() => undefined)]);
+    if (!response) throw new Error("Click did not reach the application");
+    try {
+      expect(readRun(db, "trial").at(-1)).toMatchObject({
+        kind: "began",
+        binding: { batch: run_id, stability: true },
+      });
+      expect(() => prepareBatch(db, workspace, run_id)).toThrow(/Never replay/);
+    } finally {
+      const closing = client.close();
+      response.end();
+      await closing;
+    }
+    const interrupted = await pending;
+    if (shared) expect(interrupted.error).toContain("Never replay");
+    else {
+      expect(interrupted.result).toMatchObject({ ok: false, error: expect.stringMatching(/disconnected/) });
+      expect(interrupted.result?.halted).toBeUndefined();
+    }
+    await expect
+      .poll(() => readRun(db, "trial").at(-1), { timeout: 8000 })
+      .toMatchObject({
+        kind: "observation",
+        error: "execution",
+        began: { binding: { batch: run_id, stability: true }, ops: ["click"] },
+      });
+    expect(() => prepareBatch(db, workspace, run_id)).toThrow(/Never replay/);
+    expect(requests).toEqual(["/items", "/pressed"]);
     finishRun(db, "trial");
   },
   30000,

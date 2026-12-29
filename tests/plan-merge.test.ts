@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
-import { confirm, seed, select, update } from "../src/core/plan/index.ts";
+import { checked, confirm, seed, select, update } from "../src/core/plan/index.ts";
 import { render } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { savePlan } from "../src/store/plans.ts";
@@ -295,32 +295,43 @@ test("a named refusal identifies only a known blocker with bounded, fenced evide
   expect(cli("start", "--run", "trial", "--cases", "C1")).toContain('"selected":["C1"]');
 });
 
-test("reviewing a ticket blocker still allows only read-only Prerequisites without a verdict", () => {
-  const env = workspace();
-  const plan = seed("items", "ABC-1", {}, { build: "demo", now: 1, ticket: "ABC-1" });
-  const saved = update(plan, {
-    obligations: [{ id: "A", text: entry.expected, origin: "jira" }],
-    cases: [{ ...entry, status: "BLOCKED", reason: "Missing role" }],
-    final: true,
-  });
-  startRun(env.db, "trial", select(saved, { command: "test" }), env.cwd);
-  record(
-    env.db,
-    "trial",
-    {
-      kind: "review",
-      source: "user",
-      item: "g1",
-      resolved: ["C1 is BLOCKED: Missing role"],
-      reference: "User confirmation",
-      evidence: "Viewer granted",
-    },
-    { workspace: env.cwd },
-  );
-  expect(() => complete(env)).toThrow("The case is blocked.");
-  expect(() => complete(env, { rule: "Prerequisite" })).toThrow("Setup cannot earn a verdict.");
-  const result = evaluateRun(env.db, "trial", env.cwd);
-  expect(result.review.unresolved).toEqual([]);
-  expect(result.results.map((r) => [r.c.id, r.verdict])).toEqual([["C1", "BLOCKED"]]);
-  expect(render("trial", result).summary.verdict).toBe("BLOCKED");
-});
+test.each([
+  { reason: "Missing role", proof: {} },
+  { reason: "Unsupported API proof.", proof: { api: { method: "POST", path: "/graphql", status: 200 } } },
+  {
+    reason: "Unsupported accessibility scope.",
+    proof: { accessibility: { region: "#cookie", required: "label" } },
+  },
+])(
+  "reviewing a ticket blocker still allows only read-only Prerequisites without a verdict ($reason)",
+  ({ reason, proof }) => {
+    const env = workspace();
+    const plan = seed("items", "ABC-1", {}, { build: "demo", now: 1, ticket: "ABC-1" });
+    const saved = update(plan, {
+      obligations: [{ id: "A", text: entry.expected, origin: "jira" }],
+      cases: [reason === "Missing role" ? { ...entry, status: "BLOCKED", reason } : entry],
+      final: true,
+    });
+    const historical = checked({ ...saved, cases: saved.cases.map((c) => ({ ...c, ...proof })) });
+    startRun(env.db, "trial", select(historical, { command: "test" }), env.cwd);
+    record(
+      env.db,
+      "trial",
+      {
+        kind: "review",
+        source: "user",
+        item: "g1",
+        resolved: [`C1 is BLOCKED: ${reason}`],
+        reference: "User confirmation",
+        evidence: "Viewer granted",
+      },
+      { workspace: env.cwd },
+    );
+    expect(() => complete(env)).toThrow("The case is blocked.");
+    expect(() => complete(env, { rule: "Prerequisite" })).toThrow("Setup cannot earn a verdict.");
+    const result = evaluateRun(env.db, "trial", env.cwd);
+    expect(result.review.unresolved).toEqual([]);
+    expect(result.results.map((r) => [r.c.id, r.verdict])).toEqual([["C1", "BLOCKED"]]);
+    expect(render("trial", result).summary.verdict).toBe("BLOCKED");
+  },
+);

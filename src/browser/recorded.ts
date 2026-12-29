@@ -110,7 +110,7 @@ async function perform(live: LivePage, request: Request, workspace: string, rece
   const out = await live.executeRecorded(single, bound);
   const r = out.result;
   if (!r) throw new Error();
-  const safety = r.auth_expired || live.stopped || live.unverified;
+  const safety = r.auth_expired || live.stopped || live.unverified || bound.sessionMismatch;
   if (!bound.claimed) {
     const reason = safety ? "safety" : bound.interrupted ? "execution" : "preflight";
     return {

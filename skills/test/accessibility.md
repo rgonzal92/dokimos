@@ -28,8 +28,14 @@ decision from User or User this run. Put the exact label on its own line in
 
 Review the screenshot and the numbered elements in the private Run Report.
 Dokimos rechecks the original Ref, Page and any required live conditions,
-including account, Agency, role and readiness. Stop if they change. A
-changed state or missing screenshot leaves the Attempt BLOCKED.
+including account, Agency, role and readiness. An account, Agency or role
+change during the scan stops the run. A detected Page change or missing
+screenshot leaves the Attempt BLOCKED.
+
+A failed UI Check withholds the scan. The Run Report can show the same
+`changed state` label even when the Page stayed stable. In that case,
+`check_failed` and the verified picture can still prove a UI contradiction.
+Never use the withheld scan as evidence.
 
 Report advice and its Gaps separately. A missing region, skipped frame,
 timeout or truncated scan can leave an independently verified UI Check
