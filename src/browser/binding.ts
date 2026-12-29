@@ -6,7 +6,7 @@ import { isPrivate } from "../core/sanitize.ts";
 import type { Stability } from "../core/stability.ts";
 import { ApprovalError, type Approvals, type Preparation } from "./approval.ts";
 import type { AccessibilityCheck, ApiCheck, ApiResult, Monitor, ScanResult } from "./passive/index.ts";
-import type { Act } from "./types.ts";
+import type { Act, Step } from "./types.ts";
 import type { View } from "./ui/index.ts";
 
 type Marker = [string, string];
@@ -78,6 +78,14 @@ export async function matching(root: Locator, markers: Marker[], row = false) {
     { timeout: 1000 },
   );
 }
+async function verifyOrigin(frame: Locator, expected?: string) {
+  if (expected)
+    ensure(
+      (await frame.count()) === 1 &&
+        (await frame.evaluate((el) => el.ownerDocument.location.origin, undefined, { timeout: 500 })) ===
+          expected,
+    );
+}
 async function inFrame(frame: Locator, row: Locator) {
   const handle = await row.elementHandle({ timeout: 500 });
   try {
@@ -137,8 +145,7 @@ export class DispatchGuard {
     await verify(body, [live.account, live.agency, live.role]);
     const frame = p.frame ? await this.#view.frame(p.frame) : body;
     ensure(!!live.frame_origin === !!p.frame && (!p.frame || /^s\d+:f\d+$/.test(p.frame)));
-    if (live.frame_origin)
-      ensure((await frame.evaluate((el) => el.ownerDocument.location.origin)) === live.frame_origin);
+    await verifyOrigin(frame, live.frame_origin);
     await verify(frame, [live.ready, ...(live.flags ?? []), ...(live.settings ?? [])]);
     if (!after) await this.#view.validate(row);
     const root = this.#view.root(row);
@@ -151,35 +158,37 @@ export class DispatchGuard {
       const control = await this.#view.inspect(step);
       ensure(control.role === "button" && control.name === c.button);
       const button = root.getByRole("button", { name: c.button, exact: true });
-      ensure((await button.count()) === 1 && (await button.isVisible()) && (await button.isEnabled()));
+      ensure(
+        (await button.count()) === 1 &&
+          (await button.isVisible()) &&
+          (await button.isEnabled({ timeout: 500 })),
+      );
       ensure(/\b(?:On|Off)\s+v\d+\b/i.test(await button.innerText({ timeout: 500 })) === !!c.shared);
       sameGrants(change);
     }
   }
-  #target(cmd: Act, binding: Binding) {
-    const s = cmd.steps[0];
-    if (binding.checks && s?.op === "goto" && s.target) {
+  #target(s: Step, binding: Binding) {
+    if (binding.checks && s.op === "goto" && s.target) {
       const target = new URL(s.target, binding.checks.batch.environment);
       ensure(target.origin === new URL(binding.checks.batch.environment).origin);
       return normalizeRoute(target.pathname);
     }
     return this.#route();
   }
-  async #preflight(cmd: Act, binding: Binding) {
+  async #preflight(cmd: Act, binding: Binding, step = cmd.steps[0], admission = false) {
     const checks = binding.checks;
     if (!checks) return;
     const { batch: b, decision: d } = checks;
     if (b.snapshot_id) ensure(cmd.snapshot_id === b.snapshot_id, "Use the approved Snapshot.");
     if (b.navigation) {
-      const step = cmd.steps[0];
       ensure(step && new URL(this.#page.url()).pathname === b.navigation.path);
       const info = await this.#view.inspect(step);
       ensure(info.main && `role:${info.role}:${info.name}` === b.navigation.target);
       ensure(await this.#view.nonWriting(step), "Use a single verified navigation outside a form.");
     }
-    if (d.live && !binding.change) await this.#bound(cmd, binding, false);
+    if (d.live && !binding.change) await this.#bound(cmd, binding, admission ? "admit" : "dispatch");
   }
-  async #bound(cmd: Act, binding: Binding, after: boolean) {
+  async #bound(cmd: Act, binding: Binding, phase: "admit" | "dispatch" | "after") {
     const checks = binding.checks;
     ensure(checks);
     const { batch: b, decision: d } = checks;
@@ -196,26 +205,24 @@ export class DispatchGuard {
       : b.frame
         ? await this.#view.frame(b.frame)
         : body;
-    if (live.frame_origin)
-      ensure((await frame.evaluate((el) => el.ownerDocument.location.origin)) === live.frame_origin);
-    await verifyComponent(frame, live, d, after);
+    await verifyOrigin(frame, live.frame_origin);
+    await verifyComponent(frame, live, d, phase === "admit");
     if (b.row) {
       ensure(live.identity && live.state);
-      if (!after) await this.#view.validate(b.row);
+      if (phase !== "after") await this.#view.validate(b.row);
       const row = this.#view.root(b.row);
       await inFrame(frame, row);
       await verify(row, [live.identity, live.state], true);
     }
   }
-  async #admit(cmd: Act, binding: Binding) {
-    const route = this.#target(cmd, binding);
+  async #verify(cmd: Act, binding: Binding, step = cmd.steps[0], admission = false) {
+    ensure(step);
+    const route = this.#target(step, binding);
     ensure(
       route &&
         (binding.checks?.transitionRead || binding.pages.some((p) => pageRoute(p) === pageRoute(route))),
       "Verify this check on a Page from its case.",
     );
-    const step = cmd.steps[0];
-    ensure(step);
     if (binding.accessibility || binding.api) {
       ensure(
         !binding.change &&
@@ -232,8 +239,12 @@ export class DispatchGuard {
       );
       ensure((await this.#view.inspect(step)).main, "Use a current main-frame Ref.");
     }
-    await this.#preflight(cmd, binding);
+    await this.#preflight(cmd, binding, step, admission);
     if (binding.change) await this.#record(cmd, binding.change, false);
+    return route;
+  }
+  async #admit(cmd: Act, binding: Binding) {
+    const route = await this.#verify(cmd, binding, cmd.steps[0], true);
     await this.#monitor.check();
     if (binding.change) sameGrants(binding.change);
     binding.claimed = binding.claim(cmd.steps.map((s) => s.op));
@@ -242,9 +253,10 @@ export class DispatchGuard {
     this.#view.spend(cmd.steps);
     return route;
   }
-  async run(cmd: Act, binding: Binding, action: () => Promise<void>, unsent: () => boolean) {
+  async run(cmd: Act, binding: Binding, execute: () => Promise<void>, unsent: () => boolean) {
     const initial = this.#page.url();
     const route = await this.#admit(cmd, binding);
+    const action = () => this.#view.withBinding((step) => this.#verify(cmd, binding, step), execute);
     if (binding.api) {
       const result = await this.#monitor.observeApi(binding.api, route, action);
       binding.status(result);
@@ -272,12 +284,12 @@ export class DispatchGuard {
     if (unsent()) return;
     if (binding.change) await this.#record(cmd, binding.change, true);
     else if (binding.checks?.decision.live || binding.checks?.batch.visit)
-      await this.#bound(cmd, binding, true);
+      await this.#bound(cmd, binding, "after");
     if (binding.checks) binding.checks.verified = true;
   }
 }
 
-async function verifyComponent(frame: Locator, live: Live, d: Decision, after: boolean) {
+async function verifyComponent(frame: Locator, live: Live, d: Decision, admission: boolean) {
   const sample = d.intermittent;
   const markers = [live.ready, ...live.settings, ...live.flags, ...(live.comparison ?? [])];
   if (live.release) markers.push(live.release);
@@ -285,7 +297,7 @@ async function verifyComponent(frame: Locator, live: Live, d: Decision, after: b
     const [sel, value] = sample.generation;
     const generation = String(Number(value) + d.offset);
     ensure(/^[#.]?[a-zA-Z_][\w-]{0,79}$/.test(sel));
-    if (!after)
+    if (admission)
       await frame
         .locator(sel)
         .filter({ hasText: new RegExp(`^\\s*${generation}\\s*$`) })

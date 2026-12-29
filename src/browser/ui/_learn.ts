@@ -1,5 +1,8 @@
+import type { ElementHandle } from "playwright-core";
 import type { Locator as Saved } from "../../core/models.ts";
 import { sourceLocator } from "../../core/sanitize.ts";
+import { framePath } from "./_frame-path.ts";
+import { UiError } from "./_types.ts";
 import { identity } from "./_validate.ts";
 
 export const rows = "tr,li,[role=row],[role=listitem]";
@@ -12,6 +15,17 @@ export function attributes(el: Element, selector: string) {
       !!el.closest("button,[role=button]") &&
       /^\d+\s+/.test((el.closest("button,[role=button]") as HTMLElement).textContent?.trim()),
   };
+}
+export async function verifyLearning(node: ElementHandle<Element>, anchor: Saved | null, frame?: string) {
+  if (frame && (await framePath(node)) !== frame) throw new UiError("Frame changed. Take a fresh Snapshot.");
+  if (!anchor) return;
+  const { row, testid, selector } = await node.evaluate(attributes, rows);
+  if (
+    row ||
+    (anchor.test_id && anchor.test_id !== testid) ||
+    (anchor.stable_selector?.startsWith("#") && anchor.stable_selector !== selector)
+  )
+    throw new UiError("Control changed. Take a fresh Snapshot.");
 }
 export function learn(
   id: number,
