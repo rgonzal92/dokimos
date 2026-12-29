@@ -7,6 +7,7 @@ import { routeHash } from "../_capture.ts";
 import type { Act, Snapshot, Step } from "../types.ts";
 import { changes } from "./_compact.ts";
 import { Documents } from "./_documents.ts";
+import { bounded } from "./_script.ts";
 import { controlFor, entered, identities, type Row, render, type Token, type Tree } from "./_tree.ts";
 import { type Config, StaleError, UiError } from "./_types.ts";
 export const ref = /^s\d+:(?:f\d+(?:e\d+)?|e\d+)$/;
@@ -17,7 +18,7 @@ function address(frame: Frame) {
 export type PinnedAddress = () => readonly Frame[];
 async function approved(frame: Frame, app: Config["app"]) {
   const url = frame.url();
-  const origin = await frame.evaluate("self.origin");
+  const origin = await bounded(1000, frame.evaluate("self.origin"));
   const inherited = /^about:(?:srcdoc|blank)(?:[#?]|$)/.test(url);
   if (
     typeof origin !== "string" ||

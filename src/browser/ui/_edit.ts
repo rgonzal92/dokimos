@@ -70,7 +70,11 @@ export async function observe(
   const seen = (await retained(node, watch, cross)) as Watch;
   return {
     node,
-    matches: (value: string) => seen.evaluate((w, v) => w.matches(v), value).catch(() => false),
+    matches: (value: string) =>
+      bounded(
+        1000,
+        seen.evaluate((w, v) => w.matches(v), value),
+      ).catch(() => false),
     deliver: (text: boolean, act: () => Promise<void>) => deliver(node, seen, text, act, end, address),
     active: (edit = false, selection = false) => active(node, seen, edit, selection, address, !!cross),
     async position(options: Preparation) {

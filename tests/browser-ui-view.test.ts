@@ -505,32 +505,52 @@ test.each([
   expect(await frame.locator("input").last().inputValue()).toBe("");
   expect(await page.title()).toBe("");
 });
-test.each(["main", "nested"])("a %s search Ref survives its own keystrokes and filtering", async (mode) => {
-  const { run, fill, frame } =
-    mode === "nested"
-      ? await embedded(mode)
-      : await (async () => {
-          const { run, page, shot } = await live(
-            '<input type=search aria-label=Find oninput="results.textContent=this.value.length"><div id=results></div>',
-          );
-          return { run, fill: { target: `s1:${token(await shot(), "searchbox Find")}` }, frame: page };
-        })();
-  const target = fill.target;
-  await run([
-    { op: "click", target },
-    ...["a", "b", "c"].map((value) => ({ op: "press" as const, target, value })),
-  ]);
-  expect(await frame.locator("input").last().inputValue()).toBe("abc");
-});
+test.each(["search", "nested", "email", "tel", "url"])(
+  "the %s Ref survives its own keystrokes and filtering",
+  async (mode) => {
+    const { run, fill, frame } =
+      mode === "nested"
+        ? await embedded(mode)
+        : await (async () => {
+            const { run, page, shot } = await live(
+              `<input type=${mode} aria-label=Find oninput="results.textContent=this.value.length"><div id=results></div>`,
+            );
+            return {
+              run,
+              fill: {
+                target: `s1:${token(await shot(), mode === "search" ? "searchbox Find" : "textbox Find")}`,
+              },
+              frame: page,
+            };
+          })();
+    const target = fill.target;
+    await run([
+      { op: "click", target },
+      ...["a", "b", "c"].map((value) => ({ op: "press" as const, target, value })),
+    ]);
+    expect(await frame.locator("input").last().inputValue()).toBe("abc");
+  },
+);
 test.each([
+  "capture",
   "this.value='changed'",
   "this.setAttribute('aria-label','Changed')",
   "this.replaceWith(this.cloneNode())",
   "history.pushState(null,'','/other')",
 ])("a key cannot refresh a changed search field (%s)", async (handler) => {
   const { page, shot, run } = await live(
-    `<input type=search aria-label=Find onkeydown="document.title+=event.key" oninput="${handler}">`,
+    `<input type=search aria-label=Find onkeydown="document.title+=event.key" oninput="${handler === "capture" ? "" : handler}">`,
   );
+  if (handler === "capture")
+    await page.evaluate(() => {
+      window.addEventListener(
+        "input",
+        (event) => {
+          if (event.target instanceof HTMLInputElement) event.target.value = "changed";
+        },
+        true,
+      );
+    });
   const target = `s1:${token(await shot(), "searchbox Find")}`;
   await expect(
     run([
@@ -539,6 +559,22 @@ test.each([
     ]),
   ).rejects.toThrow();
   expect(await page.title()).toBe("a");
+});
+test("a frame that cannot confirm its origin times out before a click", async () => {
+  const { run, fill, frame } = await embedded("", 'onclick="document.title=1"');
+  await frame.evaluate(() => {
+    Object.defineProperty(window, "origin", { get: () => new Promise(() => {}) });
+  });
+  await expect(run([{ op: "click", target: fill.target }])).rejects.toThrow(/timed out/);
+  expect(await frame.title()).toBe("");
+});
+test("typing verifies edits at the caret including deletion", async () => {
+  const { page, shot, run } = await live("<input type=search aria-label=Find>");
+  const target = `s1:${token(await shot(), "searchbox Find")}`;
+  await run(
+    ["a", "b", "ArrowLeft", "c", "Backspace", "d"].map((value) => ({ op: "press" as const, target, value })),
+  );
+  expect(await page.locator("input").inputValue()).toBe("adb");
 });
 test("unapproved frames reject gestures through the frame, its owner and its controls", async () => {
   const { run, fill, frame } = await embedded("unapproved");
