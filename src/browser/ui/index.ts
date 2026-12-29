@@ -37,7 +37,7 @@ export class View {
     this.#options = options;
     this.#refs = new Refs(page, nextId, () => this.#guard.edits.reset());
     this.#controls = new Controls(this.#refs, map, cfg, options, () => this.#steps);
-    this.#guard = new Guard(this.#refs, this.#controls, options, cfg.browser.wait_timeout_seconds * 1000);
+    this.#guard = new Guard(this.#refs, this.#controls, options, cfg);
   }
   async snapshot(cmd: Snapshot, compact = false) {
     return this.#field.snapshot(

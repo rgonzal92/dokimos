@@ -54,7 +54,8 @@ const selected = `el => {
     if (el.selectionStart == null) return selection?.toString() === el.value;
     return el.selectionStart === 0 && el.selectionEnd === el.value.length;
 }`;
-const identity = String.raw`el => {
+const identity = String.raw`(el, boundary) => {
+    let depth = 0;
     const checks = [], ancestors = [];
     const address = doc => doc.location.origin + doc.location.pathname + (${routeHash})(doc.location.hash);
     for (let at=el; at;) {
@@ -66,8 +67,12 @@ const identity = String.raw`el => {
         if (node.parentElement || root.host) at = node.parentElement || root.host;
         else {
             const owner = node.ownerDocument, win = owner.defaultView, path = address(owner);
-            if (!win || (win !== win.top && !win.frameElement)) return () => false;
+            if (!win || (boundary && (win.origin !== boundary.origin ||
+                owner.location.origin !== boundary.origin))) return () => false;
             at = win.frameElement;
+            depth++;
+            if (!at && win !== win.top && boundary?.depth !== depth) return () => false;
+            if (boundary && (win === win.top || depth > boundary.depth)) return () => false;
             checks.push(() => win.document === owner && address(owner) === path);
         }
     }
@@ -185,6 +190,7 @@ export const pin = `rule => {
 }`;
 export const sampleRaf = `pin => new Promise(done => requestAnimationFrame(() => { const a = pin.sample(); requestAnimationFrame(() => { const b = pin.sample(); if (a && b && a.group_end !== b.group_end) b.group_end = 'unknown'; done(a && b); }); }))`;
 export const focused = `(el, owner) => {
+    if (owner?.origin && owner.origin !== el.ownerDocument.defaultView.origin) return null;
     if (!(${usable})(el) || (!owner && el.matches('body,html,iframe,frame'))) return null;
     if (el.shadowRoot?.activeElement || !el.ownerDocument.hasFocus()) return false;
     for (let at = el, depth = 0; at && depth < 128; depth++) {
@@ -219,8 +225,8 @@ const delivery = `(el, current, text, valid) => {
     }
     return {cancel, finish: () => { stop.abort(); return !redirected; }};
 }`;
-export const watch = `el => {
-    const form = el.form, root = el.getRootNode(), type = el.type, intact = (${identity})(el);
+export const watch = `(el, boundary) => {
+    const form = el.form, root = el.getRootNode(), type = el.type, intact = (${identity})(el, boundary);
     const before = end => performance.timeOrigin + performance.now() < end;
     let start;
     const started = new Promise(resolve => { start = resolve; });
@@ -243,7 +249,7 @@ export const watch = `el => {
         finish: () => sending.finish(),
         inspect: !el.shadowRoot && !el.matches('input,textarea,button,select,a'),
         guarded: async ({value, end}) => {
-            try { return await (${move})(el, value, current, start, () => before(end)); }
+            try { return !boundary && await (${move})(el, value, current, start, () => before(end)); }
             finally { start(false); }
         },
         position: async ({focus, edit, end}) => {

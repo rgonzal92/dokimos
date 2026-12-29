@@ -435,6 +435,73 @@ test("an input check attached during focus can still cancel a later entry", asyn
   expect(await page.locator("input").last().inputValue()).toBe("");
 });
 
+async function embedded(mode = "", action = "") {
+  const child = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    if (req.url === "/nested") return void res.end('<iframe src="/devices"></iframe>');
+    res.end(`<form onsubmit="event.preventDefault();document.title+='wrong'">
+      <input id=other onkeydown="document.title+='wrong'" oninput="document.title+='wrong'"></form>
+      <form onsubmit="event.preventDefault();document.title+='submit'">
+      <input type=search aria-label="Search devices" oninput="document.title+='edit'"
+      onkeydown="document.title+='key'" ${action}><button>Go</button></form>`);
+  });
+  await new Promise<void>((resolve) => child.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => {
+    child.closeAllConnections();
+    child.close();
+  });
+  const address = child.address();
+  if (!address || typeof address === "string") throw new Error();
+  const host = `127.0.0.1:${address.port}`;
+  const sandbox = mode === "opaque" ? 'sandbox="allow-scripts allow-forms"' : "";
+  const path = ["sign-in", "nested"].includes(mode) ? mode : "devices";
+  const { page, shot, run } = await live(
+    `<input autofocus aria-label=Street onkeydown="document.title+='wrong'">
+    <iframe ${sandbox} src="http://${host}/${path}"></iframe>
+    <script>onmessage = () => history.pushState(null,"","/changed")</script>`,
+    mode === "unapproved" ? "" : `allowed_hosts=["${host}"]`,
+  );
+  const frame = page.frames().at(-1);
+  if (!frame) throw new Error("Missing child frame");
+  const target = `s1:${token(await shot(), "searchbox Search devices")}`;
+  expect(target).toMatch(/^s1:f\d+e\d+$/);
+  const fill = { op: "fill", target, value: "North" } as const;
+  const press = { op: "press", value: "Enter" } as const;
+  return { page, frame, run, fill, press };
+}
+test.each([
+  ["first fill", "edit"],
+  ["nested", "edit"],
+  ["targeted Enter", "keysubmit"],
+  ["held Enter", "editkeysubmit"],
+])("an approved embedded application receives %s once through its field Ref", async (kind, events) => {
+  const { page, frame, run, fill, press } = await embedded(kind);
+  const key = kind === "targeted Enter";
+  await run(key ? [{ ...press, target: fill.target }] : kind === "held Enter" ? [fill, press] : [fill]);
+  expect(await frame.title()).toBe(events);
+  expect(await frame.locator("input").last().inputValue()).toBe(key ? "" : "North");
+  expect(await page.title()).toBe("");
+});
+test.each([
+  ["opaque", ""],
+  ["unapproved", ""],
+  ["sign-in", ""],
+  ["later fill", ""],
+  ["focus redirect", 'onfocus="other.focus()"'],
+  ["input redirect", 'onbeforeinput="other.focus()"'],
+  ["owner changed", "onfocus=\"parent.postMessage('move','*')\""],
+  ["nested", "onbeforeinput=\"parent.history.pushState(null,'','/changed')\""],
+])("the embedded field receives no input on %s", async (mode, action) => {
+  const { page, frame, run, fill } = await embedded(mode, action);
+  const first = { ...fill, target: "role:textbox:Street", value: "West" };
+  await expect(run(mode === "later fill" ? [first, fill] : [fill])).rejects.toThrow();
+  if (mode === "owner changed") expect(new URL(page.url()).pathname).toBe("/changed");
+  if (mode === "nested") expect(frame.parentFrame()?.url()).toContain("/changed");
+  expect(await frame.title()).toBe("");
+  expect(await frame.locator("input").first().inputValue()).toBe("");
+  expect(await frame.locator("input").last().inputValue()).toBe("");
+  expect(await page.title()).toBe("");
+});
 test("Ref operations use the correct frame and scoped evaluation masks private text", async () => {
   const { view, shot, run } = await live('<iframe srcdoc="<button>Accept</button>"></iframe>');
   const target = `s1:${token(await shot(), "button Accept")}`;
