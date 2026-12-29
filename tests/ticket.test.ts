@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import fs, { chmodSync, closeSync, openSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -42,6 +43,33 @@ test("a full untrusted ticket is paged without repeating, dropping or splitting 
   expect(copy).toContain("Leads only");
   expect(copy).toContain("From clipboard");
 });
+test("a pasted pipe, directory or symlink fails promptly without a Jira fallback", () => {
+  const dir = personalStorage(true);
+  const pipe = join(dir, "pipe");
+  const copy = join(dir, "copy");
+  const link = join(dir, "link");
+  execFileSync("mkfifo", [pipe]);
+  writeFileSync(copy, "From clipboard");
+  fs.symlinkSync(copy, link);
+  const script = `
+    import assert from "node:assert/strict";
+    import { ticket } from "./src/surface/ticket.ts";
+    const jira = JSON.parse(process.argv[1]);
+    const calls = [];
+    const run = (args) => { calls.push(args); return ""; };
+    for (const path of process.argv.slice(2)) {
+      await assert.rejects(ticket(["QA-1", "--paste", "@" + path], "", { jira, run }), /local ticket copy/);
+    }
+    assert.deepEqual(calls, []);
+  `;
+  const result = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", script, JSON.stringify(jira), pipe, dir, link],
+    { timeout: 5000, encoding: "utf8" },
+  );
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+});
 test("invalid reads stop safely", async () => {
   const run = () => {
     throw Error("private details");
@@ -58,6 +86,19 @@ test("invalid reads stop safely", async () => {
 const question = ["--question", "Require a carrier?"];
 const after = (text: string) => ["--after", /Use --after (v2-[0-9a-f]{24})/.exec(text)?.[1] ?? ""];
 const linked = (key: string) => ({ outwardIssue: { key, fields: { summary: "Route fees" } } });
+test.each([49, 50])("the root and %i links respect the 50-key question limit", async (count) => {
+  const issuelinks = Array.from({ length: count }, (_, i) => linked(`QA-${i + 2}`));
+  const run = vi.fn((args: string[]) =>
+    args[3] === key ? issue(key, { issuelinks }) : issue(args[3] ?? ""),
+  );
+  const options = { jira, workspace: `/links-${count}`, run };
+  const first = await ticket([key, ...question], "", options);
+  expect(first.includes("Gap. Additional links omitted.")).toBe(count === 50);
+  const follow = (id: string) => ticket([id, ...question, ...after(first)], "", options);
+  await expect(follow("QA-50")).resolves.toContain("QA-50");
+  await expect(follow("QA-51")).rejects.toThrow("Select a linked issue");
+  expect(run).toHaveBeenCalledTimes(2);
+});
 test("questions only follow a live, same-site two-hop chain and expire after 15 minutes", async () => {
   const reads: string[] = [];
   let now = 1_700_000_000_000;
@@ -92,6 +133,20 @@ test("questions only follow a live, same-site two-hop chain and expire after 15 
   await expect(read(key, "--done")).rejects.toThrow("expired");
   expect(reads).toEqual(["QA-1", "QA-2", "QA-3"]);
 });
+test.each([-1, 900_000])("a clock shift of %i ms permanently clears unread evidence", async (shift) => {
+  const start = 1_700_000_000_000;
+  let now = start;
+  const run = vi.fn(() => issue(key, { description: "a".repeat(7000) }));
+  const options = { jira, workspace: `/clock-${shift}`, run, now: () => now };
+  const first = await ticket([key, ...question], "", options);
+  expect(first).toContain("--page 2");
+  const read = () => ticket([key, ...question, ...after(first), "--page", "2"], "", options);
+  now += shift;
+  await expect(read()).rejects.toThrow("expired");
+  now = start;
+  await expect(read()).rejects.toThrow("expired");
+  expect(run).toHaveBeenCalledTimes(1);
+});
 test("continued pages reuse a bounded private snapshot, reject replay and share a five-page budget", async () => {
   let calls = 0;
   const options = {
@@ -118,7 +173,7 @@ test("continued pages reuse a bounded private snapshot, reject replay and share 
   await expect(read("--done")).rejects.toThrow("expired");
   expect(calls).toBe(1);
 });
-test("a denied or unverifiable linked ticket cannot be retried or trigger a cross-site comment lookup", async () => {
+test("denied, moved and cross-site links cannot be retried or trigger comment lookups", async () => {
   const calls: string[] = [];
   const options = {
     jira,
@@ -127,17 +182,21 @@ test("a denied or unverifiable linked ticket cannot be retried or trigger a cros
       const id = args[3] ?? "";
       calls.push(id);
       if (id === "QA-2") throw new Error("secret");
-      return id === key
-        ? issue(id, { issuelinks: [linked("QA-2"), linked("QA-3")] })
-        : issue(id, { comment: { total: 3, comments: [] } }, "https://other.example.test");
+      if (id === key) return issue(id, { issuelinks: ["QA-2", "QA-3", "QA-4"].map(linked) });
+      const fields = { comment: { total: 3, comments: [] } };
+      return id === "QA-3" ? issue(id, fields, "https://other.example.test") : issue("QA-5", fields);
     },
   };
   const cursor = after(await ticket([key, ...question], "", options));
   const read = (id: string) => ticket([id, ...question, ...cursor], "", options);
   await expect(read("QA-2")).rejects.toThrow("access denied");
   await expect(read("QA-2")).rejects.toThrow("Already checked");
-  await expect(read("QA-3")).rejects.toThrow("original Jira site");
-  expect(calls).toEqual([key, "QA-2", "QA-3"]);
+  for (const id of ["QA-3", "QA-4"]) {
+    await expect(read(id)).rejects.toThrow("original Jira site");
+    await expect(read(id)).rejects.toThrow("Already checked");
+  }
+  await expect(read("QA-5")).rejects.toThrow("Select a linked issue");
+  expect(calls).toEqual([key, "QA-2", "QA-3", "QA-4"]);
 });
 test("an investigation reserves time for comment pagination and caps active questions", async () => {
   const timeouts: number[] = [];
@@ -255,17 +314,19 @@ test("issue and attachment list must agree on exact identity and shared metadata
   for (const data of [
     issue(key, { attachment: [row, row] }),
     issue(key, { attachment: [] }),
+    issue(key, { attachment: [{ ...row, issueKey: "QA-2" }] }),
     issue(key, { attachment: [row] }, "https://other.example.test"),
     issue("QA-2", { attachment: [row] }),
     view + " ".repeat(15000),
   ]) {
-    let calls = 0;
-    const run = () => {
-      calls++;
-      return data;
-    };
-    expect(await ticket(att, "", { jira, run })).toContain("Unverified");
-    expect(calls).toEqual(1);
+    const run = vi.fn(() => data);
+    const result = await ticket(att, "", { jira, run });
+    expect(result).toContain("Unverified");
+    expect(result).toContain("still, excerpt or timestamped description");
+    expect(run).toHaveBeenCalledExactlyOnceWith(
+      ["jira", "workitem", "view", key, "--json", "--fields", "attachment"],
+      30000,
+    );
   }
   for (const data of [
     "private denial",
