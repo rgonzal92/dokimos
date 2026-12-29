@@ -86,6 +86,7 @@ export type Deployment = v.InferOutput<typeof deployment>;
 export type Ticket = v.InferOutput<typeof jira>;
 
 class AdmissionRefusal extends Error {}
+export class AdmissionStop extends AdmissionRefusal {}
 export function admissionRefusal(error: unknown) {
   return error instanceof AdmissionRefusal ? error.message : undefined;
 }

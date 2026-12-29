@@ -32,6 +32,7 @@ export {
   validateSaved,
 } from "./_state.ts";
 export {
+  AdmissionStop,
   admissionRefusal,
   type Batch,
   type Began,
@@ -44,6 +45,7 @@ export {
   type Live,
   type Observation,
   type Rollout,
+  requireAdmission,
   type Start,
   type Ticket,
 } from "./_types.ts";

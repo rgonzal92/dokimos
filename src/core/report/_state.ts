@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { pageRoute } from "../endpoints.ts";
 import { batchRun } from "./_scope.ts";
 import {
+  AdmissionStop,
   type Assessment,
   type Batch,
   type Began,
@@ -118,7 +119,10 @@ export function selected(start: Start, id: string) {
 }
 export function exact(s: State, key: Key) {
   const a = s.current;
-  ensure(a && same(a.decision, key), "Match the active case and attempt.");
+  const matches = a && same(a.decision, key);
+  if (!matches && s.attempts.get(key.case)?.some((prior) => same(prior.decision, key) && prior.claims.length))
+    throw new AdmissionStop("This Attempt already has recorded steps. Check report RUN. Never replay.");
+  requireAdmission(matches, "Match the active case and attempt.");
   ensure(a.epoch === s.deployments.length, "Deployment changed. Record a fresh decision first.");
   ensure(!a.assessment && !a.fault, "The attempt already ended. Do not replay.");
   return a;
@@ -194,9 +198,9 @@ export function recovery(s: State, b: Batch) {
     const old = e.binding;
     if (old.record !== b.record) continue;
     const o = s.observed.get(old.batch);
-    ensure(o && !uncertain(o), "Record locked by an uncertain action. Never replay.");
+    if (!o || uncertain(o)) throw new AdmissionStop("Record locked by an uncertain action. Never replay.");
     if (o.error && !["check_failed", "halted"].includes(o.error)) {
-      ensure(!same(old, b), "Use a new attempt and fresh batch ID.");
+      if (same(old, b)) throw new AdmissionStop("Use a new attempt and fresh batch ID.");
       if (o.error !== "preflight") retry = true;
     } else if (!same(old, b) && !o.error && isRead(e.ops) && o.counts && !activity(o).length) retry = false;
   }
@@ -232,13 +236,19 @@ const runStop = {
   environment: `The same environment fault on three cases stops the run. ${inspect}`,
   unknown: `An unknown fault on a third Page or case stops the run. ${inspect}`,
 };
+function stopIf(blocked: boolean, reason: string) {
+  if (blocked) throw new AdmissionStop(reason);
+}
 export function stops(s: State, reset: Reset, c?: Case) {
   if (!s.events.some((e) => e.kind === "fault")) return;
   const attempts = [...s.attempts.values()]
     .flat()
     .filter((a) => a.fault || (a.assessment?.decisive && a.assessment.conclusion !== "uncertain"))
     .sort((a, b) => s.events.indexOf(a.decision) - s.events.indexOf(b.decision));
-  requireAdmission(!attempts.some((a) => a.fault?.category === "safety"), runStop.safety);
+  stopIf(
+    attempts.some((a) => a.fault?.category === "safety"),
+    runStop.safety,
+  );
   const prior: Attempt[] = [],
     byPage = new Map<string, Attempt[]>();
   if (c) for (const p of faultPages(c)) byPage.set(p, []);
@@ -248,7 +258,7 @@ export function stops(s: State, reset: Reset, c?: Case) {
     const f = a.fault;
     prior.push(a);
     if (f?.category === "unknown" || f?.category === "environment")
-      requireAdmission(!consecutive(s.start, prior, f, reset), runStop[f.category]);
+      stopIf(consecutive(s.start, prior, f, reset), runStop[f.category]);
     if (!c || blocked || pageBlocked) continue;
     for (const p of faultPages(selected(s.start, a.decision.case))) {
       const group = byPage.get(p);
@@ -257,8 +267,8 @@ export function stops(s: State, reset: Reset, c?: Case) {
       if (f?.category === "automation" && consecutive(s.start, group, f, reset)) pageBlocked = true;
     }
   }
-  requireAdmission(!blocked, `Unknown fault blocks this case. ${inspect}`);
-  requireAdmission(!pageBlocked, `Repeated automation faults block this Page. ${inspect}`);
+  stopIf(blocked, `Unknown fault blocks this case. ${inspect}`);
+  stopIf(pageBlocked, `Repeated automation faults block this Page. ${inspect}`);
 }
 export function validateSaved(events: Entry[], run: string) {
   const first = events[0];

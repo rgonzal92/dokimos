@@ -2,7 +2,7 @@ import { join } from "node:path";
 import * as v from "valibot";
 import { loadConfig } from "../core/config.ts";
 import { snapshot } from "../core/models.ts";
-import { isRead } from "../core/report/index.ts";
+import { AdmissionStop, admissionRefusal, isRead } from "../core/report/index.ts";
 import { type connectLedger, runLedger } from "../store/db.ts";
 import { requireUpgrade } from "../store/migrate.ts";
 import {
@@ -17,7 +17,7 @@ import {
 import { ApprovalError, Approvals, authorizer } from "./approval.ts";
 import type { Binding, Observed } from "./binding.ts";
 import type { LivePage } from "./session.ts";
-import type { Act, Outcome } from "./types.ts";
+import type { Act, Outcome, StepResult } from "./types.ts";
 import { refusal } from "./validation.ts";
 
 type Pending = ReturnType<typeof prepareBatch>;
@@ -80,33 +80,34 @@ function passive({ batch, api, accessibility }: Pending, extras: Record<string, 
     };
   return {};
 }
-const clean = "Nothing was sent or saved. Correct the call and send it again.";
-async function perform(live: LivePage, cmd: Act, p: Pending, workspace: string, first: boolean) {
-  let claimed = false,
-    tried = false;
+const clean = "Nothing was sent or saved.";
+const saved = "No test step was sent. The batch remains saved.";
+const unsent = "No test step ran and the plan was not saved.";
+type Refusal = Parameters<Pending["refusal"]>[1];
+function stopped({ p, ops }: Request, result: StepResult, reason: Refusal, receipt?: string) {
+  const { prepare: change } = p.preparation?.live ?? {};
+  if (reason === "preflight" && receipt && !change?.shared) {
+    result.error = `${result.error} ${receipt}`;
+    return;
+  }
+  p.refusal(result, reason, ops);
+  result.batch = p.batch.batch;
+}
+async function perform(live: LivePage, request: Request, workspace: string, receipt?: string) {
+  const { p, single } = request;
+  let tried = false;
   const extras: Record<string, unknown> = {};
-  const bound = binding(workspace, p, cmd, extras, (ops) => {
+  const bound = binding(workspace, p, single, extras, (ops) => {
     tried = true;
-    claimed = p.claim(ops, cmd, live.address(cmd.steps[0]));
-    return claimed;
+    return p.claim(ops, single, live.address(single.steps[0]));
   });
-  const out = await live.executeRecorded(cmd, bound);
+  const out = await live.executeRecorded(single, bound);
   const r = out.result;
   if (!r) throw new Error();
-  if (tried && !claimed) return out;
-  if (!claimed) {
-    const safety = r.auth_expired || live.stopped || live.unverified;
-    const { prepare: change } = p.preparation?.live ?? {};
-    if (!safety && first && !change?.shared) {
-      r.error = `${r.error?.replace(/ Never replay[^.]*\./g, "")} ${clean}`;
-      return out;
-    }
-    p.refusal(
-      r,
-      safety ? "safety" : "preflight",
-      cmd.steps.map((s) => s.op),
-    );
-    r.batch = p.batch.batch;
+  const safety = r.auth_expired || live.stopped || live.unverified;
+  if (!bound.claimed) {
+    if (!tried)
+      stopped(request, r, safety ? "safety" : bound.interrupted ? "execution" : "preflight", receipt);
     return out;
   }
   r.batch = p.batch.batch;
@@ -118,41 +119,63 @@ async function perform(live: LivePage, cmd: Act, p: Pending, workspace: string, 
       ? bound.change.authority.markers(bound.change.target, true)
       : (markers?.settings ?? []);
   }
-  if (r.auth_expired || live.stopped || live.unverified) extras.safety = true;
+  if (safety) extras.safety = true;
   p.observe(r, extras);
   return out;
 }
 type Ledger = ReturnType<typeof connectLedger>;
-async function series(db: Ledger, workspace: string, live: LivePage, cmd: Act, opened: Pending) {
-  let p: Pending | undefined = opened;
-  const checks = p.batch.checks.length;
-  const many = checks > 0 || !!p.decision.intermittent;
+function checkRequest(live: LivePage, cmd: Act, p: Pending, index = 0) {
+  const grouped = p.batch.checks.length > 0;
+  if (grouped && !index) verifyChecks(p.batch, cmd);
+  const many = grouped || !!p.decision.intermittent;
+  const steps = grouped ? cmd.steps.slice(index, index + 1) : cmd.steps;
+  const single = { ...cmd, run_id: p.batch.batch, steps };
+  if (many) single.snapshot = false;
+  const ops = steps.map((s) => s.op);
+  p.check(ops, single, live.address(steps[0]));
+  return { p, single, many, ops };
+}
+type Request = ReturnType<typeof checkRequest>;
+async function series(
+  db: Ledger,
+  workspace: string,
+  live: LivePage,
+  cmd: Act,
+  opened: Request,
+  receipt: string,
+) {
   const end = performance.now() + 30000;
-  let i = 0,
+  let current = opened,
+    count = 0,
     out: Outcome;
-  do {
-    const step = cmd.steps[checks ? i : 0];
-    if (!step) throw new Error();
-    const single = { ...cmd, run_id: p.batch.batch, steps: checks ? [step] : cmd.steps };
-    if (many) single.snapshot = false;
-    out = await perform(live, single, p, workspace, i === 0);
-    i++;
-    if (
-      (!checks && !p.decision.intermittent) ||
-      (!out.result?.ok && !out.result?.check_failed) ||
-      performance.now() >= end
-    )
-      break;
-    p = nextCheck(db, workspace, single.run_id);
-  } while (p);
-  if (many && cmd.snapshot !== false && out.result && !out.result.snapshot)
+  try {
+    for (;;) {
+      out = await perform(live, current, workspace, count ? undefined : receipt);
+      if (out.result?.batch) count++;
+      if (!current.many || (!out.result?.ok && !out.result?.check_failed) || performance.now() >= end) break;
+      const next = nextCheck(db, workspace, current.single.run_id);
+      if (!next) break;
+      current = checkRequest(live, cmd, next, count);
+    }
+  } catch (error) {
+    if (!count) throw error;
+    out = refusal(admissionRefusal(error) ?? "Series interrupted.");
+  }
+  if (opened.many && cmd.snapshot !== false && out.result?.batch && !out.result.snapshot)
     out.result.snapshot = (await live.execute(v.parse(snapshot, {}))).text || undefined;
-  if (i > 1) out.text += `\nRecorded ${i} checks. Review the run before continuing.`;
+  if (count > 1 || (count && !out.result?.batch)) reportSeries(out, count);
   return out;
 }
-function reason(error: unknown) {
-  const known = error instanceof ApprovalError || (error instanceof Error && !("code" in error));
-  return known ? error.message : "Check setup and the active Run Report.";
+function reportSeries(out: Outcome, count: number) {
+  out.text += `\nRecorded ${count} ${count === 1 ? "check" : "checks"}. Review the run before continuing.`;
+  if (out.result?.error && !out.result.check_failed)
+    out.result.error += " Review the recorded checks. Never replay this series.";
+}
+function rejected(error: unknown, receipt: string) {
+  if (error instanceof ApprovalError || error instanceof AdmissionStop) return refusal(error.message);
+  const hint = admissionRefusal(error);
+  if (!hint) throw error;
+  return refusal(`${hint} ${receipt}`);
 }
 const setup =
   "Once the user corrects it, send the call again. To correct it yourself, finish this run first, then start a new one.";
@@ -174,23 +197,25 @@ async function started(db: Ledger, live: LivePage, cmd: Act, p: Pending, check?:
   if (!result.error && (reading || !missing.length)) return { start_check };
   const error = [
     result.error ?? `Start Check: ${missing.join(", ")} not as expected.`,
-    "No test step ran and the plan was not saved.",
-    ...(result.auth_expired ? [] : [setup]),
+    unsent,
+    ...(result.error ? [] : [setup]),
   ].join(" ");
   return { start_check, stopped: { text: "", error: "", result: { ...result, start_check, error } } };
 }
 async function planned(db: Ledger, workspace: string, live: LivePage, { plan, ...cmd }: Act) {
-  let p: Pending, start: Awaited<ReturnType<typeof started>>;
+  let request: Request, start: Awaited<ReturnType<typeof started>>;
   try {
     const check = startCheck(db, cmd.run_id, settings(workspace));
-    p = ready(db, workspace, live, cmd, plan);
-    start = await started(db, live, cmd, p, check);
+    request = ready(db, workspace, live, cmd, plan);
+    start = await started(db, live, cmd, request.p, check);
     if (start?.stopped) return start.stopped;
-    if (start) p = ready(db, workspace, live, cmd, plan);
+    if (start) request = ready(db, workspace, live, cmd, plan);
   } catch (error) {
-    return refusal(`${reason(error)} ${clean}`);
+    const out = rejected(error, start ? unsent : clean);
+    if (start && out.result) out.result.start_check = start.start_check;
+    return out;
   }
-  const out = await series(db, workspace, live, cmd, p);
+  const out = await series(db, workspace, live, cmd, request, start ? unsent : clean);
   if (start && out.result) out.result.start_check = start.start_check;
   return out;
 }
@@ -202,15 +227,8 @@ function ready(db: Ledger, workspace: string, live: LivePage, cmd: Act, plan: un
     authorize: authorizer(workspace, () => settings(workspace)),
   });
   if (!live.accepts(turn))
-    throw new Error("Copy snapshot_id from the newest reply, or take a fresh browser_snapshot.");
-  if (p.batch.checks.length) verifyChecks(p.batch, cmd);
-  else
-    p.check(
-      cmd.steps.map((s) => s.op),
-      cmd,
-      live.address(cmd.steps[0]),
-    );
-  return p;
+    throw new AdmissionStop("Copy snapshot_id from the newest reply, or take a fresh browser_snapshot.");
+  return checkRequest(live, cmd, p);
 }
 export async function execute(live: LivePage, cmd: Act, workspace: string) {
   try {
@@ -219,13 +237,18 @@ export async function execute(live: LivePage, cmd: Act, workspace: string) {
       requireUpgrade(workspace);
       if (cmd.plan !== undefined) return await planned(db, workspace, live, cmd);
       if (cmd.run_id.startsWith("b.")) {
-        const p = prepareBatch(db, workspace, cmd.run_id);
-        const run = p.batch.batch.slice(15),
-          check = startCheck(db, run, settings(workspace));
-        if (check && !live.started(run, check))
-          return refusal("Send a new Attempt as plan, so the Start Check can run first. Nothing was sent.");
-        if (p.batch.checks.length) verifyChecks(p.batch, cmd);
-        return await series(db, workspace, live, cmd, p);
+        let request: Request;
+        try {
+          const p = prepareBatch(db, workspace, cmd.run_id);
+          const run = p.batch.batch.slice(15),
+            check = startCheck(db, run, settings(workspace));
+          if (check && !live.started(run, check))
+            return refusal("Send a new Attempt as plan, so the Start Check can run first. Nothing was sent.");
+          request = checkRequest(live, cmd, p);
+        } catch (error) {
+          return rejected(error, saved);
+        }
+        return await series(db, workspace, live, cmd, request, saved);
       }
       allowUnrecorded(db);
       if (cmd.steps.some((step) => step.dialog?.startsWith("accept")))
