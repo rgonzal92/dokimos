@@ -337,9 +337,71 @@ test("a ticket and a manual hunt omit only defaults, retaining a blocked case an
   expect(evaluateRun(db, "hunt", root).s.start.cases).toEqual(validateStart(hunt).cases);
 });
 
-test("an earlier journal keeps its explicit defaults on import and after grading", () => {
-  const { db, root } = workspace();
+const combined = {
+  ...item,
+  api: { method: "PATCH", path: "/items/:id", status: 204 },
+  accessibility: { required: "label", frames: ["#outer", "#inner"], region: "dialog" },
+};
+const apiLine = "API PATCH /items/:id 204",
+  scanLine = "Accessibility label in #outer > #inner > dialog";
+
+async function combinedCase() {
+  const env = workspace();
+  await plans("plans", ["save", "items", "--record", JSON.stringify({ cases: [combined], final: true })]);
+  return env;
+}
+
+test("the saved plan shows both exact requirements alongside the visible result", async () => {
+  const { db } = await combinedCase();
+  const markdown = readFileSync(".dokimos/plans/items.md", "utf8");
+  expect(markdown).toContain("**expected** Catalog");
+  expect(markdown).toContain(`**Required proof** \`${apiLine}\`
+
+**Required proof** \`${scanLine}\``);
+  expect(readPlan(db, "items").cases[0]).toMatchObject(combined);
+});
+
+test("each batch needs its own exact proof line and both lines still grant no action", async () => {
+  const { db, root, start, append } = await combinedCase();
+  await start("--run", "both", "--cases", "C1");
+  const batch = { ...attempt, kind: "batch", record: "item", revision: "abc", snapshot_id: "s1" };
+  const issue = (expected: string, flags: object, authorized = true) =>
+    append("both", [
+      { ...decision, expected, authorized },
+      { ...batch, ...flags },
+    ]);
+  const api = { verify_api: true },
+    scan = { scan: true },
+    both = `${apiLine}\n${scanLine}`;
+  expect(() => issue(scanLine, api)).toThrow("exact expectation");
+  expect(() => issue(apiLine, scan)).toThrow("exact expectation");
+  expect(() => issue(`API PATCH /items/:id 200\n${scanLine}`, api)).toThrow("exact expectation");
+  expect(() => issue(`${apiLine}\nAccessibility label in #inner > #outer > dialog`, scan)).toThrow(
+    "exact expectation",
+  );
+  expect(() => issue(both, { ...api, ...scan })).toThrow("passive check");
+  expect(() => issue(both, api, false)).toThrow("authority");
+  expect(readRun(db, "both")).toHaveLength(1);
+  const first = prepareBatch(db, root, issue(both, api).batch);
+  expect(first.batch.grants).toEqual({});
+  expect(first.claim(["click"])).toBe(true);
+  observeItems(first, root, "both");
+  const next = record(
+    db,
+    "both",
+    { ...batch, ...scan, snapshot_id: "s2" },
+    {
+      workspace: root,
+      token: () => "0123456789ac",
+    },
+  );
+  expect(prepareBatch(db, root, next.batch).accessibility).toEqual(combined.accessibility);
+});
+
+test("an earlier journal keeps its original question and defaults on import and after grading", async () => {
+  const { db, root } = await combinedCase();
   const earlier = validateStart(select(readPlan(db, "items")));
+  earlier.questions = ["C1: confirm the API status for this run. Approve Live Effects separately."];
   const original = JSON.stringify(earlier);
   importRun(db, "old", [JSON.parse(original)]);
   expect(evaluateRun(db, "old", root).s.start.cases).toEqual(earlier.cases);

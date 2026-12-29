@@ -1,6 +1,7 @@
 import { publicScanScope } from "../accessibility.ts";
+import { publicApi } from "../api.ts";
 import { MAX_ENTRY } from "../files.ts";
-import { isPrivate, mask } from "../sanitize.ts";
+import { mask } from "../sanitize.ts";
 import { HUNT_PAGE_LIMIT, huntPage } from "./_hunt.ts";
 import { ensure, parseStart, type Start } from "./_types.ts";
 export function batchRun(value: string) {
@@ -139,17 +140,6 @@ export function validateStart(data: unknown) {
 
 function passive(c: Start["cases"][number]) {
   const { api, accessibility } = c;
-  if (api) {
-    const path = /^\/[a-z][a-z_-]{0,39}(?:\/(?:[a-z][a-z_-]{0,39}|:id)){0,5}$/i;
-    ensure(
-      path.test(api.path) &&
-        api.path.split(":id").length <= 2 &&
-        !isPrivate(api.path) &&
-        !/\/(?:auth|sign[-_]?in|login|oauth|sso|logout|sign[-_]?out)\b/i.test(api.path) &&
-        api.status >= 200 &&
-        (api.status < 300 || api.status >= 400),
-      "Use one public API path with an explicit non-redirect HTTP status.",
-    );
-  }
+  if (api) ensure(publicApi(api), "Use one public API path with an explicit non-redirect HTTP status.");
   if (accessibility) ensure(publicScanScope(accessibility), "Use public accessibility region and frame IDs.");
 }

@@ -1,4 +1,5 @@
 import type * as v from "valibot";
+import { supportedApi } from "../api.ts";
 import { pageRoute } from "../endpoints.ts";
 import {
   answers,
@@ -33,8 +34,7 @@ export function blocked(c: Planned) {
   if (c.status === "BLOCKED") return c.reason || "Blocked";
   if (!c.steps.trim() || !c.source.trim() || !c.expected.trim())
     return "Add steps, source and expected result.";
-  if (c.api && (c.api.requires !== "status" || c.api.status < 200 || c.api.status >= 300))
-    return "Unsupported API proof.";
+  if (c.api && !supportedApi(c.api)) return "Unsupported API proof.";
   return "";
 }
 function confirmed(item: Edits["cases"][number], known?: Planned) {
