@@ -349,6 +349,9 @@ test("personal approval binds startup console text, script, frame, argument shap
   expect(approved.counts).toMatchObject({ approved_notice: 1, console: 0 });
   expect(approved.errors).toEqual([]);
   expect(approved.details[0]?.kind).toBe("notice");
+  const other = await load("'Acme 42 load failed'");
+  expect(other.details[0]?.message).toBe("[withheld] load failed");
+  expect(other.counts.console).toBe(1);
   expect((await load("'Acme',41,'load failed'")).counts.console).toBe(1);
   monitor.begin("order2");
   monitor.advance("step 1", "click");
@@ -389,7 +392,9 @@ test("only enabled raw console storage contains the message and remains owner-on
 test("network diagnostics redact variables and records, and completion outside a batch stays separate", async () => {
   serve(
     "/graphql",
-    JSON.stringify({ errors: [{ message: "failed for order 307" }] }),
+    JSON.stringify({
+      errors: [{ message: "failed for order 307" }, { message: "network error ".repeat(20) }],
+    }),
     200,
     "application/json",
   );
@@ -407,7 +412,9 @@ test("network diagnostics redact variables and records, and completion outside a
     operation: "Inventory",
     operation_kind: "query",
     reason: "errors",
+    message: expect.stringMatching(/^failed for \[withheld\] \| network error /),
   });
+  expect(summary.details[0]?.message).toHaveLength(200);
   expect(JSON.stringify(summary)).not.toMatch(/private-value|order 307/);
   await page.evaluate(() => console.error("background"));
   monitor.begin("next");
