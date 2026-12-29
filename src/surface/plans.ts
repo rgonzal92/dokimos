@@ -368,9 +368,14 @@ function existing(db: Database, [op, ...args]: string[], services: Services) {
   if (op === "start") return start(db, plan, args, services);
   check(args.length === 2 && args[0] === "--record" && args[1]);
   const data = JSON.parse(args[1]);
-  const edited = op === "save" ? update(plan, data, citations(process.cwd())) : confirm(plan, data);
+  const merges: { discarded: string; retained: string }[] = [];
+  const edited =
+    op === "save" ? update(plan, data, citations(process.cwd()), merges) : confirm(plan, data, merges);
   savePlan(db, edited, plan);
-  return show(edited);
+  const reply = show(edited);
+  if (!merges.length) return reply;
+  const merged = merges.slice(0, 30);
+  return `${reply}\nRead the current Markdown above for surviving IDs and links.\n${fenceJson({ merged, omitted: merges.length - merged.length })}`;
 }
 export async function plans(cmd: string, args: string[], services: Services = {}) {
   if (cmd === "context") return create(args, true, services);
