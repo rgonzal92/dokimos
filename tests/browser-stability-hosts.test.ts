@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as v from "valibot";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import { Browser, control, profileId } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
@@ -60,11 +60,11 @@ main { position:relative; height:70vh; margin-top:120px; background:navy; color:
 })();
 </script>`;
 
-async function serve() {
+async function serve(body: string) {
   const requests: string[] = [];
   const server = createServer((req, res) => {
     requests.push(req.url ?? "");
-    res.writeHead(200, { "content-type": "text/html" }).end(html);
+    res.writeHead(200, { "content-type": "text/html" }).end(body);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -79,7 +79,8 @@ async function prepare(client: Browser) {
   expect(goto.result?.ok, goto.error).toBe(true);
   const warm = await client.execute(v.parse(snapshot, {}));
   expect(warm.text).toContain("button Ready");
-  await assertUnchanged(client);
+}
+async function ready(client: Browser) {
   const result = await client.execute(v.parse(snapshot, {}));
   const snapshot_id = result.text.match(/^snapshot=(s\d+)/)?.[1];
   const target = result.text.match(/(e\d+) button Ready/)?.[1];
@@ -93,9 +94,9 @@ async function assertUnchanged(client: Browser) {
   expect(outcome.result?.ok, JSON.stringify(outcome)).toBe(true);
   expect(outcome.result?.eval_results[0]).toContain("[]");
 }
-function journal(workspace: string, proof: ReturnType<typeof reviewGeneral>) {
+function journal(workspace: string, proof: ReturnType<typeof reviewGeneral>, expected: string) {
   const db = connectLedger(join(workspace, ".dokimos/ledger.db"));
-  const criteria = ["Render"],
+  const criteria = [expected],
     pages = ["/items"];
   const cases = [
     { id: "C1", intent: "CHECK BEHAVIOR", criteria, pages, prerequisites: proof.general.prerequisites },
@@ -114,7 +115,7 @@ function journal(workspace: string, proof: ReturnType<typeof reviewGeneral>) {
       ...key,
       ...proof,
       kind: "decision",
-      expected: "Render",
+      expected,
       rule: "Current",
       note: "Viewer confirmed",
       verified: true,
@@ -171,86 +172,174 @@ async function benchmark(shared: boolean, check: (value: string, on: boolean) =>
   console.log(JSON.stringify({ shared, baseline: summarize(baseline), stability: summarize(enabled) }));
 }
 
+async function trial(shared: boolean, expected: "Render" | "Interact", body: string) {
+  const workspace = mkdtempSync(join(tmpdir(), "qa-"));
+  const { server, requests, app } = await serve(body);
+  const client = new Browser(workspace);
+  onTestFinished(async () => {
+    await client.close();
+    if (shared) await control("release", workspace);
+    server.close();
+    rmSync(workspace, { recursive: true, force: true });
+  });
+  const proof = reviewGeneral(workspace, expected, {
+    app,
+    browser: `headless=false\nshared=${shared}\nexecutable_path="${browserPath}"`,
+  });
+  const config = loadConfig(join(workspace, ".dokimos/config.toml"));
+  mkdirSync(join(personalStorage(true), "profiles", profileId(config, workspace)), {
+    recursive: true,
+    mode: 0o700,
+  });
+  await prepare(client);
+  if (expected === "Render") await assertUnchanged(client);
+  const run = journal(workspace, proof, expected);
+  onTestFinished(() => {
+    run.db.close();
+  });
+  return { client, requests, ...run };
+}
+
+function interactionPage(children: number) {
+  return `<!doctype html><link rel=icon href="data:,">
+    <button onclick="fetch('/pressed')">Ready</button>
+    ${'<iframe hidden srcdoc="Frame"></iframe>'.repeat(children)}`;
+}
+
+test("Interact checks and waits still run with a measurement Gap when the reader is unavailable", async () => {
+  const { client, requests, db, issue } = await trial(false, "Interact", interactionPage(64));
+  const { snapshot_id, target } = await ready(client);
+  for (const step of [
+    { op: "check", target, value: "visible" },
+    { op: "wait", target },
+  ]) {
+    const command = v.parse(act, { run_id: issue(true), snapshot_id, snapshot: false, steps: [step] });
+    const { result } = await client.execute(command);
+    expect(result).toMatchObject({ ok: true, steps_completed: 1 });
+    expect(readRun(db, "trial").at(-1)).toMatchObject({
+      kind: "observation",
+      completed: 1,
+      error: null,
+      stability: { gap: "unavailable" },
+    });
+  }
+  expect(requests).toEqual(["/items"]);
+  finishRun(db, "trial");
+}, 30000);
+
+test.each([
+  [false, 0],
+  [false, 64],
+  [true, 0],
+  [true, 64],
+] as const)(
+  "a measured click needs a reader and a used batch cannot replay it (shared %s, child frames %i)",
+  async (shared, children) => {
+    const { client, requests, db, issue, assess } = await trial(
+      shared,
+      "Interact",
+      interactionPage(children),
+    );
+    const first = await ready(client);
+    const command = v.parse(act, {
+      run_id: issue(true),
+      snapshot_id: first.snapshot_id,
+      snapshot: false,
+      steps: [{ op: "click", target: first.target }],
+    });
+    const { result } = await client.execute(command);
+    const history = readRun(db, "trial");
+    const blocked = children === 64;
+    expect(requests).toEqual(blocked ? ["/items"] : ["/items", "/pressed"]);
+    expect(result).toMatchObject({ ok: !blocked, steps_completed: blocked ? 0 : 1 });
+    if (blocked)
+      expect(result).toMatchObject({
+        halted: "unsent",
+        error: expect.stringMatching(/stability.*not sent/i),
+      });
+    expect(history.at(-1)).toMatchObject({
+      kind: "observation",
+      completed: blocked ? 0 : 1,
+      error: blocked ? "halted" : null,
+      stability: { gap: blocked ? "unavailable" : "" },
+    });
+    expect((await client.execute(command)).result?.ok).toBe(false);
+    expect(readRun(db, "trial")).toEqual(history);
+    const last = await ready(client);
+    const run_id = issue(false);
+    const final = await client.execute(
+      v.parse(act, {
+        run_id,
+        snapshot_id: last.snapshot_id,
+        screenshot: true,
+        steps: [{ op: "check", target: last.target, value: "visible" }],
+      }),
+    );
+    expect(final.result?.ok, JSON.stringify(final)).toBe(true);
+    expect(assess(run_id)).toBe(blocked ? "BLOCKED" : "PASS");
+    expect(requests).toEqual(blocked ? ["/items"] : ["/items", "/pressed"]);
+    finishRun(db, "trial");
+  },
+  30000,
+);
+
 test.each([false, true])(
   "a stable Snapshot Ref survives a layout jump and a frozen UI in a recorded check (shared %s)",
   async (shared) => {
-    const workspace = mkdtempSync(join(tmpdir(), "qa-"));
-    const { server, requests, app } = await serve();
-    const client = new Browser(workspace);
-    try {
-      const proof = reviewGeneral(workspace, "Render", {
-        app,
-        browser: `headless=false\nshared=${shared}\nexecutable_path="${browserPath}"`,
+    const { client, requests, db, issue, assess } = await trial(shared, "Render", html);
+    const { snapshot_id, target } = await ready(client);
+    const check = async (value: string, on: boolean) => {
+      const action = v.parse(act, {
+        run_id: issue(on),
+        screenshot: value === "text=Ready",
+        snapshot: false,
+        snapshot_id,
+        steps: [{ op: "check", target, value }],
       });
-      const config = loadConfig(join(workspace, ".dokimos/config.toml"));
-      mkdirSync(join(personalStorage(true), "profiles", profileId(config, workspace)), {
-        recursive: true,
-        mode: 0o700,
-      });
-      const { snapshot_id, target } = await prepare(client);
-      const { db, issue, assess } = journal(workspace, proof);
-      try {
-        const check = async (value: string, on: boolean) => {
-          const action = v.parse(act, {
-            run_id: issue(on),
-            screenshot: value === "text=Ready",
-            snapshot: false,
-            snapshot_id,
-            steps: [{ op: "check", target, value }],
-          });
-          const start = performance.now();
-          const out = await client.execute(action);
-          const ms = performance.now() - start;
-          expect(out.result?.ok, JSON.stringify(out)).toBe(true);
-          const row = readRun(db, "trial").at(-1);
-          if (row?.kind !== "observation") throw new Error("Missing observation");
-          const { stability, ...rest } = row;
-          if (on) {
-            expect(row).not.toHaveProperty("journey");
-            expect(JSON.stringify(row)).not.toMatch(
-              /text=Ready|fixture-private|Private client details|customer1942/,
-            );
-            expect(v.parse(stabilityResult, stability).gap).toBe("");
-          } else expect(stability).toBeUndefined();
-          return {
-            ms,
-            reply: Buffer.byteLength(JSON.stringify(out)),
-            evidence: Buffer.byteLength(JSON.stringify(row)) - Buffer.byteLength(JSON.stringify(rest)),
-          };
-        };
-        await check("text=Ready", true);
-        const sample = v.parse(stabilityResult, readRun(db, "trial").at(-1)?.stability);
-        expect(sample.gap).toBe("");
-        expect(sample.cls_score).toBeGreaterThan(0.1);
-        expect(sample.shift_count).toBeGreaterThan(0);
-        expect(sample.roles).toContain("region");
-        expect(sample.max_blocking_ms).toBeGreaterThan(500);
-        expect(sample.freeze_count).toBeGreaterThan(0);
-        await check("visible", false);
-        if (process.env.DOKIMOS_BENCHMARK === "1") await benchmark(shared, check);
-        const run_id = issue(false);
-        const final = await client.execute(
-          v.parse(act, {
-            run_id,
-            snapshot_id,
-            screenshot: true,
-            steps: [{ op: "check", target, value: "visible" }],
-          }),
+      const start = performance.now();
+      const out = await client.execute(action);
+      const ms = performance.now() - start;
+      expect(out.result?.ok, JSON.stringify(out)).toBe(true);
+      const row = readRun(db, "trial").at(-1);
+      if (row?.kind !== "observation") throw new Error("Missing observation");
+      const { stability, ...rest } = row;
+      if (on) {
+        expect(row).not.toHaveProperty("journey");
+        expect(JSON.stringify(row)).not.toMatch(
+          /text=Ready|fixture-private|Private client details|customer1942/,
         );
-        expect(final.result?.ok, JSON.stringify(final)).toBe(true);
-        expect(assess(run_id)).toBe("FAIL");
-        finishRun(db, "trial");
-      } finally {
-        db.close();
-      }
-      await assertUnchanged(client);
-      expect(requests).toEqual(["/items"]);
-    } finally {
-      await client.close();
-      if (shared) await control("release", workspace);
-      server.close();
-      rmSync(workspace, { recursive: true, force: true });
-    }
+        expect(v.parse(stabilityResult, stability).gap).toBe("");
+      } else expect(stability).toBeUndefined();
+      return {
+        ms,
+        reply: Buffer.byteLength(JSON.stringify(out)),
+        evidence: Buffer.byteLength(JSON.stringify(row)) - Buffer.byteLength(JSON.stringify(rest)),
+      };
+    };
+    await check("text=Ready", true);
+    const sample = v.parse(stabilityResult, readRun(db, "trial").at(-1)?.stability);
+    expect(sample.gap).toBe("");
+    expect(sample.cls_score).toBeGreaterThan(0.1);
+    expect(sample.shift_count).toBeGreaterThan(0);
+    expect(sample.roles).toContain("region");
+    expect(sample.max_blocking_ms).toBeGreaterThan(500);
+    expect(sample.freeze_count).toBeGreaterThan(0);
+    await check("visible", false);
+    if (process.env.DOKIMOS_BENCHMARK === "1") await benchmark(shared, check);
+    const run_id = issue(false);
+    const final = await client.execute(
+      v.parse(act, {
+        run_id,
+        snapshot_id,
+        screenshot: true,
+        steps: [{ op: "check", target, value: "visible" }],
+      }),
+    );
+    expect(final.result?.ok, JSON.stringify(final)).toBe(true);
+    expect(assess(run_id)).toBe("FAIL");
+    finishRun(db, "trial");
+    await assertUnchanged(client);
+    expect(requests).toEqual(["/items"]);
   },
   30000,
 );

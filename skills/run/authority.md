@@ -40,7 +40,12 @@
    or Interact batch. Use one check or wait on the ready Page. To measure
    an independently approved Interact action, use the flag on that action's
    own batch, then finish with a separate read and screenshot. Keep burst
-   off. Never repeat the interaction to collect a missing measurement.
+   off. Measurement starts after the readiness checks and includes the
+   step, settling and two animation frames. If measurement cannot start,
+   Dokimos withholds the interaction and reports that the step was not sent.
+   A check or wait can still finish with a Gap. Keep the original batch.
+   A missing result alone cannot tell you whether an interaction ran.
+   Never repeat the interaction to collect a missing measurement.
    Inspect the Run Report. A shift score above 0.1 or a task longer than
    500 ms supplies measured evidence of failure. A Gap prevents a stability
    PASS. Keep other criteria separate.

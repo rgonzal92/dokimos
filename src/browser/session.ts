@@ -269,6 +269,7 @@ export class LivePage {
               () =>
                 result.halted === "unsent" ||
                 (!!binding.accessibility && !result.steps_completed && !result.check_failed),
+              (step) => halt(result, step, false, new UiError("Stability Check could not start.")),
             )
           : await this.#run(cmd, result);
         this.#connected();

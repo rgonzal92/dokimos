@@ -1,6 +1,7 @@
 import type { Locator, Page } from "playwright-core";
 import { pageRoute } from "../core/endpoints.ts";
 import type { JourneyStep } from "../core/journey.ts";
+import { interaction } from "../core/operations.ts";
 import type { Batch, Decision, Live } from "../core/report/index.ts";
 import { isPrivate } from "../core/sanitize.ts";
 import type { Stability } from "../core/stability.ts";
@@ -253,7 +254,13 @@ export class DispatchGuard {
     this.#view.spend(cmd.steps);
     return route;
   }
-  async run(cmd: Act, binding: Binding, execute: () => Promise<void>, halted: () => boolean) {
+  async run(
+    cmd: Act,
+    binding: Binding,
+    execute: () => Promise<void>,
+    halted: () => boolean,
+    withhold?: (step: Step) => void,
+  ) {
     const initial = this.#page.url();
     const admit = () => this.#admit(cmd, binding);
     const route = binding.api ? admit : await admit();
@@ -276,7 +283,7 @@ export class DispatchGuard {
     } else if (binding.accessibility) scan = await this.#monitor.scan(binding.accessibility, action);
     else if (binding.measured)
       binding.measured(
-        await this.#monitor.stability(action, async () => {
+        await this.#monitor.stability(measuredAction(cmd, action, withhold), async () => {
           if (halted()) return;
           await this.#preflight(cmd, binding);
           samePage();
@@ -297,6 +304,16 @@ export class DispatchGuard {
     if (binding.checks) binding.checks.verified = true;
     return scan;
   }
+}
+
+function measuredAction(cmd: Act, action: () => Promise<void>, withhold?: (step: Step) => void) {
+  const step = cmd.steps[0];
+  ensure(step);
+  return async (armed: boolean) => {
+    if (armed || !interaction(step.op)) return action();
+    ensure(withhold, "Stability Check could not start.");
+    withhold(step);
+  };
 }
 
 async function verifyComponent(frame: Locator, live: Live, d: Decision, admission: boolean) {
