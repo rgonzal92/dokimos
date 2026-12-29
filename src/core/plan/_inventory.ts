@@ -11,7 +11,11 @@ type Options = {
   goal?: Plan["default_goal"];
   explicit?: boolean;
 };
-function entries(data: Inventory) {
+export function trialId(parent: string, label: string) {
+  return `${parent}:${label.length <= 80 ? label : digest(label).slice(0, 12)}`;
+}
+
+function entries(data: Inventory, enumIds: Set<string>) {
   const result = [];
   for (const page of [...data.pages, { route: "", obligations: data.general }]) {
     for (const fact of page.obligations) {
@@ -20,17 +24,14 @@ function entries(data: Inventory) {
       result.push(row);
       for (const seed of seeds) {
         const { value, measure } = seed;
-        const name = seed.case.length <= 80 ? seed.case : digest(seed.case).slice(0, 12);
         const comparison = fact.text.replace(/-?\d+(?:\.\d+)?/g, "~");
-        const meaning =
-          seed.case === `valid:${value}`
-            ? [value]
-            : measure
-              ? [value, measure, comparison]
-              : [fact.digest, value];
+        const id = trialId(fact.id, seed.case);
+        const option = seed.case === `valid:${value}`;
+        if (option) enumIds.add(id);
+        const meaning = option ? [value] : measure ? [value, measure, comparison] : [fact.digest, value];
         result.push({
           ...row,
-          id: `${fact.id}:${name}`,
+          id,
           parent: fact.id,
           digest: digest(meaning),
           text: `${fact.text} → try ${[seed.case, value, measure].filter(Boolean).join(" ")}`,
@@ -42,13 +43,23 @@ function entries(data: Inventory) {
   return result;
 }
 export function seed(name: string, target: string, input: unknown, opts: Options) {
+  return fromInventory(name, target, input, opts).plan;
+}
+function fromInventory(name: string, target: string, input: unknown, opts: Options) {
+  const enumIds = new Set<string>();
   const data = v.parse(inventory, input);
   const gaps = data.gaps.map((text) => ({ text }));
   for (const [key, value] of Object.entries(data.omitted)) {
     const count = typeof value === "number" ? value : Object.values(value).reduce((n, m) => n + m, 0);
-    if (count) gaps.push({ text: `Not in this plan: ${count} ${key} omitted from the inventory.` });
+    if (count)
+      gaps.push({
+        text:
+          key === "pages"
+            ? `${count} Pages omitted from the inventory.`
+            : `Inventory omitted ${count} occurrences (${key}).`,
+      });
   }
-  return checked({
+  const plan = checked({
     schema_version: 1,
     plan_id: name,
     target,
@@ -61,25 +72,31 @@ export function seed(name: string, target: string, input: unknown, opts: Options
     dokimos_build: opts.build,
     generation: data.generation,
     pages: data.pages,
-    obligations: entries(data),
+    obligations: entries(data, enumIds),
     gaps,
   });
+  return { plan, enumIds };
 }
 function routes(item: Item) {
   return [...new Set([item.page, ...item.also].filter(Boolean))].sort();
 }
 export function checkPlan(plan: Plan, input: unknown, proof: Proof = () => false) {
-  const current = seed(plan.plan_id, plan.target, input, { build: plan.dokimos_build, now: plan.created_ms });
+  const { plan: current, enumIds } = fromInventory(plan.plan_id, plan.target, input, {
+    build: plan.dokimos_build,
+    now: plan.created_ms,
+  });
   const remaining = new Map(current.obligations.map((row) => [row.id, row]));
   const changed = new Set<string>();
   for (const row of plan.obligations) {
-    if (row.citation && !proof(row.citation)) changed.add(row.id);
     if (row.origin !== "map") continue;
     const found = remaining.get(row.id);
     remaining.delete(row.id);
     if (!found || found.digest !== row.digest || digest(routes(row)) !== digest(routes(found)))
       changed.add(row.id);
   }
+  for (const row of plan.obligations)
+    if (row.parent && changed.has(row.parent) && !enumIds.has(row.id)) changed.add(row.id);
+  for (const row of plan.obligations) if (row.citation && !proof(row.citation)) changed.add(row.id);
   const stale = plan.cases.filter((c) => c.obligation_ids.some((k) => changed.has(k))).map((c) => c.id);
   return { changed: [...changed], stale, added: [...remaining.keys()], gaps: current.gaps };
 }

@@ -1,14 +1,15 @@
 import { currentSourceLine, loadConfig } from "../core/config.ts";
 import { emptyTicket } from "../core/jira-notice.ts";
-import { type Plan, seed } from "../core/plan/index.ts";
+import { checkPlan, type Plan } from "../core/plan/index.ts";
 import type { Ticket } from "../core/report/index.ts";
 import { criteriaConfigured, readTicket } from "../jira/client.ts";
+import { citations } from "../store/plans.ts";
 import { savedTicket } from "./plan-input.ts";
 import { ticketSnapshot } from "./report/index.ts";
 
 type Case = Plan["cases"][number];
 type Fresh = NonNullable<ReturnType<typeof savedTicket>>;
-function mapped(c: Case, rows: Plan["obligations"], now: Plan, data: Fresh["data"]) {
+function mapped(c: Case, rows: Plan["obligations"], data: Fresh["data"]) {
   const row = rows.find((r) => r.origin === "map");
   if (
     !row ||
@@ -17,25 +18,26 @@ function mapped(c: Case, rows: Plan["obligations"], now: Plan, data: Fresh["data
     !["rule", "display", "condition", "prerequisite"].includes(row.kind ?? "")
   )
     return;
-  const current = now.obligations.find((r) => r.id === row.id);
+  const current = data.pages
+    .filter((p) => p.route === row.page || row.also.includes(p.route))
+    .flatMap((p) => p.obligations)
+    .find((r) => r.id === row.id);
   if (
-    !current ||
+    !current?.source ||
     !row.digest ||
-    row.digest !== current.digest ||
     row.text !== current.text ||
-    c.pages[0] !== current.page
+    ![row.page, ...row.also].includes(c.pages[0] ?? "")
   )
     return;
   const claim = c.expected.toLowerCase().replace(/\.$/, "");
   const rule = row.text.toLowerCase(),
     limit = /^(.+) (max|min) (\d+)$/.exec(rule);
   if (limit) {
-    const seeds = data.pages.flatMap((p) => p.obligations).find((o) => o.id === row.id)?.seeds;
-    if (!seeds?.some((s) => s.case === limit[2] && s.measure === "value")) return;
+    if (!current.seeds.some((s) => s.case === limit[2] && s.measure === "value")) return;
     const wording = `at ${limit[2] === "max" ? "most" : "least"} ${limit[3]} ${limit[1]}`;
     if (claim !== rule && claim.replace(/^(choose|select|allow|show) /, "") !== wording) return;
   } else if (rule !== claim) return;
-  return `${row.source} · ${row.text} (${row.digest})`;
+  return `${current.source} · ${row.text} (${row.digest})`;
 }
 async function line(c: Case, fresh: Fresh) {
   const code = c.code;
@@ -94,7 +96,8 @@ async function corroborate(
   prose: Record<string, string>,
   inferred: Ticket["inferred"],
 ) {
-  const today = seed(plan.plan_id, plan.target, fresh.data, { now: Date.now(), build: plan.dokimos_build });
+  const review = checkPlan(plan, fresh.data, citations(process.cwd()));
+  if (review.changed.length || review.added.length) return;
   let read = 0;
   for (const c of plan.cases.filter(eligible)) {
     if (!Object.hasOwn(prose, c.expected)) continue;
@@ -103,7 +106,7 @@ async function corroborate(
     if (claims.length !== 1 || claims[0]?.text !== c.expected) continue;
     const citation = c.code
       ? rows.length === 1 && ++read <= 20 && (await line(c, fresh))
-      : mapped(c, rows, today, fresh.data);
+      : mapped(c, rows, fresh.data);
     if (citation) inferred[c.id] = [c.expected, `Ticket + Code · ${prose[c.expected]} · ${citation}`];
   }
   if (read > 20) gaps.push("Gap: checked 20 source lines. Confirm further cases.");

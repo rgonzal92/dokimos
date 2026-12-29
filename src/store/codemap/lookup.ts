@@ -9,7 +9,7 @@ import { ledgerSchema, mapSchema } from "../_schema.ts";
 import { existingTests, mappedRoute, pageHints, pageMemories } from "../navigation.ts";
 import { claims } from "./lookup-grants.ts";
 import { findings } from "./lookup-ledger.ts";
-import { type CodeSymbol, EXTRACTION_REVISION, type Warning } from "./types.ts";
+import { type CodeSymbol, EXTRACTION_REVISION, pageLimits, type Warning } from "./types.ts";
 
 type Row = {
   id: number;
@@ -80,14 +80,16 @@ class SavedMap {
     const visiting = existingTests(this.#db, page.id, 10_000);
     const known = new Set(visiting.map((test) => test.id));
     const partial = this.#componentTests(nodes).filter((test) => !known.has(test.id));
-    const tests = [...visiting, ...partial].slice(0, 100).map(({ id, repo, path, title, line, checks }) => ({
-      file: shown(`${repo}:${path}`),
-      title,
-      line,
-      revision: this.digest(repo, path) ?? "",
-      checks: checks.map(([, text]) => text),
-      ...(known.has(id) ? {} : { link: "component only, page unknown" }),
-    }));
+    const tests = [...visiting, ...partial]
+      .slice(0, pageLimits.tests)
+      .map(({ id, repo, path, title, line, checks }) => ({
+        file: shown(`${repo}:${path}`),
+        title,
+        line,
+        revision: this.digest(repo, path) ?? "",
+        checks: checks.map(([, text]) => text),
+        ...(known.has(id) ? {} : { link: "component only, page unknown" }),
+      }));
     const testCount = visiting.length + partial.length;
     return { samples, controls, regressed, tests, testCount, ...findings(this.#ledger, route) };
   }

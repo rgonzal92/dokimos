@@ -2,8 +2,8 @@ import { fence, mask } from "../sanitize.ts";
 import { digest, type Item, insist, type Plan, type Planned } from "./_model.ts";
 import { blocked } from "./_save.ts";
 
-export { checkPlan, seed } from "./_inventory.ts";
-export { type Citation, dossier, inventory, type Plan } from "./_model.ts";
+export { checkPlan, seed, trialId } from "./_inventory.ts";
+export { activeFindings, type Citation, dossier, existingTests, inventory, type Plan } from "./_model.ts";
 export { checked, confirm, update } from "./_save.ts";
 
 type Choice = {
