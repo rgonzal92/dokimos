@@ -1,8 +1,14 @@
 import { isPrivate, mask } from "../sanitize.ts";
 import { ensure, parseStart, type Start } from "./_types.ts";
+export function batchRun(value: string) {
+  return /^b\.[a-f0-9]{12}\.(.*)$/s.exec(value)?.[1];
+}
+export function isIdentifier(value: string) {
+  return /^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(value) && mask(value) === value;
+}
 export function identifier(value: string) {
   ensure(
-    /^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(value) && mask(value) === value,
+    isIdentifier(value),
     "Use an ID of 1 to 64 non-sensitive letters, digits, dots, underscores or hyphens.",
   );
 }

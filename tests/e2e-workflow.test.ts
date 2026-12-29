@@ -242,6 +242,7 @@ test("standalone starts show all modes and batch selection flags", () => {
     "--mode=comprehensive",
     "--batch-size 0",
     "--next-batch",
+    "--next-batch --prior-runs RUN1 RUN2",
     "--cases C1 C3",
   ])
     expect(start).toContain(`\x60${flag}\x60`);

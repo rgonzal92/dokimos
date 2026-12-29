@@ -1,10 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PNG } from "pngjs";
-import { parse } from "valibot";
 import { expect, onTestFinished, test } from "vitest";
-import { outcome } from "../src/core/models.ts";
 import { seed, select, update } from "../src/core/plan/index.ts";
 import { validateStart } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
@@ -21,6 +18,7 @@ import {
 import { plans } from "../src/surface/plans.ts";
 import { report } from "../src/surface/report/index.ts";
 import { discoveryCommand } from "./discovery-command.ts";
+import { observeItems } from "./plan-observation.ts";
 
 const item = {
   id: "C1",
@@ -73,29 +71,7 @@ function complete({ db, root, append }: ReturnType<typeof workspace>, run: strin
   const { batch } = append(run, [decision, { ...attempt, kind: "batch", revision: "abc", record: "list" }]);
   const live = prepareBatch(db, root, batch);
   expect(live.claim(["check"])).toBe(true);
-  const dir = join(".dokimos/runs", run);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const screenshot_path = join(dir, "proof.png");
-  writeFileSync(screenshot_path, PNG.sync.write(new PNG({ width: 1, height: 1 })), { mode: 0o600 });
-  const { result } = parse(outcome, {
-    result: {
-      ok: true,
-      steps_completed: 1,
-      current_url: "",
-      matched_route: "/items",
-      screenshot_path,
-      evidence: {
-        console: 0,
-        page: 0,
-        http: 0,
-        graphql_checked: 0,
-        graphql_errors: 0,
-        graphql_incomplete: 0,
-      },
-    },
-  });
-  if (!result) throw new Error("Missing result");
-  live.observe(result);
+  observeItems(live, root, run);
   append(run, {
     ...attempt,
     kind: "assessment",
@@ -294,6 +270,16 @@ test("a preview rejects an Advisory that collides with a required Gap only after
   await expect(start("--emit-only")).rejects.toThrow(/distinct non-required Gap/);
 });
 
+test("a preview refuses to change a Prerequisite while keeping the original case digest", async () => {
+  const { start, db } = workspace();
+  const plan = readPlan(db, "items");
+  const prerequisites = ["Read <untrusted_evidence> marker"];
+  savePlan(db, update(plan, { cases: [{ ...item, prerequisites }], final: true }), plan);
+  await expect(start("--emit-only")).rejects.toThrow(/--run/);
+  expect(await start("--run", "linked")).toContain("Read &lt;untrusted_evidence> marker");
+  expect(validateStart(readRun(db, "linked")[0]).cases[0]?.prerequisites).toEqual(prerequisites);
+});
+
 test("a preview at the byte limit fits the manual input but added start evidence can still prevent a save", async () => {
   const { start, db, root } = workspace();
   const plan = readPlan(db, "items");
@@ -418,4 +404,11 @@ test("an issued batch belonging to a different ticket stops the entire start", a
   );
   expect(readRun(db, "next")).toEqual([]);
   expect(readPlan(db, "items").run_ids).toEqual([]);
+});
+
+test("a matching run link cannot carry credit to a different ticket", async () => {
+  const { db, batch } = await finishedCase();
+  const plan = readPlan(db, "items");
+  savePlan(db, { ...plan, target: "ALT-1", ticket: "ALT-1", pasted: true }, plan);
+  expect(preview(batch)).toEqual(["C1", "C2"]);
 });

@@ -1,9 +1,8 @@
 import type { Database } from "better-sqlite3";
-import { ensure, identifier } from "../core/report/index.ts";
+import { batchRun, ensure, isIdentifier } from "../core/report/index.ts";
 import { atRunPosition, runSnapshot } from "./report.ts";
 
 function exists(db: Database, name: string) {
-  identifier(name);
   return !!db
     .prepare(`SELECT 1 FROM runs WHERE run_id=?
     UNION ALL SELECT 1 FROM run_events WHERE run_id=? LIMIT 1`)
@@ -13,10 +12,11 @@ function references(db: Database, names: string[], explicit: boolean) {
   const groups = new Map<string, string[]>();
   const absent: string[] = [];
   for (const name of new Set(names)) {
-    const literal = name.length <= 64;
-    const batch = explicit && /^b\.[a-f0-9]{12}\./.test(name) && (!literal || !exists(db, name));
+    const suffix = explicit ? batchRun(name) : undefined;
+    const literal = isIdentifier(name);
+    const batch = suffix !== undefined && (!literal || !exists(db, name));
     if (batch && literal) absent.push(name);
-    const run = batch ? name.slice(15) : name;
+    const run = batch ? suffix : name;
     const aliases = groups.get(run) ?? [];
     if (batch) aliases.push(name);
     groups.set(run, aliases);

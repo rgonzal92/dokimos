@@ -1,4 +1,5 @@
-import { openingMatches } from "../report/index.ts";
+import { isDeepStrictEqual } from "node:util";
+import { type Case, openingMatches, type Start } from "../report/index.ts";
 import { fence, mask, shown, specText } from "../sanitize.ts";
 import { digest, type Item, insist, type Plan, type Planned } from "./_model.ts";
 import { blocked } from "./_save.ts";
@@ -32,7 +33,7 @@ function caseDigest(plan: Plan, c: Planned) {
       .map((o) => [o.id, o.digest, o.text, o.source]),
   ]);
 }
-export function forRun(plan: Plan, c: Planned) {
+function forRun(plan: Plan, c: Planned) {
   const { id, intent } = c;
   const claims = plan.obligations
     .filter((o) => o.origin === "jira" && c.obligation_ids.includes(o.id))
@@ -55,6 +56,18 @@ export function forRun(plan: Plan, c: Planned) {
     accessibility: c.accessibility,
     plan_digest: caseDigest(plan, c),
     blocked: !!blocked(c),
+  };
+}
+export function priorCaseMatch(plan: Plan, run: string, start: Start) {
+  const i = plan.run_ids.indexOf(run);
+  insist(i >= 0 || start.ticket === plan.ticket, "A run named in --prior-runs tested another ticket.");
+  if (start.ticket !== plan.ticket || start.started_ms < plan.created_ms) return;
+  const link = i < 0 ? "" : plan.run_links[i];
+  if ((i >= 0 && !link) || start.plan_link !== link) return;
+  return (actual: Case) => {
+    const c = plan.cases.find((c) => c.id === actual.id);
+    if (!c || actual.blocked || (i < 0 ? c.edited : c.after_runs > i)) return false;
+    return isDeepStrictEqual(JSON.parse(JSON.stringify(actual)), JSON.parse(JSON.stringify(forRun(plan, c))));
   };
 }
 const lowest = { smoke: "P1", regression: "P2", comprehensive: "P3" };

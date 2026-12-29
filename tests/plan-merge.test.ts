@@ -1,16 +1,14 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PNG } from "pngjs";
-import { parse } from "valibot";
 import { expect, onTestFinished, test } from "vitest";
-import { outcome } from "../src/core/models.ts";
 import { confirm, seed, select, update } from "../src/core/plan/index.ts";
 import { render } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { savePlan } from "../src/store/plans.ts";
 import { evaluateRun, prepareBatch, record, startRun } from "../src/store/report.ts";
 import { discoveryCommand } from "./discovery-command.ts";
+import { observeItems } from "./plan-observation.ts";
 
 const entry = {
   id: "C1",
@@ -103,31 +101,7 @@ function complete({ cwd, db }: ReturnType<typeof workspace>, rule = "Current") {
   const live = prepareBatch(db, cwd, batch);
   if (rule === "Prerequisite") expect(() => live.claim(["click"])).toThrow("Read-only action required.");
   expect(live.claim(["check"])).toBe(true);
-  const dir = ".dokimos/runs/trial";
-  mkdirSync(join(cwd, dir), { recursive: true, mode: 0o700 });
-  const screenshot_path = join(dir, "proof.png");
-  writeFileSync(join(cwd, screenshot_path), PNG.sync.write(new PNG({ width: 1, height: 1 })), {
-    mode: 0o600,
-  });
-  const { result } = parse(outcome, {
-    result: {
-      ok: true,
-      steps_completed: 1,
-      current_url: "",
-      matched_route: "/items",
-      screenshot_path,
-      evidence: {
-        console: 0,
-        page: 0,
-        http: 0,
-        graphql_checked: 0,
-        graphql_errors: 0,
-        graphql_incomplete: 0,
-      },
-    },
-  });
-  if (!result) throw Error("Missing result");
-  live.observe(result);
+  observeItems(live, cwd, "trial");
   append({
     ...attempt,
     kind: "assessment",
