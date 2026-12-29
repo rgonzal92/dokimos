@@ -1,4 +1,4 @@
-import type { ElementHandle, Frame, JSHandle, Locator } from "playwright-core";
+import type { ElementHandle, Frame, JSHandle } from "playwright-core";
 import { allowed, signInUrl } from "../../core/config.ts";
 import { isPrivate, mask } from "../../core/sanitize.ts";
 import { clock, dispatchWindow } from "../_timeout.ts";
@@ -253,16 +253,11 @@ export class Edits {
     this.#probes.unshift({ frame, probe });
     if (this.#probes.length > 20) await this.#probes.pop()?.probe.dispose();
   }
-  async check(element: Locator, key: string) {
-    const node = await element.elementHandle({ timeout: 500 });
-    try {
-      const frame = await node.ownerFrame();
-      const probes = this.#probes.filter((p) => p.frame === frame).map((p) => p.probe);
-      const result = await read(node, askProbes, [probes, key]);
-      if (typeof result === "boolean") return result;
-      throw new UiError("UI check unavailable. Fill this control in the current run first.");
-    } finally {
-      await node.dispose();
-    }
+  async check(node: ElementHandle, key: string) {
+    const frame = await node.ownerFrame();
+    const probes = this.#probes.filter((p) => p.frame === frame).map((p) => p.probe);
+    const result = await read(node, askProbes, [probes, key]);
+    if (typeof result === "boolean") return result;
+    throw new UiError("UI check unavailable. Fill this control in the current run first.");
   }
 }

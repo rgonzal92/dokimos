@@ -8,7 +8,7 @@ import { Documents } from "./_documents.ts";
 import { entered, identities, type Row, render, type Token, type Tree } from "./_tree.ts";
 import { StaleError, UiError } from "./_types.ts";
 export const ref = /^s\d+:(?:f\d+(?:e\d+)?|e\d+)$/;
-const passive = (step: Step) => ["wait", "check", "field_state"].includes(step.op);
+export const passive = (step: Step) => ["wait", "check", "field_state"].includes(step.op);
 function address(frame: Frame) {
   const url = URL.parse(frame.url());
   return url ? url.origin + url.pathname + routeHash(url.hash) : "";

@@ -66,37 +66,47 @@ export async function precheck(controls: Controls, steps: Step[]) {
       );
   }
 }
+type Hold = (element: Locator, node: ElementHandle<Element> | null) => Promise<void>;
 async function matches(
   element: Locator,
   value: string,
   count: number,
+  hold: Hold,
+  edits: Edits,
   record?: (node: ElementHandle<Element>) => Promise<void>,
 ) {
   const counting = value.startsWith("count=");
   if (!counting && count > 1) throw new UiError("UI check unavailable. More than one match.");
   const simple = counting || value === "visible" || value === "hidden";
-  const test = async (target: Locator | ElementHandle) =>
-    counting ? count === Number(value.slice(6)) : (await target.isVisible()) === (value === "visible");
-  if (simple && (!record || count !== 1)) return test(element);
-  if (!count) return false;
+  const test = (visible: boolean) =>
+    counting ? count === Number(value.slice(6)) : visible === (value === "visible");
+  if (count !== 1) return simple && test(!counting && (await element.isVisible()));
+  const edit = ["valid", "invalid", "retained"].includes(value);
   const node = simple
     ? await element.elementHandle({ timeout: 500 }).catch(() => null)
-    : await element.elementHandle();
-  if (!node) return test(element);
+    : await element.elementHandle(edit ? { timeout: 500 } : {});
+  if (!node) {
+    await hold(element, null);
+    return test(!counting && (await element.isVisible()));
+  }
+  let visible = false;
   try {
-    const passed = simple ? await test(node) : await match(node, value);
-    if (record) await record(node);
+    visible = await node.isVisible();
+    if (visible) await hold(element, node);
+    if (edit) return await edits.check(node, value);
+    const passed = simple ? test(visible) : await match(node, value);
+    await record?.(node);
     return passed;
   } finally {
-    await node.dispose();
+    if (!visible) await node.dispose();
   }
 }
 export async function check(
   controls: Controls,
   step: Step,
   edits: Edits,
+  hold: Hold,
   journey?: JourneyStep[],
-  reveal?: (element: Locator) => Promise<void>,
 ) {
   const { element, cached } = await controls.resolve(step);
   const value = step.value ?? "";
@@ -107,15 +117,14 @@ export async function check(
   )
     throw new UiError("Verify the row using a fresh Snapshot Ref.");
   if (cached && !absent(step) && !count) return failed(value);
-  if (reveal && count === 1 && (await element.isVisible())) await reveal(element);
   try {
-    if (count === 1 && ["valid", "invalid", "retained"].includes(value))
-      return (await edits.check(element, value)) ? {} : failed(value);
     const location = journey && controls.location();
     const passed = await matches(
       element,
       value,
       count,
+      hold,
+      edits,
       journey && ((node) => controls.record(journey, step, node, cached, location)),
     );
     return passed ? {} : failed(value);
