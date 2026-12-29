@@ -38,6 +38,7 @@ import {
 } from "../store/plans.ts";
 import { readRun } from "../store/report.ts";
 import { requireOption as check, paths } from "./map-cli.ts";
+import { generationLabel } from "./map-lookup.ts";
 import { gather, intent, prepare } from "./plan-input.ts";
 import {
   completedCases,
@@ -81,7 +82,7 @@ function identity(plan: Plan) {
     pasted,
     created_ms,
     status: final ? "final" : "draft",
-    generation: /^[a-f0-9]{64}$/.test(generation) ? generation : "unavailable",
+    generation: generationLabel(generation),
     obligations: obligations.length,
   });
 }

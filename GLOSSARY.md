@@ -141,16 +141,19 @@ churn
 phrase), Trace (one Page or setting to its conditions), Impact (the Pages,
 controls, API Contracts, rules and Existing Tests a change can reach), Unresolved (saved warning counts for one source) or Context (a
 Context Packet for a route, symbol or file). For a Page, `map_query` with
-`mode="context"` and `details=true` or `dokimos context <route> --details`
+`mode="context"` and `details=true` or `dokimos context --no-sync --details <route>`
 reads a dossier from the saved map. Its fenced JSON adds route samples,
 controls, handlers and GraphQL operations to the Obligation Inventory,
 including linked test assertions, Findings and counts of omissions.
 
 **Context Packet**: A briefing of up to 24,000 bytes for a ticket, route,
-symbol or `--diff` base. Alongside exact names, a clear lead on multiple
-stemmed words in route segments, component names or UI Text can seed a Page.
-It combines touched files, affected Pages, the code chain, Candidate
-Rules, Rules and Prerequisites, Intent Locators and active Findings. The chain
+symbol or `--diff` base. Plain CLI output can combine several packets from
+one Generation within 30,000 bytes. It labels clues from ticket comments
+and counts omitted targets. Use `context --no-sync "<target>"` for one
+remaining target. Ticket routes, file paths and names can suggest Pages.
+Use Find for phrases. Each packet combines touched files, affected Pages, the
+code chain, Candidate Rules, Rules and Prerequisites, Intent Locators and
+active Findings. The chain
 identifies GraphQL queries, mutations and subscriptions. Candidate Rules include
 HTML input bounds, local OpenAPI or Swagger operations and Zod checks
 linked to the Page. Rules and Prerequisites lists approved Requirements first,
@@ -176,10 +179,12 @@ and provides no evidence of execution.
 **Coverage Ledger**: The saved record behind a **Test Plan**. It holds every
 **Obligation** with its **Disposition**, every **Test Case** and every **Gap**,
 and links each run started from it to the matching **Run Report**. Each
-start gets its own link, even when a retry uses the same run name. Seeding
-prints the ID of each Obligation from the map. Its counts are exact and never
-a percentage. After an interrupted save, `plans` can rebuild the
-Markdown view from the last committed record.
+start gets its own link, even when a retry uses the same run name. The seed
+brief lists whole Obligation IDs and text in order within 24,000 bytes.
+When it omits rows, use `plans <plan> --inventory` with the printed
+`--after` value, if any. The ledger reports exact counts, never percentages.
+After an interrupted save, `plans` can rebuild the Markdown view from the
+last committed record.
 _Avoid_: coverage report, tracker
 
 **Obligation**: One rule, value, ticket claim or risk that a **Test Plan** must

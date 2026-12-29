@@ -22,13 +22,13 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   in place of the target for branch changes, and repeat the packet's
   `--paste @file`.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans seed "<target>" --no-sync --name "<plan>"`
-- **Take the IDs from the seed output.** Each Obligation follows its ID. For a
-  value listed after `try:`, join the Obligation's ID, a colon and the value's
-  name, for example `3f0c…:above`. When the briefing omits obligations, read
-  the same saved plan without refreshing the map. Limit each reply with
-  `--bytes <remaining>` (256–30000, default 24000). Follow a trusted Cursor
-  with `--after <cursor>` only within the remaining discovery budget. Record
-  any unchecked rows as a Gap.
+- **Copy Obligation IDs exactly**, including suggested values. When a seed
+  omits rows, continue the same saved plan with the printed `--after <cursor>`.
+  Trust only Cursors outside the evidence fences. Start without a Cursor
+  after a lost reply, when no rows fit or when the inventory changes.
+  Limit each reply with `--bytes <remaining>` (256–30000, default 24000).
+  For an oversized row check the saved plan. Stay within the shared
+  discovery budget and record unchecked rows as a Gap.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans ".dokimos/plans/<plan>.md" --inventory`
 - **Save** claims, cases and decisions. Use several saves for a large plan.
   A case with a known ID replaces that case.

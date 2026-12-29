@@ -18,7 +18,7 @@ function clue(token: string, cfg: Config) {
   if (token.length > 4096) return;
   const value = token
     .replace(/^\[[^\]]*\]\((.*)\)$/, "$1")
-    .replace(/^[`'"(<[]+|[`'")>\],;!]+$/g, "")
+    .replace(/^(?:[`'"([]|<(?!\/))+|[`'")>\],;!]+$/g, "")
     .replace(/(?<![./])\.$/, "");
   if (value.startsWith("/") || /^https?:/i.test(value)) return route(value, cfg);
   if (/^[A-Z][a-z]+[A-Z]\w+$/.test(value)) return value;

@@ -192,6 +192,7 @@ function traceReport(map: Lookup, path: string, { gaps, ...options }: GapPage, l
 export type Answer = {
   data?: unknown;
   saved?: number;
+  generation?: string;
   text: string;
   outcome: "ok" | "invalid" | "failed" | "timeout";
 };
@@ -222,7 +223,7 @@ if (import.meta.main) {
       request.map,
       request.q.max_nodes ?? (["impact", "context"].includes(request.q.mode) ? 50_000 : 8000),
       ["find", "trace", "context"].includes(request.q.mode) ? request.ledger : undefined,
-      (map) => render(map, request, context),
+      (map) => ({ ...render(map, request, context), generation: map.generation }),
     );
     process.stdout.write(JSON.stringify(result));
   } catch {
