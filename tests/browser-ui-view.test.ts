@@ -193,11 +193,12 @@ test("a clipped total prevents the next action", async () => {
   expect(await page.title()).toBe("");
 });
 test("a screenshot checkpoint needs the same painted control in open shadow DOM even with a pointer-transparent overlay", async () => {
-  const { page, view, run } = await live(
+  const { page, view } = await live(
     '<div id="host"></div><script>host.attachShadow({mode:"open"}).innerHTML="<button>Okay</button>"</script>',
   );
   const step = { op: "check", target: "role:button:Okay", value: "visible" } as const;
-  await run([step], { screenshot: true });
+  await view.begin(v.parse(act, { steps: [step], screenshot: true }));
+  await view.step(step);
   expect(await view.verified()).toBe(true);
   await page.evaluate(() => {
     const cover = document.createElement("div");
@@ -205,6 +206,8 @@ test("a screenshot checkpoint needs the same painted control in open shadow DOM 
     document.body.append(cover);
   });
   expect(await view.verified()).toBe(false);
+  view.end();
+  expect(await view.verified()).toBe(true);
 });
 test("a predictable later entry in a row refuses the entire batch before dispatch", async () => {
   const { run, page } = await live('<input aria-label="Amount"><ul><li><button>Remove</button></li></ul>');

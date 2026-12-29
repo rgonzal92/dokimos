@@ -4,7 +4,7 @@ import { interaction } from "../../core/operations.ts";
 import type { Box } from "../_mask.ts";
 import type { Act, MapDb as Database, Snapshot, Step } from "../types.ts";
 import { verifyArea } from "./_area.ts";
-import { Refs } from "./_snapshot.ts";
+import { passive, Refs } from "./_snapshot.ts";
 import { type Config, type Options, type StepObservation, UiError } from "./_types.ts";
 
 export { StaleError, type StepObservation, UiError } from "./_types.ts";
@@ -135,11 +135,15 @@ export class View {
   }
   async step(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
     this.#guard.sent = false;
+    if (!passive(step)) await this.#checkpoint.clear();
+    let picture = true;
     try {
       const result = await this.#perform(step, journey);
+      picture = !!result.error || this.#at === this.#proof;
       return this.#controls.pending(result);
     } finally {
       if (this.#guard.sent) this.#options.gesture?.("end");
+      if (picture) await this.#checkpoint.before();
     }
   }
   async #perform(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
@@ -164,8 +168,9 @@ export class View {
         this.#controls,
         step,
         this.#guard.edits,
+        (el, node) =>
+          this.#checkpoint.track(el, node, step, this.#at === this.#proof ? this.#refs : undefined),
         journey,
-        this.#at === this.#proof ? (el) => this.#checkpoint.reveal(this.#refs, el, step) : undefined,
       );
     }
     if (step.op === "press" && !step.target) {
@@ -189,7 +194,8 @@ export class View {
         );
       }
       await this.#guard.recheck?.(step);
-      if (this.#at === this.#proof) await this.#checkpoint.reveal(this.#refs, item.element, step);
+      if (this.#at === this.#proof)
+        await this.#checkpoint.track(item.element, await item.element.elementHandle(), step, this.#refs);
       await verifyArea(item.element, item.anchor?.area);
       if (journey) await this.#controls.recordWait(journey, step, item.element, item.anchor);
     } else await this.#guard.dispatch(step, item, pin, journey);
@@ -219,12 +225,14 @@ export class View {
     return this.#checkpoint.under(boxes);
   }
   end() {
+    void this.#checkpoint.clear();
     this.#controls.reset();
     this.#guard.end();
     this.#steps = [];
   }
   clear(reason?: string) {
     this.#refs.clear(reason);
+    void this.#checkpoint.clear();
     void this.#guard.edits.reset();
     void this.#field.close();
   }

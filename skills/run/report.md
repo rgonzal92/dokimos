@@ -295,9 +295,12 @@ For changes across states, unchanged values across intervals or field retention,
    its content then joins this conversation. Set `"viewed":true` in the
    assessment only after opening every image it relies on. Without it, Dokimos
    gives PASS or FAIL only when the final batch, and for a transition also the
-   first, ends with a UI Check, with nothing but waits after it. A `visual` case and
-   an intermittent series with `visual` always need `viewed`, and stay BLOCKED
-   when the checked control is covered in an image they rely on.
+   first, ends with a UI Check, with nothing but waits after it.
+   A `visual` case or series always needs `viewed`. Review every checked control
+   since the last action and the final wait target in each required picture,
+   including automatic failure pictures. Keep the verdict BLOCKED if a mask
+   hides a control or even part of its label. A clear later check or wait
+   cannot replace that evidence.
    Never report a value that no check or Snapshot showed.
    Set `"decisive":false` for cropped or missing proof, a missing interval,
    a partial action or an uncertain state.

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ElementHandle, Locator, Page } from "playwright-core";
+import { placed } from "../_frames.ts";
 import type { Box } from "../_mask.ts";
 import type { Step } from "../types.ts";
 import { pathOf, textFits, visible } from "./_probes.ts";
@@ -63,41 +64,112 @@ async function shown(node: ElementHandle, text: boolean) {
   if (result === "fractional") return uncovered(frame.page(), node);
   return result === true;
 }
+function labels(el: Node) {
+  const lines: Box[] = [];
+  if (!(el instanceof Element)) throw new Error();
+  const role =
+    /(?:^|\s)(button|checkbox|combobox|link|menuitem(checkbox|radio)?|option|radio|searchbox|slider|spinbutton|switch|tab|textbox|treeitem)(?:\s|$)/i;
+  if (!el.matches("button,a,summary,label,input,textarea,select,option") && !role.test(el.role ?? ""))
+    return lines;
+  const direct = (el as HTMLInputElement).labels ?? [],
+    named = el.ariaLabelledByElements ?? [];
+  if (direct.length + named.length > 20) throw new Error();
+  const nodes: Node[] = [el, ...direct, ...named],
+    range = document.createRange();
+  const add = (node: Node) => {
+    range.selectNodeContents(node);
+    for (const { left, top, right, bottom } of range.getClientRects()) {
+      if (lines.length >= 100) throw new Error();
+      if (right > left && bottom > top) lines.push({ left, top, right, bottom });
+    }
+  };
+  for (const node of nodes) {
+    if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) add(node);
+    const root = (node instanceof Element && node.shadowRoot) || node;
+    const parts = node instanceof HTMLSlotElement ? node.assignedNodes({ flatten: true }) : root.childNodes;
+    if (nodes.length + parts.length > 1000) throw new Error();
+    for (const part of parts) nodes.push(part);
+  }
+  return lines;
+}
+async function projectedLabels(node: ElementHandle) {
+  const lines = await node.evaluate(labels);
+  if (!lines.length) return lines;
+  let frame = await node.ownerFrame();
+  for (let hops = 0; hops < 8 && frame?.parentFrame(); hops++) {
+    const { owner, flat, map } = await placed(frame);
+    try {
+      if (!flat) throw new Error();
+      for (const line of lines) {
+        ({ x: line.left, y: line.top } = map({ x: line.left, y: line.top }));
+        ({ x: line.right, y: line.bottom } = map({ x: line.right, y: line.bottom }));
+      }
+    } finally {
+      await owner.dispose();
+    }
+    frame = frame.parentFrame();
+  }
+  if (!frame || frame.parentFrame()) throw new Error();
+  return lines;
+}
+type Target = { element: Locator; node: ElementHandle; text: boolean; shown: boolean };
 export class Checkpoint {
-  #target?: { element: Locator; node: ElementHandle; text: boolean; shown: boolean };
-  async reveal(refs: Refs, element: Locator, step: Step) {
-    const node = await element.elementHandle();
+  readonly #targets: Target[] = [];
+  #lost = false;
+  async track(element: Locator, node: ElementHandle | null, step: Step, refs?: Refs) {
+    if (!node) {
+      this.#lost = true;
+      return;
+    }
     const text = !!step.value?.startsWith("text=");
-    this.#target = { element, node, text, shown: false };
-    if (!(await bounded(1000, shown(node, false)))) {
+    this.#targets.push({ element, node, text, shown: false });
+    if (refs && !(await bounded(1000, shown(node, false)))) {
       await refs.reveal(node);
       await refs.validate([step]);
     }
-    this.#target.shown = await bounded(1000, shown(node, text)).catch(() => false);
+  }
+  async before() {
+    await Promise.all(
+      this.#targets.map(async (target) => {
+        target.shown = await this.#verify(target);
+      }),
+    );
   }
   async verified() {
-    if (!this.#target) return true;
-    const { shown: before, node, element, text } = this.#target;
+    const after = await Promise.all(this.#targets.map(this.#verify));
+    return !this.#lost && after.every((seen, i) => seen && this.#targets[i]?.shown);
+  }
+  async #verify({ node, element, text }: Target) {
     return (
-      before &&
       (await bounded(1000, shown(node, text)).catch(() => false)) &&
       (await element.evaluate((e, old) => e === old, node, { timeout: 500 }).catch(() => false))
     );
   }
   async under(boxes: Box[]) {
-    const box = await this.#target?.node.boundingBox();
-    if (!box) return false;
+    if (!boxes.length) return false;
+    return (
+      await Promise.all(
+        this.#targets.map(({ node }) => bounded(1000, this.#masked(node, boxes)).catch(() => true)),
+      )
+    ).some(Boolean);
+  }
+  async #masked(node: ElementHandle, boxes: Box[]) {
+    const box = await node.boundingBox();
+    if (!box) return true;
     let covered = 0;
     for (let i = 0; i < 100; i++) {
       const x = box.x + (box.width * ((i % 10) + 0.5)) / 10,
         y = box.y + (box.height * (Math.floor(i / 10) + 0.5)) / 10;
       if (boxes.some((b) => b.left <= x && x <= b.right && b.top <= y && y <= b.bottom)) covered++;
     }
-    return covered >= 90;
+    if (covered >= 90) return true;
+    const lines = await projectedLabels(node);
+    return lines.some((a) =>
+      boxes.some((b) => b.left < a.right && b.right > a.left && b.top < a.bottom && b.bottom > a.top),
+    );
   }
   async clear() {
-    const target = this.#target;
-    this.#target = undefined;
-    await target?.node.dispose().catch(() => {});
+    this.#lost = false;
+    await Promise.all(this.#targets.splice(0).map(({ node }) => node.dispose().catch(() => {})));
   }
 }
