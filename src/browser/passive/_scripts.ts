@@ -108,9 +108,10 @@ function(root) {
  let node = this;
  for(let depth = 0; depth < 64; depth++) {
    if(root.contains(node)) return true;
-   const tree = node.getRootNode();
-   if(tree === document) return false;
-   node = tree.host;
+   const parent = node.assignedSlot ?? node.parentNode;
+   if(parent === document) return false;
+   if(!parent) return null;
+   node = parent instanceof ShadowRoot ? parent.host : parent;
  }
  return null;
 }
