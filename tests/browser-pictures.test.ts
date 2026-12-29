@@ -74,13 +74,17 @@ async function live() {
     const image = PNG.sync.read(readPng(join(root, file ?? "missing")));
     return [...image.data.subarray((y * image.width + x) * 4).subarray(0, 3)].join();
   };
-  const leaks = (file: string) => {
-    const { data } = PNG.sync.read(readPng(join(root, file)));
-    for (let i = 0; i < data.length; i += 4)
-      if ((data[i] ?? 0) > 150 && (data[i + 1] ?? 0) < 80 && (data[i + 2] ?? 0) < 80) return true;
-    return false;
+  const colors = (file: string | null | undefined) => {
+    const { data } = PNG.sync.read(readPng(join(root, file ?? "missing")));
+    let red = 0,
+      green = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if ((data[i] ?? 0) > 150 && (data[i + 1] ?? 0) < 80 && (data[i + 2] ?? 0) < 80) red++;
+      if (data[i] === 0 && data[i + 1] === 160 && data[i + 2] === 0) green++;
+    }
+    return { red, green };
   };
-  return { page, run, pixel, leaks };
+  return { page, run, pixel, colors, leaks: (file: string) => colors(file).red > 0 };
 }
 const covered = "255,0,255",
   green = "0,160,0";
@@ -99,9 +103,40 @@ test("private fields and configured selectors are covered, and other content sta
   ]);
   expect(pixel(seen.screenshot_path, 60, 170)).toBe(covered);
   expect(seen.covered).toBeUndefined();
-  pages.set("/none", shell(block("")));
+  pages.set("/none", shell(`${block("")}<input autocomplete="name" style="background:rgb(0,160,0)">`));
   const none = await run([{ op: "goto", target: "/none" }]);
-  expect(pixel(none.screenshot_path, 60, 20)).toBe(green);
+  expect([20, 50].map((y) => pixel(none.screenshot_path, 60, y))).toEqual([green, green]);
+});
+
+const artwork = (paint: string) =>
+  `<i style="position:absolute;left:50px;top:30px;width:80px;height:30px;${paint}"></i>`;
+const panel = `<div data-pii style="display:contents">${artwork("background:red")}</div>`;
+const neighbour = artwork("left:300px;top:240px;background:#00a000");
+const generated = (extra = "") =>
+  `<style>b::after{color:red;position:absolute;left:90px;content:"Label"}</style><div data-pii style="width:40px;height:40px;overflow:hidden;${extra}"><b></b></div>`;
+test.each([
+  ["a generated label", generated()],
+  ["a label outside a size container", generated("contain:size")],
+  ["an offset shadow", '<span class="customer"><b style="text-shadow:90px 0 red">Name</b></span>'],
+  ...["first-letter", "first-line", "marker"].map((part) => [
+    `a ${part} shadow`,
+    `<style>li::${part}{text-shadow:130px 0 red}</style><ol><li data-pii style="width:40px">Name</li></ol>`,
+  ]),
+])("a picture is withheld if %s escapes the mask", async (_, html) => {
+  const { run } = await live();
+  pages.set("/unbounded", shell(html));
+  const seen = await run([{ op: "goto", target: "/unbounded" }], { snapshot: false });
+  expect(seen).toMatchObject({ ok: false, screenshot_path: null, halted: "cropped" });
+  expect(seen.error).toBe("Screenshot unavailable. Never replay an action.");
+});
+test("uncertain lettering in a frame covers just that frame", async () => {
+  const { run, pixel, colors } = await live();
+  pages.set("/child", shell(generated()));
+  pages.set("/host", shell(frame("/child") + neighbour));
+  const seen = await run([{ op: "goto", target: "/host" }]);
+  expect(seen).toMatchObject({ ok: true, covered: "frame" });
+  expect(pixel(seen.screenshot_path, 190, 70)).toBe(covered);
+  expect(colors(seen.screenshot_path)).toEqual({ red: 0, green: 2400 });
 });
 
 test.each([
@@ -188,8 +223,10 @@ test.each([
   ["lost sign-in", "/expired", true],
   ["leaving for another site", "/leave", false],
 ])("%s leaves one stop picture with every field covered", async (_, target, expired) => {
-  const { page, run, pixel } = await live();
-  const form = shell('<input style="display:block;width:100px;height:40px" value="ann@example.test">');
+  const { page, run, pixel, colors } = await live();
+  const form = shell(
+    `<input style="display:block;width:100px;height:40px" value="ann@example.test">${panel}${neighbour}`,
+  );
   pages.set("/login", form);
   pages.set("/plain", form);
   pages.set("/leave", shell(`<script>setTimeout(()=>{location="${other()}/plain"},200)</script>`));
@@ -200,13 +237,37 @@ test.each([
   expect(stopped).toMatchObject({ ok: false, auth_expired: expired, screenshot_path: null });
   expect(stopped.stop_screenshot).toMatch(/^\.dokimos\/runs\/demo\/stop-[\w-]+\.png$/);
   expect(pixel(stopped.stop_screenshot, 60, 20)).toBe(covered);
+  expect(colors(stopped.stop_screenshot)).toEqual({ red: 0, green: 2400 });
   expect(stopped.snapshot).toBeUndefined();
   expect((await run([{ op: "goto", target: "/" }])).stop_screenshot).toBeUndefined();
   await page.close();
 });
 
 const secret = "color:rgb(200,0,0);background:rgb(200,0,0);font-size:30px";
+const card = (name: string) => `<input autocomplete="${name}" style="background:red">`;
+const slotted = (content: string) =>
+  `<x-card>${content}</x-card><script>document.querySelector("x-card").attachShadow({mode:"open"}).innerHTML="<slot data-pii></slot>"</script>`;
 test.each([
+  ["has capitalized card fields", card("CC-NAME") + card("billing Cc-Number")],
+  ["contains a background but has no box", panel],
+  [
+    "has a border outside a configured mask",
+    `<div class="customer" style="width:10px;height:10px">${artwork("border-bottom:8px solid red")}</div>`,
+  ],
+  ["holds a gradient through a slot", slotted(artwork("background:linear-gradient(red,red)"))],
+  [
+    "contains a clipped shadow and generated label",
+    '<style>b::before{content:"Label";color:red}</style><div data-pii style="overflow:hidden;width:100px;height:60px;text-shadow:120px 0 red"><b>Name</b></div>',
+  ],
+  ["has empty generated content", '<style>b:before{content:""}</style><b data-pii>Name</b>'],
+  [
+    "has a clipped shadow in a boxless wrapper",
+    '<div data-pii style="display:contents;text-shadow:25px 0 red"><div style="width:100px;overflow:hidden">Name</div></div>',
+  ],
+  [
+    "contains a clipped background",
+    `<div data-pii style="position:relative;overflow:hidden;width:100px;height:100px">${artwork("background:red;height:300px;width:350px")}</div>`,
+  ],
   ["has no box of its own", `<p><span data-pii style="display:contents;${secret}">Ann Example</span></p>`],
   [
     "has text outside a flat box",
@@ -234,10 +295,7 @@ test.each([
     "sits in a scaled frame",
     `<iframe srcdoc="<p data-pii style='margin:0;${secret}'>Ann</p>" style="border:9px solid;padding:7px;width:300px;height:100px;transform:scale(.5);transform-origin:0 0"></iframe>`,
   ],
-  [
-    "is slotted into a component",
-    `<x-card><b style="${secret}">Ann</b> <i style="${secret}">Example</i></x-card><script>document.querySelector("x-card").attachShadow({mode:"open"}).innerHTML="<slot data-pii></slot>"</script>`,
-  ],
+  ["is slotted into a component", slotted(`<b style="${secret}">Ann</b> <i style="${secret}">Example</i>`)],
   [
     "sits in a mirrored frame",
     `<iframe srcdoc="<body style='margin:0'><b data-pii style='${secret}'>Ann</b>" style="width:250px;height:60px;transform:scaleX(-1)"></iframe>`,
@@ -259,12 +317,11 @@ test.each([
     `<iframe srcdoc="<p data-pii style='margin:0;${secret}'>Ann</p>" style="margin:90px;width:150px;height:60px;rotate:30deg"></iframe>`,
   ],
 ])("a marked element that %s is covered, and the rest of the page is not", async (_, html) => {
-  const { run, leaks, pixel } = await live();
-  pages.set("/odd", shell(`${html}<div style="position:absolute;left:300px;top:240px">${block("")}</div>`));
+  const { run, colors } = await live();
+  pages.set("/odd", shell(html + neighbour));
   const seen = await run([{ op: "goto", target: "/odd" }]);
   expect(seen.screenshot_path, seen.error ?? "").toBeTruthy();
-  expect(leaks(seen.screenshot_path ?? "")).toBe(false);
-  expect(pixel(seen.screenshot_path, 340, 260)).toBe(green);
+  expect(colors(seen.screenshot_path)).toEqual({ red: 0, green: 2400 });
 });
 test.each([150, 250, 600])("a panel that slides in for %i ms is covered where it stops", async (ms) => {
   const { run, leaks, pixel } = await live();
