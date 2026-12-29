@@ -1,3 +1,4 @@
+import { MAX_ENTRY } from "../files.ts";
 import { isPrivate, mask } from "../sanitize.ts";
 import { HUNT_PAGE_LIMIT, huntPage } from "./_hunt.ts";
 import { ensure, parseStart, type Start } from "./_types.ts";
@@ -65,7 +66,7 @@ export function opening(start: Start) {
 }
 export function validateEntry(json: string) {
   ensure(
-    Buffer.byteLength(json) <= 65536,
+    Buffer.byteLength(json) <= MAX_ENTRY,
     "Report entries are limited to 64 KiB. Shorten wording without dropping required checks or safeguards.",
   );
   ensure(mask(json) === json, "Use a redacted report entry.");

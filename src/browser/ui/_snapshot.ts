@@ -1,5 +1,6 @@
 import type { ElementHandle, Frame, Locator, Page } from "playwright-core";
 import { SHORT_REF } from "../../core/models.ts";
+import { isPassive } from "../../core/report/index.ts";
 import { capLines, evidenceText, fence } from "../../core/sanitize.ts";
 import { routeHash } from "../_capture.ts";
 import type { Act, Snapshot, Step } from "../types.ts";
@@ -8,7 +9,6 @@ import { Documents } from "./_documents.ts";
 import { entered, identities, type Row, render, type Token, type Tree } from "./_tree.ts";
 import { StaleError, UiError } from "./_types.ts";
 export const ref = /^s\d+:(?:f\d+(?:e\d+)?|e\d+)$/;
-export const passive = (step: Step) => ["wait", "check", "field_state"].includes(step.op);
 function address(frame: Frame) {
   const url = URL.parse(frame.url());
   return url ? url.origin + url.pathname + routeHash(url.hash) : "";
@@ -273,7 +273,7 @@ export class Refs {
     );
   }
   spend(steps: Step[]) {
-    if (steps.every(passive)) return;
+    if (isPassive(steps.map((step) => step.op))) return;
     if (this.#dirty) this.#navigation = -1;
     this.#dirty = true;
     this.#issued.clear();

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { knownId } from "../config.ts";
 import { background, grade, images, type ReadImage, type Verdict } from "./_grade.ts";
-import { supportedReview } from "./_saved-review.ts";
+import { applyResolutions, supportedReview } from "./_saved-review.ts";
 import { opening } from "./_scope.ts";
 import {
   type Attempt,
@@ -80,10 +80,7 @@ export function reviews(s: State, read: ReadImage = () => true) {
     if (!s.start.scoped) legacyAnswer(items, answers, e.resolved, i + 1);
     accept(accepted, e, i + 1);
   });
-  for (const key of accepted.keys()) {
-    pending.delete(key);
-    incidental.delete(key);
-  }
+  applyResolutions(s, book, read);
   const unresolved = Array.from(items).filter(([k]) => (answers.get(k) ?? 0) <= 0);
   return { items, answers, accepted, pending, incidental, unresolved };
 }

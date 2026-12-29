@@ -71,6 +71,10 @@ function labels(el: Node) {
     /(?:^|\s)(button|checkbox|combobox|link|menuitem(checkbox|radio)?|option|radio|searchbox|slider|spinbutton|switch|tab|textbox|treeitem)(?:\s|$)/i;
   if (!el.matches("button,a,summary,label,input,textarea,select,option") && !role.test(el.role ?? ""))
     return lines;
+  if (el instanceof HTMLInputElement && ["button", "submit", "reset"].includes(el.type)) {
+    const { left, top, right, bottom } = el.getBoundingClientRect();
+    lines.push({ left, top, right, bottom });
+  }
   const direct = (el as HTMLInputElement).labels ?? [],
     named = el.ariaLabelledByElements ?? [];
   if (direct.length + named.length > 20) throw new Error();

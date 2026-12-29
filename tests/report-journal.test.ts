@@ -151,9 +151,9 @@ function secondWriter(root: string) {
   });
   return writer;
 }
-function pendingPlan() {
+function pendingPlan(transition = false) {
   const { root, db } = workspace();
-  startRun(db, "trial", start, root);
+  startRun(db, "trial", { ...start, cases: [{ ...order, transition }] }, root);
   const pending = planBatch(db, root, "trial", { data: [decision, batch], turn: "s1" });
   const writer = secondWriter(root);
   const refused = result("", { ok: false, steps_completed: 0 });
@@ -187,7 +187,7 @@ test.each(["missing", "wrong path", "other result"])(
   },
 );
 
-test("a refusal carrying an ordinary picture keeps the safety Fault without making proof", () => {
+test("a refusal carrying an ordinary picture keeps the safety Fault without supplying Case Evidence", () => {
   const { root, db, pending } = pendingPlan();
   pending.refusal(result(shot(root), { ok: false, steps_completed: 0 }), "safety", ["check"]);
   expect(readRun(db, "trial").slice(-2)).toMatchObject([
@@ -221,27 +221,42 @@ test.each(["details", "errors"])(
   },
 );
 
-test("a full safety receipt keeps its path and Gap without inventing errors or losing a tab", () => {
+test.each([
+  ["ordinary", false, false],
+  ["transition", true, false],
+  ["transition with no spare defaults", true, true],
+] as const)("a full safety receipt keeps its path, Gap, counts and tab (%s)", (_, transition, full) => {
+  const dropped = transition ? 2 : 0;
+  const errors_observed = full ? ["observed"] : [];
+  const extras = full ? { live_checked: true, generation: 3, setting_result: [["field", "value"]] } : {};
   function save(tab: string) {
-    const { root, db, pending } = pendingPlan();
-    pending.claim(["check"]);
-    const path = shot(root);
-    pending.observe(result(path, { tabs: [tab] }), { safety: true });
+    const { root, db, pending } = pendingPlan(transition);
+    const live = result(shot(root), { tabs: [tab], errors_observed });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      pending.claim(["check"]);
+      pending.observe(live, { safety: true, raw_console: transition, dropped, ...extras });
+    } finally {
+      vi.useRealTimers();
+    }
     const history = readRun(db, "trial");
     expect(history.at(-1)).toMatchObject({ kind: "fault", category: "safety" });
     return history.at(-2) ?? {};
   }
-  const { screenshot_sha256, ...base } = save("");
-  const tab = "x".repeat(65532 - Buffer.byteLength(JSON.stringify(base)));
+  const { screenshot_sha256, before_sha256, ...base } = save("");
+  const tab = "x".repeat(65536 - Buffer.byteLength(JSON.stringify(base)));
   const row = save(tab);
   expect(Buffer.byteLength(JSON.stringify(row))).toBeLessThanOrEqual(65536);
   expect(decode(row)).toMatchObject({
     kind: "observation",
     screenshot: base.screenshot,
-    image_gap: true,
+    [transition && !full ? "visual_gap" : "image_gap"]: true,
     error: "safety",
-    errors_observed: [],
-    dropped: 0,
+    ...extras,
+    errors_observed,
+    diagnostics: [],
+    dropped,
+    raw_console: transition,
     tabs: [tab],
   });
 });
@@ -1899,12 +1914,37 @@ test("a changed clean screenshot cannot support an independent activity explanat
   t.append({ ...assess(reference), independent_evidence: evidence });
   const explanation = { kind: "review", resolved: [key], source: "observation", reference, evidence };
   const path = join(t.root, ".dokimos/runs/trial", `${reference}.png`);
-  writeFileSync(path, readFileSync(join(t.root, white(t.root, "trial"))));
+  const substitute = readFileSync(join(t.root, white(t.root, "trial")));
+  writeFileSync(path, substitute);
   expect(() => t.append(explanation)).toThrow(/decisive clean check/);
   writeFileSync(path, png);
-  t.append(explanation);
+  const accepted = t.append(explanation);
   expect(t.grade().review.pending.size).toBe(0);
+  writeFileSync(path, substitute);
+  const changed = t.grade().review;
+  expect(changed.pending).toContain(key);
+  expect(changed.accepted.has(key)).toBe(false);
+  writeFileSync(path, png);
+  expect(t.grade().review.accepted.get(key)).toBe(accepted.entry);
 });
+
+test.each(["visual_gap", "dimension_mismatch"])(
+  "a transition with %s cannot explain activity even when both screenshots are available",
+  (gap) => {
+    const t = retries({ cases: [{ ...order, transition: true }] });
+    t.append(decision);
+    const first = t.observe(1, { console: 1 });
+    const key = `console in ${first}`;
+    const screenshot_path =
+      gap === "visual_gap" ? `.dokimos/runs/trial/${first}.png` : white(t.root, "trial", 2);
+    const reference = t.observe(1, {}, ["check"], {}, { screenshot_path });
+    expect(readRun(t.db, "trial").at(-1)).toMatchObject({ [gap]: true });
+    const evidence = `Independent check explains ${key}`;
+    t.append({ ...assess(reference), independent_evidence: evidence });
+    const explanation = { kind: "review", resolved: [key], source: "observation", reference, evidence };
+    expect(() => t.append(explanation)).toThrow(/decisive clean check/);
+  },
+);
 
 test("a switch on the second Finding read blocks only the changed Attempt and withholds its digest", () => {
   const t = retries({ cases: [order, { ...order, id: "C2" }], selected: ["C1", "C2"] });

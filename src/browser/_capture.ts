@@ -9,7 +9,7 @@ import { readPng } from "../core/png.ts";
 import { isPrivate, mask } from "../core/sanitize.ts";
 import { mappedRoute } from "../store/navigation.ts";
 import { type Box, shoot } from "./_mask.ts";
-import { bounded } from "./_timeout.ts";
+import { bounded, type clock, timeLeft } from "./_timeout.ts";
 import type { MapDb, StepResult } from "./types.ts";
 
 function safe(fd: number, mode = 0o077) {
@@ -78,6 +78,7 @@ export function location(cfg: ReturnType<typeof loadConfig>, map: MapDb, page: P
   result.matched_route = mappedRoute(map, result.current_url);
 }
 type Target = {
+  time: typeof clock;
   active: () => boolean;
   page: Page;
   workspace: string;
@@ -86,13 +87,13 @@ type Target = {
 };
 type Proof = { verify: () => Promise<boolean>; hides: (boxes: Box[]) => Promise<boolean> };
 export async function capture(
-  { page, workspace, run, selectors, active }: Target,
+  { page, workspace, run, selectors, active, time }: Target,
   result: StepResult,
   proof: Proof,
 ) {
   const url = page.url();
   const certain = !result.error || !!result.check_failed;
-  const shot = await shoot(page, { extra: selectors }).catch(() => undefined);
+  const shot = await shoot(page, { extra: selectors, time }).catch(() => undefined);
   const shown = await proof.verify();
   if (!shot || !shown || page.url() !== url) {
     result.error ||= shot
@@ -111,33 +112,33 @@ export async function capture(
   result.screenshot_path = path;
   return { result, path, digest };
 }
-async function diagnostic(page: Page, extra: readonly string[], everyField: boolean) {
+async function diagnostic({ page, selectors: extra, time }: Target, everyField: boolean) {
   const budget = everyField ? 1500 : 2500;
-  const end = performance.now() + budget;
+  const left = timeLeft(budget, time);
   const controller = new AbortController();
   const remaining = (max = Infinity) => {
-    const left = Math.floor(end - performance.now());
-    if (left <= 0 || controller.signal.aborted) throw new Error("timeout");
-    return Math.min(max, left);
+    const ms = Math.floor(left());
+    if (ms <= 0 || controller.signal.aborted) throw new Error("timeout");
+    return Math.min(max, ms);
   };
   const deadline = { remaining, signal: controller.signal };
   try {
-    const task = shoot(page, { extra, everyField, patience: everyField ? 200 : 300, deadline });
-    const shot = await bounded(task, budget);
+    const task = shoot(page, { extra, everyField, patience: everyField ? 200 : 300, deadline, time });
+    const shot = await bounded(task, budget, undefined, time);
     remaining();
-    return { bytes: shot.bytes, end };
+    return { bytes: shot.bytes, left };
   } finally {
     controller.abort();
   }
 }
-export async function tabPicture({ page, workspace, run, selectors, active }: Target) {
-  const { bytes } = await diagnostic(page, selectors, false);
-  return () => (active() ? save(workspace, run, bytes, "tab-") : "");
+export async function tabPicture(target: Target) {
+  const { bytes } = await diagnostic(target, false);
+  return () => (target.active() ? save(target.workspace, target.run, bytes, "tab-") : "");
 }
-export async function stopPicture({ page, workspace, run, selectors, active }: Target) {
+export async function stopPicture(target: Target) {
   try {
-    const { bytes, end } = await diagnostic(page, selectors, true);
-    if (active() && performance.now() < end) return save(workspace, run, bytes, "stop-");
+    const { bytes, left } = await diagnostic(target, true);
+    if (target.active() && left() > 0) return save(target.workspace, target.run, bytes, "stop-");
   } catch {
     return;
   }

@@ -1,13 +1,19 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import type { Frame, Page } from "playwright-core";
 import { PNG } from "pngjs";
 import { placed, type Remaining, readFrame } from "./_frames.ts";
+import { type clock, timeLeft } from "./_timeout.ts";
 
 const personal = ["input[type=password]", "[data-pii]", '[autocomplete*="cc-" i]'];
 const inputs = ["input", "textarea", "select", "[contenteditable]"];
 export type Box = { left: number; top: number; right: number; bottom: number };
 type Deadline = { remaining: Remaining; signal: AbortSignal };
-type Shot = { extra: readonly string[]; everyField?: boolean; deadline?: Deadline; patience?: number };
+type Shot = {
+  time: typeof clock;
+  extra: readonly string[];
+  everyField?: boolean;
+  deadline?: Deadline;
+  patience?: number;
+};
 
 type Area = Box | null;
 
@@ -19,6 +25,14 @@ function measure(found: Node | Element[]) {
     const root = el.getRootNode();
     return el.assignedSlot ?? el.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
   };
+  function hiddenAncestor(el: Element) {
+    let at = above(el);
+    for (let depth = 0; at && depth < 128; depth++) {
+      if (getComputedStyle(at).display === "none") return true;
+      at = above(at);
+    }
+    return false;
+  }
   const clips = /^(?:inline-)?(?:block|flex|grid)$|^(?:list-item|table-cell|flow-root)$/;
   const cuts = (overflow: string, margin: string) =>
     overflow !== "visible" && !(overflow === "clip" && margin && margin !== "0px");
@@ -91,9 +105,9 @@ function measure(found: Node | Element[]) {
     return node.nodeType === Node.TEXT_NODE && node.textContent?.trim();
   }
   function inspect(el: Element, first: Element, outer?: Box) {
-    const style = getComputedStyle(el),
-      nodes = parts(el);
-    if (style.display === "none") return nodes;
+    const style = getComputedStyle(el);
+    if (style.display === "none") return [];
+    const nodes = parts(el);
     if (el !== first && pictured(el, style)) add(el, el.getBoundingClientRect(), false, outer);
     const check = (position: string) => {
       const all = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
@@ -129,8 +143,10 @@ function measure(found: Node | Element[]) {
   const range = document.createRange();
   for (const first of [found].flat()) {
     if (!(first instanceof Element) || seen.has(first)) continue;
-    const outer = add(first, first.getBoundingClientRect(), false);
+    const rect = first.getBoundingClientRect();
+    const outer = add(first, rect, false);
     if (!Array.isArray(found)) return areas;
+    if (!rect.width && !rect.height && hiddenAncestor(first)) continue;
     const waiting = [first];
     for (let el = waiting.pop(); el; el = waiting.pop()) {
       seen.add(el);
@@ -235,8 +251,8 @@ function paint(bytes: Buffer, boxes: Box[], width: number) {
 }
 const sampleDelay = 40;
 const canSample = (deadline?: Deadline) => !deadline || deadline.remaining() > sampleDelay;
-type Look = { selector: string; whole: boolean; patience: number; deadline?: Deadline };
-async function attempt(page: Page, { selector, whole, patience, deadline }: Look) {
+type Look = { time: typeof clock; selector: string; whole: boolean; patience: number; deadline?: Deadline };
+async function attempt(page: Page, { selector, whole, patience, deadline, time }: Look) {
   let changed = false;
   const main = page.mainFrame();
   const navigated = (frame: Frame) => {
@@ -251,14 +267,14 @@ async function attempt(page: Page, { selector, whole, patience, deadline }: Look
   deadline?.signal.addEventListener("abort", detach, { once: true });
   page.on("framenavigated", navigated).on("frameattached", listed).on("framedetached", listed);
   try {
-    const end = performance.now() + patience;
+    const left = timeLeft(patience, time);
     let prior = await look(),
       latest = prior;
     do {
       if (!canSample(deadline)) return;
-      await sleep(sampleDelay);
+      await time.sleep(sampleDelay);
       [prior, latest] = [latest, await look()];
-    } while (!same(prior.areas, latest.areas) && performance.now() < end);
+    } while (!same(prior.areas, latest.areas) && left() > 0);
     const bytes = await page.screenshot({ type: "png", timeout: deadline?.remaining(1200) });
     const samples = [prior, latest, await look(), await look()];
     deadline?.remaining();
@@ -271,11 +287,11 @@ async function attempt(page: Page, { selector, whole, patience, deadline }: Look
     if (!deadline?.signal.aborted) detach();
   }
 }
-export async function shoot(page: Page, { extra, everyField, deadline, patience = 1000 }: Shot) {
+export async function shoot(page: Page, { extra, everyField, deadline, patience = 1000, time }: Shot) {
   const selector = [...personal, ...extra, ...(everyField ? inputs : [])].join(",");
   for (const whole of [false, true, true]) {
     if (!canSample(deadline)) break;
-    const shot = await attempt(page, { selector, whole, patience, deadline }).catch(() => undefined);
+    const shot = await attempt(page, { selector, whole, patience, deadline, time }).catch(() => undefined);
     if (shot) return shot;
   }
   throw new Error("The page changed during every picture.");
