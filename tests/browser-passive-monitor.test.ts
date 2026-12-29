@@ -875,27 +875,152 @@ test("a healthy landing observes startup for 250 ms even with unfinished noise",
   expect(clock.now()).toBe(250);
 });
 
+const landing = "/noise/landing";
+async function replaceDocument(path = landing, target = path) {
+  await Promise.all([
+    page.waitForRequest(base + target),
+    page.evaluate((url) => location.replace(url), path),
+  ]);
+}
+
 test.each([
-  [200, "VALID"],
-  [401, "EXPIRED"],
+  ["fetch", 200, "VALID"],
+  ["fetch", 401, "EXPIRED"],
+  ["fetch", 503, "VALID"],
+  ["document", 200, "VALID"],
+  ["document", 503, "INCONCLUSIVE"],
 ] as const)(
-  "live verification waits for a startup request that returns %i after 250 ms",
-  async (status, result) => {
+  "live verification waits for a startup %s that returns %i after 250 ms",
+  async (kind, status, expected) => {
     const reply = Promise.withResolvers<ServerResponse>();
-    routes.set("/account", reply.resolve);
+    const path = kind === "fetch" ? "/account" : landing;
+    routes.set(path, reply.resolve);
     const clock = verificationClock(
-      [170, () => startFetch("/account")],
+      [170, kind === "fetch" ? () => startFetch(path) : replaceDocument],
       [
         350,
         async () => {
-          const done = page.waitForEvent("requestfinished", (r) => r.url() === `${base}/account`);
-          (await reply.promise).writeHead(status).end();
+          const done = page.waitForEvent("requestfinished", (r) => r.url() === base + path);
+          (await reply.promise).writeHead(status, { "content-type": "text/html" }).end("done");
           await done;
         },
       ],
     );
-    await expect(verifyPage(page, config(), clock)).resolves.toBe(result);
+    const result = verifyPage(page, config(), clock);
+    if (expected === "INCONCLUSIVE") await expect(result).rejects.toThrow("HTTP 503");
+    else await expect(result).resolves.toBe(expected);
     expect(clock.now()).toBe(350);
+  },
+);
+
+test("an embedded 503 does not invalidate a healthy main document", async () => {
+  serve("/", '<iframe src="/child"></iframe>');
+  serve("/child", "unavailable", 503);
+  const clock = verificationClock([100, () => page.waitForLoadState("load")]);
+  await expect(verifyPage(page, config(), clock)).resolves.toBe("VALID");
+  expect(received).toContain("/child");
+});
+
+test.each(["/second", "/noise/report"])(
+  "live verification remembers a failed main document at %s even after recovery",
+  async (path) => {
+    serve(path, "unavailable", 503);
+    const clock = verificationClock([
+      100,
+      async () => {
+        await page.goto(base + path);
+        await page.goto(`${base}/restored`);
+      },
+    ]);
+    await expect(verifyPage(page, config(), clock)).rejects.toThrow("HTTP 503");
+    expect(page.url()).toBe(`${base}/restored`);
+  },
+);
+
+test.each([
+  ["/", "/home", "VALID"],
+  ["/second", "/home", "VALID"],
+  ["/second", "/log-in", "EXPIRED"],
+  ["/second", "", "INCONCLUSIVE"],
+] as const)(
+  "live verification follows a 302 from %s to %s only with a destination",
+  async (path, target, status) => {
+    routes.set(path, (res) => {
+      if (target) res.setHeader("location", target);
+      res.writeHead(302, { "content-type": "text/html" }).end("moved");
+    });
+    routes.set("/log-in", (res) => res.writeHead(302, { location: "/home" }).end());
+    const clock = verificationClock([
+      100,
+      async () => {
+        if (path !== "/") await page.goto(base + path);
+      },
+    ]);
+    const result = verifyPage(page, config(), clock);
+    if (status === "INCONCLUSIVE") await expect(result).rejects.toThrow("Verification did not finish.");
+    else await expect(result).resolves.toBe(status);
+  },
+);
+
+test("an unanswered replacement under a noise path cannot confirm sign-in", async () => {
+  routes.set(landing, () => {});
+  const clock = verificationClock([100, replaceDocument]);
+  await expect(verifyPage(page, config(), clock)).rejects.toThrow("Verification did not finish.");
+  expect(clock.now()).toBe(2000);
+  await page.close();
+});
+
+test("a network error page after a dropped replacement is inconclusive, without evidence of expiry", async () => {
+  routes.set(landing, (res) => res.destroy());
+  const clock = verificationClock([
+    100,
+    async () => {
+      await Promise.all([
+        page.waitForEvent("requestfailed", (r) => r.url() === base + landing),
+        page.waitForEvent("framenavigated", (frame) => frame === page.mainFrame()),
+        replaceDocument(),
+      ]);
+    },
+  ]);
+  await expect(verifyPage(page, config(), clock)).rejects.toThrow("Cannot verify sign-in.");
+});
+
+test("a cancelled replacement cannot be cleared by a later successful document", async () => {
+  routes.set(landing, () => {});
+  const clock = verificationClock(
+    [100, replaceDocument],
+    [
+      200,
+      async () => {
+        await Promise.all([
+          page.waitForEvent("requestfailed", (r) => r.url() === base + landing),
+          page.goto(`${base}/restored`),
+        ]);
+      },
+    ],
+  );
+  await expect(verifyPage(page, config(), clock)).rejects.toThrow("Cannot verify sign-in.");
+  expect(page.url()).toBe(`${base}/restored`);
+});
+
+test.each(["/log-in", "/denied", "/outside"])(
+  "a prior failed document cannot hide expiry via %s",
+  async (path) => {
+    serve("/down", "unavailable", 503);
+    serve("/denied", "denied", 401);
+    routes.set("/log-in", (res) => res.writeHead(302, { location: "/pending" }).end());
+    routes.set("/pending", () => {});
+    const clock = verificationClock([
+      100,
+      async () => {
+        await page.goto(`${base}/down`);
+        if (path === "/log-in") await replaceDocument(path, "/pending");
+        else await page.goto((path === "/outside" ? local() : base) + path);
+      },
+    ]);
+    await expect(verifyPage(page, config(), clock)).resolves.toBe("EXPIRED");
+    expect(clock.now()).toBe(100);
+    await page.close();
   },
 );
 

@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { CDPSession, Frame, Page, Response } from "playwright-core";
+import type { CDPSession, Frame, Page, Request, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
 import { bounded } from "../_timeout.ts";
 import { noise } from "./_background.ts";
@@ -28,11 +28,14 @@ function top(page: Page, response: Response) {
     return false;
   }
 }
+function blocked(cfg: Config, url: string, baseOnly = true) {
+  return !allowed(cfg.app, url, baseOnly) || signInUrl(cfg.app, url);
+}
 function unsafe(page: Page, cfg: Config, reply: Response, baseOnly: boolean) {
   if (!top(page, reply)) return false;
   let request = reply.request().redirectedFrom();
   while (request) {
-    if (!allowed(cfg.app, request.url(), baseOnly) || signInUrl(cfg.app, request.url())) return true;
+    if (blocked(cfg, request.url(), baseOnly)) return true;
     request = request.redirectedFrom();
   }
   return false;
@@ -45,19 +48,49 @@ function requireOk(reply: Response | null) {
   }
 }
 
-function watchVerification(page: Page, cfg: Config, pending: Set<object>, stop: AbortController) {
+function watchVerification(page: Page, cfg: Config, stop: AbortController) {
+  const pending = new Map<Request, Response | null>();
+  let failed: Response | null | undefined;
+  let expired = false;
   const cancel = () => stop.abort();
+  const expire = () => {
+    expired = true;
+    cancel();
+  };
   const onResponse = (reply: Response) => {
-    if ((allowed(cfg.app, reply.url()) && reply.status() === 401) || unsafe(page, cfg, reply, true))
-      stop.abort("EXPIRED");
+    const req = reply.request();
+    if (allowed(cfg.app, reply.url()) && reply.status() === 401) expire();
+    if (req.isNavigationRequest() && pending.has(req)) {
+      if (blocked(cfg, reply.url()) || unsafe(page, cfg, reply, true)) expire();
+      pending.set(req, reply);
+    }
   };
   const onFrame = (frame: Frame) => {
-    if (frame === page.mainFrame() && signInUrl(cfg.app, frame.url())) stop.abort("EXPIRED");
+    if (frame === page.mainFrame() && signInUrl(cfg.app, frame.url())) expire();
   };
-  const started = (req: import("playwright-core").Request) => {
-    if (["fetch", "xhr"].includes(req.resourceType()) && !noise(cfg.app, req.url())) pending.add(req);
+  const started = (req: Request) => {
+    if (req.isNavigationRequest()) {
+      try {
+        if (req.frame() !== page.mainFrame()) return;
+        const previous = req.redirectedFrom();
+        if (previous) pending.delete(previous);
+        pending.set(req, null);
+      } catch {
+        failed ??= null;
+      }
+    } else if (["fetch", "xhr"].includes(req.resourceType()) && !noise(cfg.app, req.url()))
+      pending.set(req, null);
   };
-  const done = (req: object) => {
+  const done = (req: Request) => {
+    const reply = pending.get(req);
+    if (reply !== undefined && req.isNavigationRequest()) {
+      if (!reply || req.failure()) failed ??= null;
+      else if (!reply.ok()) {
+        const waitingForRedirect = reply.status() >= 300 && reply.status() < 400;
+        if (waitingForRedirect) return;
+        failed ??= reply;
+      }
+    }
     pending.delete(req);
   };
   page
@@ -68,7 +101,7 @@ function watchVerification(page: Page, cfg: Config, pending: Set<object>, stop: 
     .on("requestfailed", done)
     .on("close", cancel)
     .on("crash", cancel);
-  return () =>
+  const detach = () =>
     page
       .off("response", onResponse)
       .off("framenavigated", onFrame)
@@ -77,6 +110,19 @@ function watchVerification(page: Page, cfg: Config, pending: Set<object>, stop: 
       .off("requestfailed", done)
       .off("close", cancel)
       .off("crash", cancel);
+  return {
+    detach,
+    get pending() {
+      return pending.size > 0;
+    },
+    get expired() {
+      return expired;
+    },
+    check() {
+      if (failed !== undefined) requireOk(failed);
+      if (pending.size) throw new HealthError("Verification did not finish.");
+    },
+  };
 }
 
 const time = {
@@ -85,14 +131,12 @@ const time = {
 };
 export async function verifyPage(page: Page, cfg: Config, clock = time): Promise<"VALID" | "EXPIRED"> {
   const stop = new AbortController();
-  const pending = new Set<object>();
-  const detach = watchVerification(page, cfg, pending, stop);
+  const watch = watchVerification(page, cfg, stop);
   try {
     const reply = await page.goto(cfg.app.base_url, { waitUntil: "domcontentloaded", timeout: 30000 });
     const deadline = clock.now() + cfg.browser.settle_timeout_seconds * 1000;
-    const blocked = () => !allowed(cfg.app, page.url(), true) || signInUrl(cfg.app, page.url());
     stop.signal.throwIfAborted();
-    if (blocked()) return "EXPIRED";
+    if (blocked(cfg, page.url())) return "EXPIRED";
     requireOk(reply);
     let interval = 250;
     do {
@@ -100,17 +144,16 @@ export async function verifyPage(page: Page, cfg: Config, clock = time): Promise
       if (remaining <= 0) break;
       await clock.sleep(Math.min(interval, remaining), stop.signal);
       interval = 50;
-    } while (pending.size);
+    } while (watch.pending);
     stop.signal.throwIfAborted();
-    if (blocked()) return "EXPIRED";
-    if (pending.size) throw new HealthError("Verification did not finish.");
-    return "VALID";
+    watch.check();
+    return blocked(cfg, page.url()) ? "EXPIRED" : "VALID";
   } catch (error) {
-    if (stop.signal.reason === "EXPIRED") return "EXPIRED";
+    if (watch.expired) return "EXPIRED";
     if (error instanceof HealthError) throw error;
     throw new HealthError("Cannot verify sign-in.");
   } finally {
-    detach();
+    watch.detach();
   }
 }
 

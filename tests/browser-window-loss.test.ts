@@ -138,3 +138,64 @@ test("losing the window during navigation preserves the interrupted batch and pr
   expect(readRun(db, "trial")).toEqual(history);
   expect(hits).toEqual(["/items"]);
 }, 20000);
+
+test.each([
+  ["/login", "action", true],
+  ["/denied", "snapshot", true],
+  ["/log-in", "action", false],
+  ["background 401", "action", true],
+] as const)(
+  "window loss after idle %s preserves only confirmed expiry before the next %s",
+  async (path, first, saved) => {
+    const expired = path !== "background 401";
+    const change = expired ? `location.replace('${path}')` : "fetch('/denied').then(()=>fetch('/ready'))";
+    const trigger = Promise.withResolvers<() => void>();
+    const arrived = Promise.withResolvers<void>();
+    const { workspace, client, hits, db, decision, batch } = await recordedRun(
+      (req, res) => {
+        if (req.url === "/trigger") return trigger.resolve(() => res.end());
+        res.setHeader("content-type", "text/html");
+        if (req.url === "/items") return res.end(`<img src="/trigger" onerror="${change}">`);
+        if (req.url === "/ready") {
+          arrived.resolve();
+          return res.end();
+        }
+        if (req.url === "/login") return res.writeHead(302, { location: "/home" }).end();
+        if (req.url === "/denied") res.statusCode = 401;
+        res.end('<script>fetch("/ready")</script>');
+      },
+      { pages: ["/items"] },
+    );
+    const { launches, closeWindow } = watchChrome(workspace);
+    const reset = { reload_auth: saved };
+    expect((await client.execute(reset)).error).toBe("");
+    const open = record(db, "trial", [decision(), batch()], { workspace }).batch;
+    const visit = (run_id: string) =>
+      client.execute(v.parse(act, { run_id, steps: [{ op: "goto", target: "/items" }] }));
+    expect((await visit(open)).result?.ok).toBe(true);
+    (await trigger.promise)();
+    await arrived.promise;
+    await closeWindow();
+    const next = record(db, "trial", batch(), { workspace }).batch;
+    const history = readRun(db, "trial");
+    const before = hits.slice();
+    const snap = () => client.execute(v.parse(snapshot, {}));
+    const stopped = first === "snapshot" ? await snap() : await visit(next);
+    if (first === "action") expect(stopped.result?.auth_expired).toBe(expired || undefined);
+    const reason = stopped.result?.error || stopped.error;
+    if (expired) expect(reason).toMatch(saved ? /auth status --live/ : /temporary session expired/i);
+    else expect(reason).not.toMatch(/sign-in|expired/i);
+    expect(reason).toMatch(/inspect.*never replay.*browser_reset/i);
+    expect(await snap()).toEqual({ text: "", result: null, error: reason });
+    const again = await visit(next);
+    if (expired)
+      expect(again.result).toMatchObject({ auth_expired: true, error: reason, steps_completed: 0 });
+    else expect(again).toEqual(stopped);
+    expect(launches).toHaveLength(1);
+    expect(hits).toEqual(before);
+    expect(readRun(db, "trial")).toEqual(history);
+    expect((await client.execute(reset)).error).toBe("");
+    expect((await visit(next)).result?.ok).toBe(true);
+  },
+  20000,
+);
