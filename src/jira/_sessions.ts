@@ -8,7 +8,7 @@ import { ticketPattern } from "./_auth.ts";
 
 const limit = 1_048_576;
 const key = v.pipe(v.string(), v.regex(ticketPattern), v.maxLength(80));
-const session = v.strictObject({
+const original = v.strictObject({
   question: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
   started: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
   site: v.pipe(v.string(), v.regex(/^(?:https:\/\/[a-z0-9.-]+)?$/), v.maxLength(261)),
@@ -23,12 +23,35 @@ const session = v.strictObject({
     ]),
   ),
 });
+const session = v.pipe(
+  v.strictObject({
+    ...original.entries,
+    pending: v.optional(v.pipe(v.string(), v.regex(/^[a-f0-9]{32}$/))),
+  }),
+  v.check(({ site, pending, remaining, eligible, seen }) => {
+    const roots = Object.keys(eligible).filter((key) => eligible[key] === 0);
+    const root = roots[0];
+    if (!root || roots.length !== 1 || !seen[root] || Object.keys(eligible).length > 50) return false;
+    if (site) return true;
+    return (
+      !!pending &&
+      remaining === 4 &&
+      Object.keys(eligible).length === 1 &&
+      Object.keys(seen).length === 1 &&
+      seen[root][0] === 0 &&
+      !seen[root][1]
+    );
+  }),
+);
 const legacy = /^[a-f0-9]{24}$/;
 const cursor = /^v2-[a-f0-9]{24}$/;
 const ttl = 900_000;
 function decode(bytes: Buffer, pattern: RegExp) {
   const raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  const saved = v.parse(v.record(v.pipe(v.string(), v.regex(pattern)), session), raw);
+  const saved = v.parse(
+    v.record(v.pipe(v.string(), v.regex(pattern)), pattern === legacy ? original : session),
+    raw,
+  );
   if (Object.keys(saved).length > 4 || !isDeepStrictEqual(raw, saved)) throw new Error();
   return saved;
 }
@@ -122,30 +145,23 @@ function publish(dir: number, name: string, bytes: Buffer, io: Publication, prio
   }
 }
 
-type Visit = (active: Active, save: () => void) => string;
-function update(dir: number, name: string, now: number, visit: Visit, io: Publication) {
-  let prior = read(dir, name);
+type Visit<T> = (active: Active, now: number) => T;
+function update<T>(dir: number, name: string, now: number, visit: Visit<T>, io: Publication) {
+  const prior = read(dir, name);
   const active: Active = prior ? decode(prior, cursor) : {};
-  let saved = JSON.stringify(active);
+  const saved = JSON.stringify(active);
   for (const [id, state] of Object.entries(active)) {
     if (now < state.started || now - state.started >= ttl) delete active[id];
   }
-  const save = () => {
-    const next = JSON.stringify(active);
-    if (next === saved) return;
-    saved = next;
-    const bytes = Buffer.from(next);
-    publish(dir, name, bytes, io, prior);
-    prior = bytes;
-  };
   try {
-    return visit(active, save);
+    return visit(active, now);
   } finally {
-    save();
+    const next = JSON.stringify(active);
+    if (next !== saved) publish(dir, name, Buffer.from(next), io, prior);
   }
 }
 
-function acquire(fd: number) {
+function acquire(fd: number, hint: string) {
   const deadline = performance.now() + 250;
   const delay = new Int32Array(new SharedArrayBuffer(4));
   do {
@@ -157,14 +173,21 @@ function acquire(fd: number) {
       Atomics.wait(delay, 0, 0, Math.min(10, Math.max(0, deadline - performance.now())));
     }
   } while (performance.now() < deadline);
-  throw new Gap("Gap. The private Jira investigation file is busy. Try again.");
+  throw new Gap(`Gap. The private Jira investigation file is busy.${hint}`);
 }
 
-export function sessions(workspace: string, now: number, visit: Visit, after?: string, io: Publication = fs) {
+export function sessions<T>(
+  workspace: string,
+  now: () => number,
+  visit: Visit<T>,
+  after?: string,
+  io: Publication = fs,
+) {
+  const hint = after && cursor.test(after) ? " If blocked, close this question with --done." : "";
   try {
     return withPersonalStorage((dir) => {
       const id = hash("sha256", workspace);
-      cleanLegacy(dir, `jira-${id}`, now);
+      cleanLegacy(dir, `jira-${id}`, now());
       if (after !== undefined && !cursor.test(after)) {
         if (legacy.test(after))
           throw new Gap("Gap. This continuation is from an older version. Start a new question.");
@@ -174,16 +197,16 @@ export function sessions(workspace: string, now: number, visit: Visit, after?: s
       const lock = `${name}.lock`;
       const fd = openAt(dir, lock, constants.O_CREAT | constants.O_RDWR);
       try {
-        acquire(fd);
+        acquire(fd, hint);
         if (!matches(dir, lock, fd)) throw new Error();
         clearDraft(dir, `.${name}.draft`);
-        return update(dir, name, now, visit, io);
+        return update(dir, name, now(), visit, io);
       } finally {
         closeSync(fd);
       }
     });
   } catch (e) {
     if (e instanceof Gap) throw e;
-    throw new Gap("Gap. Could not safely access private Jira investigation storage.");
+    throw new Gap(`Gap. Could not safely access private Jira investigation storage.${hint}`);
   }
 }

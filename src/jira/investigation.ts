@@ -64,30 +64,21 @@ function includeLinks(state: Session, ticket: Ticket, depth: number) {
   }
   return "";
 }
-function fetch(state: Session, key: string, jira: Jira, ports: Ports, save: () => void) {
+function reserve(state: Session, key: string, jira: Jira) {
+  if (state.pending)
+    throw new Gap("Gap. Already checked or pending. Close the question with --done if blocked.");
   if (state.seen[key]) throw new Gap("Gap. Already checked this ticket. Reuse the earlier evidence.");
   const depth = state.eligible[key];
   if (depth === undefined) throw new Gap("Gap. Select a linked issue within two hops.");
   const seconds = Math.min(jira.ticket_timeout_seconds, Math.floor(state.ms / 2000));
   if (seconds <= 0) throw new Gap("Gap. No time left for a ticket and its older comments.");
+  const pending = randomBytes(16).toString("hex");
+  const { site, ms } = state;
+  state.pending = pending;
   state.seen[key] = [0, ""];
   state.remaining--;
-  const allowance = state.ms;
   state.ms -= seconds * 2000;
-  save();
-  const clock = ports.clock ?? (() => performance.now());
-  const start = clock();
-  const item = readTicket(key, { ...jira, ticket_timeout_seconds: seconds }, null, {
-    full: true,
-    site: state.site,
-    run: ports.run,
-  });
-  state.ms = allowance - Math.max(0, clock() - start);
-  if (item.failed) throw new Gap("Gap. Jira read failed or access denied. Leave this ticket unresolved.");
-  if (!item.site || item.site.length > 261 || (state.site && item.site !== state.site))
-    throw new Gap("Gap. Could not verify this ticket on the original Jira site.");
-  state.site = item.site;
-  return `${item.site} ${item.key}\n${includeLinks(state, item, depth)}${text(item, true)}`;
+  return { pending, site, ms, seconds, depth };
 }
 function resume(state: Session, key: string, page: number) {
   const saved = state.seen[key];
@@ -95,7 +86,7 @@ function resume(state: Session, key: string, page: number) {
   state.remaining--;
   return saved[1];
 }
-function next(state: Session, key: string, page: number, contents: string) {
+function next(state: Session, key: string, page: number, contents: string, cursor: string) {
   const bytes = 5600;
   const chunk = prefix(contents, bytes, 55);
   const rest = contents.slice(chunk.length);
@@ -105,7 +96,7 @@ function next(state: Session, key: string, page: number, contents: string) {
       ? `\nContinue this ticket with --page ${page + 1}`
       : "\nGap. More evidence remains beyond the lookup budget.";
   state.seen[key] = [page + 1, prefix(rest, state.remaining * bytes + 4)];
-  return body;
+  return `${body}\nUse --after ${cursor} for this question. Finish with the original key and --done.`;
 }
 function begin(question: string, key: string, started: number): Session {
   return { question, started, site: "", remaining: 5, ms: 60000, eligible: { [key]: 0 }, seen: {} };
@@ -116,28 +107,62 @@ export function investigate(request: Request, jira: Jira, ports: Ports) {
   if (after === undefined && (done || page !== 1))
     throw new Gap("Gap. Use --after to continue or finish a question.");
   const digest = hash("sha256", JSON.stringify([question, jira]));
-  const now = (ports.now ?? Date.now)();
-  return sessions(
-    ports.workspace ?? process.cwd(),
+  const now = ports.now ?? Date.now;
+  const workspace = ports.workspace ?? process.cwd();
+  const cursor = after ?? `v2-${randomBytes(12).toString("hex")}`;
+  const work = sessions(
+    workspace,
     now,
-    (active, save) => {
-      if (after === undefined && Object.keys(active).length >= 4)
+    (active, started) => {
+      if (after === undefined && (active[cursor] || Object.keys(active).length >= 4))
         throw new Gap("Gap. Finish an active question before starting another.");
-      const cursor = after ?? `v2-${randomBytes(12).toString("hex")}`;
-      const state = after === undefined ? begin(digest, key, now) : active[cursor];
+      const state = after === undefined ? begin(digest, key, started) : active[cursor];
       if (state?.question !== digest)
         throw new Gap("Gap. This continuation has expired or belongs to another question.");
       if (done) {
         if (state.eligible[key] !== 0 || page !== 1)
           throw new Gap("Gap. Use the original key and omit --page to finish this question.");
         delete active[cursor];
-        return "";
+        return state.pending ? "Question closed. An already sent Jira read may still finish." : "";
       }
       if (!state.remaining) throw new Gap("Gap. The Jira lookup budget is exhausted.");
-      const data = page === 1 ? fetch(state, key, jira, ports, save) : resume(state, key, page);
-      const body = next(state, key, page, data);
+      if (page !== 1) return next(state, key, page, resume(state, key, page), cursor);
+      const work = reserve(state, key, jira);
       active[cursor] = state;
-      return `${body}\nUse --after ${cursor} for this question. Finish with the original key and --done.`;
+      return work;
+    },
+    after,
+    ports.publication,
+  );
+  if (typeof work === "string") return work;
+  const clock = ports.clock ?? (() => performance.now());
+  const start = clock();
+  const item = readTicket(key, { ...jira, ticket_timeout_seconds: work.seconds }, null, {
+    full: true,
+    site: work.site,
+    run: ports.run,
+  });
+  const ms = work.ms - Math.max(0, clock() - start);
+  return sessions(
+    workspace,
+    now,
+    (active) => {
+      const state = active[cursor];
+      if (state?.pending !== work.pending || state.question !== digest || state.site !== work.site)
+        throw new Gap("Gap. This question expired or was closed.");
+      delete state.pending;
+      state.ms = ms;
+      if (item.failed || !item.site || item.site.length > 261 || (state.site && item.site !== state.site)) {
+        if (!after) delete active[cursor];
+        throw new Gap(
+          item.failed
+            ? "Gap. Jira read failed or access denied. Leave this ticket unresolved."
+            : "Gap. Could not verify this ticket on the original Jira site.",
+        );
+      }
+      state.site = item.site;
+      const data = `${item.site} ${item.key}\n${includeLinks(state, item, work.depth)}${text(item, true)}`;
+      return next(state, key, page, data, cursor);
     },
     after,
     ports.publication,
