@@ -18,6 +18,19 @@ import { verifiedBinding } from "./_native.ts";
 
 export { verifiedBinding as verifyRuntime };
 
+export class SetupError extends Error {}
+export function withHint<T>(hint: string, action: () => T): T {
+  try {
+    return action();
+  } catch (error) {
+    throw error instanceof SetupError ? error : new SetupError(hint, { cause: error });
+  }
+}
+export const badLocation =
+  "Dokimos cannot use this project or plugin data path. Open the project from its real folder and keep plugin data in a real folder outside it. Then run /dokimos:setup.";
+const wrongLock =
+  "The lock does not match this plugin version. Run setup preflight --json again and request approval for the lock it reports.";
+
 function checkDirectory(path: string, ownerOnly = false) {
   const stat = lstatSync(path);
   if (
@@ -85,25 +98,34 @@ function stage(draft: string, lock: string, run: typeof execFileSync) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     copyFileSync(join(source, name), path);
   }
-  if (lockDigest(draft) !== lock) throw new Error("Lock changed before installation");
-  run("npm", ["ci", "--ignore-scripts", "--omit=dev", "--no-bin-links", "--no-audit", "--no-fund"], {
-    cwd: draft,
-    timeout: 180000,
-    stdio: "pipe",
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
-  });
-  if (lockDigest(source) !== lock || lockDigest(draft) !== lock)
-    throw new Error("Lock changed during installation");
-  if (buildHash(draft) !== buildHash(source)) throw new Error("Plugin changed during installation");
-  verifyPackages(draft);
-  run(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      'import "better-sqlite3"; import "koffi"; import "smol-toml"; import "valibot";',
-    ],
-    { cwd: draft, timeout: 5000, stdio: "pipe", env: {} },
+  if (lockDigest(draft) !== lock) throw new SetupError(wrongLock);
+  withHint(
+    "npm could not install the locked packages, so nothing was kept. Check that npm runs and can reach its registry, then request the install again.",
+    () =>
+      run("npm", ["ci", "--ignore-scripts", "--omit=dev", "--no-bin-links", "--no-audit", "--no-fund"], {
+        cwd: draft,
+        timeout: 180000,
+        stdio: "pipe",
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
+      }),
+  );
+  if (lockDigest(source) !== lock || lockDigest(draft) !== lock) throw new SetupError(wrongLock);
+  if (buildHash(draft) !== buildHash(source))
+    throw new SetupError("The plugin changed during installation, so nothing was kept. Run /dokimos:setup.");
+  withHint(
+    "npm finished, but the installed packages are incomplete or do not load, so nothing was kept. Check that npm settings do not leave out optional packages, then run /dokimos:setup.",
+    () => {
+      verifyPackages(draft);
+      run(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          'import "better-sqlite3"; import "koffi"; import "smol-toml"; import "valibot";',
+        ],
+        { cwd: draft, timeout: 5000, stdio: "pipe", env: {} },
+      );
+    },
   );
   writeFileSync(join(draft, ".ready"), fingerprint(draft), { flag: "wx", mode: 0o600 });
 }
@@ -145,38 +167,52 @@ function verifyInstall(folder: string) {
   verifyPackages(folder);
 }
 
-export function setup(args: string[], run = execFileSync) {
-  const [data, project, mode, approval] = args;
+function checkLocation(data: string, project: string) {
   if (
-    !data ||
-    !project ||
     resolve(data) !== data ||
     realpathSync(project) !== project ||
     project === "/" ||
     data === project ||
     data.startsWith(`${project}/`) ||
-    !lstatSync(project).isDirectory()
+    !lstatSync(project).isDirectory() ||
+    realpathSync(dirname(data)) !== dirname(data)
   )
     throw new Error("Unsafe project or data path");
-  const lock = lockDigest(source);
-  if (mode !== "--check" && !(mode === "--install" && approval === lock))
-    throw new Error("Installation requires approval");
-  const name = `node-${process.arch}-${buildHash(source)}`;
-  const folder = join(data, name);
-  if (!lstatSync(data, { throwIfNoEntry: false })) {
-    if (realpathSync(dirname(data)) !== dirname(data)) throw new Error("Linked data directory");
-    if (mode === "--check") return `APPROVAL_REQUIRED ${lock}`;
+}
+
+function prepareStorage(data: string) {
+  if (!lstatSync(data, { throwIfNoEntry: false }))
     try {
       mkdirSync(data, { mode: 0o700 });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
-  }
   checkDirectory(data);
+}
+
+export function setup(args: string[], run = execFileSync) {
+  const [data = "", project = "", mode, approval] = args;
+  withHint(badLocation, () => checkLocation(data, project));
+  const lock = lockDigest(source);
+  if (mode === "--install" && approval !== lock) throw new SetupError(wrongLock);
+  if (mode !== "--check" && mode !== "--install") throw new Error("Unknown setup mode");
+  const name = `node-${process.arch}-${buildHash(source)}`;
+  const folder = join(data, name);
+  if (mode === "--check" && !lstatSync(data, { throwIfNoEntry: false })) return `APPROVAL_REQUIRED ${lock}`;
+  withHint(
+    "The plugin data folder must be a real folder that belongs to you and that others cannot change. Correct its owner or permissions, then run /dokimos:setup.",
+    () => prepareStorage(data),
+  );
   if (!lstatSync(folder, { throwIfNoEntry: false })) {
     if (mode === "--check") return `APPROVAL_REQUIRED ${lock}`;
-    install(data, folder, lock, run);
+    withHint(
+      "Dokimos could not save the private installation, so nothing was kept. Check free disk space, then run /dokimos:setup.",
+      () => install(data, folder, lock, run),
+    );
   }
-  verifyInstall(folder);
+  withHint(
+    "The installed Dokimos packages are damaged or were changed. Move the node-* folders out of plugin data, then run /dokimos:setup.",
+    () => verifyInstall(folder),
+  );
   return `READY ${name}`;
 }

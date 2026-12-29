@@ -139,6 +139,7 @@ mv "${winner}" "${published}"
   expect(race().status).toBe(1);
   expect(readFileSync(installed, "utf8")).toBe("modified");
   expect(call("--check").status).toBe(1);
+  expect(launch("--check").stderr).toMatch(/^The installed Dokimos packages/);
 }, 60000);
 
 test("setup rejects data aliases and locations that would let the project modify installed code", ({

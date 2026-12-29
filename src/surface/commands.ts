@@ -1,10 +1,8 @@
 import { mask } from "../core/sanitize.ts";
 import { buildInfo } from "./_protocol.ts";
-import { failure, isPreflight } from "./_setup.ts";
+import { failure, help, isPreflight, wantsHelp } from "./_setup.ts";
 import type { Discovery } from "./plan-input.ts";
 
-const help =
-  "Dokimos · setup preflight --json [--jira] | init | doctor [--jira] | auth login [--no-verify] | auth status [--live] | browser release | map sync|unresolved | find | trace | impact | context | knowledge record | ticket | plans | report | finding | export spec ID [--case ID] [--out PATH] [--overwrite] | pdf-check | debrief-check | mcp";
 function valid(ok: unknown): asserts ok {
   if (!ok) throw new Error(help);
 }
@@ -60,8 +58,9 @@ async function workspace(cmd: string, args: string[], services: Discovery) {
   }
   return (await import("./map-cli.ts")).mapping(cmd, args);
 }
-async function dispatch([cmd, ...args]: string[], services: Discovery) {
-  if (!cmd || ["--help", "-h"].includes(cmd) || args.includes("--help")) return help;
+async function dispatch(argv: string[], services: Discovery) {
+  const [cmd, ...args] = argv;
+  if (!cmd || wantsHelp(argv)) return help;
   if (cmd === "--build" && !args.length) return buildInfo();
   if (cmd === "mcp") {
     valid(!args.length);

@@ -1,3 +1,12 @@
+export const help =
+  "Dokimos · scripts/dokimos DATA PROJECT and one of: setup preflight --json [--jira] | --request-install LOCK | init | doctor [--jira] | auth login [--no-verify] | auth status [--live] | browser release | map sync|unresolved | find | trace | impact | context | knowledge record | ticket | plans | report | finding | export spec ID [--case ID] [--out PATH] [--overwrite] | pdf-check | debrief-check | mcp";
+export function wantsHelp([cmd, ...args]: string[]) {
+  return !cmd || ["--help", "-h"].includes(cmd) || args.includes("--help");
+}
+export function isInstallRequest(argv: string[]) {
+  const end = argv.includes("--") ? argv.indexOf("--") : argv.length;
+  return argv.slice(0, end).some((arg) => /^--request-install(?:=|$)/.test(arg));
+}
 export function isPreflight([cmd, action, format, flag, ...extra]: string[]) {
   return (
     cmd === "setup" &&
