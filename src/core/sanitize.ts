@@ -84,9 +84,11 @@ export function fence(text: string, limits?: OutputLimits) {
   return wrap(capLines(evidenceText(text), limits));
 }
 
-export function fenceJson(value: unknown) {
+export function fenceJson(value: unknown, validate?: (body: string) => void) {
   const body = JSON.stringify(value, (_, item) => (typeof item === "string" ? evidenceText(item) : item));
-  return wrap(body.replace(/<(?=\/?untrusted_evidence\b)/gi, "&lt;"));
+  const escaped = body.replace(/<(?=\/?untrusted_evidence\b)/gi, "&lt;");
+  validate?.(escaped);
+  return wrap(escaped);
 }
 
 const sensitive =

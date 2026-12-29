@@ -4,18 +4,10 @@ import type { Database } from "better-sqlite3";
 import { InvalidApplicationRevision, loadConfig, pageLabel } from "../core/config.ts";
 import { MAX_RUN } from "../core/files.ts";
 import { emptyTicket, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
-import { ensure, identifier, validateStart } from "../core/report/index.ts";
-import { mask } from "../core/sanitize.ts";
+import { compactCases, ensure, identifier, validateEntry, validateStart } from "../core/report/index.ts";
 import { compareTransition, runImage } from "../core/visual.ts";
 import { write } from "./db.ts";
 
-function redacted(item: unknown) {
-  const data = JSON.stringify(item);
-  ensure(
-    Buffer.byteLength(data) <= 65536 && mask(data) === data,
-    "Use a redacted report entry of at most 64 KiB.",
-  );
-}
 function persist(db: Database, run: string, events: unknown[], legacy = false) {
   const used = db
     .prepare<[string], { count: number; size: number }>(
@@ -26,7 +18,7 @@ function persist(db: Database, run: string, events: unknown[], legacy = false) {
   const insert = db.prepare("INSERT INTO run_events(run_id,event_no,event) VALUES(?,?,?)");
   for (const item of events) {
     const data = JSON.stringify(item);
-    if (!legacy) redacted(item);
+    if (!legacy) validateEntry(data);
     used.size += Buffer.byteLength(data);
     const reserve = item === events.at(-1) && (item as { kind: string }).kind === "began" ? 65536 + 1024 : 0;
     ensure(used.size + reserve <= MAX_RUN, "Report exceeds 4 MiB. Stop and preserve the journal.");
@@ -119,7 +111,7 @@ export function startRun(
       start.started_ms,
       start.plan_link || null,
     );
-    persist(db, run, [start]);
+    persist(db, run, [{ ...start, cases: compactCases(start.cases) }]);
     return start;
   });
 }
@@ -423,7 +415,7 @@ export function planBatch(db: Database, workspace: string, run: string, { data, 
   const planned = group.map((e) => {
     const item = supply(run, active(events, run), e, { ...o, workspace });
     if (item.kind === "batch") item.turn = turn;
-    redacted(item);
+    validateEntry(JSON.stringify(item));
     events.push(item);
     return item;
   });

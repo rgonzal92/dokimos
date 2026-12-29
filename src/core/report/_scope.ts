@@ -56,6 +56,25 @@ export function opening(start: Start) {
     );
   return result;
 }
+export function validateEntry(json: string) {
+  ensure(
+    Buffer.byteLength(json) <= 65536,
+    "Report entries are limited to 64 KiB. Shorten wording without dropping required checks or safeguards.",
+  );
+  ensure(mask(json) === json, "Use a redacted report entry.");
+}
+export function compactCases(cases: Start["cases"]) {
+  return cases.map((c) => ({
+    ...c,
+    transition: c.transition || undefined,
+    protected: c.protected || undefined,
+    blocked: c.blocked || undefined,
+    intent_basis: c.intent_basis || undefined,
+    shared: c.shared.length ? c.shared : undefined,
+    dependencies: c.dependencies.length ? c.dependencies : undefined,
+    fix_components: c.fix_components.length ? c.fix_components : undefined,
+  }));
+}
 export function validateStart(data: unknown) {
   const start = parseStart(data);
   const ids = unique(

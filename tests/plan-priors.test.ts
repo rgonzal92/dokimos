@@ -6,9 +6,18 @@ import { parse } from "valibot";
 import { expect, onTestFinished, test } from "vitest";
 import { outcome } from "../src/core/models.ts";
 import { seed, select, update } from "../src/core/plan/index.ts";
+import { validateStart } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { readPlan, savePlan } from "../src/store/plans.ts";
-import { evaluateRun, prepareBatch, readRun, record, startRun } from "../src/store/report.ts";
+import {
+  allowUnrecorded,
+  evaluateRun,
+  importRun,
+  prepareBatch,
+  readRun,
+  record,
+  startRun,
+} from "../src/store/report.ts";
 import { plans } from "../src/surface/plans.ts";
 import { report } from "../src/surface/report/index.ts";
 import { discoveryCommand } from "./discovery-command.ts";
@@ -215,6 +224,151 @@ function preview(...references: string[]) {
   expect(reply.status, reply.stderr).toBe(0);
   return JSON.parse(reply.stdout.split("\n")[1] ?? "").selected;
 }
+
+function largePlan(count: number) {
+  const env = workspace();
+  const original = readPlan(env.db, "items");
+  const cases = Array.from({ length: count - 2 }, (_, i) => ({
+    ...item,
+    id: `C${i + 3}`,
+    steps: `Open item ${i + 3}`,
+    expected: "Étape ✓",
+  }));
+  const plan = update(original, { cases, gaps: [{ text: "Verify viewer" }], final: true });
+  savePlan(env.db, plan, original);
+  const launch = (...args: string[]) =>
+    discoveryCommand(env.root, ["plans", "start", "items", "--cases", "C1", ...args], {});
+  return { ...env, plan, launch };
+}
+
+test("a one-case start keeps all 220 declarations, accepts manual observations and resumes after PASS", async () => {
+  const env = largePlan(220);
+  const { launch, plan, db, root } = env;
+  const emitted = launch("--emit-only");
+  expect(emitted.status, emitted.stderr).toBe(0);
+  expect(Buffer.byteLength(emitted.stdout)).toBeLessThan(65536);
+  const draft = JSON.parse(emitted.stdout.split("\n")[1] ?? "");
+  const expected = validateStart(select(plan, { named: ["C1"] }));
+  expect(validateStart(draft)).toEqual(expected);
+  const observations = { g1: "C1" };
+  await report(["manual", "--record", JSON.stringify({ ...draft, observations })], "", root);
+  expect(readRun(db, "manual")[0]).toMatchObject({ cases: draft.cases, observations });
+  const started = launch("--run", "large");
+  expect(started.status, started.stderr).toBe(0);
+  expect(Buffer.byteLength(started.stdout)).toBeLessThan(65536);
+  const reply = JSON.parse(started.stdout.trim().split("\n").at(-2) ?? "");
+  expect(reply.cases).toEqual(draft.cases);
+  const [saved] = readRun(db, "large");
+  expect(saved?.cases).toEqual(draft.cases);
+  expect(validateStart(saved).cases).toEqual(expected.cases);
+  expect(preview(complete(env, "large"))).toEqual(Array.from({ length: 20 }, (_, i) => `C${i + 2}`));
+});
+
+test("a 500-case selection too large to start returns guidance without partial JSON, a run or a link", () => {
+  const { launch, plan, db } = largePlan(500);
+  for (const reply of [launch("--emit-only"), launch("--run", "large")]) {
+    expect(reply.status).toBe(1);
+    expect(reply.stderr).toMatch(/64 KiB.*shorten.*required/i);
+    expect(reply.stdout).toBe("");
+  }
+  expect(readPlan(db, "items")).toEqual(plan);
+  expect(readRun(db, "large")).toEqual([]);
+  allowUnrecorded(db);
+});
+
+test.each([
+  ["UTF-8", "✓".repeat(22000)],
+  ["evidence tag escaping", "<untrusted_evidence>".repeat(3100)],
+])("a preview refuses a manual start pushed over 64 KiB by %s", async (_, text) => {
+  const { start, db } = workspace();
+  const plan = readPlan(db, "items");
+  savePlan(db, update(plan, { gaps: [{ text }], final: true }), plan);
+  await expect(start("--emit-only")).rejects.toThrow(/64 KiB/);
+});
+
+test("a preview rejects an Advisory that collides with a required Gap only after escaping", async () => {
+  const { start, db } = workspace();
+  const plan = readPlan(db, "items");
+  const gaps = [{ text: "<untrusted_evidence>", advisory: "lead" }, { text: "&lt;untrusted_evidence>" }];
+  savePlan(db, update(plan, { gaps, final: true }), plan);
+  await expect(start("--emit-only")).rejects.toThrow(/distinct non-required Gap/);
+});
+
+test("a preview at the byte limit fits the manual input but added start evidence can still prevent a save", async () => {
+  const { start, db, root } = workspace();
+  const plan = readPlan(db, "items");
+  const empty = (await start("--emit-only")).split("\n")[1] ?? "";
+  const text = "x".repeat(65536 - Buffer.byteLength(empty) - 2);
+  savePlan(db, update(plan, { gaps: [{ text }], final: true }), plan);
+  const body = (await start("--emit-only")).split("\n")[1] ?? "";
+  expect(Buffer.byteLength(body)).toBe(65536);
+  const manual = (entry: string) => report(["manual", "--record", entry], "", root);
+  await expect(manual(`${body} `)).rejects.toThrow(/at most 64 KiB/);
+  await expect(manual(body)).rejects.toThrow(/64 KiB.*shorten/i);
+  await expect(start("--run", "linked")).rejects.toThrow(/64 KiB.*shorten/i);
+  expect(readPlan(db, "items").run_ids).toEqual([]);
+  allowUnrecorded(db);
+});
+
+test("a ticket and a manual hunt omit only defaults, retaining a blocked case and an explicit visual choice", async () => {
+  const { start, db, root } = workspace();
+  const safeguards = {
+    transition: true,
+    protected: true,
+    visual: false,
+    shared: ["setting"],
+    prerequisites: ["Viewer"],
+    dependencies: ["UI", "API"],
+    fix_components: ["API"],
+    intent_basis: "User request",
+  };
+  const ticket = seed("items", "QA-1", {}, { build: "demo", now: 1, ticket: "QA-1", pasted: true });
+  const plan = update(ticket, {
+    obligations: [{ id: "A", text: "Catalog", origin: "jira" }],
+    cases: [item, { ...item, ...safeguards, id: "C2", status: "BLOCKED", reason: "Missing role" }],
+    final: true,
+  });
+  savePlan(db, plan, readPlan(db, "items"));
+  const draft = JSON.parse((await start("--command", "test", "--emit-only")).split("\n")[1] ?? "");
+  expect(draft.cases[0]).toEqual({
+    id: "C1",
+    intent: item.intent,
+    criteria: ["Catalog"],
+    pages: item.pages,
+    prerequisites: [],
+    plan_digest: expect.stringMatching(/^[a-f0-9]{32}$/),
+  });
+  expect(draft.cases[1]).toMatchObject({ ...safeguards, blocked: true });
+  const real = await start("--command", "test", "--run", "ticket");
+  expect(JSON.parse(real.split("\n").at(-2) ?? "").cases).toEqual(draft.cases);
+  expect(readRun(db, "ticket")[0]).toMatchObject({
+    cases: draft.cases,
+    gaps: ["C2 is BLOCKED: Missing role"],
+  });
+  const hunt = { ...draft, command: "bug-hunt", selected: ["C1"] };
+  await report(["hunt", "--record", JSON.stringify(hunt)], "", root);
+  expect(readRun(db, "hunt")[0]?.cases).toEqual(draft.cases);
+  expect(evaluateRun(db, "hunt", root).s.start.cases).toEqual(validateStart(hunt).cases);
+});
+
+test("an earlier journal keeps its explicit defaults on import and after grading", () => {
+  const { db, root } = workspace();
+  const earlier = validateStart(select(readPlan(db, "items")));
+  const original = JSON.stringify(earlier);
+  importRun(db, "old", [JSON.parse(original)]);
+  expect(evaluateRun(db, "old", root).s.start.cases).toEqual(earlier.cases);
+  expect(JSON.stringify(readRun(db, "old")[0])).toBe(original);
+});
+
+test("an unredacted declaration in a saved plan cannot pass via a masked preview or a new run", async () => {
+  const { db, start } = workspace();
+  const plan = readPlan(db, "items");
+  savePlan(db, { ...plan, gaps: [{ text: "Bearer synthetic", advisory: "" }] }, plan);
+  await expect(start("--emit-only")).rejects.toThrow(/redacted report/);
+  await expect(start("--run", "unsafe")).rejects.toThrow(/redacted report/);
+  expect(readPlan(db, "items").run_ids).toEqual([]);
+  allowUnrecorded(db);
+});
 
 test("an explicit manual batch rechecks its screenshot and exact case even after an edit is reversed", async () => {
   const env = workspace();

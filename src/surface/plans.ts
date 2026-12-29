@@ -22,7 +22,14 @@ import {
   update,
 } from "../core/plan/index.ts";
 import { privateFolder, publishText, runLock } from "../core/private.ts";
-import { approvedClaim, type Ticket, validateStart } from "../core/report/index.ts";
+import {
+  approvedClaim,
+  compactCases,
+  inputs,
+  type Ticket,
+  validateEntry,
+  validateStart,
+} from "../core/report/index.ts";
 import { evidenceText, fence, fenceJson, printable, shown } from "../core/sanitize.ts";
 import { ticketKey } from "../jira/client.ts";
 import { connectLedger, write } from "../store/db.ts";
@@ -285,15 +292,20 @@ function resolvedRules(plan: Plan, draft: ReturnType<typeof prepareSelection>, s
   }
   return resolved;
 }
+function preview({ plan_link, ...content }: ReturnType<typeof select>) {
+  const body = { ...content, cases: compactCases(validateStart(content).cases) };
+  validateEntry(JSON.stringify(body));
+  return fenceJson(body, (json) => {
+    validateEntry(json);
+    validateStart(inputs(JSON.parse(json))[0]);
+  });
+}
 async function start(db: Database, plan: Plan, args: string[], services: Services) {
   const { choice, next, runs, run } = options(args);
   const link = run ? randomBytes(16).toString("hex") : "";
   const progress = next ? prior(db, plan, runs) : undefined;
   const opts = { ...choice, link, done: progress?.done };
-  if (!run) {
-    const { plan_link, ...preview } = select(plan, opts);
-    return fenceJson(preview);
-  }
+  if (!run) return preview(select(plan, opts));
   const draft = prepareSelection(plan, opts);
   const context = startContext(process.cwd(), services);
   const evidence =
@@ -305,7 +317,7 @@ async function start(db: Database, plan: Plan, args: string[], services: Service
   const { snapshot } = evidence;
   const { inferred } = snapshot;
   const opened = completeSelection(draft, resolvedRules(plan, draft, snapshot));
-  const { plan_link, ...content } = opened;
+  const { plan_link, cases, ...content } = opened;
   const linked = { ...plan, run_ids: [...plan.run_ids, run], run_links: [...plan.run_links, link] };
   const commit = startPlan(opened, context, evidence);
   commitStart(db, inferred, () => {
@@ -315,7 +327,14 @@ async function start(db: Database, plan: Plan, args: string[], services: Service
     savePlan(db, linked, plan);
   });
   try {
-    return `${show(linked)}\n${fenceJson({ run, ...content, inferred, jira_notice: jiraNotice(evidence, draft, plan) })}`;
+    const reply = {
+      run,
+      ...content,
+      cases: compactCases(cases),
+      inferred,
+      jira_notice: jiraNotice(evidence, draft, plan),
+    };
+    return `${show(linked)}\n${fenceJson(reply)}`;
   } catch {
     throw new Error(
       `Run ${run} already started. Could not confirm the plan copy or reply. Check report ${run}. Do not restart. Republish with plans ${plan.plan_id}.`,
