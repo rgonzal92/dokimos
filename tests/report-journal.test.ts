@@ -49,7 +49,7 @@ test("one immutable start preserves full ticket scope and blocks unrecorded acti
   expect(() => allowUnrecorded(db)).toThrow(/active/i);
 });
 
-import { importRun, prepareBatch, record } from "../src/store/report.ts";
+import { importRun, planBatch, prepareBatch, record } from "../src/store/report.ts";
 
 const decision = {
   kind: "decision",
@@ -126,6 +126,50 @@ function assess(id: string) {
     viewed: true,
   };
 }
+function pendingPlan() {
+  const { root, db } = workspace();
+  startRun(db, "trial", start, root);
+  const pending = planBatch(db, root, "trial", { data: [decision, batch], turn: "s1" });
+  const writer = connectLedger(join(root, ".dokimos/ledger.db"));
+  onTestFinished(() => {
+    writer.close();
+  });
+  const refused = result("", { ok: false, steps_completed: 0 });
+  const refuse = () => pending.refusal(refused, "preflight", ["click"]);
+  return { root, db, writer, pending, refuse };
+}
+
+test.each(["a missing run", "a gap"])("a pending claim and refusal stop on %s in the journal", (damage) => {
+  const { db, writer, pending, refuse } = pendingPlan();
+  if (damage === "a missing run")
+    writer.exec("PRAGMA foreign_keys=OFF; UPDATE runs SET run_id='other' WHERE run_id='trial'");
+  else writer.exec(`INSERT INTO run_events VALUES('trial',3,'{"kind":"finish"}')`);
+  expect(() => pending.claim(["click"])).toThrow(/Interrupted report.*Never replay/);
+  expect(refuse).toThrow(/Interrupted report.*Never replay/);
+  if (damage === "a gap") expect(() => readRun(db, "trial")).toThrow(/Interrupted report/);
+  else expect(readRun(db, "trial").map((e) => e.kind)).toEqual(["start"]);
+});
+
+test("a competing claim invalidates both a pending plan and its refusal", () => {
+  const { root, db, writer, pending, refuse } = pendingPlan();
+  const other = planBatch(writer, root, "trial", { data: [decision, batch], turn: "s2" });
+  expect(other.claim(["click"])).toBe(true);
+  expect(pending.claim(["click"])).toBe(false);
+  expect(refuse).toThrow(/Batch no longer active.*Never replay/);
+  expect(readRun(db, "trial").map((e) => e.kind)).toEqual(["start", "decision", "batch", "began"]);
+});
+
+test("interrupting the claim before dispatch rolls back the decision and batch", () => {
+  const { db, pending, refuse } = pendingPlan();
+  db.exec(`CREATE TEMP TRIGGER interrupt BEFORE INSERT ON main.run_events
+    WHEN json_extract(new.event,'$.kind')='began' BEGIN
+      SELECT RAISE(ABORT, 'Interrupted claim');
+    END`);
+  expect(() => pending.claim(["click"])).toThrow(/Interrupted claim/);
+  expect(refuse).toThrow(/Interrupted claim/);
+  expect(readRun(db, "trial").map((e) => e.kind)).toEqual(["start"]);
+});
+
 test("ticket PASS needs a decisive screenshot on the target Page, still available at review", async () => {
   const { root, db } = workspace();
   const append = (value: unknown) => report(["trial", "--record", JSON.stringify(value)], "", root);
