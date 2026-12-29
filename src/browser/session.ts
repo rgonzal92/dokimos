@@ -97,7 +97,7 @@ export class LivePage {
     );
     this.#view = new View(page, cfg, map, nextId, {
       settle: () => this.#monitor.settle(),
-      check: () => this.#check(),
+      check: () => this.#ready(),
       gesture: (state) => this.#monitor.gesture(state),
       config: () => loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true }),
       expire: (reason) => {
@@ -113,6 +113,9 @@ export class LivePage {
   }
   get expired() {
     return !!this.#expiry || this.#monitor.expired;
+  }
+  get blockedByDialog() {
+    return this.#monitor.blockedByDialog;
   }
   get stopped() {
     return this.#monitor.stopped;
@@ -138,24 +141,25 @@ export class LivePage {
     this.#monitor.begin(cmd.run_id, "start-check");
     this.#monitor.advance("start check, no test step ran", opening ? "goto" : "check");
     try {
-      await this.#check();
+      await this.#ready();
       if (opening) await this.#view.open(check.path);
       await this.#monitor.settle();
-      await this.#check();
+      await this.#ready();
       missing = await differing(
         this.#page,
         check,
         opening ? this.#cfg.browser.wait_timeout_seconds * 1000 : 1000,
       );
-      await this.#check();
+      await this.#ready();
       location(this.#cfg, this.#map, this.#page, result);
       if (missing.length) result.snapshot = await this.#shot();
     } catch (e) {
       result = await this.#interrupted(e, result, cmd);
     }
-    const seen = this.#monitor.take();
+    if (this.#monitor.pendingDialogs) await this.#monitor.pendingDialogs;
+    const seen = this.#receipt(result);
     if (!missing.length && !result.error) this.#matched = JSON.stringify([cmd.run_id, check]);
-    return { missing, seen, result: { ...result, evidence: seen.counts, errors_observed: seen.errors } };
+    return { missing, seen, result };
   }
   get newest() {
     return this.#view.newest;
@@ -166,10 +170,18 @@ export class LivePage {
   withManagedTab<T>(operation: () => Promise<T>) {
     return this.#monitor.withManagedTab(operation);
   }
-  async #check() {
+  async #ready() {
+    await this.#check();
+    if (this.#monitor.dialogError) throw new UiError(this.#monitor.dialogError);
+  }
+  #connected() {
     if (!this.#active()) throw new HealthError("Client disconnected. Never replay an action.");
     if (this.#expiry) throw new HealthError(this.#expiry);
+  }
+  async #check() {
+    this.#connected();
     await this.#monitor.check();
+    this.#connected();
   }
   drain(reason?: string) {
     if (reason) this.#view.clear(reason);
@@ -234,7 +246,7 @@ export class LivePage {
     } catch (e) {
       result = await this.#interrupted(e, result, cmd, binding);
     } finally {
-      this.#finish(result, binding, journey, cmd.steps.length);
+      await this.#finish(result, binding, journey, cmd.steps.length);
     }
     if (this.#temporary && result.auth_expired)
       result.error = "Temporary session expired. Reset and verify sign-in. Never replay.";
@@ -269,19 +281,32 @@ export class LivePage {
     this.#pictured = true;
     return stopPicture(this.#target(this.#page, runOf(cmd)));
   }
-  #finish(
+  #dialogFailure(result: StepResult, binding?: Binding) {
+    if (!this.#monitor.dialogError) return;
+    if (binding) binding.interrupted = true;
+    if (!this.#unsafe || !result.error) result.error = this.#monitor.dialogError;
+    delete result.check_failed;
+    delete result.halted;
+  }
+  #receipt(result: StepResult, binding?: Binding) {
+    this.#dialogFailure(result, binding);
+    const data = this.#monitor.take();
+    result.errors_observed = data.errors;
+    result.evidence = data.counts;
+    if (data.dialogs.length) result.dialogs = data.dialogs;
+    if (data.tabs.length) result.tabs = data.tabs;
+    return data;
+  }
+  async #finish(
     result: StepResult,
     binding: Binding | undefined,
     journey: JourneyStep[] | undefined,
     count: number,
   ) {
     this.#view.end();
-    if (binding && !binding.claimed && !this.#unsafe) return;
-    const data = this.#monitor.take();
-    result.errors_observed = data.errors;
-    result.evidence = data.counts;
-    if (data.dialogs.length) result.dialogs = data.dialogs;
-    if (data.tabs.length) result.tabs = data.tabs;
+    if (this.#monitor.pendingDialogs) await this.#monitor.pendingDialogs;
+    if (binding && !binding.claimed && !this.#unsafe && !this.blockedByDialog) return;
+    const data = this.#receipt(result, binding);
     if (result.snapshot && (result.error || data.errors.length || data.dialogs.length || data.tabs.length))
       result.snapshot = this.#view.expandPartial(result.snapshot);
     if (!this.#unsafe) {
@@ -291,7 +316,7 @@ export class LivePage {
     }
   }
   async #step(step: Step, cmd: Act, result: StepResult, journey?: JourneyStep[]) {
-    await this.#check();
+    await this.#ready();
     this.#monitor.advance(`step ${result.steps_completed + 1}, action may have run`, step.op);
     this.#monitor.expectDialog(step.dialog);
     try {
@@ -312,10 +337,8 @@ export class LivePage {
   async #dispatch(step: Step, cmd: Act, journey?: JourneyStep[]) {
     const observation = await this.#view.step(step, journey);
     if (!cmd.burst) await this.#monitor.settle();
-    const matched = await this.#monitor.dialogMatched();
-    await this.#check();
-    if (!matched)
-      throw new UiError("The dialog did not contain the expected text, so it was dismissed. Never replay.");
+    await this.#monitor.dialogMatched();
+    await this.#ready();
     return observation;
   }
   async #run(cmd: Act, result: StepResult, journey?: JourneyStep[]) {
@@ -335,6 +358,7 @@ export class LivePage {
     }
     if (cmd.burst) await this.#monitor.settle();
     await this.#check();
+    this.#dialogFailure(result);
     if (cmd.burst) finishBurst(this.#map, pending, result, journey);
   }
   async #shot(query: v.InferInput<typeof snapshot> = {}, compact = false) {

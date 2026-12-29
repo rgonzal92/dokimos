@@ -324,10 +324,16 @@ function reservation(
   function observe(result: Result, extras: Record<string, unknown> = {}) {
     return write(db, () => {
       ensure(began && isDeepStrictEqual(saved(db, run).at(-1), began), "Interrupted attempt. Never replay.");
-      const { safety, ...proof } = extras;
+      const { safety, interrupted, ...proof } = extras;
       const base = decision.general?.application.replace(/\/+$/, "");
       const mismatch = base && !`${result.current_url}/`.startsWith(`${base}/`);
-      const reason = safety ? "safety" : mismatch ? "application mismatch" : undefined;
+      const reason = safety
+        ? "safety"
+        : interrupted
+          ? "execution"
+          : mismatch
+            ? "application mismatch"
+            : undefined;
       const { journey, ...rest } = proof;
       let item = observation(began, result, proof, reason);
       if (
