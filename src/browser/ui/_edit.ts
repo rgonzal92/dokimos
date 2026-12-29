@@ -1,11 +1,13 @@
 import type { ElementHandle, Frame, JSHandle, Locator } from "playwright-core";
+import { allowed, signInUrl } from "../../core/config.ts";
 import { isPrivate, mask } from "../../core/sanitize.ts";
 import { clock, dispatchWindow } from "../_timeout.ts";
 import { askProbes, fillProbe, focused, inputKind, listens, locate, select, watch } from "./_editProbes.ts";
 import { interactive, pathOf } from "./_probes.ts";
 import { moved } from "./_records.ts";
 import { bounded, read, script } from "./_script.ts";
-import { UiError } from "./_types.ts";
+import type { PinnedAddress } from "./_snapshot.ts";
+import { type Config, UiError } from "./_types.ts";
 
 const reject = "The field did not accept the edit. Check the value before continuing.";
 type Preparation = { focus: boolean; edit?: string };
@@ -27,6 +29,7 @@ async function deliver(
   text: boolean,
   act: () => Promise<void>,
   deadline: () => number,
+  address: PinnedAddress,
 ) {
   const frame = await node.ownerFrame();
   if (!frame || !(await seen.evaluate((w, p) => w.listen(p), { text, end: deadline() })))
@@ -39,6 +42,7 @@ async function deliver(
   const page = frame.page();
   page.on("framenavigated", changed);
   try {
+    if (address()[0] !== frame) throw new UiError(moved);
     await act();
   } finally {
     intact = await seen.evaluate((w) => w.finish()).catch(() => navigated);
@@ -47,13 +51,29 @@ async function deliver(
   if (!intact)
     throw new UiError("The control changed during input. Inspect the current state. Never replay.");
 }
-export async function observe(node: ElementHandle<Element>, time = clock) {
+function boundary(frames: readonly Frame[], app?: Config["app"]) {
+  if (!app || frames.length < 2) return;
+  const origins = frames.map((frame) => URL.parse(frame.url())?.origin);
+  const origin = origins[0];
+  const depth = origins.findIndex((value) => value !== origin);
+  if (depth < 1 || origins.some((value) => !value || value === "null")) return;
+  if (frames.some((frame) => !allowed(app, frame.url()) || signInUrl(app, frame.url())))
+    throw new UiError("Frame outside the approved application. Take a fresh Snapshot.");
+  return { origin, depth };
+}
+export async function observe(
+  node: ElementHandle<Element>,
+  address: PinnedAddress,
+  app?: Config["app"],
+  time = clock,
+) {
   const end = () => time.now() + dispatchWindow;
-  const seen = (await retained(node, watch)) as Watch;
+  const cross = boundary(address(), app);
+  const seen = (await retained(node, watch, cross)) as Watch;
   return {
     node,
-    deliver: (text: boolean, act: () => Promise<void>) => deliver(node, seen, text, act, end),
-    active: (edit = false, selection = false) => active(node, seen, edit, selection),
+    deliver: (text: boolean, act: () => Promise<void>) => deliver(node, seen, text, act, end, address),
+    active: (edit = false, selection = false) => active(node, seen, edit, selection, address, !!cross),
     async position(options: Preparation) {
       if (!(await seen.evaluate((w, p) => w.position(p), { ...options, end: end() })))
         throw new UiError(moved);
@@ -88,22 +108,31 @@ export async function observe(node: ElementHandle<Element>, time = clock) {
     },
   };
 }
-async function active(node: ElementHandle, seen: Watch, edit: boolean, selection: boolean) {
-  let frame = await node.ownerFrame();
+async function active(
+  node: ElementHandle,
+  seen: Watch,
+  edit: boolean,
+  selection: boolean,
+  address: PinnedAddress,
+  cross: boolean,
+) {
+  const frames = address();
+  if ((await node.ownerFrame()) !== frames[0]) throw new UiError(moved);
   let held = true;
-  for (let depth = 0; frame?.parentFrame(); depth++) {
-    if (depth >= 8) throw new UiError(moved);
+  for (const [index, frame] of frames.entries()) {
+    const parent = frames[index + 1];
+    if (!parent) break;
     const owner = await frame.frameElement();
     try {
-      const outer = await read(owner, focused, true);
+      if (cross && (await owner.contentFrame()) !== frame) throw new UiError(moved);
+      const origin = cross ? new URL(parent.url()).origin : undefined;
+      const outer = await read(owner, focused, { origin });
       if (outer == null) throw new UiError("Frame unavailable. Take a fresh Snapshot.");
       held &&= outer === true;
     } finally {
       await owner.dispose();
     }
-    frame = frame.parentFrame();
   }
-  if (!frame || frame !== frame.page().mainFrame() || frame.isDetached()) throw new UiError(moved);
   const check = (inspect: boolean) =>
     seen.evaluate((w, p) => (p.inspect && w.inspect ? "inspect" : w.current(p.edit, p.selection)), {
       inspect,
@@ -116,6 +145,7 @@ async function active(node: ElementHandle, seen: Watch, edit: boolean, selection
       throw new UiError("Cannot verify focus inside this control. Use the field itself.");
     current = await check(false);
   }
+  address();
   if (current == null) throw new UiError("Control unavailable. Take a fresh Snapshot.");
   return held && current === true;
 }

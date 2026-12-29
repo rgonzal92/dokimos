@@ -7,7 +7,7 @@ import { area } from "./_area.ts";
 import type { Control, Controls } from "./_control.ts";
 import { verifyLearning } from "./_learn.ts";
 import { key, NotShown, Records } from "./_records.ts";
-import { pinAddress, type Refs, ref } from "./_snapshot.ts";
+import { type PinnedAddress, pinAddress, type Refs, ref } from "./_snapshot.ts";
 import { fields } from "./_tree.ts";
 import { UiError } from "./_types.ts";
 import { named } from "./_validate.ts";
@@ -101,10 +101,11 @@ import type { ElementHandle, JSHandle, Locator } from "playwright-core";
 import { checkInput, choose, Edits, observe, retained, validateInput } from "./_edit.ts";
 import { pressed, reachable } from "./_probes.ts";
 import { moved } from "./_records.ts";
-import type { Options } from "./_types.ts";
+import type { Config, Options } from "./_types.ts";
 export class Guard {
   readonly edits = new Edits();
   readonly #options: Options;
+  readonly #app: Config["app"];
   readonly #limit: number;
   readonly #clock: typeof clock;
   #remaining(end: number) {
@@ -171,10 +172,11 @@ export class Guard {
       await this.#clock.sleep(50);
     }
   }
-  constructor(refs: Refs, controls: Controls, options: Options, limit: number) {
+  constructor(refs: Refs, controls: Controls, options: Options, cfg: Config) {
     this.#options = options;
     this.#clock = { ...clock, ...options.clock };
-    this.#limit = limit;
+    this.#app = cfg.app;
+    this.#limit = cfg.browser.wait_timeout_seconds * 1000;
     this.#refs = refs;
     this.#controls = controls;
   }
@@ -294,7 +296,7 @@ export class Guard {
     const address = await pinAddress(node);
     const scope = item.anchor?.area ?? (await area(node));
     const checkLabel = await this.#controls.pinLabel(step, item);
-    return async (action = step, name = guarded?.name) => {
+    const verify = async (action = step, name = guarded?.name) => {
       await this.#options.check();
       await this.recheck?.(action);
       const checked = await this.#refs.validate([step]);
@@ -313,6 +315,7 @@ export class Guard {
       address();
       return this.#refs.edit(step, checked);
     };
+    return { verify, address };
   }
   async #pointer(node: ElementHandle, click: boolean, verify: () => Promise<unknown>) {
     const end = this.#clock.now() + this.#limit;
@@ -335,7 +338,7 @@ export class Guard {
   async dispatch(step: Step, item: Control, guarded?: Plan, journey?: JourneyStep[]) {
     const node = await item.element.elementHandle();
     try {
-      const verify = await this.#gate(step, item, node, guarded);
+      const { verify, address } = await this.#gate(step, item, node, guarded);
       if (journey) await this.#controls.record(journey, step, node, item.anchor);
       await this.#options.check();
       const value = step.value ?? "";
@@ -353,12 +356,18 @@ export class Guard {
           (active) => (active ? this.send() : this.#withdraw()),
           this.#clock,
         );
-      else await this.#enter(step, node, verify, guarded);
+      else await this.#enter(step, node, verify, address, guarded);
     } finally {
       if (node !== this.#held?.node) await node.dispose().catch(() => {});
     }
   }
-  async #enter(step: Step, node: ElementHandle<Element>, verify: Verify, guarded?: Plan) {
+  async #enter(
+    step: Step,
+    node: ElementHandle<Element>,
+    verify: Verify,
+    address: PinnedAddress,
+    guarded?: Plan,
+  ) {
     if (guarded && step.op === "press") {
       const select =
         !this.#held && tabs(step) && (await node.evaluate((el) => el instanceof HTMLSelectElement));
@@ -368,7 +377,8 @@ export class Guard {
         return this.press(step);
       }
     }
-    const target = await observe(node, this.#clock);
+    const native = step.op === "press" || !guarded;
+    const target = await observe(node, address, native ? this.#app : undefined, this.#clock);
     this.#recipient = target;
     try {
       if (step.op === "press") {

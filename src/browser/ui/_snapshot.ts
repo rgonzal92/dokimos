@@ -13,15 +13,28 @@ function address(frame: Frame) {
   const url = URL.parse(frame.url());
   return url ? url.origin + url.pathname + routeHash(url.hash) : "";
 }
-export async function pinAddress(node: ElementHandle) {
-  const paths = new Map<Frame, string>();
+export type PinnedAddress = () => readonly Frame[];
+export async function pinAddress(node: ElementHandle): Promise<PinnedAddress> {
+  const frames: Frame[] = [];
   for (let frame = await node.ownerFrame(); frame; frame = frame.parentFrame()) {
-    if (paths.size > 8) throw new UiError("Too many nested frames. Take a fresh Snapshot.");
-    paths.set(frame, address(frame));
+    if (frames.length > 8) throw new UiError("Too many nested frames. Take a fresh Snapshot.");
+    frames.push(frame);
   }
+  const root = frames.at(-1);
+  if (!root || root !== root.page().mainFrame())
+    throw new UiError("Frame unavailable. Take a fresh Snapshot.");
+  const paths = frames.map(address);
   return () => {
-    if (!paths.size || [...paths].some(([frame, path]) => frame.isDetached() || address(frame) !== path))
+    if (
+      frames.some(
+        (frame, i) =>
+          frame.isDetached() ||
+          address(frame) !== paths[i] ||
+          frame.parentFrame() !== (frames[i + 1] ?? null),
+      )
+    )
       throw new StaleError("Page changed. Take a fresh Snapshot.");
+    return frames;
   };
 }
 function qualifyScope(cmd: Snapshot) {
