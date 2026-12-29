@@ -7,6 +7,7 @@ import type { Control, Controls } from "./_control.ts";
 import { verifyLearning } from "./_learn.ts";
 import { key, NotShown, Records } from "./_records.ts";
 import { pinAddress, type Refs, ref } from "./_snapshot.ts";
+import { fields } from "./_tree.ts";
 import { UiError } from "./_types.ts";
 import { named } from "./_validate.ts";
 
@@ -55,53 +56,61 @@ async function uncovered(node: ElementHandle) {
 }
 type Plan = { name: string; raw: string; step: Step; node?: ElementHandle };
 const deferred = (step: Step) => ["click", "hover"].includes(step.op) && !!named(step.target ?? "");
+type Verify = (action?: Step, name?: string) => Promise<ReturnType<Refs["edit"]>>;
+type Recipient = Awaited<ReturnType<typeof observe>>;
+type Held = Recipient & { verify: Verify };
 type Progress = { entered: boolean; held?: Plan; before?: Plan };
-function focused(step: Step, now: Plan, at: Progress) {
-  if (["hover", "check", "wait"].includes(step.op) || (alone(step) && !tabs(step))) return at.held;
-  if (step.op === "press" && at.held && now.name && now.name !== at.held.name)
+function focused(step: Step, now: Plan, at: Progress, resolved: boolean) {
+  if (["check", "wait"].includes(step.op)) return at.held;
+  if (step.op === "fill") return now;
+  if (step.op !== "press") return;
+  const previous = tabs(step) && at.before?.step.op === "select" ? at.before : at.held;
+  const comparable = resolved || (previous?.name && now.name);
+  if (at.entered && (!previous || (comparable && previous.name !== now.name)))
     throw new UiError("A key would move to a different control. Take a fresh Snapshot first.");
-  return step.op === "fill" || (step.op === "press" && !tabs(step)) ? now : undefined;
+  if (!tabs(step) && (at.held || enters(step))) return now;
 }
-function advance(step: Step, found: string, at: Progress, records: Records, locked: boolean) {
-  let plan: Plan = { name: found, raw: records.refs.get(found) ?? "", step };
+function advance(step: Step, found: string, at: Progress, records?: Records) {
+  let plan: Plan = { name: found, raw: records?.refs.get(found) ?? "", step };
   if (changes(step)) {
     if (alone(step)) {
       const single = at.held?.step.op === "fill" && at.held.step.value?.length === 1;
-      if ((at.entered && !locked && !at.held) || (single && step.value?.length === 1))
-        throw new UiError("The page may move the focus. Give this key a target.");
-      plan = at.held ?? plan;
+      const field = at.held?.name.split(":", 1)[0];
+      if (!at.held || (field && !fields.has(field)) || (single && step.value?.length === 1))
+        throw new UiError(
+          "Give this key a target in a fresh Snapshot or use the field just entered in this batch.",
+        );
+      plan = at.held;
     }
     const option =
       at.before?.name.startsWith("combobox:") &&
       plan.name.startsWith("option:") &&
-      !records.refs.has(plan.name);
-    if (at.entered && !option) {
+      !records?.refs.has(plan.name);
+    if (records && at.entered && !option) {
       try {
         records.require(plan.name, !!step.target && plan.raw === at.held?.raw);
       } catch (error) {
         if (!(error instanceof NotShown && deferred(step))) throw error;
       }
     }
-    at.before = plan;
   }
-  at.held = focused(step, plan, at);
+  at.held = focused(step, plan, at, !!records);
+  if (!["check", "wait"].includes(step.op)) at.before = plan;
   at.entered ||= enters(step);
   return plan;
 }
 
 import { setTimeout as wait } from "node:timers/promises";
 import type { ElementHandle, JSHandle, Locator } from "playwright-core";
-import { checkInput, choose, Edits, retained } from "./_edit.ts";
-import { focused as focus } from "./_editProbes.ts";
+import { checkInput, choose, Edits, observe, retained, validateInput } from "./_edit.ts";
 import { pressed, reachable } from "./_probes.ts";
 import { moved } from "./_records.ts";
-import { read } from "./_script.ts";
 import type { Options } from "./_types.ts";
 export class Guard {
   readonly edits = new Edits();
   readonly #options: Options;
   readonly #limit: number;
-  #held?: ElementHandle;
+  #held?: Held;
   #index = 0;
   readonly #refs: Refs;
   readonly #controls: Controls;
@@ -164,14 +173,16 @@ export class Guard {
     this.#controls = controls;
   }
   reset(tree: import("./_tree.ts").Tree) {
+    this.end();
     this.#entered = false;
     this.#records = new Records();
     this.#records.note(tree);
   }
-  async #name(step: Step) {
+  async #name(step: Step, afterVisit: boolean) {
     const target = step.target ?? "";
     const role = named(target);
     if (role) return key(role.role, role.name);
+    if (afterVisit) return "";
     if (ref.test(target)) return this.#records.byRef.get(target.split(":")[1] ?? "") ?? "";
     if (step.op === "eval") return "";
     try {
@@ -183,21 +194,23 @@ export class Guard {
   }
   async plan(steps: Step[]) {
     this.end();
-    if (!this.#entered && !steps.some(enters)) return;
+    if (!this.#entered && !steps.some((step) => enters(step) || alone(step))) return;
     this.#records.note(await this.#refs.read());
     const at: Progress = { entered: this.#entered };
     let visited = false;
+    let records: Records | undefined = this.#records;
     for (const step of steps) {
       visited ||= ["goto", "back", "reload"].includes(step.op);
-      if (visited && !at.entered) break;
-      const label = visited || !changes(step) || alone(step) ? "" : await this.#name(step);
-      this.#plans.push(advance(step, label, at, this.#records, this.#entered));
+      if (visited && !at.entered) records = undefined;
+      const label =
+        (visited && records) || !changes(step) || alone(step) ? "" : await this.#name(step, visited);
+      this.#plans.push(advance(step, label, at, records));
     }
     await this.#pin();
   }
   async #pin() {
     let entered = this.#entered;
-    for (const plan of this.#plans) {
+    for (const plan of new Set(this.#plans)) {
       const { step, raw } = plan;
       const following = entered && step.op === "fill";
       if (!plan.node && raw && (following || !ref.test(step.target ?? ""))) {
@@ -208,17 +221,32 @@ export class Guard {
     }
   }
   end() {
-    for (const { node } of this.#plans) if (node && node !== this.#held) void node.dispose().catch(() => {});
+    for (const { node } of new Set(this.#plans)) if (node) void node.dispose().catch(() => {});
+    this.#hold();
     this.#plans = [];
     this.#index = 0;
   }
-  #hold(node?: ElementHandle) {
-    if (this.#held && node !== this.#held) void this.#held.dispose().catch(() => {});
-    this.#held = node;
+  #hold(next?: Held) {
+    this.#held?.stop();
+    void this.#held?.node.dispose().catch(() => {});
+    this.#held = next;
   }
-  async #ensureHeld() {
-    if (!this.#held || !(await read(this.#held, focus).catch(() => false)))
-      throw new UiError("The last field lost focus. Take a fresh Snapshot before pressing a key.");
+  async #focus(target: Recipient, verify: Verify, edit?: string) {
+    const confirm = await verify();
+    const active = await target.active(!!edit);
+    if (active && edit !== "text") return confirm;
+    this.send("waiting");
+    await target.position({ focus: !active, edit });
+    const checked = await verify();
+    if (await target.active(!!edit, edit === "text")) return checked;
+    throw new UiError("Focus changed. Inspect the current state. Take a fresh Snapshot.");
+  }
+  async #ensureHeld(step: Step, plan: Plan) {
+    if (this.#held) {
+      await this.#held.verify(step, plan.name);
+      if (await this.#held.active()) return;
+    }
+    throw new UiError("The last field lost focus. Take a fresh Snapshot before pressing a key.");
   }
   async #confirm(step: Step, plan: Plan) {
     await this.#options.settle();
@@ -235,7 +263,7 @@ export class Guard {
       (!plan.node || (await plan.node.evaluate((el) => el.isConnected)))
     )
       throw new UiError(moved);
-    if (alone(step)) await this.#ensureHeld();
+    if (alone(step)) await this.#ensureHeld(step, plan);
   }
   async #appear(step: Step) {
     const { element } = await this.#controls.resolve(step, true);
@@ -250,26 +278,22 @@ export class Guard {
       if (!plan) throw new UiError(moved);
       await this.#confirm(step, plan);
     }
-    if (alone(step) && this.#held) await this.#ensureHeld();
+    if (!["fill", "press", "check", "wait"].includes(step.op)) this.#hold();
     this.#entered ||= enters(step);
     return guarded ? plan : undefined;
-  }
-  #after(step: Step, node: ElementHandle) {
-    if ((step.op === "fill" || step.op === "press") && !tabs(step)) this.#hold(node);
-    else if (step.op !== "hover") this.#hold();
   }
   async #gate(step: Step, item: Control, node: ElementHandle<Element>, guarded?: Plan) {
     const address = await pinAddress(node);
     const scope = item.anchor?.area ?? (await area(node));
     const checkLabel = await this.#controls.pinLabel(step, item);
-    return async () => {
+    return async (action = step, name = guarded?.name) => {
       await this.#options.check();
-      await this.recheck?.(step);
+      await this.recheck?.(action);
       const checked = await this.#refs.validate([step]);
-      if (guarded) {
+      if (name !== undefined) {
         this.#records.note(checked?.tree ?? (await this.#refs.read()));
-        this.#records.require(guarded.name);
-        await this.#checkIdentity(step, node, guarded);
+        this.#records.require(name);
+        await this.#checkIdentity(node, name);
       }
       const current =
         item.cached || ref.test(step.target ?? "") ? item : await this.#controls.resolve(step, true);
@@ -314,37 +338,64 @@ export class Guard {
       if (step.op === "click" || step.op === "hover") await this.#pointer(node, step.op === "click", verify);
       else if (step.op === "select")
         await choose(node, value, this.#limit, verify, (active) => (active ? this.send() : this.#withdraw()));
-      else {
-        const confirm = await verify();
-        this.send();
-        if (step.op === "fill") {
-          await this.edits.fill(node, value, !!guarded, this.#limit);
-          confirm?.(value);
-        } else if (step.op === "press") await node.press(value);
-      }
-      this.#after(step, node);
+      else await this.#enter(step, node, verify, guarded);
     } finally {
-      if (node !== this.#held) await node.dispose().catch(() => {});
+      if (node !== this.#held?.node) await node.dispose().catch(() => {});
     }
   }
-  async #checkIdentity(step: Step, node: ElementHandle, plan: Plan) {
-    const raw = this.#records.refs.get(plan.name);
+  async #enter(step: Step, node: ElementHandle<Element>, verify: Verify, guarded?: Plan) {
+    if (guarded && step.op === "press") {
+      const select =
+        !this.#held && tabs(step) && (await node.evaluate((el) => el instanceof HTMLSelectElement));
+      if (!select) {
+        await verify();
+        await this.#ensureHeld(step, guarded);
+        return this.press(step);
+      }
+    }
+    const target = await observe(node);
+    try {
+      if (step.op === "press") {
+        await this.#focus(target, verify);
+        this.send();
+        await this.#refs.page.keyboard.press(step.value ?? "");
+      } else await this.#fill(step, target, verify, !!guarded);
+      this.#hold(tabs(step) ? undefined : { ...target, verify });
+    } finally {
+      if (this.#held?.node !== node) target.stop();
+    }
+  }
+  async #fill(step: Step, target: Recipient, verify: Verify, guarded: boolean) {
+    const value = step.value ?? "";
+    if (guarded) {
+      const confirm = await verify();
+      await target.active(true);
+      this.send("waiting");
+      await target.guarded(value, this.#limit, step.dialog ? () => this.send() : undefined);
+      confirm?.(value);
+    } else {
+      const kind = await validateInput(target.node, value);
+      const confirm = await this.#focus(target, verify, kind);
+      this.send();
+      if (kind === "direct") await target.assign(value);
+      else if (value) await this.#refs.page.keyboard.insertText(value);
+      else await this.#refs.page.keyboard.press("Delete");
+      confirm?.(value);
+    }
+    await this.edits.remember(target.node, value);
+  }
+  async #checkIdentity(node: ElementHandle, name: string) {
+    const raw = this.#records.refs.get(name);
     if (!raw || !(await same(this.#refs.page.getByRef(raw), node))) throw new UiError(moved);
-    if (
-      step.op === "press" &&
-      !(await read(node, focus)) &&
-      !(tabs(step) && (await node.evaluate((el) => el instanceof HTMLSelectElement)))
-    )
-      throw new UiError("The last field lost focus. Take a fresh Snapshot before pressing a key.");
   }
   async press(step: Step) {
-    if (tabs(step)) this.#hold();
+    if (!this.#held) throw new UiError(moved);
     this.send();
     await this.#refs.page.keyboard.press(step.value ?? "");
+    if (tabs(step)) this.#hold();
   }
   async close() {
     this.end();
-    this.#hold();
     await this.edits.reset();
   }
 }

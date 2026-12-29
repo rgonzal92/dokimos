@@ -1,0 +1,256 @@
+import { expect, test } from "vitest";
+import { readRun } from "../src/store/report.ts";
+import { type Input, idOf, recordedRun } from "./run-client.ts";
+
+const town = "role:textbox:Town";
+const street = "role:textbox:Street";
+const fill = { op: "fill", target: town, value: "East" } as const;
+const press = (value: string, target?: string) => ({ op: "press", value, target }) as const;
+const choose = { op: "select", target: "role:combobox:Colour", value: "Blue" } as const;
+const paired = (attributes = "") => `
+<form onsubmit="event.preventDefault(); fetch('/other')"><input id=other autofocus aria-label=Street></form>
+<form onsubmit="event.preventDefault(); fetch('/submit')"><input id=town aria-label=Town ${attributes}></form>
+<script>
+document.addEventListener('keydown',e=>fetch('/key-'+e.target.id))
+document.addEventListener('input',e=>fetch('/input-'+e.target.id))
+</script>`;
+async function site(html: string, frame = "") {
+  const run = await recordedRun(
+    (req, res) => {
+      res.writeHead(200, { "content-type": "text/html" }).end(req.url === "/frame" ? frame : html);
+    },
+    { pages: ["/items"] },
+  );
+  const opened = await run.send(
+    await run.reset(),
+    [{ op: "goto", target: "/items" }],
+    [run.decision(), run.batch()],
+  );
+  expect(opened.ok, opened.error ?? "").toBe(true);
+  const send = (steps: Input["steps"], view = opened.snapshot) => run.send(idOf(view), steps, run.batch());
+  return { ...run, send, view: opened.snapshot };
+}
+
+test("refuse a predictable unbound key before clicking, entering, navigating or claiming a batch", async () => {
+  const { send, hits, kinds } = await site(
+    paired() +
+      `
+    <button onclick="town.focus();fetch('/clicked')">Focus</button>
+    <select aria-label=Colour><option>Red</option><option>Blue</option></select>`,
+  );
+  const initial = kinds();
+  const enter = press("Enter");
+  const conflicts: Input["steps"][] = [
+    [enter],
+    [press("Escape")],
+    [press("x")],
+    [{ op: "click", target: "role:button:Focus" }, enter],
+    [{ op: "goto", target: "/items" }, enter],
+    [{ op: "goto", target: "/items" }, fill, press("Enter", street)],
+    [choose, enter],
+    [press("Enter", "role:button:Focus"), enter],
+    [fill, { op: "goto", target: "/items" }, { ...fill, target: street }],
+    [fill, press("Tab"), enter],
+    [fill, press("Shift+Tab"), press("Enter", street)],
+    [fill, press("Enter", street)],
+    [{ ...fill, value: "a" }, press("b")],
+  ];
+  for (const steps of conflicts)
+    expect(await send(steps), JSON.stringify(steps)).toMatchObject({ ok: false, steps_completed: 0 });
+  expect(hits).toEqual(["/items"]);
+  expect(kinds()).toEqual(initial);
+  const entered = await send([fill]);
+  expect(entered.ok).toBe(true);
+  expect((await send([enter], entered.snapshot)).ok).toBe(false);
+  expect((await send([press("Enter", town)], entered.snapshot)).ok).toBe(true);
+  expect(hits).toEqual(["/items", "/input-town", "/key-town", "/submit"]);
+});
+
+test.each(["disabled", "inert", "hidden", "aria-disabled=true"])(
+  "an unavailable field (%s) never passes a key to the autofocus form",
+  async (attribute) => {
+    const { send, hits } = await site(paired(attribute));
+    const result = await send([press("Enter", "css:#town")]);
+    expect(hits).toEqual(["/items"]);
+    expect(result).toMatchObject({ ok: false, steps_completed: 0, halted: "unsent" });
+  },
+);
+
+const redirects = [
+  "other.focus()",
+  "queueMicrotask(()=>other.focus())",
+  "this.setAttribute('aria-label','Changed')",
+];
+test.each([
+  ...[...redirects, "this.setAttribute('inert','')", "this.hidden=true"].map(
+    (handler) => ["key", handler] as const,
+  ),
+  ...[...redirects, "this.readOnly=true", "history.pushState(null,'','/log-in')"].map(
+    (handler) => ["fill", handler] as const,
+  ),
+])("a focus handler can save a record but cannot redirect a %s (%s)", async (action, handler) => {
+  const { send, hits, db } = await site(paired(`onfocus="fetch('/focused');${handler}"`));
+  const result = await send([action === "key" ? press("Enter", town) : fill]);
+  expect(hits).toEqual(["/items", "/focused"]);
+  expect(result).toMatchObject({ ok: false, steps_completed: 0 });
+  if (handler.includes("log-in")) expect(result.auth_expired).toBe(true);
+  else expect(readRun(db, "trial").at(-1)).toMatchObject({ kind: "observation", error: "execution" });
+});
+
+test.each([
+  ["", "", true],
+  ["style='opacity:0'", "", false],
+  ["", "parent.document.querySelector('input').focus()", false],
+  ["", "sibling.focus()", false],
+  ["sandbox='allow-scripts'", "sibling.focus()", false],
+] as const)(
+  "a scoped key verifies the owning frame (%s) and focused field (%s)",
+  async (outer, focus, ok) => {
+    const { send, hits, view } = await site(
+      `<input autofocus onkeydown="fetch('/wrong')"><iframe src=/frame ${outer}></iframe>`,
+      `<input aria-label=Town onfocus="${focus}" onkeydown="fetch('/intended')">
+     <input id=sibling onkeydown="fetch('/wrong')">`,
+    );
+    const scope = view?.match(/(f\d+) iframe/)?.[1];
+    expect(scope).toBeDefined();
+    const result = await send([{ ...press("Enter", town), scope }]);
+    expect(hits).toEqual(ok ? ["/items", "/frame", "/intended"] : ["/items", "/frame"]);
+    expect(result.ok).toBe(ok);
+  },
+);
+
+test.each([
+  "this.form.id='another'",
+  "this.setAttribute('form','elsewhere')",
+  "this.setAttribute('aria-label','Changed')",
+  "history.pushState(null,'','/other')",
+  "queueMicrotask(()=>other.focus())",
+  "other.focus();this.focus()",
+])("a bare key needs the same field, form and uninterrupted focus after input (%s)", async (handler) => {
+  const { send, hits } = await site(
+    paired(`oninput="${handler}"`) +
+      `<form id=elsewhere onsubmit="event.preventDefault();fetch('/wrong-form')"></form>`,
+  );
+  const result = await send([fill, press("Enter")]);
+  expect(hits).toEqual(["/items", "/input-town"]);
+  expect(result).toMatchObject({ ok: false, steps_completed: 1, halted: "unsent" });
+});
+
+test.each(["queueMicrotask(()=>other.focus())", "this.onbeforeinput=()=>other.focus()"])(
+  "a later fill never redirects the edit during focus or validation (%s)",
+  async (handler) => {
+    const { send, hits } = await site(paired(`onfocus="${handler}"`));
+    const result = await send([{ ...fill, target: street }, fill]);
+    expect(hits).toEqual(["/items", "/input-other"]);
+    expect(result).toMatchObject({ ok: false, steps_completed: 1 });
+  },
+);
+
+test.each([
+  ["date", "2025-17-24", "2020-01-02", false],
+  ["number", "bad", "42", false],
+  ["date", "2025-02-27", "2025-02-27", true],
+  ["number", "-21.3", "-21.3", true],
+  ["text", "", "", true],
+] as const)(
+  "a first %s fill with %s preserves native validation and selection",
+  async (type, value, expected, ok) => {
+    const initial = type === "date" ? "2020-01-02" : "42";
+    const { send, hits } = await site(`
+    <input id=field type=${type} value="${initial}" onfocus="fetch('/focus')" oninput="fetch('/input')">
+    <button onclick="if(field.value === '${expected}')fetch('/verified')">Check</button>`);
+    const result = await send([{ op: "fill", target: "css:#field", value }]);
+    expect(result.ok).toBe(ok);
+    expect(hits).toEqual(ok ? ["/items", "/focus", "/input"] : ["/items"]);
+    expect((await send([{ op: "click", target: "role:button:Check" }], result.snapshot)).ok).toBe(true);
+    expect(hits.at(-1)).toBe("/verified");
+  },
+);
+
+test.each([
+  ["key", [press("x", town)]],
+  ["first entry", [fill]],
+  ["later entry", [{ ...fill, target: street }, fill]],
+] satisfies [string, Input["steps"]][])(
+  "only the %s can use its dialog approval, even when focus asks the same question",
+  async (_, steps) => {
+    const { send, hits } = await site(`
+    <input aria-label=Street><input aria-label=Town onfocus="ask('focus')" oninput="ask('input')">
+    <script>function ask(origin) { if(confirm('Apply changes?')) fetch('/'+origin) }</script>`);
+    const result = await send(
+      steps.map((step, i) => (i === steps.length - 1 ? { ...step, dialog: "accept=Apply changes" } : step)),
+    );
+    expect(hits).toEqual(["/items", "/input"]);
+    expect(result).toMatchObject({ ok: true, evidence: { dialog: 1, dialog_expected: 1 } });
+  },
+);
+
+test("a field retains a bare key through check and wait, and submits the intended form once", async () => {
+  const { send, hits } = await site(paired());
+  const result = await send([
+    fill,
+    { op: "wait", target: street },
+    { op: "check", target: town, value: "retained" },
+    press("Enter"),
+  ]);
+  expect(result).toMatchObject({ ok: true, steps_completed: 4 });
+  expect(hits).toEqual(["/items", "/input-town", "/key-town", "/submit"]);
+});
+
+test.each(["Tab", "Shift+Tab"])("a targeted %s may leave a native selection", async (key) => {
+  const { send, hits } = await site(`<input onfocus="fetch('/previous')">
+    <select aria-label=Colour onchange="fetch('/change')"><option>Red</option><option>Blue</option></select>
+    <input onfocus="fetch('/next')">`);
+  const result = await send([choose, press(key, choose.target)]);
+  expect(result.ok).toBe(true);
+  expect(hits).toEqual(["/items", "/change", key === "Tab" ? "/next" : "/previous"]);
+});
+
+test("a named label still fills its own field", async () => {
+  const { send, hits } = await site(`<label for=town>Town</label><input id=town oninput="fetch('/right')">`);
+  const result = await send([{ ...fill, target: "text:Town" }]);
+  expect(result.ok).toBe(true);
+  expect(hits).toEqual(["/items", "/right"]);
+});
+
+test.each(['onbeforeinput="cancel(event)"', 'onfocus="this.onbeforeinput=cancel"'])(
+  "a native first edit honors the validator (%s) and does not claim retention",
+  async (handler) => {
+    const { send, hits } = await site(
+      paired(handler) +
+        `
+      <script>function cancel(e){e.preventDefault();if(e.isTrusted)fetch('/cancelled')}</script>`,
+    );
+    const result = await send([fill, { op: "check", target: town, value: "retained" }]);
+    expect(hits).toEqual(["/items", "/cancelled"]);
+    expect(result).toMatchObject({ ok: false, steps_completed: 1, check_failed: true });
+  },
+);
+
+test("a read-only field can still receive an explicit key without editing", async () => {
+  const { send, hits } = await site(paired("readonly"));
+  const result = await send([press("Enter", town)]);
+  expect(result.ok).toBe(true);
+  expect(hits).toEqual(["/items", "/key-town", "/submit"]);
+});
+
+test.each(["", "shadow"])("a focused descendant cannot receive its container's key (%s)", async (kind) => {
+  const attach = kind ? 'host.attachShadow({mode:"open"})' : "host";
+  const { send, hits } = await site(`<div tabindex=0 id=host></div><script>
+    const root = ${attach}; root.innerHTML = '<input onkeydown="fetch(&quot;/wrong&quot;)">';
+    host.onfocus = () => root.querySelector("input").focus();
+  </script>`);
+  const result = await send([press("Enter", "css:#host")]);
+  expect(hits).toEqual(["/items"]);
+  expect(result.ok).toBe(false);
+});
+
+test("a field in an open shadow root keeps its key after a first fill", async () => {
+  const { send, hits } = await site(`<div id=host></div><script>
+    host.attachShadow({ mode: 'open' }).innerHTML =
+      '<input aria-label=Town oninput="fetch(&quot;/input&quot;)" onkeydown="fetch(&quot;/key&quot;)">';
+  </script>`);
+  const result = await send([fill, press("Enter")]);
+  expect(result.ok).toBe(true);
+  expect(hits).toEqual(["/items", "/input", "/key"]);
+});

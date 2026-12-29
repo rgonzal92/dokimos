@@ -1,13 +1,77 @@
 import { setTimeout as wait } from "node:timers/promises";
 import type { ElementHandle, Frame, JSHandle, Locator } from "playwright-core";
 import { isPrivate, mask } from "../../core/sanitize.ts";
-import { askProbes, fillProbe, listens, move, select } from "./_editProbes.ts";
+import { askProbes, fillProbe, focused, inputKind, listens, select, watch } from "./_editProbes.ts";
 import { interactive, pathOf } from "./_probes.ts";
 import { moved } from "./_records.ts";
 import { bounded, read, script } from "./_script.ts";
 import { UiError } from "./_types.ts";
 
 const reject = "The field did not accept the edit. Check the value before continuing.";
+type Preparation = { focus: boolean; edit?: string };
+type Watch = JSHandle<{
+  current: (edit: boolean, selection: boolean) => boolean | null;
+  position: (options: Preparation) => Promise<void>;
+  assign: (value: string) => boolean;
+  started: Promise<boolean>;
+  guarded: (value: string) => Promise<boolean | "rejected">;
+  stop: () => void;
+}>;
+export async function observe(node: ElementHandle<Element>) {
+  const seen = (await retained(node, watch)) as Watch;
+  return {
+    node,
+    active: (edit = false, selection = false) => active(node, seen, edit, selection),
+    position: (options: Preparation) => seen.evaluate((w, options) => w.position(options), options),
+    async guarded(value: string, limit: number, arm?: () => void) {
+      let listening = true;
+      try {
+        const signal =
+          arm &&
+          seen
+            .evaluate((w) => w.started)
+            .then((started) => {
+              if (listening && started) arm();
+            });
+        const edit = seen.evaluate((w, value) => w.guarded(value), value);
+        const [result] = await bounded(limit, Promise.all([edit, signal]));
+        if (result !== true) throw new UiError(result === "rejected" ? reject : moved);
+      } finally {
+        listening = false;
+      }
+    },
+    async assign(value: string) {
+      if ((await seen.evaluate((w, value) => w.assign(value), value)) !== true) throw new UiError(reject);
+    },
+    stop() {
+      void seen
+        .evaluate((w) => w.stop())
+        .catch(() => {})
+        .then(() => seen.dispose())
+        .catch(() => {});
+    },
+  };
+}
+async function active(node: ElementHandle, seen: Watch, edit: boolean, selection: boolean) {
+  let frame = await node.ownerFrame();
+  let held = true;
+  for (let depth = 0; frame?.parentFrame(); depth++) {
+    if (depth >= 8) throw new UiError(moved);
+    const owner = await frame.frameElement();
+    try {
+      const outer = await read(owner, focused, true);
+      if (outer == null) throw new UiError("Frame unavailable. Take a fresh Snapshot.");
+      held &&= outer === true;
+    } finally {
+      await owner.dispose();
+    }
+    frame = frame.parentFrame();
+  }
+  if (!frame || frame !== frame.page().mainFrame() || frame.isDetached()) throw new UiError(moved);
+  const current = await seen.evaluate((w, p) => w.current(p.edit, p.selection), { edit, selection });
+  if (current == null) throw new UiError("Control unavailable. Take a fresh Snapshot.");
+  return held && current === true;
+}
 async function validator(node: ElementHandle) {
   const path = await read<number[]>(node, pathOf);
   let frame = await node.ownerFrame();
@@ -30,7 +94,12 @@ async function validator(node: ElementHandle) {
 export async function checkInput(node: ElementHandle, value: string) {
   if (await bounded(2000, validator(node)))
     throw new UiError("This field checks input. Take a fresh Snapshot before filling it.");
-  if ((await read(node, move, [value, true])) === "rejected") throw new UiError(reject);
+  await validateInput(node, value);
+}
+export async function validateInput(node: ElementHandle, value: string) {
+  const kind = await read(node, inputKind, value);
+  if (kind !== "direct" && kind !== "text") throw new UiError(reject);
+  return kind;
 }
 export async function retained(node: ElementHandle, probe: string, value?: unknown) {
   const fn = await script(node, probe);
@@ -86,12 +155,7 @@ export class Edits {
   async reset() {
     await Promise.all(this.#probes.splice(0).map((item) => item.probe.dispose().catch(() => {})));
   }
-  async fill(node: ElementHandle, value: string, pinned: boolean, limit: number) {
-    if (!pinned) await node.fill(value, { timeout: limit });
-    else {
-      const result = await bounded(limit, read(node, move, [value, false]));
-      if (result !== true) throw new UiError(result === "rejected" ? reject : moved);
-    }
+  async remember(node: ElementHandle, value: string) {
     if (isPrivate(value) || value !== mask(value) || value.length > 1000) return this.reset();
     const frame = await node.ownerFrame();
     if (!frame) return;
