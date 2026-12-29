@@ -11,6 +11,8 @@ import {
   type Batch,
   type Case,
   checkAuthority,
+  checkBoundRevision,
+  checkDecision,
   type Decision,
   type Deployment,
   decode,
@@ -262,7 +264,6 @@ function basis(s: State, e: Decision, workspace: string) {
 export function supply(run: string, s: State, e: Entry, o: Options, continuing = false) {
   if (e.kind === "batch") {
     identifier(e.record);
-    identifier(e.revision);
     e.build = (o.build ?? buildHash)();
     e.batch = `b.${o.token?.() ?? randomBytes(6).toString("hex")}.${run}`;
   }
@@ -284,10 +285,13 @@ export function supply(run: string, s: State, e: Entry, o: Options, continuing =
   if (e.kind === "batch") dependent(s, exact(s, e).decision);
   admit(s, e, o.read);
   if (e.kind === "batch") {
-    if (!continuing) group(s, exact(s, e).decision, e);
+    identifier(e.revision);
+    const d = exact(s, e).decision;
+    if (!continuing || s.start.command === "bug-hunt") group(s, d, e, !continuing);
     bind(s, e, o);
+    checkBoundRevision(d, e);
     ensure(
-      settings(s, selected(s.start, e.case), exact(s, e).decision, e),
+      settings(s, selected(s.start, e.case), d, e),
       "Verify the required shared setting before dependent actions.",
     );
     visit(s, e, o.workspace);
@@ -301,6 +305,9 @@ export function verifyClaim(s: State, b: Batch, workspace: string, cmd?: Command
   );
   source(s, b, workspace);
   const d = exact(s, b).decision;
+  checkDecision(s.start, selected(s.start, b.case), d, b);
+  checkBoundRevision(d, b);
+  if (s.start.command === "bug-hunt") group(s, d, b, false);
   if (d.intermittent) {
     const step = cmd?.steps[0];
     ensure(

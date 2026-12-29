@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Database } from "better-sqlite3";
 import { pageRoute } from "../core/endpoints.ts";
-import { mask } from "../core/sanitize.ts";
+import { evidenceField, mask } from "../core/sanitize.ts";
 import { complete, pageBounds, rowLimit } from "./_bounds.ts";
 import {
   digest,
@@ -153,7 +153,7 @@ function confirmed(
   const labels = [link.trigger, ...(link.dependency ? [link.dependency] : [])];
   const required = [...labels, proof.conditions, proof.checkpoint, proof.expected, proof.source];
   if (
-    required.some((s) => /^(?:unknown|pending|unverified|ambiguous)?$/i.test(s.trim())) ||
+    !required.every(evidenceField) ||
     labels.some((s) => s.length > 180 || s !== mask(s).trim() || /\p{C}/u.test(s)) ||
     !/^[0-9a-f]{64}$/.test(proof.digest) ||
     !proof.screenshot ||

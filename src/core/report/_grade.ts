@@ -3,6 +3,7 @@ import { knownId } from "../config.ts";
 import { pageRoute } from "../endpoints.ts";
 import { interaction } from "../operations.ts";
 import { exceeded } from "../stability.ts";
+import { hasEvidence, suggestionRevision } from "./_evidence.ts";
 import { type Attempt, activity, isPassive, mismatched, type State } from "./_state.ts";
 import type { Assessment, Batch, Case, Decision, Observation, Start } from "./_types.ts";
 
@@ -149,6 +150,7 @@ function accessible(
   return gap ? "BLOCKED" : "PASS";
 }
 function revision(start: Start, c: Case, d: Decision, b: Batch) {
+  if (d.rule === "Suggestion") return suggestionRevision(d, b);
   if (knownId(b.revision) && b.revision_source !== "unknown") return true;
   return (
     !!(Object.keys(start.unrecorded).length || b.revision_unconfigured) &&
@@ -210,13 +212,16 @@ function decisive(c: Case, d: Decision, proof: Observation[], a: Assessment) {
   if (!examined(c, d, proof, a) || (c.transition && !transition(first, last, a))) return false;
   if (d.rule === "Suggestion") {
     const { revision, build } = last.began.binding;
-    return isDeepStrictEqual(a.confirmation, {
-      revision,
-      build,
-      checkpoint: d.checkpoint,
-      conditions: d.conditions,
-      expected: d.expected,
-    });
+    return (
+      hasEvidence(d) &&
+      isDeepStrictEqual(a.confirmation, {
+        revision,
+        build,
+        checkpoint: d.checkpoint,
+        conditions: d.conditions,
+        expected: d.expected,
+      })
+    );
   }
   return d.rule === "Current" || d.rule === "Ticket + Code";
 }

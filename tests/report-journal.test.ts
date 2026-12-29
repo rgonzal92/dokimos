@@ -303,14 +303,15 @@ const sample = {
 import { act } from "../src/core/models.ts";
 
 test.each([
-  [undefined, true, "PASS"],
-  [undefined, false, "BLOCKED"],
-  [false, false, "PASS"],
+  [undefined, true, "PASS", "test"],
+  [undefined, false, "BLOCKED", "test"],
+  [false, false, "PASS", "test"],
+  [false, false, "PASS", "bug-hunt"],
 ])(
-  "independent samples reach the declared threshold before grading, visual %s and opened %s",
-  (visual, viewed, verdict) => {
+  "independent samples reach the declared threshold before grading, visual %s and opened %s, %s on %s",
+  (visual, viewed, verdict, command) => {
     const { db, root } = workspace();
-    startRun(db, "trial", { ...start, cases: [{ ...order, intent: "REPRODUCE" }] }, root);
+    startRun(db, "trial", { ...start, command, cases: [{ ...order, intent: "REPRODUCE" }] }, root);
     const append = (data: unknown) => record(db, "trial", data, { workspace: root });
     const plan = { ...sample, intermittent: { ...sample.intermittent, visual } };
     const id = append([plan, { ...batch, snapshot_id: "s3" }]).batch;
@@ -319,7 +320,11 @@ test.each([
     trial.claim(["check"], cmd);
     trial.observe(result(shot(root)), { generation: 3, live_checked: true });
     const second = nextCheck(db, root, id);
-    expect(second?.decision.attempt).toEqual(2);
+    expect(second?.decision).toMatchObject({
+      attempt: 2,
+      conditions: "Same feed",
+      checkpoint: "Expected status",
+    });
     if (!second) return;
     second.claim(["check"], cmd);
     second.observe(result(shot(root, "trial", "step2")), { generation: 4, live_checked: true });

@@ -38,6 +38,10 @@ export function mask(text: string) {
   return replaceVisible(replaceVisible(clean(text), credentials, "[masked]"), bareKey, "[masked]");
 }
 
+export function evidenceField(text: string) {
+  return !/^(?:unknown|pending|unverified|ambiguous)?$/i.test(text.replace(invisible, "").trim());
+}
+
 export function evidenceText(text: string) {
   return replaceVisible(mask(text), /<(?=\/?untrusted_evidence\b)/gi, "&lt;");
 }

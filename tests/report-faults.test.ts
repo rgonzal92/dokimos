@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,7 +6,7 @@ import { PNG } from "pngjs";
 import { parse } from "valibot";
 import { expect, onTestFinished, test } from "vitest";
 import { act } from "../src/core/models.ts";
-import { active, admit, type Case, decode } from "../src/core/report/index.ts";
+import { active, admissionRefusal, admit, type Case, decode } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
 import {
   evaluateRun,
@@ -250,7 +251,10 @@ test.each(["saved", "in-call"])("%s batches can start only once and only while p
   const before = t.journal();
   const proof = join(t.workspace, ".dokimos/runs", run, `${earlier}.png`);
   renameSync(proof, `${proof}.moved`);
-  expect(() => pending.claim(["check"])).toThrow(/automation/);
+  assert.throws(
+    () => pending.claim(["check"]),
+    (error) => /automation faults.*Page.*report RUN/.test(admissionRefusal(error) ?? ""),
+  );
   expect(t.journal()).toEqual(before);
   renameSync(`${proof}.moved`, proof);
   expect(pending.claim(["check"])).toBe(true);

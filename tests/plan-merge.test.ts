@@ -95,6 +95,8 @@ function complete(
       kind: "decision",
       rule,
       note: "Verified",
+      conditions: "Items open",
+      checkpoint: "Submit button",
       expected: entry.expected,
       source: entry.source,
       authorized: true,

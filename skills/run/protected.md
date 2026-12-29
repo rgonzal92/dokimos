@@ -99,6 +99,10 @@ Use the first case's Current decision with source `User this run`, verified
 and authorized, live identity, state, release and a note valid for all.
 Use a fresh full snapshot. Send one checks record as `plan` in place of batch.
 Match each sole criterion exactly. Verify each permission and independence.
+In a hunt, give the common verified `conditions` and use each specific
+expectation as its own checkpoint. For the example below, set
+`"checkpoint":"Paid"` on the first decision. Dokimos uses “Save available”
+for the second. Use separate checks if the actual checkpoints differ.
 
 ```json
 {"kind":"checks","batch":{"case":"C1","attempt":1,"revision":"abc","record":"sample","snapshot_id":"s7","row":"s7:e4"},"items":[{"case":"C1","attempt":1,"expected":"Paid","target":"css:#status","value":"text=Paid","authorized":true,"independent":true},{"case":"C2","attempt":1,"expected":"Save available","target":"css:#save","value":"enabled","authorized":true,"independent":true}]}

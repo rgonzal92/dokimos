@@ -139,9 +139,12 @@ For changes across states, unchanged values across intervals or field retention,
    Before a case needing approval, or if the need arises midway, stop before acting and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/held.md`. Record the return path. Never repeat a save.
 
    For a confirmed expectation use `Current` with its reviewed source.
+   For a hunt, give the verified `conditions` and the exact `checkpoint`
+   on the decision too. Preserve the original wording and citation.
+   Hold the check if any field is blank or only a placeholder.
 
 ```json
-{"kind":"decision","case":"C1","attempt":2,"rule":"Current","note":"User requested a behavior check. Viewer verified in Sample Agency. Read-only access allowed.","expected":"Submit visible","source":"User this run, item form","authorized":true,"verified":true}
+{"kind":"decision","case":"C1","attempt":2,"rule":"Current","note":"User requested a behavior check. Viewer verified in Sample Agency. Read-only access allowed.","expected":"Submit visible","source":"User this run, item form","conditions":"Viewer in Sample Agency","checkpoint":"Item form","authorized":true,"verified":true}
 ```
 
    For each verified `inferred` ID use `"rule":"Ticket + Code"`. Copy its
@@ -208,7 +211,7 @@ For changes across states, unchanged values across intervals or field retention,
 ```
 
 ```json
-[{"kind":"decision","case":"C1","attempt":2,"rule":"Current","note":"Viewer verified. Read-only access allowed.","expected":"Submit visible","source":"User this run, item form","authorized":true,"verified":true},{"kind":"batch","case":"C1","attempt":2,"revision":"abc","revision_source":"user","record":"item1"}]
+[{"kind":"decision","case":"C1","attempt":2,"rule":"Current","note":"Viewer verified. Read-only access allowed.","expected":"Submit visible","source":"User this run, item form","conditions":"Viewer in Sample Agency","checkpoint":"Item form","authorized":true,"verified":true},{"kind":"batch","case":"C1","attempt":2,"revision":"abc","revision_source":"user","record":"item1"}]
 ```
 
    Open a verified route in one batch that waits for the expected Agency
