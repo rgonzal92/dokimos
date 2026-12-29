@@ -1,6 +1,6 @@
 import { concerns, declarations, facts } from "../codemap/trace/facts.ts";
 import { editors } from "../codemap/trace/index.ts";
-import { impact, label } from "../codemap/trace/paths.ts";
+import { impact, label, moduleHint } from "../codemap/trace/paths.ts";
 import { shownPattern } from "../core/sanitize.ts";
 import type { Lookup, Node } from "../store/codemap/lookup.ts";
 
@@ -38,7 +38,7 @@ export function packetPages(map: Lookup, target: string, details: boolean) {
   if (!pages.length)
     map.gaps.add(
       target.startsWith("/")
-        ? "No matching Page for this address. For an embedded app, look up its module route separately."
+        ? `No matching Page for this address. ${moduleHint}`
         : "No matching Page. Try Find or Trace.",
     );
   return { generation: map.generation, pages, general, more, gaps: [...map.gaps].map((g) => `Gap: ${g}`) };

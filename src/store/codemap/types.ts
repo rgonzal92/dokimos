@@ -2,7 +2,6 @@ import type * as v from "valibot";
 import type { codeSymbol, Locator } from "../../core/models.ts";
 export const pageLimits = { tests: 100, findings: 20 };
 export const EXTRACTION_REVISION = 10;
-export const oversizedFile = "Note: file over 32 MiB skipped";
 export type CodeSymbol = v.InferOutput<typeof codeSymbol>;
 export type Repo = { id: string; root: string; role: string; openapi_files?: string[] };
 export type Warning = {

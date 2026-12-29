@@ -5,7 +5,6 @@ import { fence, isPrivate, shown } from "../core/sanitize.ts";
 import { readMap } from "../store/codemap/lookup.ts";
 import { declarations, publishDeclarations } from "../store/codemap/lookup-grants.ts";
 import { RefreshConflict, verifiedGeneration } from "../store/codemap/publish.ts";
-import { oversizedFile } from "../store/codemap/types.ts";
 import { connectLedger } from "../store/db.ts";
 import { lookupMap } from "./map-lookup.ts";
 
@@ -47,12 +46,12 @@ function warningReport({ sources, warnings }: Sync) {
   const skipped: string[] = [];
   let extra = 0;
   const indexes = new Map(sources.map(({ id }, i) => [id, i + 1]));
-  for (const { repo, reason, path } of warnings) {
+  for (const { repo, reason, path, kind } of warnings) {
     if (reason === "Gap: repository unavailable") continue;
-    if (reason === oversizedFile) {
+    if (kind === "oversized") {
       if (skipped.length < 20)
         skipped.push(
-          `Note: Source ${indexes.get(repo)} (${shown(repo)}) ${shown(path)} — ${reason.slice(6)}`,
+          `Note: Source ${indexes.get(repo)} (${shown(repo)}) ${shown(path)} — ${reason.replace(/^Note: /, "")}`,
         );
       else extra++;
       continue;

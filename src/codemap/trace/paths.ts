@@ -107,6 +107,7 @@ export function targets(map: Lookup, target: string) {
   return roots.length ? roots : map.endpoints(target);
 }
 
+export const moduleHint = "For an embedded app, look up its module route separately.";
 export function impact(map: Lookup, target: string) {
   const roots = targets(map, target);
   const reverse = upstream(map, roots);
@@ -115,9 +116,7 @@ export function impact(map: Lookup, target: string) {
   if (target.startsWith("/") && !hits.length) {
     const saved = map.page(target);
     if (saved) {
-      map.gaps.add(
-        "Saved Page has no source declaration. For an embedded app, look up its module route separately.",
-      );
+      map.gaps.add(`Saved Page has no source declaration. ${moduleHint}`);
       hits.unshift({ ...saved, reason: "saved Page", path: [] });
     }
   }
