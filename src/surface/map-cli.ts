@@ -83,15 +83,15 @@ export async function refresh({ full = false, detailed = false, json = false } =
     if (!json || (!conflict && !(error instanceof IndexFailure))) throw error;
     const generation = verifiedGeneration(map, ledger);
     if (conflict && !generation) throw error;
-    return JSON.stringify({ status: conflict ? "conflict" : "historical", generation });
+    return { status: conflict ? "conflict" : "historical", generation, lines: undefined };
   }
   const { pages, parsed, reused, warnings } = result;
-  const report = [
+  const lines = [
     `map synced pages=${pages} parsed=${parsed} reused=${reused} warnings=${warnings.length}`,
     ...sourceReport(result, detailed),
     ...gaps,
-  ].join("\n");
-  return json ? JSON.stringify({ status: "synced", generation: result.generation, report }) : report;
+  ];
+  return { status: "synced", generation: result.generation, lines };
 }
 const str = { type: "string" } as const,
   flag = { type: "boolean" } as const;
@@ -138,9 +138,11 @@ export async function mapping(cmd: string, args: string[]) {
     return proposal(file);
   }
   if (cmd === "map" && args[0] === "sync") {
-    if (args.length === 2 && args[1] === "--json") return refresh({ detailed: true, json: true });
-    requireOption(args.length === 1 || (args.length === 2 && args[1] === "--full"));
-    return refresh({ full: args.length === 2, detailed: true });
+    const json = args.length === 2 && args[1] === "--json";
+    requireOption(json || args.length === 1 || (args.length === 2 && args[1] === "--full"));
+    const { lines, ...result } = await refresh({ full: args[1] === "--full", detailed: true, json });
+    const report = lines?.join("\n");
+    return json ? JSON.stringify({ ...result, report }) : (report ?? "");
   }
   const mode = cmd === "map" ? args.shift() : cmd;
   requireOption(

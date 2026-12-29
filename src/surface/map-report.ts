@@ -64,7 +64,8 @@ function impactReport(map: Lookup, path: string, q: ImpactQuery): Answer {
   const end = offset + lines.length;
   const more = end < data.hits.length;
   if (q.details) {
-    const next = more && end > offset ? token(end) : null;
+    const next = (n: number) => (n && offset + n < data.hits.length ? token(offset + n) : null);
+    if (more && end === offset) map.gaps.add("Impact path too long. Paths remaining unknown. Use Trace.");
     const json = impactJson(map, data, data.hits.slice(offset, end), next);
     return { outcome: "ok", text: fenceJson(json), data: json };
   }
@@ -77,17 +78,35 @@ function impactReport(map: Lookup, path: string, q: ImpactQuery): Answer {
   if (restart) lines.unshift("Generation changed. Restarted this Impact lookup from the first Page.");
   return impactText(map, lines, sections(map, data, data.hits.slice(offset, end)));
 }
-function impactText(map: Lookup, lines: string[], details: string[]): Answer {
-  const extra = [...[...map.gaps].map((g) => `Gap: ${g}`), ...details];
-  const kept = head(extra, 29_800 - Buffer.byteLength(evidenceText(lines.join("\n"))), 1000);
+const textBytes = 30_000 - Buffer.byteLength(`${fence("")}\ngeneration=`) - 64;
+function appendReport(
+  lines: string[],
+  rows: string[],
+  maxRows: number,
+  maxBytes: number,
+  omitted: (remaining: number) => string,
+): Answer {
+  const reserved = Buffer.byteLength(evidenceText([...lines, omitted(rows.length)].join("\n")));
+  const kept = head(rows, Math.min(maxBytes, textBytes - reserved), maxRows);
   lines.push(...kept);
-  if (kept.length < extra.length)
-    lines.push(`Gap: Additional lines omitted. ${extra.length - kept.length} lines clipped. Try Trace.`);
-  if (!lines.length) lines.push("No matches in saved evidence. Paths remaining unknown. Try Find or Trace.");
+  if (kept.length < rows.length) lines.push(omitted(rows.length - kept.length));
   return {
     outcome: "ok",
-    text: fence(lines.join("\n"), { maxBytes: 29_940, maxChars: 30_000, maxLines: lines.length }),
+    text: fence(lines.join("\n"), { maxBytes: textBytes, maxChars: 30_000, maxLines: lines.length }),
   };
+}
+
+function impactText(map: Lookup, lines: string[], details: string[]): Answer {
+  const extra = [...[...map.gaps].map((g) => `Gap: ${g}`), ...details];
+  if (!lines.length && !extra.length)
+    lines.push("No matches in saved evidence. Paths remaining unknown. Try Find or Trace.");
+  return appendReport(
+    lines,
+    extra,
+    1000,
+    29_800 - Buffer.byteLength(evidenceText(lines.join("\n"))),
+    (n) => `Gap: Additional lines omitted. ${n} lines clipped. Try Trace.`,
+  );
 }
 
 type Warnings = {
@@ -137,19 +156,11 @@ function renderWarnings(map: Lookup, q: Warnings, entries: Warning[], scope: str
   if (!rows.length)
     lines.push(q.files ? "No matching warnings." : `Source ${q.source} has no unresolved references.`);
   if (assets) lines.push(`Left out ${assets} asset imports. Add --reason "asset import".`);
-  const kept = q.files ? head(rows.slice(page.offset), 5400, 50) : head(rows, 29600, 10000);
-  lines.push(...kept);
-  const end = page.offset + kept.length;
-  if (end < rows.length)
-    lines.push(
-      q.files
-        ? `${rows.length - end} rows remaining. Repeat with --after ${page.token(end)}`
-        : "Gap: Additional warning groups omitted. Use --files.",
-    );
-  return {
-    text: fence(lines.join("\n"), { maxBytes: 29940, maxLines: lines.length, maxChars: 30000 }),
-    outcome: "ok" as const,
-  };
+  return appendReport(lines, rows.slice(page.offset), q.files ? 50 : 10000, q.files ? 5400 : 29600, (n) =>
+    q.files
+      ? `${n} rows remaining. Repeat with --after ${page.token(rows.length - n)}`
+      : "Gap: Additional warning groups omitted. Use --files.",
+  );
 }
 
 type GapPage = { gaps: string | null; timeout: number | null; max_nodes: number | null; cite: string | null };
@@ -197,15 +208,16 @@ export type Answer = {
   outcome: "ok" | "invalid" | "failed" | "timeout";
 };
 
-export type Request = {
+type LookupRequest = {
   forTicket?: boolean;
   map: string;
   ledger: string;
   q: v.InferOutput<typeof mapQuery> & { inventory: boolean };
 };
+export type Request = LookupRequest | { map: string; q?: never };
 function render(
   map: Lookup,
-  { q, map: path, forTicket }: Request,
+  { q, map: path, forTicket }: LookupRequest,
   context?: typeof import("./context-packet.ts"),
 ): Answer {
   for (const id of map.offline())
@@ -219,12 +231,15 @@ function render(
 if (import.meta.main) {
   try {
     const request: Request = JSON.parse(readFileSync(0, "utf8"));
-    const context = request.q.mode === "context" ? await import("./context-packet.ts") : undefined;
+    const context = request.q?.mode === "context" ? await import("./context-packet.ts") : undefined;
     const result = readMap(
       request.map,
-      request.q.max_nodes ?? (["impact", "context"].includes(request.q.mode) ? 50_000 : 8000),
-      ["find", "trace", "context"].includes(request.q.mode) ? request.ledger : undefined,
-      (map) => ({ ...render(map, request, context), generation: map.generation }),
+      request.q?.max_nodes ?? (["impact", "context"].includes(request.q?.mode ?? "") ? 50_000 : 8000),
+      request.q && ["find", "trace", "context"].includes(request.q.mode) ? request.ledger : undefined,
+      (map) => ({
+        ...(request.q ? render(map, request, context) : { outcome: "ok", text: "" }),
+        generation: map.generation,
+      }),
     );
     process.stdout.write(JSON.stringify(result));
   } catch {

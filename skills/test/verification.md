@@ -77,6 +77,23 @@ attempts, returned evidence bytes and wait time for that plan on this connection
 Keep the shared total across reconnects, errors, other tools, searches and
 direct reads. Stop at the first limit, even if the partial counter has room.
 Record a Gap on exhaustion. Never switch IDs or omit the field to continue.
+If you cannot recover the shared totals, stop dependent discovery.
+
+**Has the map changed?** Compare the full 64-digit hexadecimal `generation=`
+outside each scoped reply's evidence fences with the seed footer or inspected
+plan. For saved CLI details use the JSON `generation` field. Missing, invalid
+or unavailable values leave leads unbound. Verify them independently.
+A match identifies the saved inputs only. Check current source, grants and
+Findings separately.
+
+On a mismatch discard the new evidence for this plan. Stop that branch,
+record a blocking Gap for required work and continue only independent checks.
+Never retry, refresh or reseed to bypass a mismatch. Only a separately
+requested investigation may start a fresh plan from current inputs without
+copying Dispositions. For a later diagnosis use
+`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans check "<plan>" --no-sync`.
+It can reread Jira. For a pasted plan add the same `--paste @file`. This
+comparison cannot update the plan or reopen a stopped branch.
 
 **Which lookup?** Use the saved map and never refresh it during discovery.
 Before file reads, get one dossier per affected Page and Generation in this
@@ -91,8 +108,9 @@ Read cited files for remaining questions and assertion verification.
 - For omitted Pages run Impact on the named symbol or changed file. If
   needed repeat the same target and top with the printed `after` value
   (`--after` before `--` in the launcher). Each result adds only the next
-  Pages. On a Generation restart replace only that lookup's earlier pages.
-  Reject a mismatched cursor. Never merge results across Generations.
+  Pages. For a scoped Generation restart apply the mismatch rule above.
+  For standalone Impact replace that lookup's earlier pages on restart.
+  Reject a mismatched Cursor. Never merge results across Generations.
 - A stopped traversal leaves unknown paths even with an empty preview.
   At a depth cutoff try Find on the exact name and Trace the resulting
   route with the named focus. At a caller cutoff target that helper directly.

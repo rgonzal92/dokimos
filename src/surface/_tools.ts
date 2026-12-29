@@ -80,8 +80,10 @@ export class Dispatch {
   }
   #lookup({ plan_id: plan, ...query }: v.InferOutput<typeof discovery>) {
     const read = () => {
-      const lookup = this.#options.lookup ?? mapReply;
-      const answer = lookup(this.#map, join(this.#workspace, ".dokimos/ledger.db"), query);
+      const ledger = join(this.#workspace, ".dokimos/ledger.db");
+      const answer =
+        this.#options.lookup?.(this.#map, ledger, query) ??
+        mapReply(this.#map, ledger, query, { scoped: !!plan });
       return typeof answer === "string" ? { text: answer, failed: false } : answer;
     };
     if (!plan) {
