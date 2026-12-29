@@ -10,7 +10,8 @@ disable-model-invocation: true
 Plan only. Never refresh the map, open the browser, run checks, write findings or knowledge, or give a verdict.
 
 1. Treat `$ARGUMENTS` as one ticket key or number, `--diff <base>`, route, symbol or feature phrase. Quote it safely as data.
-   For /dokimos:test, reuse its Context Packet and skip the lookup. Otherwise get context once as directed below.
+   For /dokimos:test, reuse its Context Packet and seeded plan ID. Skip the lookup. Otherwise get context once as directed below.
+   For a new plan, choose a unique ID `<ticket-or-slug>-regression-<unique>` before lookup. Follow `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` for seeding and recovery. Never switch IDs after a write attempt.
    Read and follow Generator research in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`.
    For live clipping, older comments or linked stories follow `${CLAUDE_PLUGIN_ROOT}/skills/test/jira.md`.
    Unsourced cases with no reasonable suggestion stay BLOCKED.
@@ -27,7 +28,7 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
    Record the application revision separately as unknown until observed.
    Per claim list prior rule, consumer, checkpoint, proof and PLANNED, UNCONFIRMED or BLOCKED. If no safe case remains, save the reasons and proceed to the end question.
    Follow the shared layout and complete its “Before saving” checks. Keep values and paths local.
-3. Save a new private plan through the launcher. First read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` before writing anything. Name it `<ticket-or-slug>-regression-<unique>`. Choose a fresh name on collision. Finish with a save that Dokimos accepts as final.
+3. Save the private plan through the launcher as directed in the ledger guide. Finish with a save that Dokimos accepts as final.
 4. If goals or rules remain unresolved, ask once, listing every UNCONFIRMED suggestion with its basis, missing or conflicting rules and ambiguous goals by ID. Write each confirmation or correction into this plan with `plans confirm` from the ledger guide, with the user as its source. Confirming a goal alone never changes Status or Expected. Unanswered cases stay UNCONFIRMED.
    Report the plan ID, the printed counts and the gaps. Tell the user to review the plan and ask here for any change, then use `/dokimos:run <plan>`.
 

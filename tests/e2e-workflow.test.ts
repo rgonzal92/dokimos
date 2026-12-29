@@ -209,6 +209,40 @@ test("plans keep glossary names, all coverage fields and the shared discovery li
   for (const field of ['"shared":["setting-id"]', '"fix_components":["web"]']) expect(cases).toContain(field);
 });
 
+test.each(["smoke", "regression"])(
+  "%s fixes the plan ID before lookup and defers recovery to the ledger",
+  (mode) => {
+    const guide = body(`generate-${mode}/SKILL`);
+    const beforeLookup = guide.split("Generator research")[0] ?? "";
+    expect(beforeLookup).toContain(`<ticket-or-slug>-${mode}-<unique>`);
+    expect(beforeLookup).toContain("run/ledger.md");
+    expect(guide).not.toMatch(/fresh name on collision/i);
+  },
+);
+
+test("separate map evidence must match the inspected plan before recovery or editing", () => {
+  const plan = section(body("run/ledger"), "Plan").replace(/\s+/g, " ");
+  expect(body("run/authoring")).toContain('plan_id="<plan>"');
+  expect(plan).toMatch(/generation=.*generation.*[Ss]top/);
+  expect(plan).toMatch(/[Rr]etry once.*verified no saved row/);
+  expect(plan).toContain("--inventory");
+  expect(plan).toMatch(/merge.*Markdown.*surviving ID.*obligation_ids/);
+});
+
+test("a rejected confirmation needs a corrected suggestion before retrying", () => {
+  const guide = section(body("run/ledger"), "Confirm").replace(/\s+/g, " ");
+  expect(guide).toMatch(/reject.*no answers.*steps.*Page.*UNCONFIRMED.*plans save.*plans confirm/);
+  expect(guide).toContain("separately");
+});
+
+test("standalone batch guidance accounts for deferred P0 and P3 cases", () => {
+  const start = section(body("run/ledger"), "Start").replace(/\s+/g, " ");
+  expect(start).toMatch(/smoke.*7.*all eligible P0/);
+  expect(start).toMatch(/regression.*20.*P2.*--mode=comprehensive.*20.*P3/);
+  expect(start).toMatch(/--batch-size 0.*default.*split P0/);
+  expect(start).toMatch(/Deferred cases.*Gaps/);
+});
+
 function workspace() {
   const cwd = mkdtempSync(join(tmpdir(), "guides-"));
   onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
