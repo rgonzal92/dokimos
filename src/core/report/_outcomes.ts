@@ -6,8 +6,11 @@ import { opening } from "./_scope.ts";
 import {
   type Attempt,
   activity,
+  isRead,
   isSetup,
   type State,
+  same,
+  sameTarget,
   selected,
   sessionActivity,
   settings,
@@ -35,16 +38,8 @@ export function reviews(s: State) {
     incidental = new Set<string>();
   for (const o of s.observed.values()) {
     const b = o.began.binding;
-    const turns = s.attempts.get(b.case) ?? [];
-    const prior = turns.find((a) => a.decision.attempt === b.attempt);
-    const later =
-      prior &&
-      !isSetup(prior.decision) &&
-      turns.some((a) => a.decision.attempt > b.attempt && !isSetup(a.decision));
-    for (const k of activity(o)) {
-      const minor = s.start.scoped && (background(k) || (later && !b.graphql_required && !o.error));
-      (minor ? incidental : pending).add(`${k} in ${b.batch}`);
-    }
+    for (const k of activity(o))
+      (s.start.scoped && background(k) ? incidental : pending).add(`${k} in ${b.batch}`);
   }
   const book = { items, answers, accepted, resets: new Set<string>() };
   s.events.forEach((e, i) => {
@@ -153,6 +148,10 @@ export function scope(c: Case, { decision: d, proof }: Attempt) {
     ...(measured.length ? [{ stability: measured }] : []),
   ];
 }
+function identity(c: Case, a: Attempt) {
+  const { expected, source, conditions, checkpoint } = a.decision;
+  return [expected, source, conditions, checkpoint, scope(c, a)];
+}
 function fixed(s: State, c: Case, old: Attempt, now: Attempt) {
   const failed = old.proof.at(-1)?.began,
     checked = now.proof[0]?.began.binding,
@@ -167,14 +166,7 @@ function fixed(s: State, c: Case, old: Attempt, now: Attempt) {
     before.revision_source === "unknown"
   )
     return false;
-  const identity = (attempt: Attempt) => [
-    attempt.decision.expected,
-    attempt.decision.source,
-    attempt.decision.conditions,
-    attempt.decision.checkpoint,
-    scope(c, attempt),
-  ];
-  if (!isDeepStrictEqual(identity(old), identity(now))) return false;
+  if (!isDeepStrictEqual(identity(c, old), identity(c, now))) return false;
   const release = s.deployments[now.epoch - 1];
   if (release)
     return (
@@ -190,15 +182,88 @@ function fixed(s: State, c: Case, old: Attempt, now: Attempt) {
     before.revision !== checked.revision
   );
 }
-function clear(s: State, c: Case, a: Attempt, { answers, accepted }: ReturnType<typeof reviews>) {
+function clear(s: State, c: Case, a: Attempt, { answers }: ReturnType<typeof reviews>) {
   const b = a.proof.at(-1)?.began.binding;
   if (!b || !settings(s, c, a.decision, b)) return false;
   if (corrected(s, c.id, answers) > s.events.indexOf(a.decision)) return false;
-  if (!s.start.scoped) return true;
-  for (const o of a.proof)
-    for (const kind of activity(o))
-      if (!background(kind) && !accepted.has(`${kind} in ${o.began.binding.batch}`)) return false;
   return true;
+}
+function ordinaryRead(c: Case, a: Attempt) {
+  const { decision: d, assessment, claims, proof } = a;
+  if (
+    c.protected ||
+    d.live ||
+    isSetup(d) ||
+    d.intermittent ||
+    d.offset ||
+    a.fault ||
+    !assessment ||
+    !same(d, assessment) ||
+    claims.length !== proof.length
+  )
+    return false;
+  return claims.every((claim, i) => {
+    const { binding: b, ops } = claim,
+      o = proof[i];
+    return (
+      o &&
+      isDeepStrictEqual(claim, o.began) &&
+      same(b, d) &&
+      ops.length &&
+      isRead(ops) &&
+      !o.error &&
+      !b.graphql_required &&
+      !b.verify_api &&
+      !b.scan &&
+      !b.stability &&
+      !b.navigation &&
+      !b.visit &&
+      knownId(b.revision) &&
+      b.revision !== b.build &&
+      b.revision_source !== "unknown"
+    );
+  });
+}
+function matching(c: Case, old: Attempt, later: Attempt) {
+  const before = old.proof[0]?.began.binding,
+    after = later.proof[0]?.began.binding;
+  return (
+    before &&
+    after &&
+    sameTarget(before, after) &&
+    old.epoch === later.epoch &&
+    old.decision.attempt < later.decision.attempt &&
+    old.decision.rule === later.decision.rule &&
+    isDeepStrictEqual(identity(c, old), identity(c, later))
+  );
+}
+function history(s: State, c: Case, { pending }: ReturnType<typeof reviews>) {
+  const warnings: string[] = [],
+    superseded: string[] = [];
+  let blocked = false,
+    prior: Attempt | undefined;
+  function check(a: Attempt, passed: boolean) {
+    if (!s.start.scoped || blocked) return blocked;
+    const earlier = warnings.length;
+    for (const o of a.proof)
+      for (const kind of activity(o)) {
+        const key = `${kind} in ${o.began.binding.batch}`;
+        if (!pending.has(key)) continue;
+        if (kind !== "console") blocked = true;
+        else warnings.push(key);
+      }
+    if (blocked || !warnings.length) return blocked;
+    const eligible = passed && ordinaryRead(c, a) && (!prior || matching(c, prior, a));
+    if (warnings.length > earlier) {
+      blocked = !eligible;
+      prior = a;
+    } else if (eligible) {
+      superseded.push(...warnings.splice(0));
+      prior = undefined;
+    }
+    return warnings.length > 0;
+  }
+  return { check, superseded };
 }
 export function outcome(s: State, id: string, read: ReadImage, review = reviews(s)) {
   const c = selected(s.start, id),
@@ -207,10 +272,14 @@ export function outcome(s: State, id: string, read: ReadImage, review = reviews(
   const assessed = new Map<Attempt, Verdict>();
   let verdict: Verdict = "BLOCKED",
     confirmed: Attempt | undefined;
+  const prior = history(s, c, review);
   for (const a of attempts) {
     const b = a.proof.at(-1)?.began.binding;
     verdict = "BLOCKED";
-    if (!a.assessment || !b) continue;
+    if (!a.assessment || !b) {
+      prior.check(a, false);
+      continue;
+    }
     const result = grade(s, c, a),
       valid = images(a.proof, read);
     verdict = valid ? result : "BLOCKED";
@@ -220,18 +289,27 @@ export function outcome(s: State, id: string, read: ReadImage, review = reviews(
       if (valid && current) confirmed ??= a;
     } else if (
       verdict === "PASS" &&
-      (!clear(s, c, a, review) || failures.some((f) => !images(f.proof, read) || !fixed(s, c, f, a)))
+      (!clear(s, c, a, review) || failures.some((f) => assessed.get(f) !== "FAIL" || !fixed(s, c, f, a)))
     )
       verdict = "BLOCKED";
+    const eligible = current && retained(s, c, a, b);
+    if (prior.check(a, eligible && verdict === "PASS") && verdict === "PASS") verdict = "BLOCKED";
     assessed.set(a, verdict);
-    if (!current || !retained(s, c, a, b)) verdict = "BLOCKED";
+    if (!eligible) verdict = "BLOCKED";
   }
   if (confirmed) verdict = "FAIL";
-  return { verdict, confirmed, assessed, c, attempts };
+  return { verdict, confirmed, assessed, c, attempts, superseded: prior.superseded };
 }
 export function evaluate(s: State, read: ReadImage) {
   const review = reviews(s);
-  const results = s.start.selected.map((id) => outcome(s, id, read, review));
+  const results = s.start.selected.map((id) => {
+    const { superseded, ...result } = outcome(s, id, read, review);
+    for (const key of superseded) {
+      review.pending.delete(key);
+      review.incidental.add(key);
+    }
+    return result;
+  });
   return { s, results, review };
 }
 export type Evaluation = ReturnType<typeof evaluate>;

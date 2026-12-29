@@ -65,6 +65,14 @@ state again in the acting Attempt using checks or waits before navigating.
 Keep both images in that Attempt. If the trigger may already have run, stop.
 Never bypass a locked record or replay uncertain actions.
 
+A successful recovery read can leave the Test Case and run BLOCKED.
+Check [activity reviews](reviews.md) for unresolved assigned signals,
+including HTTP errors on `read_interrupted` and unfinished requests on
+`wait_timeout`. Keep unassigned errors separate. If no permitted review
+can resolve the Gap, finish independent work and preserve the report.
+Obtain separate authorization for a fresh run to earn new credit.
+Never replay an uncertain change.
+
 ## Refused batches
 
 A refusal that says `Nothing was sent or saved` adds no observation and changes

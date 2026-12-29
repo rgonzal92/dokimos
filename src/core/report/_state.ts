@@ -30,6 +30,15 @@ type Key = { case: string; attempt: number };
 export function same(a: Key, b: Key) {
   return a.case === b.case && a.attempt === b.attempt;
 }
+export function sameTarget(a: Batch, b: Batch) {
+  return (
+    a.record === b.record &&
+    a.revision === b.revision &&
+    a.environment === b.environment &&
+    a.build === b.build &&
+    isDeepStrictEqual(a.components, b.components)
+  );
+}
 export function isSetup(d: Decision) {
   return d.rule === "Prerequisite" || d.rule === "Preparation";
 }

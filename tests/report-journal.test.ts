@@ -1561,3 +1561,361 @@ test("a safety stop during measurement persists the fault and forbids replay", (
   expect(p.claim(["check"])).toBe(false);
   expect(() => prepareBatch(db, root, id)).toThrow(/replay/i);
 });
+
+function retries(opening = {}) {
+  const { db, root } = workspace();
+  startRun(db, "trial", { ...start, ...opening }, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const grade = () => evaluateRun(db, "trial", root);
+  function observe(attempt: number, extra = {}, ops = ["check"], binding = {}, outcome = {}) {
+    const id = append({ ...batch, attempt, ...binding }).batch;
+    const live = prepareBatch(db, root, id);
+    expect(live.claim(ops)).toBe(true);
+    const image = shot(root, "trial", id);
+    live.observe(
+      result(image, { evidence: { ...counts, ...extra }, steps_completed: ops.length, ...outcome }),
+    );
+    return id;
+  }
+  function check(attempt: number, extra = {}) {
+    append({ ...decision, attempt });
+    const id = observe(attempt, extra);
+    append({ ...assess(id), attempt });
+    return id;
+  }
+  return { db, root, append, observe, check, grade };
+}
+
+test.each(["decision", "fault", "interrupted claim"])(
+  "a retry ending at %s keeps the warning open",
+  (end) => {
+    const t = retries();
+    const key = `console in ${t.check(1, { console: 1 })}`;
+    const retry = { ...decision, attempt: 2 };
+    t.append(retry);
+    if (end === "fault")
+      t.append({
+        kind: "fault",
+        case: "C1",
+        attempt: 2,
+        category: "independent",
+        cause: "page",
+        basis: "No page",
+      });
+    if (end === "interrupted claim") {
+      const id = t.append({ ...batch, attempt: 2 }).batch;
+      expect(prepareBatch(t.db, t.root, id).claim(["check"])).toBe(true);
+    }
+    expect([...t.grade().review.pending]).toEqual([key]);
+  },
+);
+
+test.each([
+  "http",
+  "http_failed",
+  "graphql_errors",
+  "graphql_incomplete",
+  "incomplete_requests",
+  "frame_load_incomplete",
+  "page",
+  "dialog",
+  "download",
+  "popup",
+])("a later clean assessment cannot complete a case with unresolved %s", async (kind) => {
+  const t = retries({ cases: [order, { ...order, id: "C2" }], selected: ["C1", "C2"] });
+  const key = `${kind} in ${t.check(1, { [kind]: 1 })}`;
+  t.append({ ...decision, case: "C2" });
+  const other = t.observe(1, { unassigned_http: 1, background_failed: 1 }, ["check"], { case: "C2" });
+  t.append({ ...assess(other), case: "C2" });
+  t.check(2);
+  const grade = t.grade();
+  expect(completed(grade).map((c) => c.id)).toEqual(["C2"]);
+  expect([...grade.review.pending]).toEqual([key]);
+  expect([...grade.review.incidental]).toEqual([`unassigned_http in ${other}`]);
+  expect(await report(["trial"], "", t.root)).toContain("Ticket verdict BLOCKED");
+});
+
+test.each(["original", "retry"])(
+  "only two proven matching reads supersede a console warning (damaged %s)",
+  async (which) => {
+    const t = retries();
+    const first = t.check(1, { console: 1 });
+    const key = `console in ${first}`;
+    const retry = t.check(2);
+    const grade = t.grade();
+    expect([...grade.review.incidental]).toEqual([key]);
+    expect(grade.results.map((r) => [...r.assessed.values()])).toEqual([["BLOCKED", "PASS"]]);
+    expect(await report(["trial"], "", t.root)).toContain("Ticket verdict PASS");
+    t.append({ kind: "review", acknowledged: [key], evidence: "Investigating" });
+    const before = readRun(t.db, "trial");
+    writeFileSync(join(t.root, ".dokimos/runs/trial", `${which === "original" ? first : retry}.png`), "bad");
+    const blocked = t.grade();
+    expect([...blocked.review.pending]).toEqual([key]);
+    expect(completed(blocked)).toEqual([]);
+    expect(readRun(t.db, "trial")).toEqual(before);
+  },
+);
+
+test.each([
+  { change: "record", next: { record: "item2" } },
+  { change: "revision", next: { revision: "def" } },
+  { change: "conditions", policy: { conditions: "Admin" } },
+  { change: "source", policy: { source: "User" } },
+  { change: "checkpoint", policy: { checkpoint: "After reload" } },
+  { change: "expected", policy: { expected: "Cancel visible" } },
+  { change: "a required warning", first: { graphql_required: true } },
+  { change: "a required retry", next: { graphql_required: true } },
+  { change: "a mixed first Attempt", earlier: "click" },
+  { change: "a mixed retry", later: "click" },
+  { change: "a halted step", earlier: "halted" },
+])("a warning stays open after $change", ({ next, first, earlier, later, policy }) => {
+  const t = retries();
+  t.append(decision);
+  if (earlier === "halted")
+    t.observe(1, {}, ["check", "wait"], {}, { ok: false, steps_completed: 1, halted: "unsent" });
+  else if (earlier) t.observe(1, {}, [earlier]);
+  const id = t.observe(1, { console: 1, graphql_checked: 1 }, ["check"], first);
+  t.append(assess(id));
+  t.append({ ...decision, attempt: 2, ...policy });
+  if (later) t.observe(2, {}, [later]);
+  const retry = t.observe(2, { graphql_checked: 1 }, ["check"], next);
+  t.append({ ...assess(retry), attempt: 2 });
+  const result = t.grade();
+  expect([...result.review.pending]).toEqual([`console in ${id}`]);
+  expect(completed(result)).toEqual([]);
+});
+
+test.each([
+  { op: "check", extra: { http: 1 }, verdict: "BLOCKED" },
+  { op: "wait", extra: { incomplete_requests: 1 }, verdict: "BLOCKED" },
+  { op: "check", extra: { unassigned_http: 1 }, verdict: "PASS" },
+  { op: "wait", extra: {}, verdict: "PASS" },
+])("a fresh read after interrupted $op with $extra earns $verdict", ({ op, extra, verdict }) => {
+  const t = retries();
+  t.append(decision);
+  t.observe(1, extra, [op], {}, { ok: false, steps_completed: 0, halted: "read" });
+  t.append({
+    kind: "fault",
+    case: "C1",
+    attempt: 1,
+    category: "independent",
+    cause: "page",
+    basis: "Missing",
+  });
+  t.check(2);
+  expect(t.grade().results[0]?.verdict).toBe(verdict);
+});
+
+test.each(["read_interrupted", "wait_timeout"])(
+  "only a prerequisite timeout permits user acceptance after %s",
+  (error) => {
+    const t = retries();
+    t.append({ ...decision, rule: "Prerequisite" });
+    const ops = error === "wait_timeout" ? ["goto", "wait"] : ["goto", "check"];
+    const id = t.observe(
+      1,
+      { incomplete_requests: 1 },
+      ops,
+      {},
+      { ok: false, steps_completed: 1, halted: "read" },
+    );
+    const key = `incomplete_requests in ${id}`;
+    const answer = {
+      kind: "review",
+      source: "user",
+      reference: "Yes, that's known",
+      evidence: "Opening",
+      resolved: [key],
+    };
+    t.check(2);
+    if (error === "wait_timeout") {
+      const response = t.append(answer);
+      expect(t.grade().results[0]?.verdict).toBe("PASS");
+      t.append(reopen("", response.entry));
+      expect(t.grade().results[0]?.verdict).toBe("BLOCKED");
+      return;
+    }
+    expect(() => t.append(answer)).toThrow(/opening/);
+    const copy = workspace();
+    const earlier = readRun(t.db, "trial");
+    importRun(copy.db, "trial", [...earlier, answer]);
+    const review = evaluateRun(copy.db, "trial", copy.root).review;
+    expect([...review.pending]).toEqual([key, `Invalid saved review at entry ${earlier.length + 1}`]);
+  },
+);
+
+test.each([
+  { problem: "dirty check", extra: { page: 1 } },
+  { problem: "incomplete check", proof: { steps_completed: 0 } },
+  { problem: "missing counts", proof: { evidence: { page: 0 } } },
+  { problem: "missing screenshot", proof: { screenshot_path: null } },
+  { problem: "different deployment", binding: { revision: "def" } },
+  { problem: "wrong evidence", omitKey: true },
+  { problem: "different signal", prefix: "unassigned_" },
+  { problem: "required signal", required: true },
+  { problem: "incomplete signal", signal: "graphql_incomplete" },
+  { problem: "errored signal", error: true },
+])(
+  "a saved observation explanation cannot clear activity with $problem",
+  ({ extra, proof, binding, omitKey, prefix = "", required, signal = "console", error }) => {
+    const t = retries();
+    t.append(decision);
+    const claim = t.observe(
+      1,
+      { [signal]: 1, graphql_checked: 1 },
+      ["check"],
+      { graphql_required: required },
+      error ? { ok: false, halted: "unsent", steps_completed: 0 } : {},
+    );
+    const key = `${signal} in ${claim}`;
+    const evidence = omitKey ? "Independent check" : `Explains ${prefix}${key}`;
+    const reference = t.observe(1, extra, ["check"], binding, proof);
+    t.append({ ...assess(reference), independent_evidence: evidence });
+    const review = { kind: "review", source: "observation", resolved: [key], reference, evidence };
+    expect(() => t.append(review)).toThrow();
+    const copy = workspace();
+    const entries = [...readRun(t.db, "trial"), review];
+    importRun(copy.db, "trial", entries);
+    const pending = evaluateRun(copy.db, "trial", copy.root).review.pending;
+    expect([...pending]).toContain(key);
+    expect([...pending]).toContain(`Invalid saved review at entry ${entries.length}`);
+  },
+);
+
+test.each(["wrong text", "unapproved source", "later decision", "withdrawn before", "withdrawn after"])(
+  "only a verified rule for this activity at the review entry counts (%s)",
+  (mode) => {
+    const expected = mode === "wrong text" ? "Submit visible" : "Submit visible with console warning";
+    const site = "https://jira.example.test";
+    const source =
+      mode === "unapproved source" ? "User this run" : `jira ${site} ABC-1 section 0123456789abcdef`;
+    const criteria = [expected];
+    const jira = { site, claims: [{ source, expected, status: "Approved" }] };
+    const t = retries({ criteria, cases: [{ ...order, criteria }], jira });
+    const rule = { ...decision, expected, source };
+    t.append(rule);
+    const id = t.observe(1, { console: 1 });
+    t.append(assess(id));
+    const key = `console in ${id}`;
+    const review = { kind: "review", resolved: [key], source: "rule", reference: source, evidence: expected };
+    if (mode === "later decision") t.append({ ...rule, attempt: 2 });
+    if (mode === "withdrawn before") t.append({ kind: "refresh-jira" });
+    if (mode === "withdrawn after") {
+      t.append(review);
+      t.append({ kind: "refresh-jira" });
+      expect(t.grade().results[0]?.verdict).toBe("PASS");
+      expect([...t.grade().review.pending]).toEqual([]);
+      return;
+    }
+    expect(() => t.append(review)).toThrow();
+    const copy = workspace();
+    const entries = [...readRun(t.db, "trial"), review];
+    importRun(copy.db, "trial", entries);
+    const pending = evaluateRun(copy.db, "trial", copy.root).review.pending;
+    expect([...pending]).toEqual([key, `Invalid saved review at entry ${entries.length}`]);
+  },
+);
+
+test.each(["duplicate", "extra text", "before the activity"])(
+  "a saved %s acceptance cannot substitute for an exact open activity",
+  (mode) => {
+    const t = retries();
+    t.append({ ...decision, rule: "Prerequisite" });
+    const id = t.observe(1, { console: 1 }, ["goto"]);
+    const key = `console in ${id}`;
+    const review = {
+      kind: "review",
+      source: "user",
+      reference: "Known",
+      resolved: [key],
+      evidence: "Opening",
+    };
+    if (mode === "duplicate") t.append(review);
+    if (mode === "extra text") review.resolved = [`${key} in error`];
+    const copy = workspace();
+    const entries = readRun(t.db, "trial");
+    const at = mode === "before the activity" ? 1 : entries.length;
+    entries.splice(at, 0, review);
+    importRun(copy.db, "trial", entries);
+    const original = readRun(copy.db, "trial");
+    const pending = evaluateRun(copy.db, "trial", copy.root).review.pending;
+    expect([...pending]).toContain(`Invalid saved review at entry ${at + 1}`);
+    expect(pending.has(key)).toBe(mode !== "duplicate");
+    expect(readRun(copy.db, "trial")).toEqual(original);
+  },
+);
+
+test.each(["wrong final batch", "wrong attempt", "assessment too early", "different current attempt"])(
+  "a saved activity review needs the matching final assessment (%s)",
+  (mode) => {
+    const t = retries();
+    t.append(decision);
+    const key = `console in ${t.observe(1, { console: 1 })}`;
+    const reference = t.observe(1);
+    if (mode === "wrong final batch") t.observe(1);
+    const evidence = `Explains ${key}`;
+    const entries = readRun(t.db, "trial");
+    const a = {
+      ...assess(reference),
+      independent_evidence: evidence,
+      attempt: mode === "wrong attempt" ? 2 : 1,
+    };
+    entries.splice(mode === "assessment too early" ? 5 : entries.length, 0, a);
+    if (mode === "different current attempt") entries.push({ ...decision, attempt: 2 });
+    entries.push({ kind: "review", source: "observation", reference, evidence, resolved: [key] });
+    const copy = workspace();
+    importRun(copy.db, "trial", entries);
+    const pending = evaluateRun(copy.db, "trial", copy.root).review.pending;
+    expect([...pending]).toEqual([key, `Invalid saved review at entry ${entries.length}`]);
+  },
+);
+
+test.each(["confirmed failure", "fault", "incomplete claim", "wrong page", "unknown deployment"])(
+  "a clean read cannot supersede a warning without a supported original match (%s)",
+  async (reason) => {
+    const t = retries({ unrecorded: { ui: "Version unavailable" } });
+    const binding = reason === "unknown deployment" ? { revision: "unknown" } : {};
+    t.append(decision);
+    if (reason === "incomplete claim") t.append(batch);
+    const id = t.observe(
+      1,
+      { console: 1 },
+      ["check"],
+      binding,
+      reason === "wrong page" ? { matched_route: "/cart" } : {},
+    );
+    const failed = reason === "confirmed failure";
+    if (reason === "fault")
+      t.append({
+        kind: "fault",
+        case: "C1",
+        attempt: 1,
+        category: "independent",
+        cause: "page",
+        basis: "Uncertain",
+      });
+    else t.append({ ...assess(id), conclusion: failed ? "contradiction" : "match" });
+    t.append({ ...decision, attempt: 2 });
+    const retry = t.observe(2, {}, ["check"], binding);
+    t.append({ ...assess(retry), attempt: 2 });
+    const grade = t.grade();
+    expect([...grade.review.pending]).toEqual([`console in ${id}`]);
+    const verdict = failed ? "FAIL" : "BLOCKED";
+    expect(grade.results[0]?.verdict).toBe(verdict);
+    expect(await report(["trial"], "", t.root)).toContain(`Ticket verdict ${verdict}`);
+  },
+);
+
+test("an unscoped report preserves its case credit and original review labels", () => {
+  const t = retries({ gaps: ["Role?"] });
+  const key = `http in ${t.check(1, { http: 1 })}`;
+  t.check(2);
+  const entries = readRun(t.db, "trial").map((e) => (e.kind === "start" ? { ...e, scoped: false } : e));
+  const copy = workspace();
+  importRun(copy.db, "trial", [...entries, { kind: "review", resolved: ["Role?"], evidence: "Viewer" }]);
+  for (const e of entries) if (e.kind === "batch") shot(copy.root, "trial", String(e.batch));
+  const grade = evaluateRun(copy.db, "trial", copy.root);
+  expect(grade.results[0]?.verdict).toBe("PASS");
+  expect(grade.review.unresolved).toEqual([]);
+  expect([...grade.review.pending]).toEqual([key]);
+});

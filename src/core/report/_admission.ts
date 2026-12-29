@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { knownId } from "../config.ts";
-import { uniqueClaim } from "../jira-claims.ts";
 import { interaction, snapshotId } from "../operations.ts";
 import { isPrivate, printable } from "../sanitize.ts";
 import { checkDecision } from "./_evidence.ts";
@@ -30,7 +29,6 @@ import {
   type Fault,
   type Live,
   requireAdmission,
-  type Ticket,
 } from "./_types.ts";
 
 const supplied: Record<string, string> = {
@@ -70,47 +68,6 @@ export function request(data: unknown) {
     "Group one decision with its first batch or multiple ordinary reviews.",
   );
   return group;
-}
-export function approvedClaim(
-  ticket: Ticket,
-  key: string,
-  criteria: string[],
-  expected: string,
-  source: string,
-) {
-  if (
-    !ticket.site ||
-    criteria.length !== 1 ||
-    criteria[0] !== expected ||
-    !source.startsWith(`jira ${ticket.site} ${key} `)
-  )
-    return false;
-  const claim = uniqueClaim(ticket, expected);
-  return claim?.status === "Approved" && claim.source === source;
-}
-export function checkAuthority(s: State, c: Case, d: Decision, general: boolean) {
-  if (d.rule === "Ticket + Code" || d.source.startsWith("Ticket + Code")) {
-    return (
-      d.rule === "Ticket + Code" &&
-      !d.general &&
-      !d.live &&
-      !c.protected &&
-      c.criteria.length === 1 &&
-      c.criteria[0] === d.expected &&
-      isDeepStrictEqual(s.jira?.inferred[c.id], [d.expected, d.source])
-    );
-  }
-  if (/\bjira\b/i.test(d.source)) {
-    const ticket = s.jira;
-    return (
-      !!ticket?.site &&
-      d.rule === "Current" &&
-      !d.general &&
-      (c.intent !== "UNCONFIRMED" || !!d.confirmed_intent) &&
-      approvedClaim(ticket, s.start.ticket, c.criteria, d.expected, d.source)
-    );
-  }
-  return !d.general || (d.rule === "Current" && general);
 }
 function prerequisites(live: Live) {
   const { prepare: change } = live;

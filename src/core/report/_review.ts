@@ -1,27 +1,8 @@
-import { isDeepStrictEqual } from "node:util";
-import { hasCounts, incomplete, type ReadImage } from "./_grade.ts";
 import { outcome, reviews } from "./_outcomes.ts";
-import { activity, type State, same, sessionActivity, sessionEntry } from "./_state.ts";
-import { type Decision, ensure, type Observation, type Review } from "./_types.ts";
+import { type Authority, authority, resolutionProblem } from "./_saved-review.ts";
+import type { State } from "./_state.ts";
+import { type Decision, ensure, type Review } from "./_types.ts";
 
-type Authority = { read: ReadImage; rule: (d: Decision) => boolean };
-function rule(s: State, e: Review, id: string, auth: Authority, o?: Observation) {
-  const d = s.attempts.get(id)?.at(-1)?.decision;
-  ensure(
-    d?.rule === "Current" &&
-      d.verified &&
-      d.source === e.reference &&
-      d.expected === e.evidence &&
-      auth.rule(d),
-    "Require a verified approved rule with exact expected text and source.",
-  );
-  if (o)
-    ensure(
-      d.attempt === o.began.binding.attempt &&
-        d.expected.toLowerCase().includes(e.resolved[0]?.split(" in ")[0] ?? ""),
-      "The rule must explicitly cover this activity.",
-    );
-}
 function item(s: State, e: Review, auth: Authority, run: string) {
   const status = reviews(s);
   const text = status.items.get(e.item);
@@ -43,7 +24,11 @@ function item(s: State, e: Review, auth: Authority, run: string) {
   );
   if (e.source === "user") return;
   const key = s.start.requirements[e.item];
-  if (e.source === "rule" && key) return rule(s, e, key, auth);
+  if (e.source === "rule" && key)
+    return ensure(
+      authority(s, e, key, s.events.length, auth),
+      "Require a verified approved rule with exact expected text and source.",
+    );
   const id = s.start.observations[e.item];
   ensure(
     e.source === "observation" && id && outcome(s, id, auth.read, status).verdict === "PASS",
@@ -69,84 +54,6 @@ function reset(s: State, e: Review) {
     ensure(k.startsWith("unassigned_") && n > 0, "Copy only unassigned reset counts.");
   ensure(!s.events.some((x) => x.kind === "review" && x.reset_id === e.reset_id), "Reset already recorded.");
 }
-function explain(s: State, e: Review, auth: Authority, o: Observation) {
-  const read = s.observed.get(e.reference),
-    b = o.began.binding;
-  ensure(read && o !== read && same(read.began.binding, b), "Use a separate check from this attempt.");
-  const { record, revision, build, environment, components } = read.began.binding;
-  ensure(
-    record === b.record &&
-      revision === b.revision &&
-      build === b.build &&
-      environment === b.environment &&
-      isDeepStrictEqual(components, b.components),
-    "Use the same record and deployment.",
-  );
-  const a = s.attempts.get(b.case)?.at(-1)?.assessment;
-  ensure(
-    a?.batch === e.reference &&
-      a.decisive &&
-      a.conclusion === "match" &&
-      a.independent_evidence === e.evidence &&
-      e.evidence.includes(e.resolved[0] ?? ""),
-    "Cite the exact independent evidence.",
-  );
-  ensure(
-    read.began.ops.join() === "check" &&
-      read.completed === 1 &&
-      !read.error &&
-      hasCounts(read) &&
-      !activity(read).length &&
-      read.screenshot &&
-      auth.read(read.screenshot),
-    "Use a decisive clean check.",
-  );
-}
-function accepted(e: Review, key: string) {
-  ensure(
-    e.source === "user" &&
-      ["console", "incomplete_requests"].includes(key) &&
-      e.resolved.length === 1 &&
-      !e.acknowledged.length &&
-      e.reference.trim(),
-    "Only the user can accept console activity or unfinished requests from a Start Check. Leave the rest open.",
-  );
-}
-function resolve(s: State, e: Review, auth: Authority) {
-  const [key, batch] = e.resolved[0]?.split(" in ") ?? [],
-    o = s.observed.get(batch ?? "");
-  if (key && sessionActivity(sessionEntry(s, batch)).includes(key)) return accepted(e, key);
-  ensure(
-    !e.after &&
-      e.resolved.length === 1 &&
-      !e.acknowledged.length &&
-      key &&
-      o &&
-      activity(o).includes(key) &&
-      e.evidence.trim() &&
-      e.reference.trim(),
-    "Review one recorded activity at a time with evidence and a source.",
-  );
-  const b = o.began.binding;
-  if (e.source === "user") {
-    const d = s.attempts.get(b.case)?.find((a) => same(a.decision, b))?.decision;
-    ensure(
-      ["console", "incomplete_requests"].includes(key) &&
-        o.began.ops[0] === "goto" &&
-        !b.visit &&
-        d?.rule === "Prerequisite" &&
-        (!o.error || o.error === "wait_timeout"),
-      "A user can accept opening console activity only on prerequisite navigation.",
-    );
-    return;
-  }
-  ensure(
-    !o.error && !incomplete(key) && !key.startsWith("incomplete_") && !b.graphql_required,
-    "Leave incomplete and required activity open.",
-  );
-  if (e.source === "rule") return rule(s, e, b.case, auth, o);
-  explain(s, e, auth, o);
-}
 export function review(run: string, s: State, e: Review, auth: Authority) {
   if (e.reset_id || Object.keys(e.counts).length) return reset(s, e);
   if (e.item) return item(s, e, auth, run);
@@ -168,8 +75,11 @@ export function review(run: string, s: State, e: Review, auth: Authority) {
   );
   for (const key of keys)
     ensure(status.pending.has(key) || status.incidental.has(key), "Copy a pending activity from the report.");
-  if (e.source === "rule" || e.source === "observation" || (e.source === "user" && e.reference))
-    return resolve(s, e, auth);
+  if (e.source === "rule" || e.source === "observation" || (e.source === "user" && e.reference)) {
+    const problem = resolutionProblem(s, e, s.events.length, auth);
+    if (problem) throw new Error(problem);
+    return;
+  }
   ensure(
     !e.reference && (e.resolved.length || e.acknowledged.length),
     "Identify an activity for acknowledgement.",
