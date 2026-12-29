@@ -59,6 +59,9 @@ const sibling = { ...check, target: wait.target };
 const missing = { ...check, target: "css:#missing", value: "hidden" };
 const count = { ...check, target: "css:button", value: "count=2" };
 const wide = '<button style="width:250px;height:60px"><span data-pii>Sample</span></button>';
+const native = (type: string, left = 88) =>
+  `<span data-pii style="position:absolute;left:${left}px;top:24px;width:80px;height:30px"></span>
+  <input aria-label="Sample" type=${type} value=Sample style="position:absolute;left:5px;top:10px;width:250px;height:60px">`;
 const blocked = { seen: { ok: true, covered: "proof" }, recorded: "proof", verdict: "BLOCKED" };
 
 test.each([
@@ -66,6 +69,9 @@ test.each([
   ["a trailing wait", true, marked, [check, wait]],
   ["a narrow label", false, wide, [check]],
   ["a narrow label", true, wide, [check]],
+  ["a native button caption", false, native("button"), [check]],
+  ["a native submit caption", true, native("submit"), [check]],
+  ["a native reset caption", false, native("reset"), [check]],
 ] as const)(
   "a reviewed picture cannot bypass a mask with %s, shared=%s",
   async (_, shared, body, steps) => {
@@ -217,6 +223,12 @@ test("a replaced final wait target invalidates the picture even with a stable ch
     seen: { ok: false, steps_completed: 2, halted: "cropped" },
     verdict: "BLOCKED",
   });
+}, 30000);
+
+test("a mask beside a native caption leaves the button usable", async () => {
+  const { assess } = await open(false, native("button", 280));
+  const result = await assess([check]);
+  expect([result.seen.covered, result.recorded, result.verdict]).toEqual([undefined, undefined, "PASS"]);
 }, 30000);
 
 test("a private frame beside a clear label leaves the button and body usable", async () => {

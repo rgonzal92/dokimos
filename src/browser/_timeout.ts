@@ -8,6 +8,12 @@ export const clock = {
 };
 export const dispatchWindow = 250;
 
+export function timeLeft(ms: number, time = clock) {
+  const end = time.now() + ms;
+  const realEnd = clock.now() + ms;
+  return () => Math.min(end - time.now(), realEnd - clock.now());
+}
+
 export async function bounded<T>(
   work: Promise<T>,
   ms: number,

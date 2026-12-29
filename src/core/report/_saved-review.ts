@@ -1,5 +1,5 @@
 import { checkAuthority } from "./_evidence.ts";
-import { hasCounts, imageDigest, incomplete, type ReadImage } from "./_grade.ts";
+import { hasCounts, incomplete, type ReadImage, validImage } from "./_grade.ts";
 import { activity, type State, same, sameTarget, selected, sessionActivity, sessionEntry } from "./_state.ts";
 import type { Decision, Observation, Review } from "./_types.ts";
 
@@ -70,6 +70,24 @@ function namesActivity(e: Review) {
     return after !== undefined && !/\w$/.test(before) && !/^(?:[\w-]|\.\w)/.test(after);
   });
 }
+function checkImage(check: Observation | undefined, read?: ReadImage) {
+  return check?.screenshot && validImage(check, read);
+}
+export function applyResolutions(s: State, { accepted, pending, incidental }: Book, read: ReadImage) {
+  for (const [key, entry] of accepted) {
+    const e = s.events[entry - 1];
+    if (
+      e?.kind === "review" &&
+      e.source === "observation" &&
+      !checkImage(s.observed.get(e.reference), read)
+    ) {
+      accepted.delete(key);
+      continue;
+    }
+    pending.delete(key);
+    incidental.delete(key);
+  }
+}
 function explanation(s: State, e: Review, o: Observation, read?: ReadImage) {
   const check = s.observed.get(e.reference),
     b = o.began.binding;
@@ -100,9 +118,7 @@ function explanation(s: State, e: Review, o: Observation, read?: ReadImage) {
     check.error ||
     !hasCounts(check) ||
     activity(check).length ||
-    !check.screenshot ||
-    check.image_gap ||
-    (read && !read(check.screenshot, imageDigest(check)))
+    !checkImage(check, read)
   )
     return "Use a decisive clean check.";
 }

@@ -1,10 +1,11 @@
 import type { Page } from "playwright-core";
 import { captureStep, type JourneyStep } from "../../core/journey.ts";
 import { interaction } from "../../core/operations.ts";
+import { isPassive } from "../../core/report/index.ts";
 import type { Box } from "../_mask.ts";
 import type { Act, MapDb as Database, Snapshot, Step } from "../types.ts";
 import { verifyArea } from "./_area.ts";
-import { passive, Refs } from "./_snapshot.ts";
+import { Refs } from "./_snapshot.ts";
 import { type Config, type Options, type StepObservation, UiError } from "./_types.ts";
 
 export { StaleError, type StepObservation, UiError } from "./_types.ts";
@@ -135,7 +136,7 @@ export class View {
   }
   async step(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
     this.#guard.sent = false;
-    if (!passive(step)) await this.#checkpoint.clear();
+    if (!isPassive([step.op])) await this.#checkpoint.clear();
     let picture = true;
     try {
       const result = await this.#perform(step, journey);

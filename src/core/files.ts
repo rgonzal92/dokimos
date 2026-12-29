@@ -75,6 +75,7 @@ export function openDirectory(path: string) {
   return walk(path, constants.O_DIRECTORY);
 }
 
+export const MAX_ENTRY = 65536;
 export const MAX_RUN = 4 * 1024 * 1024;
 export const ACTIVE_RUN_PREFIX = ".active-";
 

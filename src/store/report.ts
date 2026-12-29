@@ -2,12 +2,12 @@ import { hash } from "node:crypto";
 import { join } from "node:path";
 import type { Database } from "better-sqlite3";
 import { InvalidApplicationRevision, loadConfig, pageLabel } from "../core/config.ts";
-import { MAX_RUN } from "../core/files.ts";
+import { MAX_ENTRY, MAX_RUN } from "../core/files.ts";
 import { emptyTicket, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
 import { compactCases, ensure, identifier, validateEntry, validateStart } from "../core/report/index.ts";
 import { runImage } from "../core/visual.ts";
 import { write } from "./db.ts";
-import { bindImage, type Capture } from "./report-images.ts";
+import { bindImage, type Capture, fitsReceipt } from "./report-images.ts";
 
 function persist(db: Database, run: string, events: unknown[], legacy = false) {
   const used = db
@@ -21,7 +21,8 @@ function persist(db: Database, run: string, events: unknown[], legacy = false) {
     const data = JSON.stringify(item);
     if (!legacy) validateEntry(data);
     used.size += Buffer.byteLength(data);
-    const reserve = item === events.at(-1) && (item as { kind: string }).kind === "began" ? 65536 + 1024 : 0;
+    const reserve =
+      item === events.at(-1) && (item as { kind: string }).kind === "began" ? MAX_ENTRY + 1024 : 0;
     ensure(used.size + reserve <= MAX_RUN, "Report exceeds 4 MiB. Stop and preserve the journal.");
     insert.run(run, ++used.count, data);
   }
@@ -333,11 +334,7 @@ function reservation(
     const reason = stop ?? (mismatch ? "application mismatch" : undefined);
     const { journey, ...rest } = proof;
     let item = observation(current, result, proof, reason);
-    if (
-      journey &&
-      (Buffer.byteLength(JSON.stringify(journey)) > 8192 ||
-        Buffer.byteLength(JSON.stringify(item)) > 65536 - 1024)
-    )
+    if (journey && (Buffer.byteLength(JSON.stringify(journey)) > 8192 || !fitsReceipt(item)))
       item = observation(current, result, rest, reason);
     const receipt = bindImage(workspace, run, item, result, capture, transition ? prior : undefined);
     write(db, () => {

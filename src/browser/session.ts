@@ -67,6 +67,7 @@ export class LivePage {
   readonly #map: MapDb;
   readonly #workspace: string;
   readonly #monitor: Monitor;
+  readonly #clock: typeof clock;
   readonly #view: View;
   readonly #temporary: boolean;
   readonly #guard: DispatchGuard;
@@ -92,6 +93,7 @@ export class LivePage {
     this.#workspace = workspace;
     this.#temporary = temporary;
     this.#active = active;
+    this.#clock = { ...clock, ...timer };
     page.setDefaultTimeout(cfg.browser.wait_timeout_seconds * 1000);
     page.setDefaultNavigationTimeout(30000);
     this.#monitor = new Monitor(
@@ -100,7 +102,7 @@ export class LivePage {
       workspace,
       undefined,
       (tab, run) => tabPicture(this.#target(tab, run)),
-      { ...clock, ...timer },
+      this.#clock,
     );
     const issue = () => {
       if (this.undrained) throw new HealthError(this.undrained);
@@ -128,6 +130,7 @@ export class LivePage {
       run,
       workspace: this.#workspace,
       selectors: this.#cfg.browser.mask_selectors,
+      time: this.#clock,
       active: () => !this.undrained,
     };
   }
