@@ -96,7 +96,7 @@ export class View {
   async #ready(step?: Step) {
     if (step?.op === "goto") destination(this.#refs.page, step, this.#cfg);
     if (!step?.target || !interaction(step.op)) return;
-    const { element } = await this.#controls.resolve(step);
+    const { element } = await this.#controls.resolve(step, !!step.scope);
     if ((await element.count().catch(() => 0)) === 1) return;
     const timeout = this.#cfg.browser.wait_timeout_seconds * 1000;
     await element

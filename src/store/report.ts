@@ -121,6 +121,7 @@ import { isDeepStrictEqual } from "node:util";
 import type * as v from "valibot";
 import type { act, outcome } from "../core/models.ts";
 import {
+  AdmissionStop,
   actions,
   active,
   type Began,
@@ -135,6 +136,7 @@ import {
   type Observation,
   pendingResume,
   preparations,
+  requireAdmission,
   resumes,
   selected,
   sessionActivity,
@@ -294,9 +296,9 @@ function reservation(
   function check(ops: string[], cmd?: Act, address?: string) {
     verifyClaim(s, b, workspace, cmd);
     const resume = pendingResume(s, b);
-    ensure(
+    requireAdmission(
       !resume || (ops[0] === "goto" && resumes(resume, b.environment, address)),
-      `Resume this held case with goto ${resume?.path ?? ""}${resume?.needs_record ? " and the real record" : ""}.`,
+      `Resume this held case with goto to its saved address${resume?.needs_record ? " and the real record" : ""}.`,
     );
     actions(
       s,
@@ -337,7 +339,7 @@ function reservation(
       persist(db, run, entries);
     });
   }
-  function refusal(r: Result, category: "safety" | "preflight", ops: string[]) {
+  function refusal(r: Result, category: "safety" | "preflight" | "execution", ops: string[]) {
     write(db, () => {
       ensure(atRunPosition(db, run, length), "Batch no longer active. Never replay.");
       const e: Began = { kind: "began", binding: b, at: Date.now(), ops };
@@ -365,7 +367,7 @@ export function startCheck(db: Database, run: string, config: Config) {
   const events = saved(db, run),
     [first] = events;
   if (!config.start_check) {
-    ensure(
+    requireAdmission(
       !mismatched(events),
       "The Start Check was turned off after it failed. Finish this run and start a new one.",
     );
@@ -416,7 +418,9 @@ export function planBatch(db: Database, workspace: string, run: string, { data, 
     group = inputs(data);
   const used = events.findLast((e) => e.kind === "began" && e.binding.turn === turn && !isPassive(e.ops));
   if (used?.kind === "began")
-    throw new Error(`This snapshot_id already ran ${used.binding.batch}. Check report ${run}. Never replay.`);
+    throw new AdmissionStop(
+      `This snapshot_id already ran ${used.binding.batch}. Check report ${run}. Never replay.`,
+    );
   ensure(group.at(-1)?.kind === "batch", "Send one batch in plan, or a decision with its first batch.");
   const options = { ...o, workspace, read: proofReader(workspace, run) };
   const planned = group.map((e) => {

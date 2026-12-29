@@ -5,12 +5,18 @@ import { noise } from "./_background.ts";
 import { type ChildOptions, Children } from "./_children.ts";
 
 type Config = ReturnType<typeof loadConfig>;
-const local401 = "HTTP 401 interrupted the action. Sign-in verified. Never replay.";
+const local401 = "HTTP 401 interrupted the action. Sign-in verified.";
 const unknown401 =
   "Sign-in verification inconclusive. Check sign-in and reset before continuing. Never replay.";
 const tabStop =
   "A tab is open that Dokimos may not close. Browser actions stopped. An approved reset closes all managed tabs. Never replay.";
-export class HealthError extends Error {}
+export class HealthError extends Error {
+  readonly beforeStep: string | undefined;
+  constructor(message: string, beforeStep?: string) {
+    super(message);
+    this.beforeStep = beforeStep;
+  }
+}
 
 export { bounded };
 
@@ -190,7 +196,7 @@ export class Health {
     this.unverified = !status;
     this.#pending = "";
     this.#require();
-    throw new HealthError(local401);
+    throw new HealthError(`${local401} Never replay.`, local401);
   }
   async close() {
     this.#page.context().off("page", this.#extra);

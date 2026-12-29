@@ -268,3 +268,30 @@ test("a recorded browser diagnostic is available to the journal without returnin
   expect(rows).toMatchObject([{ details: [{ kind: "console" }], dropped: 0, raw: false }]);
   expect(JSON.stringify([rows, result])).not.toContain("unprinted");
 });
+
+test.each(["stale", "unknown"])(
+  "a %s result at the final claim withholds private details and never suggests replay",
+  async (kind) => {
+    const { run_id, snapshot_id } = await order();
+    const cmd = v.parse(act, { run_id, snapshot_id, steps: [{ op: "click", target: "role:button:Add" }] });
+    const refused = await live.executeRecorded(cmd, {
+      id: run_id,
+      pages: ["/orders"],
+      claim() {
+        if (kind === "stale") return false;
+        throw new Error("Private storage failure /private/run");
+      },
+    });
+    expect(refused.result).toMatchObject({
+      ok: false,
+      steps_completed: 0,
+      error: expect.stringMatching(/Never replay/),
+    });
+    if (kind === "stale") expect(refused.result?.error).toMatch(/run changed.*report RUN/i);
+    expect(JSON.stringify(refused)).not.toMatch(/private|send it again|Nothing was sent/i);
+    const count = await live.execute(
+      v.parse(act, { steps: [{ op: "check", target: "css:#count", value: "text=0" }] }),
+    );
+    expect(count.result?.ok).toBe(true);
+  },
+);

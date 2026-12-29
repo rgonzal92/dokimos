@@ -5,6 +5,7 @@ import { allowed, loadConfig } from "../core/config.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import { snapshot } from "../core/models.ts";
 import { interaction } from "../core/operations.ts";
+import { admissionRefusal } from "../core/report/index.ts";
 import { commitBurst, locate, mappedRoute } from "../store/navigation.ts";
 import { capture, location, pageAddress, stopPicture, tabPicture } from "./_capture.ts";
 import { differing, type StartCheck } from "./_start.ts";
@@ -21,7 +22,7 @@ function known(error: unknown): error is Error {
 }
 function summary(error: unknown) {
   if (known(error)) return error.message;
-  return "Browser interrupted. Inspect the current state. Never replay an action.";
+  return admissionRefusal(error) ?? "Browser interrupted. Inspect the current state. Never replay an action.";
 }
 const runOf = (cmd: Act) => cmd.run_id.replace(/^b\.[a-f0-9]{12}\./, "");
 function summarize(cmd: Act, result: StepResult) {
@@ -150,7 +151,7 @@ export class LivePage {
       location(this.#cfg, this.#map, this.#page, result);
       if (missing.length) result.snapshot = await this.#shot();
     } catch (e) {
-      result = await this.#interrupted(e, result, cmd, false);
+      result = await this.#interrupted(e, result, cmd);
     }
     const seen = this.#monitor.take();
     if (!missing.length && !result.error) this.#matched = JSON.stringify([cmd.run_id, check]);
@@ -231,7 +232,7 @@ export class LivePage {
         if (scan.gap) result.error ||= "Gap: accessibility evidence incomplete.";
       }
     } catch (e) {
-      result = await this.#interrupted(e, result, cmd, !!binding && !binding.claimed);
+      result = await this.#interrupted(e, result, cmd, binding);
     } finally {
       this.#finish(result, binding, journey, cmd.steps.length);
     }
@@ -243,7 +244,7 @@ export class LivePage {
   get #unsafe() {
     return this.expired || this.unverified || this.stopped;
   }
-  async #interrupted(e: unknown, prior: StepResult, cmd: Act, refused: boolean) {
+  async #interrupted(e: unknown, prior: StepResult, cmd: Act, binding?: Binding) {
     let result = prior;
     if (e instanceof HealthError || this.#unsafe) {
       const stop_screenshot = await this.#stopped(cmd);
@@ -252,7 +253,11 @@ export class LivePage {
       result = { ...initial(), auth_expired: this.expired, steps_completed: prior.steps_completed };
       if (stop_screenshot) result.stop_screenshot = stop_screenshot;
     }
-    result.error = refused && !known(e) ? "Control unavailable. Check the target and scope." : summary(e);
+    result.error = summary(e);
+    if (binding && !binding.claimed) {
+      if (e instanceof HealthError && e.beforeStep) result.error = e.beforeStep;
+      else if (!(e instanceof UiError || e instanceof ApprovalError)) binding.interrupted = true;
+    }
     if (e instanceof StaleError && cmd.snapshot !== false && !prior.steps_completed)
       result.snapshot = await this.#shot().catch(() => undefined);
     return result;

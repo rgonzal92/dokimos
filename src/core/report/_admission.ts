@@ -19,6 +19,7 @@ import {
   stops,
 } from "./_state.ts";
 import {
+  AdmissionStop,
   type Assessment,
   type Batch,
   type Case,
@@ -394,7 +395,7 @@ export function actions(s: State, b: Batch, ops: string[], accepting = false) {
       "Bound record checks allow only checks followed by one check or click.",
     );
   if (isRead(ops) && !b.navigation) return;
-  ensure(!recovery(s, b), "Use a read-only attempt after an interrupted read.");
+  if (recovery(s, b)) throw new AdmissionStop("Use a read-only attempt after an interrupted read.");
   if (!b.navigation)
     requireAdmission(
       !["Suggestion", "Ticket + Code", "Prerequisite"].includes(d.rule),
