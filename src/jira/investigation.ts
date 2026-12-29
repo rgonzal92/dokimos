@@ -2,7 +2,7 @@ import { hash, randomBytes } from "node:crypto";
 import type { Runner } from "../core/remote.ts";
 import { evidenceText, fence } from "../core/sanitize.ts";
 import type { Jira } from "./_auth.ts";
-import { Gap, type Session, sessions } from "./_sessions.ts";
+import { Gap, type Publication, type Session, sessions } from "./_sessions.ts";
 import type { Ticket } from "./client.ts";
 import { readTicket } from "./client.ts";
 
@@ -48,7 +48,13 @@ export function ticketPage(ticket: Ticket, page: number) {
 }
 
 type Request = { key: string; question: string; page: number; after?: string; done?: boolean };
-export type Ports = { run?: Runner; workspace?: string; now?: () => number; clock?: () => number };
+export type Ports = {
+  publication?: Publication;
+  run?: Runner;
+  workspace?: string;
+  now?: () => number;
+  clock?: () => number;
+};
 function includeLinks(state: Session, ticket: Ticket, depth: number) {
   if (depth >= 2) return "";
   for (const key of ticket.related) {
@@ -134,5 +140,6 @@ export function investigate(request: Request, jira: Jira, ports: Ports) {
       return `${body}\nUse --after ${cursor} for this question. Finish with the original key and --done.`;
     },
     after,
+    ports.publication,
   );
 }

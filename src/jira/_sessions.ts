@@ -50,8 +50,9 @@ function read(dir: number, name: string) {
 
 function matches(dir: number, name: string, fd: number) {
   const info = fs.lstatSync(`/proc/self/fd/${dir}/${name}`);
-  const actual = fstatSync(fd);
-  return safeFile(info, { limit }) && info.dev === actual.dev && info.ino === actual.ino;
+  const { dev: device, ino } = fstatSync(fd);
+  const { dev } = info;
+  return safeFile(info, { limit }) && dev === device && info.ino === ino;
 }
 
 function clearDraft(dir: number, name: string) {
@@ -86,7 +87,12 @@ function cleanLegacy(dir: number, name: string, now: number) {
   }
 }
 
-function publish(dir: number, name: string, bytes: Buffer, prior?: Buffer) {
+export type Publication = {
+  writeSync(fd: number, data: Buffer, offset: number, length: number): number;
+  fsyncSync(fd: number): void;
+  renameSync(from: string, to: string): void;
+};
+function publish(dir: number, name: string, bytes: Buffer, io: Publication, prior?: Buffer) {
   if (bytes.length > limit) throw new Error();
   const root = `/proc/self/fd/${dir}/`;
   const draft = `.${name}.draft`;
@@ -96,17 +102,17 @@ function publish(dir: number, name: string, bytes: Buffer, prior?: Buffer) {
     if (!safeFile(fstatSync(fd))) throw new Error();
     let offset = 0;
     while (offset < bytes.length) {
-      const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
+      const written = io.writeSync(fd, bytes, offset, bytes.length - offset);
       if (!written) throw new Error();
       offset += written;
     }
-    fs.fsyncSync(fd);
+    io.fsyncSync(fd);
     const current = read(dir, name);
     if (prior ? !current?.equals(prior) : current) throw new Error();
     if (!matches(dir, draft, fd) || fstatSync(fd).size !== bytes.length) throw new Error();
-    fs.renameSync(root + draft, root + name);
+    io.renameSync(root + draft, root + name);
     moved = true;
-    fs.fsyncSync(dir);
+    io.fsyncSync(dir);
   } finally {
     try {
       if (!moved && matches(dir, draft, fd)) fs.unlinkSync(root + draft);
@@ -117,7 +123,7 @@ function publish(dir: number, name: string, bytes: Buffer, prior?: Buffer) {
 }
 
 type Visit = (active: Active, save: () => void) => string;
-function update(dir: number, name: string, now: number, visit: Visit) {
+function update(dir: number, name: string, now: number, visit: Visit, io: Publication) {
   let prior = read(dir, name);
   const active: Active = prior ? decode(prior, cursor) : {};
   let saved = JSON.stringify(active);
@@ -129,7 +135,7 @@ function update(dir: number, name: string, now: number, visit: Visit) {
     if (next === saved) return;
     saved = next;
     const bytes = Buffer.from(next);
-    publish(dir, name, bytes, prior);
+    publish(dir, name, bytes, io, prior);
     prior = bytes;
   };
   try {
@@ -154,7 +160,7 @@ function acquire(fd: number) {
   throw new Gap("Gap. The private Jira investigation file is busy. Try again.");
 }
 
-export function sessions(workspace: string, now: number, visit: Visit, after?: string) {
+export function sessions(workspace: string, now: number, visit: Visit, after?: string, io: Publication = fs) {
   try {
     return withPersonalStorage((dir) => {
       const id = hash("sha256", workspace);
@@ -171,7 +177,7 @@ export function sessions(workspace: string, now: number, visit: Visit, after?: s
         acquire(fd);
         if (!matches(dir, lock, fd)) throw new Error();
         clearDraft(dir, `.${name}.draft`);
-        return update(dir, name, now, visit);
+        return update(dir, name, now, visit, io);
       } finally {
         closeSync(fd);
       }
