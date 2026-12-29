@@ -90,16 +90,22 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
       insist(!blocked(c) && c.intent !== "UNCONFIRMED", blocked(c) || "Confirm the case intent.");
     cases.set(c.id, c);
   }
-  plan.cases = merge(cases.values());
+  return cases.values();
 }
-function merge(cases: Iterable<Planned>) {
+type Merges = { discarded: string; retained: string }[];
+function merge(cases: Iterable<Planned>, merges?: Merges) {
   const unique = new Map<string, Planned>();
   for (const c of cases) {
     const { id, obligation_ids, after_runs, edited, ...key } = c;
     const match = digest(key);
     const prior = unique.get(match);
     if (!prior) unique.set(match, c);
-    else prior.obligation_ids = [...new Set([...prior.obligation_ids, ...obligation_ids])];
+    else {
+      prior.obligation_ids = [...new Set([...prior.obligation_ids, ...obligation_ids])];
+      prior.after_runs = Math.max(prior.after_runs, after_runs);
+      prior.edited ||= edited;
+      merges?.push({ discarded: id, retained: prior.id });
+    }
   }
   return [...unique.values()];
 }
@@ -161,7 +167,7 @@ function settle(plan: Plan, changes: Edits, proof: Proof) {
       .join(", ")}`,
   );
 }
-export function update(original: Plan, input: unknown, proof: Proof = () => false) {
+export function update(original: Plan, input: unknown, proof: Proof = () => false, merges?: Merges) {
   const changes = clean(edit, input),
     plan = structuredClone(original);
   const rows = new Map(plan.obligations.map((o) => [o.id, o]));
@@ -184,14 +190,14 @@ export function update(original: Plan, input: unknown, proof: Proof = () => fals
       });
   }
   plan.obligations = [...rows.values()];
-  linkCases(plan, changes, rows);
+  plan.cases = merge(linkCases(plan, changes, rows), merges);
   plan.gaps.push(...changes.gaps);
   plan.notes = [...new Set([...plan.notes, ...changes.notes])];
   plan.final = changes.final;
   settle(plan, changes, proof);
   return checked(plan);
 }
-export function confirm(original: Plan, input: unknown) {
+export function confirm(original: Plan, input: unknown, merges?: Merges) {
   const edits = clean(answers, input),
     plan = structuredClone(original);
   for (const answer of edits) {
@@ -219,7 +225,7 @@ export function confirm(original: Plan, input: unknown) {
     c.status = "PLANNED";
     c.requested = false;
   }
-  plan.cases = merge(plan.cases);
+  plan.cases = merge(plan.cases, merges);
   settle(plan, clean(edit, {}), () => false);
   return checked(plan);
 }
