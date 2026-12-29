@@ -23,7 +23,7 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans "<plan>"`
   before steps that need Markdown. Use `--diff "<base>"`
   in place of the target for branch changes, and repeat the packet's
-  `--paste @file`.
+  `--paste @file`. See the authoring guide for the JSON format that preserves goal inputs.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans seed "<target>" --no-sync --name "<plan>"`
 - **Before preparing each save or confirmation**, read the current plan and
   take its `revision` from the reply or `--inspect`. Pass that exact value

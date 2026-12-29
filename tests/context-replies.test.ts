@@ -311,3 +311,24 @@ test.each([
   expect(run(...ticket, ...options)).toContain("3 targets unchecked");
   expect(readFileSync(file("calls"), "utf8")).toBe("worker ");
 });
+
+test.each([
+  ["Open", "REPRODUCE"],
+  ["QA", "CHECK BEHAVIOR"],
+])("an approved issue JSON copy keeps its summary and %s goal inputs", (status, goal) => {
+  save("copy", {
+    key: "QA-1",
+    fields: { summary: "Check /orders", issuetype: { name: "Bug" }, status: { name: status } },
+  });
+  expect(evidence(seedWith([]))).toMatchObject({
+    summary: "Check /orders",
+    goal: `${goal} · Inferred from Jira Bug (${status})`,
+  });
+});
+test("free text keeps the first line as summary without inferring metadata from the body", () => {
+  writeFileSync(file("copy"), "Key: QA-1\nType: Bug\nStatus: Open\nCheck /orders");
+  expect(evidence(seedWith([]))).toMatchObject({
+    summary: "Key: QA-1",
+    goal: "CHECK BEHAVIOR · Inferred from Jira unknown type (unknown status)",
+  });
+});
