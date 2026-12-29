@@ -6,7 +6,7 @@ import { isPrivate } from "../core/sanitize.ts";
 import type { Stability } from "../core/stability.ts";
 import { ApprovalError, type Approvals, type Preparation } from "./approval.ts";
 import type { AccessibilityCheck, ApiCheck, ApiResult, Monitor, ScanResult } from "./passive/index.ts";
-import type { Act, Step } from "./types.ts";
+import type { Act, PointerGate, Step } from "./types.ts";
 import type { View } from "./ui/index.ts";
 
 type Marker = [string, string];
@@ -254,10 +254,14 @@ export class DispatchGuard {
   async run(cmd: Act, binding: Binding, execute: () => Promise<void>, unsent: () => boolean) {
     const initial = this.#page.url();
     const route = await this.#admit(cmd, binding);
-    const action = () =>
-      this.#view.withBinding((step, dest) => this.#verify(cmd, binding, step, false, dest), execute);
+    const action = (dispatch?: PointerGate) =>
+      this.#view.withBinding(
+        (step, dest) => this.#verify(cmd, binding, step, false, dest),
+        execute,
+        dispatch,
+      );
     if (binding.api) {
-      const result = await this.#monitor.observeApi(binding.api, route, action);
+      const result = await this.#monitor.observeApi(binding.api, route, { guarded: action });
       binding.status(result);
       ensure(!result.gap || unsent(), "Gap: passive API status unverified. Never replay.");
     } else if (binding.accessibility) {

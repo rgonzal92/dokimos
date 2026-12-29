@@ -18,6 +18,7 @@ import { saveRaw } from "./_raw.ts";
 export { HealthError, verifyPage } from "./_health.ts";
 
 import { clock } from "../_timeout.ts";
+import type { PointerGate } from "../types.ts";
 import { Dialogs } from "./_dialogs.ts";
 import { Events, endpoint, graph, type State } from "./_events.ts";
 
@@ -103,6 +104,7 @@ export class Monitor {
   readonly #polls: Background;
   readonly #overdue = new WeakSet<Request>();
   #required = false;
+  readonly #live = new Set<Request>();
   readonly #active = new Map<Request, State>();
   readonly #reading = new Map<Request, State>();
   readonly #frames = new Set<Frame>();
@@ -207,6 +209,7 @@ export class Monitor {
       .off("requestfinished", this.#end)
       .off("requestfailed", this.#end)
       .off("dialog", this.#dialogs.handle);
+    this.#live.clear();
     this.#dialogs.take();
   }
   begin(runId: string, batch = runId, required = false) {
@@ -256,8 +259,9 @@ export class Monitor {
     else if (!state.status) this.#events.add("incomplete_pending");
   }
   #start = (request: Request) => {
-    if (noise(this.#cfg.app, request.url())) return;
     const fetch = ["fetch", "xhr"].includes(request.resourceType());
+    if (fetch) this.#live.add(request);
+    if (noise(this.#cfg.app, request.url())) return;
     const query = this.#query(request);
     const before = request.redirectedFrom();
     const assigned = !!this.#run && (!before || this.#owned.has(before));
@@ -304,6 +308,10 @@ export class Monitor {
     this.#documents.add(req);
   }
   #end = (request: Request) => {
+    this.#live.delete(request);
+    this.#settled(request);
+  };
+  #settled(request: Request) {
     const state = this.#active.get(request);
     this.#active.delete(request);
     this.#idle.delete(request);
@@ -319,7 +327,7 @@ export class Monitor {
     }
     if (state.fetch && !this.#spare(state)) this.#last = this.#now();
     if (request.failure()) this.#failed(request, state);
-  };
+  }
   #failed(request: Request, state: State) {
     this.#network(request, state, "transport failure");
     const cancelled = request.failure()?.errorText === "net::ERR_ABORTED";
@@ -352,7 +360,7 @@ export class Monitor {
       if (!state.graph) this.#network(request, state, "HTTP failure");
     }
     const mime = response.headers()["content-type"]?.split(";")[0]?.trim() ?? "";
-    if (mime === "text/event-stream") this.#end(request);
+    if (mime === "text/event-stream") this.#settled(request);
     if (state.graph && owned) void this.#read(response, mime, this.#events, state);
   };
   async #read(response: Response, mime: string, events: Events, state: State) {
@@ -424,15 +432,21 @@ export class Monitor {
     await this.check();
     return report;
   }
-  async observeApi(check: ApiCheck, route: string, click: () => Promise<void>): Promise<ApiResult> {
+  async observeApi(
+    check: ApiCheck,
+    route: string,
+    click: (() => Promise<void>) | { guarded: (dispatch: PointerGate) => Promise<void> },
+  ): Promise<ApiResult> {
     const gap = restriction(check);
     if (gap) return { gap };
-    await this.check();
-    const result = await api(this.#page, this.#cfg, this.#active, check, route, async () => {
-      await this.check();
-      await click();
-      await this.settle();
-      await this.check();
+    const result = await api(this.#page, this.#cfg, this.#live, check, route, {
+      verify: () => this.check(),
+      click: async (dispatch) => {
+        if (typeof click !== "function") await click.guarded(dispatch);
+        else if (dispatch("click")) await click();
+        await this.settle();
+        await this.check();
+      },
     });
     await this.check();
     return result;

@@ -119,12 +119,18 @@ export class View {
     if (count !== 1)
       throw new UiError(count ? "Several controls match. Use a fresh Ref." : "Control not found.");
   }
-  async withBinding(recheck: NonNullable<Guard["recheck"]>, action: () => Promise<void>) {
+  async withBinding(
+    recheck: NonNullable<Guard["recheck"]>,
+    action: () => Promise<void>,
+    allowPointer?: Guard["allowPointer"],
+  ) {
     this.#guard.recheck = recheck;
+    this.#guard.allowPointer = allowPointer;
     try {
       await action();
     } finally {
       this.#guard.recheck = undefined;
+      this.#guard.allowPointer = undefined;
     }
   }
   async step(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
