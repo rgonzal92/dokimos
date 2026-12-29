@@ -287,14 +287,15 @@ test("an interrupted replacement preserves the original question for a later pag
   const options = { workspace: "/rename", jira, run: () => issue(key, { description: "a".repeat(7000) }) };
   const cursor = after(await ticket([key, ...question], "", options));
   const read = () => ticket([key, ...question, ...cursor, "--page", "2"], "", options);
-  const interruption = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
-    throw Error("interrupted");
-  });
-  try {
-    await expect(read()).rejects.toThrow("private Jira");
-  } finally {
-    interruption.mockRestore();
-  }
+  const io = {
+    ...fs,
+    renameSync() {
+      throw Error("interrupted");
+    },
+  };
+  await expect(
+    ticket([key, ...question, ...cursor, "--page", "2"], "", { ...options, publication: io }),
+  ).rejects.toThrow("private Jira");
   expect(await read()).toContain("aaaa");
 });
 
@@ -375,17 +376,17 @@ test.each(["file", "directory"])(
     });
     const run = vi.fn(() => issue("QA-2"));
     const follow = () => ticket(["QA-2", ...question, ...after(first)], "", { workspace, jira, run });
-    const sync = fs.fsyncSync;
-    const fault = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => {
-      if (fs.fstatSync(fd).isDirectory() === (kind === "directory")) throw Error("interrupted");
-      sync(fd);
-    });
-    try {
-      await expect(follow()).rejects.toThrow("private Jira");
-      expect(run).not.toHaveBeenCalled();
-    } finally {
-      fault.mockRestore();
-    }
+    const io = {
+      ...fs,
+      fsyncSync(fd: number) {
+        if (fs.fstatSync(fd).isDirectory() === (kind === "directory")) throw Error("interrupted");
+        fs.fsyncSync(fd);
+      },
+    };
+    await expect(
+      ticket(["QA-2", ...question, ...after(first)], "", { workspace, jira, run, publication: io }),
+    ).rejects.toThrow("private Jira");
+    expect(run).not.toHaveBeenCalled();
     if (kind === "file") await expect(follow()).resolves.toContain("QA-2");
     else await expect(follow()).rejects.toThrow("Already checked");
   },
@@ -394,16 +395,14 @@ test.each(["file", "directory"])(
 test("short writes preserve a complete continuation", async () => {
   const workspace = "/short";
   const options = { workspace, jira, run: () => issue(key, { description: "a".repeat(7000) }) };
-  const write = fs.writeSync;
-  const short = vi
-    .spyOn(fs, "writeSync")
-    .mockImplementationOnce((fd, data) => write(fd, Buffer.from(data).subarray(0, 3)));
-  try {
-    const first = await ticket([key, ...question], "", options);
-    expect(await ticket([key, ...question, ...after(first), "--page", "2"], "", options)).toContain("aaaa");
-  } finally {
-    short.mockRestore();
-  }
+  const io = {
+    ...fs,
+    writeSync(fd: number, data: Buffer, offset: number, length: number) {
+      return fs.writeSync(fd, data, offset, offset === 0 ? 3 : length);
+    },
+  };
+  const first = await ticket([key, ...question], "", { ...options, publication: io });
+  expect(await ticket([key, ...question, ...after(first), "--page", "2"], "", options)).toContain("aaaa");
 });
 
 test.each(["link", "hardlink", "array", "too large", "mixed", "lock mode", "invalid UTF-8"])(
