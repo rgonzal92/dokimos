@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { evidenceText } from "../../core/sanitize.ts";
 import type { Act, Command, Outcome, Reset, Snapshot } from "../types.ts";
-import { deadline, type Notice, session } from "./_chrome.ts";
+import { type Notice, session } from "./_chrome.ts";
 import { Client, shared } from "./_client.ts";
 import { LOGIN_LIMIT, Login } from "./_login.ts";
 import { type Config, config, hold, message, OPERATION, type Profile, SETUP } from "./_profile.ts";
@@ -148,7 +148,7 @@ export class Browser {
       this.#tabs.canSwap(cfg) &&
       JSON.stringify(cfg) === JSON.stringify(this.#cfg)
     ) {
-      await deadline(this.#tabs.swap(cfg), 5000, RESET);
+      await this.#tabs.swap(cfg);
       head = "Replaced managed tabs.";
     } else {
       await this.#retire();
@@ -189,7 +189,8 @@ export class Browser {
           outcome?.error ||
           (tabs.gone ? `${reason} ${WINDOW_LOST}` : "Check sign-in, then call browser_reset.");
       }
-      if (tabs.gone) {
+      if (tabs.blocked) this.#blocked = tabs.blocked;
+      else if (tabs.gone) {
         this.#blocked ||= WINDOW_LOST;
         await this.#retire().catch(() => {});
       } else if (tabs.live.expired) await this.#retire();
@@ -199,6 +200,8 @@ export class Browser {
   async #route(cmd: Command) {
     const cfg = config(this.#workspace);
     const reset = "reload_auth" in cmd;
+    const blocked = reset && (await this.#tabs?.availability());
+    if (blocked) return fail(blocked);
     if (
       !reset &&
       this.#tabs &&

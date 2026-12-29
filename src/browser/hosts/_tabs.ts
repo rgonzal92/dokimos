@@ -5,9 +5,9 @@ import { connectMap } from "../../store/db.ts";
 import { execute } from "../recorded.ts";
 import type { LivePage } from "../session.ts";
 import type { Command, Outcome } from "../types.ts";
-import { flush, initial, launch, type Notice } from "./_chrome.ts";
+import { deadline, flush, initial, launch, type Notice } from "./_chrome.ts";
 import type { Login } from "./_login.ts";
-import { type Config, HostError, hold, type Profile, STOP } from "./_profile.ts";
+import { type Config, HostError, hold, type Profile, STOP, UNRESOLVED } from "./_profile.ts";
 
 export const ok = (text: string): Outcome => ({ text, error: "", result: null });
 export const fail = (error: string): Outcome => ({ text: "", error, result: null });
@@ -88,6 +88,7 @@ export class TabGuard {
   }
 }
 
+const resetFailure = "Tab reset failed. Inspect open tabs and close the browser or request shared release.";
 export class Tabs {
   readonly context: BrowserContext;
   readonly profile: Profile | undefined;
@@ -101,6 +102,7 @@ export class Tabs {
   #page!: Page;
   #live!: LivePage;
   #retired = false;
+  #failed = "";
   #cfg: Config;
   private constructor(
     context: BrowserContext,
@@ -179,6 +181,12 @@ export class Tabs {
   get live() {
     return this.#live;
   }
+  get blocked() {
+    return this.#failed || this.live.undrained;
+  }
+  async availability() {
+    return this.blocked || this.live.availability();
+  }
   get gone() {
     return this.#crashed || this.page.isClosed();
   }
@@ -187,6 +195,7 @@ export class Tabs {
   }
   get blank() {
     return (
+      !this.blocked &&
       !this.#acted &&
       !this.gone &&
       this.page.url() === "about:blank" &&
@@ -196,6 +205,7 @@ export class Tabs {
   }
   canSwap(cfg: Config) {
     return (
+      !this.blocked &&
       this.profile?.matches(cfg) &&
       !this.gone &&
       !this.live.expired &&
@@ -204,7 +214,8 @@ export class Tabs {
       this.context.pages().length === 1
     );
   }
-  execute(cmd: Exclude<Command, { reload_auth: boolean }>) {
+  async execute(cmd: Exclude<Command, { reload_auth: boolean }>) {
+    if (this.blocked) return fail(this.blocked);
     if ("steps" in cmd) {
       this.#acted = true;
       return execute(this.live, cmd, this.#workspace);
@@ -221,15 +232,28 @@ export class Tabs {
     await this.live.close();
   }
   async swap(cfg: Config) {
+    if (this.blocked) throw new HostError(this.blocked);
+    try {
+      await deadline(this.#replace(cfg), 5000, resetFailure);
+    } catch (error) {
+      this.#failed = resetFailure;
+      throw error;
+    }
+  }
+  async #replace(cfg: Config) {
     const old = this.context.pages();
     const guard = new TabGuard(this.context, true);
     this.boundary();
     try {
       await this.live.withManagedTab(async () => {
         const tab = await this.context.newPage();
-        const check = () => guard.check(tab, [...old.filter((p) => !p.isClosed()), tab], STOP);
+        const check = () => {
+          if (this.blocked) throw new HostError(this.blocked);
+          guard.check(tab, [...old.filter((p) => !p.isClosed()), tab], STOP);
+        };
         check();
         await this.#retire();
+        check();
         for (const current of old) {
           await current.close();
           check();
@@ -239,6 +263,7 @@ export class Tabs {
           !(await tab.evaluate(() => !window.opener && history.length === 1))
         )
           throw new HostError(STOP);
+        check();
         this.#cfg = cfg;
         await this.#install(tab);
         check();
@@ -252,8 +277,8 @@ export class Tabs {
       try {
         await this.#retire();
       } finally {
-        if (this.profile) await flush(this.context);
-        await this.context.close();
+        if (this.profile && !this.blocked) await flush(this.context);
+        await deadline(this.context.close(), 5000, UNRESOLVED);
         if (this.profile) await verifyExit?.(this.profile, this.#cfg);
       }
     } finally {

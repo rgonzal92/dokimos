@@ -18,6 +18,7 @@ import { connectMap } from "../src/store/db.ts";
 import { browserPath } from "./browser-path.ts";
 
 const html = `<html><body><h1>Orders</h1><button onclick="count.textContent=String(+count.textContent+1)">Add</button><div id="count">0</div><span class="agency">North</span><span class="agency">South</span><div id="agency">North</div><div id="role">Manager</div><div id="account">Sandbox</div><table><tr><td id="sample">Sample</td><td id="state">Draft</td><td><button onclick="state.textContent='Pending'">Save</button></td></tr></table><button onclick="fetch('/api/orders',{method:'POST'})">Submit</button><div data-testid="items"><div data-testid="item"><input type="number" aria-label="Count" data-testid="qty" value="8231"></div></div><button onclick="console.error('error unprinted')">Warn</button></body></html>`;
+let waiting = Promise.withResolvers<void>();
 let live: LivePage,
   page: Page,
   root: string,
@@ -52,7 +53,15 @@ beforeAll(async () => {
   const db = connectMap(join(root, ".dokimos/map.db"));
   let id = 0;
   page = await browser.newPage();
-  live = new LivePage(page, loadConfig(config), db, () => ++id, root, { temporary: true });
+  live = new LivePage(page, loadConfig(config), db, () => ++id, root, {
+    temporary: true,
+    clock: {
+      sleep(ms) {
+        waiting.resolve();
+        return wait(ms);
+      },
+    },
+  });
   return async () => {
     await live.close();
     await browser.close();
@@ -143,6 +152,7 @@ async function afterClaim(
   execute: (claim: () => boolean) => ReturnType<LivePage["executeRecorded"]>,
   release: () => Promise<void>,
 ) {
+  waiting = Promise.withResolvers<void>();
   const began = Promise.withResolvers<void>();
   let claims = 0;
   const action = execute(() => {
@@ -150,7 +160,7 @@ async function afterClaim(
     return ++claims === 1;
   });
   expect(await Promise.race([began.promise, action])).toBeUndefined();
-  await wait(240);
+  expect(await Promise.race([waiting.promise, action])).toBeUndefined();
   await release();
   const { result } = await action;
   expect(claims).toBe(1);
@@ -287,13 +297,14 @@ test.each(["route", "form", "Agency", "unchanged"])(
       const button = document.createElement("button");
       button.textContent = "Review";
       button.addEventListener("click", () => {
-        document.title += "pressed";
+        document.title += `pressed ${button.textContent}`;
       });
       const form = document.createElement("form");
       form.id = "send";
       form.onsubmit = () => false;
       button.onmousemove = () => {
-        document.title = "reached";
+        if (document.title) button.textContent = "Archive";
+        document.title += "reached";
         if (which === "route") history.pushState(null, "", "/elsewhere");
         if (which === "form") button.setAttribute("form", "send");
         const agency = document.getElementById("agency");
@@ -340,7 +351,7 @@ test.each(["route", "form", "Agency", "unchanged"])(
       },
     );
     const stable = which === "unchanged";
-    expect(await page.title()).toBe(stable ? "reachedpressed" : "reached");
+    expect(await page.title()).toBe(stable ? "reachedpressed Review" : "reached");
     expect(action.result).toMatchObject({ ok: stable, steps_completed: Number(stable) });
   },
 );

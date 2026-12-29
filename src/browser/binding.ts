@@ -1,5 +1,5 @@
 import type { Locator, Page } from "playwright-core";
-import { normalizeRoute, pageRoute } from "../core/endpoints.ts";
+import { pageRoute } from "../core/endpoints.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import type { Batch, Decision, Live } from "../core/report/index.ts";
 import { isPrivate } from "../core/sanitize.ts";
@@ -121,8 +121,8 @@ export class DispatchGuard {
   readonly #page: Page;
   readonly #view: View;
   readonly #monitor: Monitor;
-  readonly #route: () => string | null;
-  constructor(page: Page, view: View, monitor: Monitor, route: () => string | null) {
+  readonly #route: (url?: string) => string | null;
+  constructor(page: Page, view: View, monitor: Monitor, route: (url?: string) => string | null) {
     this.#page = page;
     this.#view = view;
     this.#monitor = monitor;
@@ -167,13 +167,11 @@ export class DispatchGuard {
       sameGrants(change);
     }
   }
-  #target(s: Step, binding: Binding) {
-    if (binding.checks && s.op === "goto" && s.target) {
-      const target = new URL(s.target, binding.checks.batch.environment);
-      ensure(target.origin === new URL(binding.checks.batch.environment).origin);
-      return normalizeRoute(target.pathname);
-    }
-    return this.#route();
+  #target(step: Step, binding: Binding, destination?: string) {
+    const url = destination ?? this.#view.address(step) ?? this.#page.url();
+    const base = binding.checks?.batch.environment;
+    if (base) ensure(new URL(url).origin === new URL(base).origin);
+    return this.#route(url);
   }
   async #preflight(cmd: Act, binding: Binding, step = cmd.steps[0], admission = false) {
     const checks = binding.checks;
@@ -215,9 +213,9 @@ export class DispatchGuard {
       await verify(row, [live.identity, live.state], true);
     }
   }
-  async #verify(cmd: Act, binding: Binding, step = cmd.steps[0], admission = false) {
+  async #verify(cmd: Act, binding: Binding, step = cmd.steps[0], admission = false, destination?: string) {
     ensure(step);
-    const route = this.#target(step, binding);
+    const route = this.#target(step, binding, destination);
     ensure(
       route &&
         (binding.checks?.transitionRead || binding.pages.some((p) => pageRoute(p) === pageRoute(route))),
@@ -256,7 +254,8 @@ export class DispatchGuard {
   async run(cmd: Act, binding: Binding, execute: () => Promise<void>, unsent: () => boolean) {
     const initial = this.#page.url();
     const route = await this.#admit(cmd, binding);
-    const action = () => this.#view.withBinding((step) => this.#verify(cmd, binding, step), execute);
+    const action = () =>
+      this.#view.withBinding((step, dest) => this.#verify(cmd, binding, step, false, dest), execute);
     if (binding.api) {
       const result = await this.#monitor.observeApi(binding.api, route, action);
       binding.status(result);

@@ -7,8 +7,9 @@ import { snapshot } from "../core/models.ts";
 import { interaction } from "../core/operations.ts";
 import { admissionRefusal } from "../core/report/index.ts";
 import { commitBurst, locate, mappedRoute } from "../store/navigation.ts";
-import { capture, location, pageAddress, stopPicture, tabPicture } from "./_capture.ts";
+import { capture, location, pageAddress, routeHash, stopPicture, tabPicture } from "./_capture.ts";
 import { differing, type StartCheck } from "./_start.ts";
+import { clock } from "./_timeout.ts";
 import { ApprovalError } from "./approval.ts";
 import { type Binding, DispatchGuard } from "./binding.ts";
 import { HealthError, Monitor } from "./passive/index.ts";
@@ -82,7 +83,8 @@ export class LivePage {
     {
       temporary = false,
       active = () => true,
-    }: { temporary?: boolean; active?: (() => boolean) | undefined } = {},
+      clock: timer,
+    }: { clock?: Partial<typeof clock>; temporary?: boolean; active?: (() => boolean) | undefined } = {},
   ) {
     this.#page = page;
     this.#cfg = cfg;
@@ -92,10 +94,20 @@ export class LivePage {
     this.#active = active;
     page.setDefaultTimeout(cfg.browser.wait_timeout_seconds * 1000);
     page.setDefaultNavigationTimeout(30000);
-    this.#monitor = new Monitor(page, cfg, workspace, undefined, (tab, run) =>
-      tabPicture(this.#target(tab, run)),
+    this.#monitor = new Monitor(
+      page,
+      cfg,
+      workspace,
+      undefined,
+      (tab, run) => tabPicture(this.#target(tab, run)),
+      { ...clock, ...timer },
     );
-    this.#view = new View(page, cfg, map, nextId, {
+    const issue = () => {
+      if (this.undrained) throw new HealthError(this.undrained);
+      return nextId();
+    };
+    this.#view = new View(page, cfg, map, issue, {
+      clock: timer,
       settle: () => this.#monitor.settle(),
       check: () => this.#ready(),
       gesture: (state) => this.#monitor.gesture(state),
@@ -104,15 +116,26 @@ export class LivePage {
         this.#expiry = reason;
       },
     });
-    this.#guard = new DispatchGuard(page, this.#view, this.#monitor, () =>
-      mappedRoute(map, pageAddress(cfg, page)),
-    );
+    this.#guard = new DispatchGuard(page, this.#view, this.#monitor, (value = page.url()) => {
+      const url = pageAddress(cfg, value);
+      const route = url ? mappedRoute(map, url) : null;
+      return route && route + routeHash(new URL(value).hash);
+    });
   }
   #target(page: Page, run: string) {
-    return { page, run, workspace: this.#workspace, selectors: this.#cfg.browser.mask_selectors };
+    return {
+      page,
+      run,
+      workspace: this.#workspace,
+      selectors: this.#cfg.browser.mask_selectors,
+      active: () => !this.undrained,
+    };
   }
   get expired() {
     return !!this.#expiry || this.#monitor.expired;
+  }
+  get undrained() {
+    return this.#monitor.undrained;
   }
   get blockedByDialog() {
     return this.#monitor.blockedByDialog;
@@ -136,11 +159,10 @@ export class LivePage {
     return this.#matched === JSON.stringify([run, check]);
   }
   async start(cmd: Act, check: StartCheck, opening: boolean) {
-    let result = initial(),
-      missing = check.fields.map((field) => field.name);
+    let missing = check.fields.map((field) => field.name);
     this.#monitor.begin(cmd.run_id, "start-check");
     this.#monitor.advance("start check, no test step ran", opening ? "goto" : "check");
-    try {
+    const result = await this.#during(cmd, async (state) => {
       await this.#ready();
       if (opening) await this.#view.open(check.path);
       await this.#monitor.settle();
@@ -151,30 +173,33 @@ export class LivePage {
         opening ? this.#cfg.browser.wait_timeout_seconds * 1000 : 1000,
       );
       await this.#ready();
-      location(this.#cfg, this.#map, this.#page, result);
-      if (missing.length) result.snapshot = await this.#shot();
-    } catch (e) {
-      result = await this.#interrupted(e, result, cmd);
-    }
-    if (this.#monitor.pendingDialogs) await this.#monitor.pendingDialogs;
+      location(this.#cfg, this.#map, this.#page, state);
+      if (missing.length) state.snapshot = await this.#shot();
+    });
     const seen = this.#receipt(result);
     if (!missing.length && !result.error) this.#matched = JSON.stringify([cmd.run_id, check]);
     return { missing, seen, result };
   }
   get newest() {
-    return this.#view.newest;
+    return this.undrained ? "" : this.#view.newest;
   }
   accepts(snapshotId: string) {
-    return this.#view.accepts(snapshotId);
+    return !this.undrained && this.#view.accepts(snapshotId);
+  }
+  async availability() {
+    const pending = this.#monitor.pendingDialogs;
+    if (pending) await pending;
+    return this.undrained;
   }
   withManagedTab<T>(operation: () => Promise<T>) {
-    return this.#monitor.withManagedTab(operation);
+    return this.#monitor.during(() => this.#monitor.withManagedTab(operation));
   }
   async #ready() {
     await this.#check();
     if (this.#monitor.dialogError) throw new UiError(this.#monitor.dialogError);
   }
   #connected() {
+    if (this.undrained) throw new HealthError(this.undrained);
     if (!this.#active()) throw new HealthError("Client disconnected. Never replay an action.");
     if (this.#expiry) throw new HealthError(this.#expiry);
   }
@@ -184,14 +209,14 @@ export class LivePage {
     this.#connected();
   }
   drain(reason?: string) {
-    if (reason) this.#view.clear(reason);
+    if (reason && !this.undrained) this.#view.clear(reason);
     if (reason) this.#view.forget();
     if (reason) this.#matched = "";
-    return this.#monitor.checkpoint();
+    return this.#monitor.pendingDialogs ? {} : this.#monitor.checkpoint();
   }
   async close() {
     try {
-      await this.#view.close();
+      if (!(await this.availability())) await this.#view.close();
     } finally {
       await this.#monitor.close();
     }
@@ -199,10 +224,12 @@ export class LivePage {
   async execute(command: Act | Snapshot): Promise<Outcome> {
     if ("steps" in command) return this.#act(command);
     try {
-      await this.#check();
-      const text = await this.#view.snapshot(command);
-      await this.#check();
-      return { text, result: null, error: "" };
+      return await this.#monitor.during(async () => {
+        await this.#check();
+        const text = await this.#view.snapshot(command);
+        await this.#check();
+        return { text, result: null, error: "" };
+      });
     } catch (e) {
       return { text: "", error: summary(e), result: null };
     }
@@ -211,6 +238,7 @@ export class LivePage {
     return this.#act(cmd, binding);
   }
   async #act(input: Act, binding?: Binding): Promise<Outcome> {
+    if (this.undrained) return refusal(this.undrained);
     const cmd = validateAct(input);
     if (typeof cmd === "string") return refusal(cmd);
     if (
@@ -222,41 +250,62 @@ export class LivePage {
     return this.#attempt(cmd, binding);
   }
   async #attempt(cmd: Act, binding?: Binding): Promise<Outcome> {
-    let result = initial();
     const journey = journal(cmd, binding);
     if (!binding) this.#monitor.begin(cmd.run_id);
-    try {
-      await this.#check();
-      await this.#view.begin(cmd);
-      if (!binding) this.#view.spend(cmd.steps);
-      const scan = binding
-        ? await this.#guard.run(
-            cmd,
-            binding,
-            () => this.#run(cmd, result, journey),
-            () => result.halted === "unsent",
-          )
-        : await this.#run(cmd, result);
-      if (cmd.steps[0]?.op !== "field_state") await this.#evidence(cmd, result);
-      await this.#check();
-      if (binding?.accessibility && scan) {
-        binding.scanned(result.error ? { ...scan, gap: "changed state", rules: [] } : scan);
-        if (scan.gap) result.error ||= "Gap: accessibility evidence incomplete.";
-      }
-    } catch (e) {
-      result = await this.#interrupted(e, result, cmd, binding);
-    } finally {
-      await this.#finish(result, binding, journey, cmd.steps.length);
-    }
+    const result = await this.#during(
+      cmd,
+      async (result) => {
+        await this.#check();
+        await this.#view.begin(cmd);
+        if (!binding) this.#view.spend(cmd.steps);
+        const scan = binding
+          ? await this.#guard.run(
+              cmd,
+              binding,
+              () => this.#run(cmd, result, journey),
+              () => result.halted === "unsent",
+            )
+          : await this.#run(cmd, result);
+        this.#connected();
+        if (cmd.steps[0]?.op !== "field_state") await this.#evidence(cmd, result);
+        await this.#check();
+        if (binding?.accessibility && scan) {
+          binding.scanned(result.error ? { ...scan, gap: "changed state", rules: [] } : scan);
+          if (scan.gap) result.error ||= "Gap: accessibility evidence incomplete.";
+        }
+      },
+      binding,
+    );
+    this.#finish(result, binding, journey, cmd.steps.length);
     if (this.#temporary && result.auth_expired)
       result.error = "Temporary session expired. Reset and verify sign-in. Never replay.";
     result.ok = !result.error;
     return { result, text: "", error: "" };
   }
+  async #during(
+    cmd: Act,
+    perform: (state: StepResult) => Promise<void>,
+    binding?: Binding,
+  ): Promise<StepResult> {
+    const state = initial();
+    try {
+      return await this.#monitor.during(async () => {
+        try {
+          await perform(state);
+          return state;
+        } catch (e) {
+          return this.#interrupted(e, state, cmd, binding);
+        }
+      });
+    } catch (error) {
+      return { ...initial(), error: summary(error), steps_completed: state.steps_completed };
+    }
+  }
   get #unsafe() {
     return this.expired || this.unverified || this.stopped;
   }
   async #interrupted(e: unknown, prior: StepResult, cmd: Act, binding?: Binding) {
+    if (this.undrained) throw e;
     let result = prior;
     if (e instanceof HealthError || this.#unsafe) {
       const stop_screenshot = await this.#stopped(cmd);
@@ -297,19 +346,18 @@ export class LivePage {
     if (data.tabs.length) result.tabs = data.tabs;
     return data;
   }
-  async #finish(
+  #finish(
     result: StepResult,
     binding: Binding | undefined,
     journey: JourneyStep[] | undefined,
     count: number,
   ) {
     this.#view.end();
-    if (this.#monitor.pendingDialogs) await this.#monitor.pendingDialogs;
     if (binding && !binding.claimed && !this.#unsafe && !this.blockedByDialog) return;
     const data = this.#receipt(result, binding);
     if (result.snapshot && (result.error || data.errors.length || data.dialogs.length || data.tabs.length))
       result.snapshot = this.#view.expandPartial(result.snapshot);
-    if (!this.#unsafe) {
+    if (!this.#unsafe && !this.undrained) {
       const { details, dropped, raw } = data;
       binding?.diagnostics?.({ details, dropped, raw });
       if (journey?.length === count && (!result.error || result.check_failed)) binding?.recorded?.(journey);
@@ -336,6 +384,7 @@ export class LivePage {
   }
   async #dispatch(step: Step, cmd: Act, journey?: JourneyStep[]) {
     const observation = await this.#view.step(step, journey);
+    this.#connected();
     if (!cmd.burst) await this.#monitor.settle();
     await this.#monitor.dialogMatched();
     await this.#ready();
@@ -351,7 +400,7 @@ export class LivePage {
           else learned(result, commit());
         }
       } catch (e) {
-        if (e instanceof HealthError) throw e;
+        if (this.undrained || e instanceof HealthError) throw e;
         halt(result, step, this.#view.sent, e);
       }
       if (result.error) break;

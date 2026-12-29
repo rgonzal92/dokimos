@@ -1,6 +1,11 @@
-import type { Dialog } from "playwright-core";
-import { fence, mask } from "../../core/sanitize.ts";
-import { bounded } from "../_timeout.ts";
+import type { Dialog, Page } from "playwright-core";
+import { clean, fence, mask } from "../../core/sanitize.ts";
+import { bounded, clock, dispatchWindow } from "../_timeout.ts";
+import { HealthError } from "./_health.ts";
+
+type Operation = { done: PromiseWithResolvers<void>; stop: PromiseWithResolvers<never> };
+const blocked =
+  "The browser did not confirm the dialog answer and is still blocked. Inspect the page, then close the browser or request shared release. Never replay.";
 
 type Expected = {
   accept: boolean;
@@ -20,6 +25,11 @@ function redact(text: string) {
 }
 export class Dialogs {
   #expected?: Expected;
+  readonly #page: Page;
+  readonly #clock: typeof clock;
+  #operation?: Operation;
+  #checking?: Promise<void>;
+  #blocked = false;
   #rows: string[] = [];
   readonly #pending = new Set<(confirmed: boolean) => void>();
   #drained?: PromiseWithResolvers<void>;
@@ -27,10 +37,62 @@ export class Dialogs {
   #issue?: "unconfirmed" | "mismatch" | "idle";
   readonly #count: (kind: string, text?: string) => void;
   readonly #idle: () => boolean;
-  constructor(limit: number, count: (kind: string, text?: string) => void, idle: () => boolean) {
+  constructor(
+    page: Page,
+    limit: number,
+    count: (kind: string, text?: string) => void,
+    idle: () => boolean,
+    time = clock,
+  ) {
+    this.#page = page;
+    this.#clock = time;
     this.#limit = limit;
     this.#count = count;
     this.#idle = idle;
+  }
+  get undrained() {
+    return this.#blocked ? blocked : "";
+  }
+  requireReady() {
+    if (this.#blocked) throw new HealthError(blocked);
+  }
+  get settling() {
+    return this.pending ? this.pending.then(() => this.#checking) : this.#checking;
+  }
+  async during<T>(work: () => Promise<T>) {
+    if (this.#checking) await this.#checking;
+    this.requireReady();
+    const operation = { done: Promise.withResolvers<void>(), stop: Promise.withResolvers<never>() };
+    this.#operation = operation;
+    let value: T;
+    try {
+      value = await Promise.race([work(), operation.stop.promise]);
+    } finally {
+      this.#operation = undefined;
+      operation.done.resolve();
+      if (!this.#blocked && this.pending) await this.pending;
+      if (this.#checking) await this.#checking;
+    }
+    this.requireReady();
+    return value;
+  }
+  #failed(page: Page) {
+    if (this.#blocked || this.#checking) return;
+    this.#checking = this.#drain(page, this.#operation).finally(() => {
+      this.#checking = undefined;
+    });
+  }
+  async #drain(page: Page, operation?: Operation) {
+    const end = this.#clock.now() + dispatchWindow;
+    const active = Promise.all([operation?.done.promise, page.isClosed() || page.evaluate(() => true)]);
+    try {
+      await bounded(active, dispatchWindow, undefined, this.#clock);
+    } catch {
+      const remaining = Math.ceil(end - this.#clock.now());
+      if (remaining > 0) await this.#clock.sleep(remaining);
+      this.#blocked = true;
+      operation?.stop.reject(new HealthError(blocked));
+    }
   }
   expect(rule?: string | null) {
     const [action, ...text] = rule?.split("=") ?? [];
@@ -66,7 +128,7 @@ export class Dialogs {
     if (!this.#drained) {
       const drained = Promise.withResolvers<void>();
       this.#drained = drained;
-      void bounded(drained.promise, this.#limit).catch(() => {
+      void bounded(drained.promise, this.#limit, undefined, this.#clock).catch(() => {
         if (this.#drained === drained) this.#expire();
       });
     }
@@ -98,11 +160,13 @@ export class Dialogs {
       this.#count(idle ? `unassigned_${kind}` : kind, kind === "dialog" ? `dialog ${type}` : "");
       if (!confirmed) {
         this.#issue = idle || this.#issue === "idle" ? "idle" : "unconfirmed";
+        this.#failed(dialog.page() ?? this.#page);
         return;
       }
       if (expected && !met) this.#issue ??= "mismatch";
       if (index < 20) {
-        const text = redact(reply ? message.replaceAll(reply, "[masked]") : message);
+        const text =
+          reply && fold(clean(message)).includes(fold(clean(reply))) ? "[masked]" : redact(message);
         this.#rows[index] = fence(`${prefix} ${accept ? "accepted" : "dismissed"}: ${text}`);
       }
     });
@@ -116,7 +180,7 @@ export class Dialogs {
   }
   async appeared() {
     if (this.#expected?.state !== "open") return false;
-    return bounded(this.#expected.shown.promise, this.#limit).then(
+    return bounded(this.#expected.shown.promise, this.#limit, undefined, this.#clock).then(
       () => true,
       () => false,
     );

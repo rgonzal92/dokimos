@@ -170,6 +170,12 @@ class Owner {
     requireNative(cfg);
     return cfg;
   }
+  async #ready(tabs: Tabs, cfg: Config) {
+    if (!tabs.profile?.matches(cfg)) throw new HostError(BLOCKED);
+    const blocked = await tabs.availability();
+    if (blocked) throw new HostError(blocked);
+    if (!this.#active()) throw new HostError(LOST);
+  }
   async #perform(client: Wire, req: Request) {
     const budget = req.action === "login" ? new Login(req.remaining) : undefined;
     if (budget) client.socket.once("close", budget.cancel);
@@ -181,8 +187,7 @@ class Owner {
       if (client.abandoned) throw new HostError(LOST);
       this.#tabs ??= await this.#open(cfg, notice, budget);
       const tabs = this.#tabs;
-      if (!tabs.profile?.matches(cfg)) throw new HostError(BLOCKED);
-      if (client.abandoned || this.#stopping) throw new HostError(LOST);
+      await this.#ready(tabs, cfg);
       if (req.action === "status" || budget) return await this.#auth(tabs, cfg, notice, budget);
       if (!this.#attached) {
         this.#attached = client;

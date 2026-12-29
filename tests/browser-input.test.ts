@@ -136,15 +136,19 @@ test.each([
   expect(result).toMatchObject({ ok: false, steps_completed: 1, halted: "unsent" });
 });
 
-test.each(["queueMicrotask(()=>other.focus())", "this.onbeforeinput=()=>other.focus()"])(
-  "a later fill never redirects the edit during focus or validation (%s)",
-  async (handler) => {
-    const { send, hits } = await site(paired(`onfocus="${handler}"`));
-    const result = await send([{ ...fill, target: street }, fill]);
-    expect(hits).toEqual(["/items", "/input-other"]);
-    expect(result).toMatchObject({ ok: false, steps_completed: 1 });
-  },
-);
+test.each([
+  "queueMicrotask(()=>other.focus())",
+  "this.onbeforeinput=()=>other.focus()",
+  "history.pushState(null,'','/log-in')",
+  "location.hash='#/other'",
+  "this.onbeforeinput=()=>history.pushState(null,'','/other')",
+  "this.onbeforeinput=()=>queueMicrotask(()=>location.hash='#/other')",
+])("a later fill never redirects the edit during focus or validation (%s)", async (handler) => {
+  const { send, hits } = await site(paired(`onfocus="${handler}"`));
+  const result = await send([{ ...fill, target: street }, fill]);
+  expect(hits).toEqual(["/items", "/input-other"]);
+  expect(result).toMatchObject({ ok: false, steps_completed: 1 });
+});
 
 test.each([
   ["date", "2025-17-24", "2020-01-02", false],
@@ -273,4 +277,63 @@ test("a filled range field can still receive Tab to leave the control", async ()
   const result = await send([{ ...fill, target: "role:slider:Speed", value: "20" }, press("Tab")]);
   expect(result.ok).toBe(true);
   expect(hits).toEqual(["/items", "/input", "/key", "/next"]);
+});
+
+test.each(["?view=one", "/other", "#/other"])(
+  "a later framed edit rechecks the parent address %s",
+  async (url) => {
+    const { send, hits, view } = await site(
+      "<input aria-label=Street><iframe src=/frame></iframe>",
+      `<input aria-label=Town onfocus="parent.history.pushState(null,'','${url}')" oninput="fetch('/input')">`,
+    );
+    const scope = view?.match(/(f\d+) iframe/)?.[1];
+    expect(scope).toBeDefined();
+    const result = await send([
+      { ...fill, target: street },
+      { ...fill, scope },
+    ]);
+    const allowed = url.startsWith("?");
+    expect(hits).toEqual(allowed ? ["/items", "/frame", "/input"] : ["/items", "/frame"]);
+    expect(result).toMatchObject({ ok: allowed, steps_completed: allowed ? 2 : 1 });
+  },
+);
+
+test.each([
+  ['onbeforeinput="other.focus()"', [fill]],
+  ['onbeforeinput="queueMicrotask(()=>other.focus())"', [fill]],
+  ['onfocus="this.onbeforeinput=()=>other.focus()"', [fill]],
+  ['onfocus="window.onbeforeinput=()=>queueMicrotask(()=>other.focus())"', [fill]],
+  ['onfocus="document.onbeforeinput=()=>other.focus()"', [fill]],
+  ["onbeforeinput=\"location.hash='#/other'\"", [fill]],
+  ["onbeforeinput=\"this.setAttribute('aria-label','Other')\"", [fill]],
+  ['onkeydown="queueMicrotask(()=>other.focus())"', [press("x", town)]],
+  ['onkeypress="other.focus()"', [press("x", town)]],
+  ['onfocus="window.onkeydown=()=>other.focus()"', [press("Enter", town)]],
+  ['onkeydown="other.focus()"', [fill, press("Enter")]],
+  ['onkeydown="other.focus()"', [fill, press("Enter", town)]],
+  ['onkeydown="other.focus()"', [{ ...fill, value: "" }]],
+] satisfies [string, Input["steps"]][])(
+  "a redirect during native delivery stops the default action (%s, %j)",
+  async (handler, steps) => {
+    const { send, hits, db } = await site(
+      `${paired(handler)}<button onclick="fetch('/later')">Next</button>`,
+    );
+    const result = await send([...steps, { op: "click", target: "role:button:Next" }]);
+    const completed = steps.length - 1;
+    expect(hits.filter((hit) => !hit.startsWith("/key-"))).toEqual(
+      completed ? ["/items", "/input-town"] : ["/items"],
+    );
+    expect(hits).not.toContain("/key-other");
+    expect(result).toMatchObject({ ok: false, steps_completed: completed });
+    expect(readRun(db, "trial").at(-1)).toMatchObject({ kind: "observation", error: "execution", completed });
+  },
+);
+
+test("changing only the query while editing still allows the intended native submission", async () => {
+  const { send, hits } = await site(`<form action="/items">
+    <input name=town aria-label=Town onbeforeinput="history.pushState(null,'','?editing')">
+  </form>`);
+  const result = await send([fill, press("Enter")]);
+  expect(result).toMatchObject({ ok: true, steps_completed: 2 });
+  expect(hits).toEqual(["/items", "/items?town=East"]);
 });

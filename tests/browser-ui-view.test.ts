@@ -36,7 +36,13 @@ afterAll(async () => {
   server.close();
   await browser?.close();
 });
-async function live(html: string, extra = "", settle = async () => {}) {
+async function live(
+  html: string,
+  extra = "",
+  settle = async () => {},
+  check = async () => {},
+  clock?: { sleep: (ms: number) => Promise<void> },
+) {
   const root = mkdtempSync(join(tmpdir(), "ui-view-"));
   mkdirSync(join(root, ".dokimos"), { mode: 0o700 });
   const path = join(root, ".dokimos", "config.toml");
@@ -46,7 +52,7 @@ async function live(html: string, extra = "", settle = async () => {}) {
   const page = await browser.newPage();
   page.setDefaultTimeout(1500);
   let count = 0;
-  const view = new View(page, config(), db, () => ++count, { settle, config, check: async () => {} });
+  const view = new View(page, config(), db, () => ++count, { settle, config, check, clock });
   onTestFinished(async () => {
     await view.close();
     await page.close();
@@ -343,6 +349,66 @@ test("a later fill preserves focus, never blurs on batch boundaries and refuses 
   await run([{ op: "click", target: "role:button:Save" }]);
   expect(await page.title()).toBe("1");
 });
+test("a stopped click cannot resume scrolling the page while the button is covered", async () => {
+  let stopped = false;
+  const { page, run } = await live(
+    '<div style="height:4000px"></div><button>Next</button><div style="height:4000px"></div><div style="position:fixed;inset:0;background:silver"></div>',
+    "",
+    undefined,
+    async () => {
+      if (stopped) throw new Error("Session blocked");
+    },
+    {
+      async sleep() {
+        if (stopped) throw new Error("Continued positioning");
+        expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+        stopped = true;
+        await page.evaluate(() => scrollTo(0, 0));
+      },
+    },
+  );
+  await expect(run([{ op: "click", target: "role:button:Next" }])).rejects.toThrow("Session blocked");
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+});
+test.each(["label", "heading", "parent", "role"])(
+  "a later fill keeps its original %s through the last health check",
+  async (change) => {
+    let ready = false;
+    const { view, page, run } = await live(
+      '<h2>North</h2><input aria-label=Town><div><input aria-label=Street oninput="document.title=1"></div>',
+      "",
+      undefined,
+      async () => {
+        if (!ready) return;
+        await page
+          .locator("input")
+          .last()
+          .evaluate((el, change) => {
+            if (change === "label") el.setAttribute("aria-label", "Other");
+            if (change === "heading") document.querySelector("h2")?.replaceChildren("South");
+            if (change === "parent") document.body.append(el);
+            if (change === "role") el.setAttribute("role", "searchbox");
+          }, change);
+      },
+    );
+    const target = "role:textbox:Street";
+    const edit = view.withBinding(
+      async (step) => {
+        ready = step.target === target;
+      },
+      async () => {
+        await run([
+          { op: "fill", target: "role:textbox:Town", value: "West" },
+          { op: "fill", target, value: "East" },
+        ]);
+      },
+    );
+    await expect(edit).rejects.toThrow(/Snapshot/);
+    expect(await page.locator("input").first().inputValue()).toBe("West");
+    expect(await page.locator("input").last().inputValue()).toBe("");
+    expect(await page.title()).toBe("");
+  },
+);
 test("a later fill with a beforeinput validator needs a fresh Snapshot before either write", async () => {
   const { run, page } = await live(
     '<input aria-label="Name"><input aria-label="Tag" onbeforeinput="return false">',

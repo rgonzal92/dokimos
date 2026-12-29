@@ -277,6 +277,7 @@ export async function execute(
   workspace: string,
   elapsed = () => performance.now(),
 ) {
+  if (live.undrained) return refusal(live.undrained);
   try {
     const { db, close } = runLedger(workspace);
     try {

@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type Browser, chromium } from "playwright-core";
@@ -24,7 +25,12 @@ const buttons = `<button onclick="if(prompt('Rename 12345678?', 'private value')
 const next = { op: "click", target: "role:button:Next" } as const;
 const rename = { op: "click", target: "role:button:Rename", dialog: "accept=rename" } as const;
 
-async function trial(receipt: () => Promise<void>, settings = "", active = () => true) {
+async function trial(
+  receipt: () => Promise<void>,
+  settings = "",
+  active = () => true,
+  intercept?: (release: () => Promise<void>) => Promise<void>,
+) {
   const { workspace, db, hits, decision, batch } = await recordedRun(
     (req, res) => {
       if (req.url === "/slow") return setTimeout(() => res.end(), 400);
@@ -38,13 +44,18 @@ async function trial(receipt: () => Promise<void>, settings = "", active = () =>
   );
   const cfg = loadConfig(join(workspace, ".dokimos/config.toml"));
   const map = connectMap(join(workspace, ".dokimos/map.db"));
-  const page = await browser.newPage();
+  const owner = cfg.browser.shared
+    ? await chromium.launch({ executablePath: browserPath, headless: false })
+    : browser;
+  const page = await owner.newPage();
   const answers: string[] = [];
   page.context().on("dialog", (dialog) => {
+    const dismiss = dialog.dismiss.bind(dialog);
     for (const kind of ["accept", "dismiss"] as const) {
       const respond = dialog[kind].bind(dialog);
       dialog[kind] = async (value?: string) => {
         answers.push(kind);
+        if (intercept) return intercept(dismiss);
         await respond(value);
         await receipt();
         hits.push("confirmed");
@@ -56,6 +67,7 @@ async function trial(receipt: () => Promise<void>, settings = "", active = () =>
   onTestFinished(async () => {
     await live.close();
     await page.close();
+    if (owner !== browser) await owner.close();
     map.close();
   });
   await page.goto(`${cfg.app.base_url}/items`);
@@ -69,6 +81,7 @@ async function trial(receipt: () => Promise<void>, settings = "", active = () =>
   };
   const another = { plan: [decision(2), { ...batch(2), record: "item2" }] };
   return {
+    workspace,
     live,
     page,
     map,
@@ -349,15 +362,22 @@ test("losing the window during an answer preserves the earlier click and waits f
   expect(journal().at(-1)).toMatchObject({ completed: 1, error: "execution", dialogs: result.dialogs });
 }, 15000);
 
-test("a prompt cannot disclose its suggested value by repeating it in the message", async () => {
-  const { page, send, journal } = await trial(async () => {});
-  await page.getByRole("button", { name: "Rename" }).evaluate((button) => {
-    button.setAttribute("onclick", "prompt('Rename private value?', 'private value')");
-  });
-  const result = await send([rename]);
-  expect(result.dialogs?.[0]).toContain("prompt accepted:");
-  expect(JSON.stringify([result, journal()])).not.toContain("private value");
-});
+test.each(["private value", "private   value", "private\n value"])(
+  "a prompt cannot disclose its suggested value after cleaning %j",
+  async (message) => {
+    const { page, send, journal, hits } = await trial(async () => {});
+    await page.getByRole("button", { name: "Rename" }).evaluate((button, message) => {
+      if (!(button instanceof HTMLButtonElement)) throw new Error();
+      button.onclick = () => {
+        if (prompt(`Rename ${message}?`, "private value") === "private value") void fetch("/kept");
+      };
+    }, message);
+    const result = await send([rename]);
+    expect(hits).toContain("/kept");
+    expect(result.dialogs?.[0]).toContain("prompt accepted:");
+    expect(JSON.stringify([result, journal()])).not.toContain("private value");
+  },
+);
 
 test("disconnect during a pending reply cannot issue a new Snapshot ID", async () => {
   let active = true;
@@ -374,4 +394,156 @@ test("disconnect during a pending reply cannot issue a new Snapshot ID", async (
   const result = await live.execute(parse(snapshot, {}));
   expect(result.error).toContain("disconnected");
   expect(live.newest).toBe(first);
+});
+
+test.each(["timeout", "reject", "validation", "direct", "first", "native", "key"])(
+  "a still-open dialog during %s locks the only receipt before the fixture releases it",
+  async (kind) => {
+    const shown = Promise.withResolvers<() => Promise<void>>();
+    const late = Promise.withResolvers<void>();
+    const { page, live, send, map, journal, answers, hits, another } = await trial(
+      async () => {},
+      "",
+      undefined,
+      async (release) => {
+        shown.resolve(release);
+        if (kind === "timeout") return late.promise;
+        throw new Error("lost");
+      },
+    );
+    const direct = kind === "direct";
+    const handler =
+      kind === "key"
+        ? "this.onkeydown=()=>alert(1)"
+        : ["validation", "native"].includes(kind)
+          ? "this.onbeforeinput=()=>alert(1)"
+          : "alert(1)";
+    await page.setContent(`<input aria-label=Street autofocus>
+      <input type=${direct ? "date" : "text"} id=town aria-label=Town onfocus="${handler}" oninput="fetch('/changed')">
+      ${buttons}`);
+    const preceding: Input["steps"] = ["first", "native", "key"].includes(kind)
+      ? []
+      : [{ op: "fill", target: "role:textbox:Street", value: "West" }];
+    const work = send([
+      ...preceding,
+      kind === "key"
+        ? { op: "press", target: "css:#town", value: "x" }
+        : { op: "fill", target: "css:#town", value: direct ? "2025-02-01" : "East", save_as: "town" },
+      next,
+    ]);
+    const release = await Promise.race([shown.promise, work.then(() => undefined)]);
+    if (!release) throw new Error("The intended dialog never appeared");
+    let saved: ReturnType<typeof journal>;
+    try {
+      const result = await Promise.race([work, delay(kind === "timeout" ? 5300 : 1500).then(() => null)]);
+      expect(result).toMatchObject({
+        ok: false,
+        steps_completed: preceding.length,
+        dialogs: [expect.stringContaining("answer unconfirmed")],
+      });
+      expect(result?.error).toMatch(/Inspect.*Never replay/);
+      expect(result?.halted).toBeUndefined();
+      saved = journal();
+      expect(saved.map((row) => row.kind)).toEqual(["start", "decision", "batch", "began", "observation"]);
+      expect(saved.at(-1)).toMatchObject({
+        error: "execution",
+        completed: preceding.length,
+        dialogs: result?.dialogs,
+      });
+      expect(answers).toEqual(["dismiss"]);
+      expect((await live.execute(parse(snapshot, {}))).error).toMatch(/Inspect/);
+    } finally {
+      await release();
+      late.resolve();
+      await work;
+    }
+    live.drain("client changed");
+    expect((await send([next], another)).ok).toBe(false);
+    expect((await live.execute(parse(snapshot, {}))).error).toMatch(/Inspect/);
+    expect(await page.locator("#town").inputValue()).toBe("");
+    expect(hits).toEqual(["/items"]);
+    expect(journal()).toEqual(saved);
+    expect(getLocator(map, locate(map, "/items")[1], "town")).toBeUndefined();
+  },
+  12000,
+);
+
+test.each([false, true])(
+  "a blocked page cannot be borrowed or replaced after a client handoff (shared %s)",
+  async (shared) => {
+    const shown = Promise.withResolvers<() => Promise<void>>();
+    const { page, live, journal, send, hits, answers } = await trial(
+      async () => {},
+      shared ? "shared=true\nheadless=false" : "",
+      undefined,
+      async (release) => {
+        shown.resolve(release);
+        throw new Error("failed before release");
+      },
+    );
+    const before = journal();
+    const suspended = page.evaluate(() => alert("Between clients"));
+    const release = await shown.promise;
+    try {
+      live.drain("handed off");
+      const blocked = await live.availability();
+      expect(blocked).toMatch(/Inspect.*release.*Never replay/);
+      await expect(live.withManagedTab(() => page.evaluate(() => fetch("/borrowed")))).rejects.toThrow(
+        /Inspect/,
+      );
+      expect((await send([next])).error).toBe(blocked);
+      expect((await live.execute(parse(snapshot, {}))).error).toBe(blocked);
+      expect(() => live.boot()).toThrow(/Inspect/);
+      expect(live.newest).toBe("");
+    } finally {
+      await release();
+      await suspended;
+    }
+    expect(answers).toEqual(["dismiss"]);
+    expect(hits).toEqual(["/items"]);
+    expect(journal()).toEqual(before);
+    expect(await live.availability()).toMatch(/Inspect/);
+  },
+);
+
+test("shutdown during an idle failed answer skips a pinned field's blocked cleanup", async () => {
+  const shown = Promise.withResolvers<() => Promise<void>>();
+  const { workspace, live, page, answers } = await trial(
+    async () => {},
+    "",
+    undefined,
+    async (release) => {
+      shown.resolve(release);
+      throw new Error("failed before release");
+    },
+  );
+  appendFileSync(
+    join(workspace, ".dokimos/config.toml"),
+    `
+[field_state]
+frame_origin="${new URL(page.url()).origin}"
+route="/items"
+group="items"
+row="item"
+field="qty"
+position=1
+`,
+  );
+  await page.setContent(
+    '<div data-testid="items"><div data-testid="item"><input type="number" aria-label="Count" data-testid="qty"></div></div>',
+  );
+  const snapshotResult = await live.execute(parse(snapshot, {}));
+  expect(snapshotResult.text).toContain("spinbutton Count");
+  const suspended = page.evaluate(() => alert("Closing"));
+  const release = await shown.promise;
+  const closing = live.close();
+  try {
+    expect(await Promise.race([closing, delay(3500).then(() => "stalled")])).toBeUndefined();
+    expect(live.undrained).toMatch(/Inspect/);
+  } finally {
+    await release();
+    await suspended;
+    await closing;
+  }
+  expect(answers).toEqual(["dismiss"]);
 });

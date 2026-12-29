@@ -35,7 +35,14 @@ export function destination(page: Page, step: Step, cfg: Config) {
   if (!allowed(cfg.app, dest)) throw new UiError(blocked);
   return dest;
 }
-export async function navigate(page: Page, step: Step, cfg: Config, options: Options, send = () => {}) {
+export async function navigate(
+  page: Page,
+  step: Step,
+  cfg: Config,
+  options: Options,
+  send: () => void,
+  verify?: (step: Step, destination: string) => Promise<unknown>,
+) {
   const dest =
     step.op === "goto"
       ? destination(page, step, cfg)
@@ -43,6 +50,7 @@ export async function navigate(page: Page, step: Step, cfg: Config, options: Opt
         ? await previous(page)
         : page.url();
   if (!allowed(cfg.app, dest)) throw new UiError(blocked);
+  if (verify) await verify(step, dest);
   await options.check();
   send();
   const waitUntil = "domcontentloaded";
