@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -504,4 +512,36 @@ test("a dynamic HTTP verb and a mutation sharing a query name never imply a veri
   } finally {
     db.close();
   }
+});
+
+test("the size limit is inclusive and a skipped route is removed until the source shrinks", () => {
+  const { run, root, file } = sample();
+  const limit = 32 * 1024 * 1024;
+  file("data.json", "");
+  truncateSync(join(root, "data.json"), limit);
+  const before = run();
+  expect(before.pages).toBe(1);
+  expect(before.warnings.map((w) => w.reason).join()).not.toContain("32 MiB");
+  truncateSync(join(root, "order.tsx"), limit + 1);
+  const skipped = run();
+  expect(skipped.pages).toBe(0);
+  expect(skipped.warnings).toContainEqual(
+    expect.objectContaining({ path: "order.tsx", reason: expect.stringContaining("32 MiB") }),
+  );
+  file("order.tsx", 'export const views = <Route path="/again" element={<Edit/>} />;');
+  expect(run().pages).toBe(1);
+});
+test("a file growing past the limit during validation still reports a change", () => {
+  const { path, root, repos } = sample();
+  let listings = 0;
+  const result = syncMap(path, repos, {
+    git(_cwd, op) {
+      if (op !== "ls-files") return "";
+      if (++listings === 2) truncateSync(join(root, "order.tsx"), 32 * 1024 * 1024 + 1);
+      return "order.tsx\0";
+    },
+  });
+  expect(result.warnings).toContainEqual(
+    expect.objectContaining({ path: "order.tsx", reason: expect.stringContaining("changed during sync") }),
+  );
 });

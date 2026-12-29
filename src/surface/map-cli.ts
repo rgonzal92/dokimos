@@ -5,6 +5,7 @@ import { fence, isPrivate, shown } from "../core/sanitize.ts";
 import { readMap } from "../store/codemap/lookup.ts";
 import { declarations, publishDeclarations } from "../store/codemap/lookup-grants.ts";
 import { RefreshConflict, verifiedGeneration } from "../store/codemap/publish.ts";
+import { oversizedFile } from "../store/codemap/types.ts";
 import { connectLedger } from "../store/db.ts";
 import { lookupMap } from "./map-lookup.ts";
 
@@ -43,9 +44,19 @@ function sourceReport(result: Sync, detailed: boolean) {
 }
 function warningReport({ sources, warnings }: Sync) {
   const notes = new Map<string, number>();
+  const skipped: string[] = [];
+  let extra = 0;
   const indexes = new Map(sources.map(({ id }, i) => [id, i + 1]));
   for (const { repo, reason, path } of warnings) {
     if (reason === "Gap: repository unavailable") continue;
+    if (reason === oversizedFile) {
+      if (skipped.length < 20)
+        skipped.push(
+          `Note: Source ${indexes.get(repo)} (${shown(repo)}) ${shown(path)} — ${reason.slice(6)}`,
+        );
+      else extra++;
+      continue;
+    }
     const label = reason.startsWith("Note: ") ? "Note" : "Gap";
     const text = isPrivate(reason)
       ? "[withheld]"
@@ -59,7 +70,9 @@ function warningReport({ sources, warnings }: Sync) {
   }
   const heading = [...notes].slice(0, 20).map(([key, n]) => `${key}=${n}`);
   if (notes.size > 20) heading.push("Gap: Additional warning groups omitted. Use map unresolved --source.");
-  return heading;
+  if (extra)
+    skipped.push(`Note: ${extra} more oversized paths omitted. Use map unresolved --source N --files.`);
+  return [...skipped, ...heading];
 }
 export async function refresh({ full = false, detailed = false, json = false } = {}) {
   const { map, ledger } = paths();

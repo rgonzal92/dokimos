@@ -24,6 +24,9 @@ Without arguments refresh the map.
    Report the Generation, rejected declarations and counts by source in configuration order. List offline sources and `not indexed` Gaps as Gaps. A `not indexed` Note covers files such as documents and build scripts. Explain omitted sources and show unresolved counts by extension and reason.
    The first 20 sources get summaries. Up to 21 warning groups fit. Beyond that, report the first 20
    and the visible and omitted totals for each kind. The header adds `unresolved` and `alias` into `warnings`.
+   Keep sources with oversized files. Report the skipped paths as Notes.
+   For omitted paths use `map unresolved --source N --files`. Keep a Gap
+   if the check depends on a skipped file.
    Report each `excluded target` Note with its import count. The target exists outside the index. These imports are not in the totals.
    Report each `skipped in build folders` Note and any `(partial count)`. The map leaves out those source files.
    Report each `navigation URL not readable` Gap. Dokimos could not read those test addresses from the code, so their routes are not linked.

@@ -35,7 +35,12 @@ export function packetPages(map: Lookup, target: string, details: boolean) {
   concerns(map, [...reached, ...rest]);
   const more = hits.slice(limit).map((h) => shownPattern(h.route));
   if (more.length) map.gaps.add(`Affected Pages not shown (${more.length}). Use Impact.`);
-  if (!pages.length) map.gaps.add("No matching Page. Try Find or Trace.");
+  if (!pages.length)
+    map.gaps.add(
+      target.startsWith("/")
+        ? "No matching Page for this address. For an embedded app, look up its module route separately."
+        : "No matching Page. Try Find or Trace.",
+    );
   return { generation: map.generation, pages, general, more, gaps: [...map.gaps].map((g) => `Gap: ${g}`) };
 }
 

@@ -41,6 +41,13 @@ fit the remaining budget. If you cannot bound a read, leave a Gap.
 
 ## Missing ticket screens
 
+A shell address can be unmapped even when a module Page is indexed. If a
+frame displays the requested screen, use a verified module route or pattern
+in a separate `map_query` with `mode="context"` and the same `plan_id`.
+Check the Generation and count this lookup against the shared budget.
+Keep any unverified connection as a Gap. A missing shell match alone
+does not establish that a source is missing.
+
 If Affected Views covers the named screens and critical behaviors,
 spend zero extra lookups. Otherwise start with at most one of the existing lookups
 for the highest-risk omission.

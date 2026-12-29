@@ -35,9 +35,11 @@ function compact(result: StepResult) {
   const keep = new Set(["ok", "steps_completed", "current_url", "errors_observed", "evidence"]);
   const cache = result.cache.filter(([, outcome]) => outcome !== "reused");
   const body = Object.fromEntries(
-    Object.entries({ ...result, cache }).filter(
-      ([k, v]) => keep.has(k) || (v != null && v !== false && (!Array.isArray(v) || v.length)),
-    ),
+    Object.entries({
+      ...result,
+      cache,
+      matched_route: result.route_status ? null : result.matched_route,
+    }).filter(([k, v]) => keep.has(k) || (v != null && v !== false && (!Array.isArray(v) || v.length))),
   );
   return content(JSON.stringify(body), !result.ok || !!result.unattempted?.length);
 }

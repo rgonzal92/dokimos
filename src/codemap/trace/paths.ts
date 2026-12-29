@@ -115,7 +115,9 @@ export function impact(map: Lookup, target: string) {
   if (target.startsWith("/") && !hits.length) {
     const saved = map.page(target);
     if (saved) {
-      map.gaps.add("Saved Page has no source declaration. Check nested routes or refresh.");
+      map.gaps.add(
+        "Saved Page has no source declaration. For an embedded app, look up its module route separately.",
+      );
       hits.unshift({ ...saved, reason: "saved Page", path: [] });
     }
   }
