@@ -157,3 +157,42 @@ test("setup rejects data aliases and locations that would let the project modify
     expect(() => setup([dir, app, "--check"])).toThrow();
   }
 });
+
+test.for([
+  ["npm error code E404", "E404", "not found"],
+  ["npm ERR! code E401", "E401", "authentication"],
+  ["npm error code ENOTFOUND", "ENOTFOUND", "network"],
+  ["npm error code ESECRET42", "", "registry"],
+] as const)(
+  "the launcher reports only safe install details for %s",
+  ([line, code, hint], { onTestFinished }) => {
+    const root = mkdtempSync(join(tmpdir(), "dokimos-install-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const data = join(root, "private");
+    const project = join(root, "app");
+    mkdirSync(project);
+    const hash = setup([data, project, "--check"]).split(" ")[1] ?? "";
+    writeFileSync(
+      join(root, "npm"),
+      `#!/bin/sh
+echo 'private stdout'
+echo '${line}' >&2
+echo 'https://private.invalid/test?token=secret' >&2
+exit 17
+`,
+      { mode: 0o700 },
+    );
+    const call = spawnSync(process.execPath, ["src/surface/launch.ts", data, project, "--install", hash], {
+      encoding: "utf8",
+      env: { PATH: root, HOME: root },
+      timeout: 20000,
+    });
+    expect(call.status).toBe(1);
+    expect(call.stderr).toContain("npm could not install");
+    expect(call.stderr).toContain("exit 17");
+    if (code) expect(call.stderr).toContain(code);
+    expect(call.stderr).toContain(hint);
+    expect(call.stdout + call.stderr).not.toMatch(/private|https|token|secret/i);
+    expect(readdirSync(data)).toEqual([]);
+  },
+);

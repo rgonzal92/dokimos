@@ -114,12 +114,12 @@ export function readTicket(key: string, jira: Jira, paste?: string | null, optio
   const fields = ["summary", "description", "comment", "issuetype", "status", "resolution"];
   if (field.test(jira.acceptance_criteria_field)) fields.push(jira.acceptance_criteria_field);
   if (options.full) fields.push("issuelinks");
-  const { raw, reason } = call(
+  const { raw, reason, sandboxed } = call(
     ["jira", "workitem", "view", key, "--json", "--fields", fields.join(",")],
     jira.ticket_timeout_seconds,
     options.run,
   );
-  if (raw === undefined) return failure(reason);
+  if (raw === undefined) return failure(sandboxed ? `acli jira workitem view, ${reason}` : reason);
   try {
     return parse(raw, jira, key, options);
   } catch {

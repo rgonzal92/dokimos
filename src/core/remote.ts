@@ -76,21 +76,49 @@ function command(tool: Tool, path: string, args: string[]) {
     ...args,
   ];
 }
+function diagnostic(stderr: Buffer) {
+  const text = stderr.toString("utf8", 0, 8192);
+  if (/^bwrap:/m.test(text)) return "ACLI_SANDBOX";
+  if (/read[ -]only file ?system|\bEROFS\b/i.test(text)) return "ACLI_READONLY";
+  if (/keyring|secret service|org\.freedesktop\.secrets|d-bus/i.test(text)) return "ACLI_KEYRING";
+  if (/unauthorized|forbidden|not authenticated|authentication failed|\bHTTP[ /\d.]* (401|403)\b/i.test(text))
+    return "ACLI_AUTH";
+  if (
+    /no such host|network is unreachable|connection (refused|reset)|dial tcp|i\/o timeout|temporary failure in name resolution/i.test(
+      text,
+    )
+  )
+    return "ACLI_NETWORK";
+  return "ACLI_FAILED";
+}
+export type AcliCode = ReturnType<typeof diagnostic>;
+function failed(code: AcliCode | "FAILED") {
+  return Object.assign(new Error("Command failed."), { code });
+}
+function invocation(tool: Tool, path: string, args: string[]) {
+  try {
+    const [binary, ...isolation] = bubblewrap({ network: true });
+    return { binary, flags: [...isolation, ...command(tool, path, args)] };
+  } catch (e) {
+    if (tool === "acli") throw failed("ACLI_SANDBOX");
+    throw e;
+  }
+}
 export function sandboxed(tool: Tool): Runner {
   return (args, timeoutMs) => {
     const path = installed(tool);
     if (!path) throw Object.assign(new Error("Missing command."), { code: "ENOENT" });
-    const [binary, ...isolation] = bubblewrap({ network: true });
-    const proc = spawnSync(binary, [...isolation, ...command(tool, path, args)], {
+    const { binary, flags } = invocation(tool, path, args);
+    const proc = spawnSync(binary, flags, {
       cwd: "/",
       env: {},
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", tool === "acli" ? "pipe" : "ignore"],
       timeout: Math.max(1, Math.floor(timeoutMs)),
       killSignal: "SIGKILL",
       maxBuffer: 4 * 1024 * 1024,
     });
     if (proc.error) throw proc.error;
-    if (proc.status !== 0) throw Object.assign(new Error("Command failed."), { code: "FAILED" });
+    if (proc.status !== 0) throw failed(tool === "acli" ? diagnostic(proc.stderr) : "FAILED");
     return new TextDecoder("utf8", { fatal: true }).decode(proc.stdout);
   };
 }
