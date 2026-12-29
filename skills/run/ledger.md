@@ -65,7 +65,7 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   replacement to keep the previous value. Set `"required":false` to clear it.
   Within each priority, automatic batches prefer required checks and checks
   linked to active Jira claims, then checks without full automation.
-  Required proposals stay in ticket scope and still need confirmation.
+  Required proposals stay in Ticket Scope and still need confirmation.
   The flag grants no permission to act.
   `shared`, `dependencies` and `fix_components` are arrays of ID strings.
   Omit them when empty. `fix_components` must be a subset of `dependencies`.
