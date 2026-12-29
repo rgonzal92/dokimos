@@ -86,23 +86,29 @@ function fromInventory(name: string, target: string, input: unknown, opts: Optio
 function routes(item: Item) {
   return [...new Set([item.page, ...item.also].filter(Boolean))].sort();
 }
-export function checkPlan(plan: Plan, input: unknown, proof: Proof = () => false) {
+export function compareInventory(plan: Plan, input: unknown, incomplete: boolean) {
   const { plan: current, enumIds } = fromInventory(plan.plan_id, plan.target, input, {
     build: plan.dokimos_build,
     now: plan.created_ms,
   });
   const remaining = new Map(current.obligations.map((row) => [row.id, row]));
+  const unchecked = new Set<string>();
   const changed = new Set<string>();
   for (const row of plan.obligations) {
     if (row.origin !== "map") continue;
     const found = remaining.get(row.id);
     remaining.delete(row.id);
-    if (!found || found.digest !== row.digest || digest(routes(row)) !== digest(routes(found)))
+    if (!found && incomplete) unchecked.add(row.id);
+    else if (!found || found.digest !== row.digest || digest(routes(row)) !== digest(routes(found)))
       changed.add(row.id);
   }
   for (const row of plan.obligations)
     if (row.parent && changed.has(row.parent) && !enumIds.has(row.id)) changed.add(row.id);
+  return { changed, unchecked, added: [...remaining.keys()], gaps: current.gaps };
+}
+export function checkPlan(plan: Plan, input: unknown, proof: Proof = () => false) {
+  const { changed, added, gaps } = compareInventory(plan, input, false);
   for (const row of plan.obligations) if (row.citation && !proof(row.citation)) changed.add(row.id);
   const stale = plan.cases.filter((c) => c.obligation_ids.some((k) => changed.has(k))).map((c) => c.id);
-  return { changed: [...changed], stale, added: [...remaining.keys()], gaps: current.gaps };
+  return { changed: [...changed], stale, added, gaps };
 }

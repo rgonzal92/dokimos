@@ -1,9 +1,10 @@
 import { hash } from "node:crypto";
+import { closeSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Database } from "better-sqlite3";
 import { loadConfig } from "../core/config.ts";
 import { pageRoute } from "../core/endpoints.ts";
-import { readRegular } from "../core/files.ts";
+import { openDirectory, openRegular, readRegular } from "../core/files.ts";
 import type { Citation } from "../core/plan/index.ts";
 import { checked, type Plan } from "../core/plan/index.ts";
 import { openDatabase, verifiedSnapshot } from "./_open.ts";
@@ -99,35 +100,54 @@ function asserted(db: Database, c: Citation) {
     return checks.some(([at, text]) => at === c.line && text === c.check);
   });
 }
-function current(workspace: string, db: Database, c: Citation) {
+function current(workspace: string, db: Database, c: Citation, diagnose: boolean) {
   const [repo, path, ...extra] = c.file.split(":");
-  if (!repo || !path || extra.length || !/^(?:[\w.-]+\/)*[\w.-]+\.[mc]?[tj]sx?$/.test(path)) return "";
+  if (!repo || !path || extra.length || !/^(?:[\w.-]+\/)*[\w.-]+\.[mc]?[tj]sx?$/.test(path)) return;
+  if (path.split("/").includes("..")) return;
   const root = loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true }).repos.find(
     (r) => r.id === repo,
   )?.root;
   const row = db
-    .prepare<[string, string], { root: string; digest: string }>(
-      "SELECT root,blake3_hash digest FROM indexed_files JOIN repos USING(repo_id) WHERE repo_id=? AND rel_path=?",
+    .prepare<[string, string], { root: string; digest: string | null }>(
+      "SELECT root,blake3_hash digest FROM repos LEFT JOIN indexed_files ON repos.repo_id=indexed_files.repo_id AND rel_path=? WHERE repos.repo_id=?",
     )
-    .get(repo, path);
-  if (!root || !row || resolve(workspace, root) !== row.root) return "";
-  const file = readRegular(join(row.root, path), { limit: 2_000_000, private: false });
-  return hash("sha256", file) === row.digest ? row.digest : "";
+    .get(path, repo);
+  if (!root || !row || resolve(workspace, root) !== row.root) return;
+  try {
+    const target = join(row.root, path);
+    if (!row.digest) {
+      if (diagnose) closeSync(openRegular(target));
+      return;
+    }
+    const file = readRegular(target, { limit: 2_000_000, private: false });
+    return hash("sha256", file) === row.digest ? row.digest : "changed";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    closeSync(openDirectory(row.root));
+    return "changed";
+  }
 }
-export function citations(workspace: string) {
-  const seen = new Map<string, string>();
-  return (c: Citation) => {
+export function citationStatus(workspace: string, diagnose = true) {
+  const seen = new Map<string, string | undefined>();
+  return (c: Citation): "current" | "changed" | "unchecked" => {
     try {
       const db = openDatabase(join(workspace, ".dokimos/map.db"), true);
       try {
-        if (!seen.has(c.file) && seen.size < 20) seen.set(c.file, current(workspace, db, c));
-        const hash = seen.get(c.file);
-        return !!hash && (c.revision === hash || c.revision === hash.slice(0, 16)) && asserted(db, c);
+        if (!seen.has(c.file) && seen.size < 20) seen.set(c.file, current(workspace, db, c, diagnose));
+        const digest = seen.get(c.file);
+        if (!digest) return "unchecked";
+        if (digest === "changed" || (c.revision !== digest && c.revision !== digest.slice(0, 16)))
+          return "changed";
+        return asserted(db, c) ? "current" : "unchecked";
       } finally {
         db.close();
       }
     } catch {
-      return false;
+      return "unchecked";
     }
   };
+}
+export function citations(workspace: string) {
+  const status = citationStatus(workspace, false);
+  return (c: Citation) => status(c) === "current";
 }

@@ -171,7 +171,10 @@ plan unchanged and cannot clear a Generation mismatch.
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans check "<plan>" --no-sync`
 Treat each listed Stale Case as in the report guide: keep its row and propose
 a replacement. Start a new plan only for a separately requested investigation. Trace the rule behind
-each case listed as not checked.
+each unchecked case before relying on it. Incomplete tickets or unavailable
+automation evidence can leave cases unchecked even when another change
+also makes them stale. If details are omitted, compare the saved cases and
+`plans "<plan>" --inventory` with the current ticket and Context Packet.
 
 ## Start
 
