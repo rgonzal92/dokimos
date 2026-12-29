@@ -92,9 +92,13 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   or give it a new decision before saving a final plan.
 - `automated` needs a `citation` with `page` (`app:/route`), `file`
   (`repo:path`), `line`, `revision`, `declaration` and `check`, as in
-  `${CLAUDE_PLUGIN_ROOT}/skills/run/preview.md`. Dokimos opens the test and
-  refuses a citation that is not current or is on another Page. It opens 20
-  files per save and lists the rest. `automated` never supplies a live verdict.
+  `${CLAUDE_PLUGIN_ROOT}/skills/run/preview.md`. Dokimos checks new citations
+  immediately and every automated decision on each `final: true` save or
+  confirmation of a final plan. Each command can check up to 20 test files.
+  If the Page, assertion or revision cannot be verified, nothing is saved.
+  Refresh the map or replace the decision with `plans save` before retrying.
+  Omitting `final` saves a draft that cannot start until finalized.
+  `automated` never supplies a live verdict.
 - **rest** applies to remaining `unknown` mapped rows, including reopened
   values. Limit it with `kinds` or `pages`. When a rule receives `uncovered`,
   `deferred` or `blocked`, its untouched suggestions get the same decision

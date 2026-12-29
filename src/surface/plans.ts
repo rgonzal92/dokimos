@@ -372,8 +372,8 @@ function existing(db: Database, [op, ...args]: string[], services: Services) {
   if (op === "start") return start(db, plan, args, services);
   const data = editRecord(plan, args);
   const merges: Merges = [];
-  const edited =
-    op === "save" ? update(plan, data, citations(process.cwd()), merges) : confirm(plan, data, merges);
+  const proof = citations(process.cwd());
+  const edited = op === "save" ? update(plan, data, proof, merges) : confirm(plan, data, merges, proof);
   savePlan(db, edited, plan);
   const reply = show(edited);
   if (!merges.length) return reply;
