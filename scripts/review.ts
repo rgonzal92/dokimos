@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { basename, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { HookEvent } from "./budget.ts";
 
 class Refusal extends Error {}
@@ -7,32 +7,33 @@ type Repo = { url: string; nameWithOwner: string; defaultBranchRef: { name: stri
 function read(cwd: string, cmd: string, ...args: string[]) {
   return execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: "pipe", timeout: 15000 }).trim();
 }
-function options(args: string[]) {
+function options(args: string[], merging: boolean) {
   const flags = new Map<string, string>();
   const rest = [];
+  const names: Record<string, string> = merging ? {} : { "-d": "--draft" };
   const known: Record<string, string> = {
     "-R": "--repo",
-    "-B": "--base",
-    "-H": "--head",
     "-b": "--body",
     "-t": "--title",
     "-F": "--body-file",
-    "-A": "--author-email",
-    "-m": "--message",
-    "-s": "--subject",
+    ...(merging ? { "-A": "--author-email" } : { "-B": "--base", "-H": "--head", "-m": "--milestone" }),
   };
-  const keys = new Set([...Object.values(known), "--match-head-commit"]);
+  const keys = new Set([...Object.values(known), "--subject", "--match-head-commit"]);
+  const switches = merging ? /^-[smrd](?=[^=])/ : /^-[dfew](?=[^=])/;
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i] ?? "";
-    const sep = arg.indexOf("=");
-    const key = sep >= 0 ? arg.slice(0, sep) : arg;
-    const name = Object.hasOwn(known, key) ? (known[key] ?? key) : key;
-    const value = sep >= 0 ? arg.slice(sep + 1) : "";
+    let arg = args[i] ?? "";
+    // Splits joined short options such as -sd.
+    for (; switches.test(arg); arg = `-${arg.slice(2)}`)
+      flags.set(names[arg.slice(0, 2)] ?? arg.slice(0, 2), "");
+    const short = known[arg.slice(0, 2)];
+    const sep = short || /^-\w=/.test(arg) ? 2 : arg.startsWith("--") ? arg.indexOf("=") : -1;
+    const name = short ?? (sep >= 0 ? arg.slice(0, sep) : arg);
+    const value = sep >= 0 ? arg.slice(sep).replace(/^=/, "") : "";
     if (keys.has(name)) {
-      const data = sep >= 0 ? value : args[++i];
+      const data = value || (short || sep < 0 ? args[++i] : "");
       if (!data) throw new Refusal("Check PR arguments.");
       flags.set(name, data);
-    } else if (arg.startsWith("-")) flags.set(/^-[fewd]*d[fewd]*$/.test(key) ? "--draft" : key, value);
+    } else if (arg.startsWith("-")) flags.set(names[name] ?? name, value);
     else rest.push(arg);
   }
   const enabled = (name: string) => /^(?:1|true|t|)$/i.test(flags.get(name) ?? "false");
@@ -69,7 +70,7 @@ function details(root: string, branch: string, repo: Repo, rest: string[]) {
   return pr;
 }
 function verify(project: string, cwd: string, action: string, args: string[], override: boolean) {
-  const { flags, enabled, rest } = options(args);
+  const { flags, enabled, rest } = options(args, action === "merge");
   const creating = action === "create" || action === "new";
   if (
     enabled("--help") ||
@@ -106,64 +107,24 @@ function verify(project: string, cwd: string, action: string, args: string[], ov
   )
     throw new Refusal("PR base differs from the local base. Fetch origin and recheck.");
 }
-const redirect = /^(?:&>>?|\d?(?:<<<|<<-?|<>|>>|>\||[<>])&?)$/;
-function commands(text: string) {
-  const script = text.replace(/<<-?\s*(['"]?)(\w+)\1[ \t]*\n.*?^\t*\2$/gms, "").replace(/\\\n/g, "");
-  return (
-    script.match(
-      /#[^\n]*|&>>?|\d?(?:<<<|<<-?|<>|>>|>\||[<>])&?|[;&|()\n]+|(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^;&|()<>\s'"\\])+/g,
-    ) ?? []
-  );
-}
-function unquote(token: string) {
-  return token.replace(
-    /'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/g,
-    (_, raw, quoted, escaped) => raw ?? quoted?.replace(/\\(["$\\])/g, "$1") ?? escaped,
-  );
-}
-export function review(project: string, event: HookEvent) {
+export async function review(project: string, event: HookEvent) {
   const input = event.tool_input;
   const script = input?.command ?? input?.cmd ?? "";
-  if (!/\bgh\b/.test(script)) return;
-  let cwd = resolve(event.cwd ?? project, input?.workdir ?? ".");
-  let override = !!process.env.GH_REPO;
-  let words: string[] = [];
-  // Holds a redirect and its target, which return to the command if a substitution leaves them unclear.
-  let pending: string[] = [];
-  for (const token of [...commands(script), ";"]) {
-    if (token.startsWith("#")) continue;
-    if (redirect.test(token)) {
-      if (pending.length === 1) words.push(...pending);
-      pending = [token];
-      continue;
-    }
-    if (!/^[;&|()\n]/.test(token)) {
-      if (pending.length === 1) {
-        pending.push(token);
-        continue;
-      }
-      if (!words.length && /^(?:GH_REPO|GIT_DIR|GIT_WORK_TREE)=/.test(token)) override = true;
-      if (words.length || !/^(?:then|if|elif|else|do|!|env|command|exec|sudo|--)$|^\w+=/.test(token))
-        words.push(unquote(token));
-      continue;
-    }
-    if (pending.length === 1 || (token.startsWith("(") && pending[1]?.endsWith("$"))) words.push(...pending);
-    const [cmd, ...args] = words;
-    words = [];
-    pending = [];
-    if (cmd === "cd" && args.length) cwd = resolve(cwd, args.at(-1) ?? ".");
-    if (!cmd || basename(cmd) !== "gh") continue;
-    const i = args.indexOf("pr"),
-      action = args[i + 1] ?? "";
-    if (i < 0 || !["new", "create", "merge", "ready"].includes(action)) continue;
-    try {
-      verify(project, cwd, action, [...args.slice(0, i), ...args.slice(i + 2)], override);
-    } catch (error) {
-      const reason =
-        error instanceof Refusal ? error.message : "Check Git, gh authentication and PR arguments.";
-      throw Error(
-        `Cannot verify the PR. ${reason} Fetch origin and retry from the PR worktree, or create a draft.`,
-      );
-    }
+  if (!/\bgh\b.*\bpr\b.*\b(?:new|create|merge|ready)\b/s.test(script)) return;
+  try {
+    // Loaded here so that the other hooks work before dependencies are installed.
+    const { pullRequests } = await import("./pr-requests.ts").catch(() => {
+      throw new Refusal("Run npm ci --ignore-scripts first.");
+    });
+    const requests = await pullRequests(script, resolve(event.cwd ?? project, input?.workdir ?? "."));
+    if (!requests) throw new Refusal("Run the plain gh pr command on its own.");
+    for (const { action, args, folder, override } of requests)
+      verify(project, folder, action, args, override || !!process.env.GH_REPO);
+  } catch (error) {
+    const reason =
+      error instanceof Refusal ? error.message : "Check Git, gh authentication and PR arguments.";
+    throw Error(
+      `Cannot verify the PR. ${reason} Fetch origin and retry from the PR worktree, or create a draft.`,
+    );
   }
 }
