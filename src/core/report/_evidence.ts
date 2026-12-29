@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import { knownId } from "../config.ts";
+import { applicationBase, knownId } from "../config.ts";
+import { checkpoints, generalPage } from "../general.ts";
 import { uniqueClaim } from "../jira-claims.ts";
 import { evidenceField } from "../sanitize.ts";
 import { type Batch, type Case, type Decision, requireAdmission, type Start, type Ticket } from "./_types.ts";
@@ -107,5 +108,21 @@ export function checkAuthority(
       approvedClaim(ticket, s.start.ticket, c.criteria, d.expected, d.source)
     );
   }
-  return !d.general || (d.rule === "Current" && general);
+  return (
+    !d.general ||
+    (general &&
+      d.rule === "Current" &&
+      (c.intent !== "UNCONFIRMED" || !!d.confirmed_intent) &&
+      c.criteria.length === 1 &&
+      c.criteria[0] === d.expected &&
+      c.pages.length === 1 &&
+      c.pages.every(generalPage) &&
+      /^[a-f0-9]{64}$/.test(d.source) &&
+      !!applicationBase(d.general.application) &&
+      !!d.general.role.trim() &&
+      !!d.general.build.trim() &&
+      d.general.prerequisites.some((item) => item.trim()) &&
+      checkpoints.has(d.expected) &&
+      (d.expected !== "Persist" || c.transition))
+  );
 }

@@ -3,8 +3,8 @@ import { dirname, join, resolve } from "node:path";
 import type { Database } from "better-sqlite3";
 import * as v from "valibot";
 import { loadConfig } from "../../core/config.ts";
-import { declaredPageRoute } from "../../core/endpoints.ts";
 import { personalStorage, readAllowlist, readRegular } from "../../core/files.ts";
+import { checkpoints, generalPage } from "../../core/general.ts";
 import { shown } from "../../core/sanitize.ts";
 
 type Inputs = {
@@ -43,13 +43,6 @@ const record = v.strictObject({
   general: v.optional(scope),
 });
 type Fact = v.InferOutput<typeof record>;
-const checkpoints = new Map([
-  ["Render", "Ready Page shows usable content"],
-  ["Interact", "Ordinary interaction leaves the Page responsive without a crash"],
-  ["Persist", "After one authorized confirmed save, reopening shows the saved change"],
-  ["Withhold", "User-facing screen shows no raw exception"],
-]);
-
 const condition = v.strictObject({
   op: v.picklist(["all", "any", "not", "eq", "min", "max", "present"]),
   key: v.optional(text),
@@ -93,7 +86,7 @@ function generalScope(ctx: Context, row: RecordRow, d: Fact) {
     g.include.length > 0 &&
     g.include.length + g.exclude.length <= 50 &&
     new Set(pages).size === pages.length &&
-    pages.every((p) => shown(p) === p && !p.includes("#") && declaredPageRoute(p) === p) &&
+    pages.every(generalPage) &&
     g.prerequisites.length > 0 &&
     g.prerequisites.length <= 20 &&
     g.prerequisites.every((p) => p.trim())

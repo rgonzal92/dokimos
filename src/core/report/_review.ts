@@ -1,5 +1,5 @@
-import { outcome, reviews } from "./_outcomes.ts";
-import { type Authority, authority, resolutionProblem } from "./_saved-review.ts";
+import { observationProblem, reviews } from "./_outcomes.ts";
+import { type Authority, activityProblem, authority, resolutionProblem } from "./_saved-review.ts";
 import type { State } from "./_state.ts";
 import { type Decision, ensure, type Review } from "./_types.ts";
 
@@ -26,19 +26,13 @@ function item(s: State, e: Review, auth: Authority, run: string) {
   const key = s.start.requirements[e.item];
   if (e.source === "rule" && key)
     return ensure(
-      authority(s, e, key, s.events.length, auth),
+      authority(s, e, key, auth),
       "Require a verified approved rule with exact expected text and source.",
     );
   const id = s.start.observations[e.item];
-  ensure(
-    e.source === "observation" && id && outcome(s, id, auth.read, status).verdict === "PASS",
-    "Use a bound passing observation.",
-  );
-  const claim = s.attempts.get(id)?.at(-1)?.assessment;
-  ensure(
-    claim?.decisive && claim.batch === e.reference && claim.actual === e.evidence,
-    "Copy the exact batch and actual result.",
-  );
+  ensure(e.source === "observation" && id, "Use a bound passing observation.");
+  const problem = observationProblem(s, id, e, auth.read, status);
+  if (problem) throw new Error(problem);
 }
 function reset(s: State, e: Review) {
   ensure(
@@ -68,15 +62,10 @@ export function review(run: string, s: State, e: Review, auth: Authority) {
     e.after = old;
     return;
   }
-  const keys = [...e.resolved, ...e.acknowledged];
-  ensure(
-    e.evidence.trim() && keys.length === new Set(keys).size && !(e.resolved.length && e.acknowledged.length),
-    "Provide evidence separately for each activity review or acknowledgement.",
-  );
-  for (const key of keys)
-    ensure(status.pending.has(key) || status.incidental.has(key), "Copy a pending activity from the report.");
+  const invalid = activityProblem(e, status);
+  if (invalid) throw new Error(invalid);
   if (e.source === "rule" || e.source === "observation" || (e.source === "user" && e.reference)) {
-    const problem = resolutionProblem(s, e, s.events.length, auth);
+    const problem = resolutionProblem(s, e, auth);
     if (problem) throw new Error(problem);
     return;
   }

@@ -4,7 +4,7 @@ import { stability } from "./_stability.ts";
 
 export type { AccessibilityCheck, ScanResult } from "./_accessibility.ts";
 
-import { type ApiCheck, type ApiResult, api, restriction } from "./_api.ts";
+import { type ApiCheck, type ApiResult, api, LiveRequests, restriction } from "./_api.ts";
 
 export type { ApiCheck, ApiResult } from "./_api.ts";
 
@@ -94,6 +94,7 @@ export class Monitor {
     return this.#health.withManagedTab(op);
   }
   readonly #now: () => number;
+  readonly #clock: typeof clock;
   #events: Events;
   readonly #workspace: string;
   readonly #notices: Notices;
@@ -106,7 +107,7 @@ export class Monitor {
   readonly #polls: Background;
   readonly #overdue = new WeakSet<Request>();
   #required = false;
-  readonly #live = new Set<Request>();
+  readonly #live = new LiveRequests();
   readonly #active = new Map<Request, State>();
   readonly #reading = new Map<Request, State>();
   readonly #frames = new Set<Frame>();
@@ -173,6 +174,7 @@ export class Monitor {
     this.#page = page;
     this.#cfg = cfg;
     this.#now = now;
+    this.#clock = time;
     this.#workspace = workspace;
     this.#events = new Events(now());
     this.#dialogs = new Dialogs(
@@ -201,6 +203,7 @@ export class Monitor {
   async close() {
     if (this.#closed) return;
     this.#closed = true;
+    this.#live.close();
     this.#notices.close();
     this.#page.off("console", this.#console).off("pageerror", this.#error).off("download", this.#download);
     await this.#health.close();
@@ -210,7 +213,6 @@ export class Monitor {
       .off("requestfinished", this.#end)
       .off("requestfailed", this.#end)
       .off("dialog", this.#dialogs.handle);
-    this.#live.clear();
     this.#dialogs.take();
   }
   begin(runId: string, batch = runId, required = false) {
@@ -439,12 +441,16 @@ export class Monitor {
   }
   async observeApi(
     check: ApiCheck,
-    route: string,
+    route: string | (() => Promise<string>),
     click: (() => Promise<void>) | { guarded: (dispatch: PointerGate) => Promise<void> },
   ): Promise<ApiResult> {
     const gap = restriction(check);
-    if (gap) return { gap };
+    if (gap) {
+      if (typeof route === "function") await route();
+      return { gap };
+    }
     const result = await api(this.#page, this.#cfg, this.#live, check, route, {
+      time: this.#clock,
       verify: () => this.check(),
       click: async (dispatch) => {
         if (typeof click !== "function") await click.guarded(dispatch);

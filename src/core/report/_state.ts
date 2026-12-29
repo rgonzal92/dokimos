@@ -24,6 +24,7 @@ export type Attempt = {
   claims: Began[];
   issued: number;
   assessment?: Assessment;
+  disordered?: boolean;
   fault?: Fault;
 };
 type Key = { case: string; attempt: number };
@@ -79,48 +80,73 @@ function addDecision(
   attempts.set(d.case, opened);
   return attempt;
 }
-export function active(events: Entry[], run = "") {
+function initial(events: Entry[], run: string) {
   const start = events[0];
   ensure(start?.kind === "start", "Start a Run Report first.");
-  const attempts = new Map<string, Attempt[]>();
-  const claims = new Map<string, Began>(),
-    observed = new Map<string, Observation>();
-  const deployments: Rollout[] = [];
-  let current: Attempt | undefined;
-  for (const e of events) {
-    if (e.kind === "decision") {
-      current = addDecision(attempts, e, current, deployments.length);
-    }
-    if (e.kind === "deployment") deployments.push(e);
-    if (e.kind === "batch" && current) current.issued++;
-    if (e.kind === "began") {
-      claims.set(e.binding.batch, e);
-      current?.claims.push(e);
-    }
-    if (e.kind === "observation") {
-      observed.set(e.began.binding.batch, e);
-      current?.proof.push(e);
-    }
-    if (e.kind === "assessment") {
-      const attempt = attempts.get(e.case)?.at(-1);
-      if (attempt) attempt.assessment = e;
-    }
-    if (e.kind === "fault" && current) current.fault = e;
-  }
-  return { run, events, start, attempts, current, claims, observed, deployments, ...flags(events, start) };
+  return {
+    run,
+    events,
+    start,
+    attempts: new Map<string, Attempt[]>(),
+    claims: new Map<string, Began>(),
+    observed: new Map<string, Observation>(),
+    deployments: [] as Rollout[],
+    ids: new Set<string>(),
+    jira: start.jira,
+    closed: false,
+  };
 }
-function flags(events: Entry[], start: Start) {
-  const ids = new Set<string>();
-  let jira = start.jira,
-    closed = false;
-  for (const e of events) {
-    if (e.kind === "refresh-jira") jira = e.jira;
-    if (e.kind === "batch") ids.add(e.batch);
-    if (e.kind === "finish") closed = true;
-  }
-  return { ids, jira, closed, last: events.at(-1), recent: events.findLast((e) => e.kind !== "session") };
+export type State = ReturnType<typeof initial> & { current?: Attempt; recent?: Entry; last?: Entry };
+function advance(s: State, e: Entry) {
+  s.last = e;
+  if (e.kind !== "session") s.recent = e;
+  if (e.kind === "refresh-jira") s.jira = e.jira;
+  if (e.kind === "finish") s.closed = true;
+  if (e.kind === "deployment") s.deployments.push(e);
+  if (e.kind === "decision") s.current = addDecision(s.attempts, e, s.current, s.deployments.length);
+  else collect(s, e);
 }
-export type State = ReturnType<typeof active>;
+function collect(s: State, e: Entry) {
+  const current = s.current;
+  if (e.kind === "batch") {
+    s.ids.add(e.batch);
+    if (!current) return;
+    current.issued++;
+    if (s.start.scoped && (!same(e, current.decision) || current.assessment)) current.disordered = true;
+  }
+  if (e.kind === "began") {
+    s.claims.set(e.binding.batch, e);
+    current?.claims.push(e);
+  }
+  if (e.kind === "observation") {
+    s.observed.set(e.began.binding.batch, e);
+    current?.proof.push(e);
+  }
+  if (e.kind === "assessment") {
+    const attempt = s.attempts.get(e.case)?.at(-1);
+    if (!attempt) return;
+    if (s.start.scoped && (!same(attempt.decision, e) || attempt.assessment)) attempt.disordered = true;
+    attempt.assessment = e;
+  }
+  if (e.kind === "fault" && current) current.fault = e;
+}
+export function active(events: Entry[], run = "") {
+  const s: State = initial(events, run);
+  for (const e of events) advance(s, e);
+  return s;
+}
+export function prefixes(s: State) {
+  const prior = active([s.start], s.run);
+  return (end: number) => {
+    while (prior.events.length < end) {
+      const e = s.events[prior.events.length];
+      if (!e) break;
+      prior.events.push(e);
+      advance(prior, e);
+    }
+    return prior;
+  };
+}
 export function selected(start: Start, id: string) {
   const c = start.cases.find((c) => c.id === id);
   requireAdmission(c && start.selected.includes(id), "Use a selected case ID.");

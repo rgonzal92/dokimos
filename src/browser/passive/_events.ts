@@ -2,7 +2,7 @@ import { hash } from "node:crypto";
 import type { ConsoleMessage, Request } from "playwright-core";
 import { fence, isPrivate, mask } from "../../core/sanitize.ts";
 import type { Traffic } from "./_background.ts";
-import { type Operations, object } from "./_operations.ts";
+import { graphName, type Operations, object } from "./_operations.ts";
 
 export type Detail = Record<string, string | number>;
 export type State = {
@@ -185,19 +185,35 @@ export function endpoint(req: Request) {
   const key = JSON.stringify([req.method(), url.protocol, url.hostname, url.port, url.pathname]);
   return `endpoint ${hash("sha256", key).slice(0, 12)}`;
 }
+function position(value: unknown, min: number) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min;
+}
+function metadata({ path, locations, extensions }: Record<string, unknown>) {
+  return (
+    (path === undefined ||
+      (Array.isArray(path) &&
+        path.every((part) => (typeof part === "string" ? graphName.test(part) : position(part, 0))))) &&
+    (locations === undefined ||
+      (Array.isArray(locations) &&
+        locations.every((p) => object(p) && position(p.line, 1) && position(p.column, 1)))) &&
+    (extensions === undefined || object(extensions))
+  );
+}
 function graphResult(row: unknown, messages: string[]) {
   if (!object(row)) return { valid: false, errors: 0 };
   const list = "errors" in row ? row.errors : [];
   if (!Array.isArray(list) || ("errors" in row && !list.length)) return { valid: false, errors: 0 };
   let errors = 0;
+  let valid = !["hasNext", "pending", "incremental", "completed"].some((key) => key in row);
   for (const error of list) {
     if (!object(error) || typeof error.message !== "string") continue;
     errors++;
+    valid &&= metadata(error);
     if (messages.length < 4) messages.push(preview(error.message));
   }
   const data = row.data == null ? errors > 0 : object(row.data);
   const extensions = !("extensions" in row) || object(row.extensions);
-  return { valid: data && extensions && errors === list.length, errors };
+  return { valid: valid && data && extensions && errors === list.length, errors };
 }
 export function graphReply(body: unknown, expected: State["graph"]) {
   const rows = Array.isArray(body) ? body : [body];

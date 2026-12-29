@@ -3,6 +3,7 @@ import type { Request } from "playwright-core";
 
 type Operation = { name: string; kind: string; text: string; variables: unknown };
 export type Operations = { batch: boolean; entries: Operation[] };
+export const graphName = /^[_A-Za-z]\w*$/;
 export function object(item: unknown): item is Record<string, unknown> {
   return typeof item === "object" && !!item && !Array.isArray(item);
 }
@@ -32,7 +33,7 @@ function describe(entry: unknown, get: boolean): Operation | undefined {
   const id = extensions?.persistedQuery;
   if (id !== undefined && !persisted(id)) return;
   const name = operationName ?? "";
-  if (typeof name !== "string" || (name && !/^[_A-Za-z]\w*$/.test(name))) return;
+  if (typeof name !== "string" || (name && !graphName.test(name))) return;
   if (query == null) {
     if (get || name || id) return { name, kind: "unknown", text: "", variables };
     return;

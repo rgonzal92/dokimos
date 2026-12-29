@@ -325,10 +325,13 @@ function address(url: URL) {
   return { hostname: url.hostname, port: url.port || (url.protocol === "https:" ? "443" : "80") };
 }
 
+export function applicationBase(value: string) {
+  return /[?#@]/.test(value) ? null : target(value);
+}
 function validateApp(app: App) {
-  const base = target(app.base_url);
+  const base = applicationBase(app.base_url);
   const hosts = [...app.allowed_hosts, ...app.auth_hosts];
-  if (!base || /[?#@]/.test(app.base_url) || !hosts.every(parseHost)) throw problem("Check settings in app");
+  if (!base || !hosts.every(parseHost)) throw problem("Check settings in app");
   if (
     matchesHost(address(base), app.auth_hosts) ||
     app.allowed_hosts.some((rule) => {

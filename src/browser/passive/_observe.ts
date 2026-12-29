@@ -1,5 +1,5 @@
 import type { CDPSession, Page } from "playwright-core";
-import { bounded } from "./_health.ts";
+import { bounded, clock } from "../_timeout.ts";
 
 export async function world(cdp: CDPSession, frame?: string) {
   const frameId = frame ?? (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
@@ -29,7 +29,9 @@ export async function observe<T>(
   action: (ready: boolean) => Promise<void>,
   prepare: Prepare<T>,
   lost: Lost<T>,
+  time = clock,
 ) {
+  const limit = <R>(task: Promise<R>, ms: number) => bounded(task, ms, undefined, time);
   const session = Promise.resolve().then(() => page.context().newCDPSession(page));
   let preparing = true;
   let cleanup: Cleanup | undefined;
@@ -40,7 +42,7 @@ export async function observe<T>(
       cleanup = cancel;
     });
   });
-  const read = await bounded(setup, 2000).catch(() => undefined);
+  const read = await limit(setup, 2000).catch(() => undefined);
   preparing = false;
   let completed = false;
   try {
@@ -48,7 +50,7 @@ export async function observe<T>(
     completed = true;
     if (!read) return lost("unavailable");
     try {
-      const result = await bounded(read(true), 3000);
+      const result = await limit(read(true), 3000);
       cleanup = undefined;
       return result ?? lost("unavailable");
     } catch (e) {
@@ -56,8 +58,8 @@ export async function observe<T>(
     }
   } finally {
     const stop = cleanup ?? (read && !completed ? () => read(false) : undefined);
-    if (stop) await bounded(stop(), 2000).catch(() => {});
-    await bounded(
+    if (stop) await limit(stop(), 2000).catch(() => {});
+    await limit(
       session.then((cdp) => cdp.detach()),
       2000,
     ).catch(() => {});
