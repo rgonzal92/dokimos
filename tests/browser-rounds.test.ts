@@ -236,21 +236,9 @@ test("a refusal after a harmless 401 or inside a scope gives usable advice and k
 
 const erase = (dialog?: string): Act["steps"] => [{ op: "click", target: "role:button:Delete", dialog }];
 const deleted = () => hits.filter((path) => path === "/delete").length;
-test("a confirm box is accepted only by a matching step, and the recorded answer can support PASS", async () => {
-  const { next } = await open();
-  for (const rule of ["Prerequisite", "Suggestion"]) {
-    const plan = [
-      { ...decision(2), rule, conditions: "Viewer", checkpoint: "Items", revision: "abc" },
-      batch(2),
-    ];
-    const refused = await send(next, [{ op: "goto", target: "/items", dialog: "accept" }], { plan });
-    expect(refused.error, rule).toMatch(/allows no accepted dialog.*Nothing was sent or saved/);
-  }
-  const plain = await send(next, erase());
-  expect(plain).toMatchObject({ ok: true, evidence: { dialog: 1 } });
-  expect(deleted()).toBe(0);
+async function confirmDeletion(next: string | undefined) {
   const gone = await send(
-    idOf(plain.snapshot),
+    next,
     [...erase("accept=delete 3"), { op: "check", target: "css:#done", value: "text=Deleted" }],
     { plan: [decision(2), batch(2)], screenshot: true },
   );
@@ -275,7 +263,30 @@ test("a confirm box is accepted only by a matching step, and the recorded answer
     },
     { workspace },
   );
-  expect(evaluateRun(db, "trial", workspace).results[0]?.verdict).toBe("PASS");
+  return evaluateRun(db, "trial", workspace);
+}
+test("only a matching step can accept a confirmation and support PASS", async () => {
+  const { next } = await open();
+  for (const rule of ["Prerequisite", "Suggestion"]) {
+    const plan = [
+      { ...decision(2), rule, conditions: "Viewer", checkpoint: "Items", revision: "abc" },
+      batch(2),
+    ];
+    const refused = await send(next, [{ op: "goto", target: "/items", dialog: "accept" }], { plan });
+    expect(refused.error, rule).toMatch(/allows no accepted dialog.*Nothing was sent or saved/);
+  }
+  const result = await confirmDeletion(next);
+  expect(result.results[0]?.verdict).toBe("PASS");
+  expect([...result.review.pending]).toEqual([]);
+}, 30000);
+test("an approved confirmation leaves an earlier unexpected dialog open", async () => {
+  const { next } = await open();
+  const plain = await send(next, erase());
+  expect(plain).toMatchObject({ ok: true, evidence: { dialog: 1 } });
+  expect(deleted()).toBe(0);
+  const result = await confirmDeletion(idOf(plain.snapshot));
+  expect(result.results[0]?.verdict).toBe("BLOCKED");
+  expect([...result.review.pending]).toEqual([`dialog in ${plain.batch}`]);
 }, 30000);
 test("unexpected wording is dismissed and locks the record, and no answer is left for a later box", async () => {
   const { next } = await open();
