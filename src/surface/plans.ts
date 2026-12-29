@@ -36,7 +36,7 @@ import {
   savedPlan,
   savePlan,
 } from "../store/plans.ts";
-import { readRun } from "../store/report.ts";
+import { priorRuns } from "../store/prior.ts";
 import { requireOption as check, paths } from "./map-cli.ts";
 import { generationLabel } from "./map-lookup.ts";
 import { freshness } from "./plan-check.ts";
@@ -217,27 +217,23 @@ async function compare(plan: Plan, args: string[], services: Services) {
 }
 function prior(db: Database, plan: Plan, runs: string[]) {
   const done = new Set<string>();
-  for (const run of new Set(runs.length ? runs : plan.run_ids)) {
+  const explicit = runs.length > 0;
+  const names = explicit ? runs : plan.run_ids.filter((_, i) => plan.run_links[i]);
+  const verify = priorRuns(db, names, explicit, (run, snapshot) => {
+    const start = validateStart(snapshot.start);
     const i = plan.run_ids.indexOf(run);
-    if (i >= 0 && !plan.run_links[i]) continue;
-    const start = validateStart(readRun(db, run)[0]);
     check(i >= 0 || start.ticket === plan.ticket, "A run named in --prior-runs tested another ticket.");
-    if (start.ticket !== plan.ticket || start.started_ms < plan.created_ms) continue;
-    if (start.plan_link !== (plan.run_links[i] ?? "")) continue;
-    for (const id of completedCases(db, run)) {
-      const c = plan.cases.find((c) => c.id === id);
-      if (!c || (i >= 0 && c.after_runs > i)) continue;
-      if (i < 0 && c.edited) continue;
-      const actual = start.cases.find((c) => c.id === id);
-      if (
-        actual &&
-        !actual.blocked &&
-        isDeepStrictEqual(JSON.parse(JSON.stringify(actual)), JSON.parse(JSON.stringify(forRun(plan, c))))
-      )
-        done.add(id);
+    if (start.ticket !== plan.ticket || start.started_ms < plan.created_ms) return;
+    const link = i < 0 ? "" : plan.run_links[i];
+    if ((i >= 0 && !link) || start.plan_link !== link) return;
+    for (const actual of completedCases(snapshot.grade())) {
+      const c = plan.cases.find((c) => c.id === actual.id);
+      if (!c || actual.blocked || (i < 0 ? c.edited : c.after_runs > i)) continue;
+      if (isDeepStrictEqual(JSON.parse(JSON.stringify(actual)), JSON.parse(JSON.stringify(forRun(plan, c)))))
+        done.add(actual.id);
     }
-  }
-  return done;
+  });
+  return { done, verify };
 }
 function options(args: string[]) {
   function many(flag: string) {
@@ -264,6 +260,7 @@ function options(args: string[]) {
   const { mode = "regression", command = "run" } = v;
   check(!!v.run !== !!v["emit-only"] && (!v.run || knownId(v.run)));
   check(!runs.length || v["next-batch"]);
+  check(!v.run || !runs.includes(v.run), "Use a different run name from each --prior-runs reference.");
   check(mode === "smoke" || mode === "regression" || mode === "comprehensive");
   check(command === "test" || command === "run");
   return {
@@ -291,7 +288,8 @@ function resolvedRules(plan: Plan, draft: ReturnType<typeof prepareSelection>, s
 async function start(db: Database, plan: Plan, args: string[], services: Services) {
   const { choice, next, runs, run } = options(args);
   const link = run ? randomBytes(16).toString("hex") : "";
-  const opts = { ...choice, link, done: next ? prior(db, plan, runs) : undefined };
+  const progress = next ? prior(db, plan, runs) : undefined;
+  const opts = { ...choice, link, done: progress?.done };
   if (!run) {
     const { plan_link, ...preview } = select(plan, opts);
     return fenceJson(preview);
@@ -311,6 +309,7 @@ async function start(db: Database, plan: Plan, args: string[], services: Service
   const linked = { ...plan, run_ids: [...plan.run_ids, run], run_links: [...plan.run_links, link] };
   const commit = startPlan(opened, context, evidence);
   commitStart(db, inferred, () => {
+    progress?.verify();
     linkPlan(db, plan, run, link, opened.selected);
     commit(db, run);
     savePlan(db, linked, plan);

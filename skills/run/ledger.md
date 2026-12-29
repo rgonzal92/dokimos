@@ -217,5 +217,16 @@ Choose a batch and record its start in one command.
   `observations`. Record it with the report command, and name that run in
   `--prior-runs` when you continue the plan.
 
+With `--next-batch --prior-runs RUN1 RUN2`, list every earlier run you
+want to count. This list replaces the plan's linked runs for this start.
+A run name always wins. Only here, when no run has that name, a full
+issued batch ID can identify its run. Choose a different name for the
+new run. A manual run needs the same ticket and case digest, must start
+after seeding, and cannot cover a case edited since the plan was final.
+
+A preview shows the evidence available then. If earlier evidence changes
+and Dokimos refuses the start, rerun `plans start` with `--next-batch`
+to recompute the selection. Review it before taking any browser action.
+
 The output holds the selected cases, Gaps, questions, notes and Outside-Browser
 Checks.
