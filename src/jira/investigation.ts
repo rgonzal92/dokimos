@@ -111,23 +111,28 @@ export function investigate(request: Request, jira: Jira, ports: Ports) {
     throw new Gap("Gap. Use --after to continue or finish a question.");
   const digest = hash("sha256", JSON.stringify([question, jira]));
   const now = (ports.now ?? Date.now)();
-  return sessions(ports.workspace ?? process.cwd(), now, (active, save) => {
-    if (after === undefined && Object.keys(active).length >= 4)
-      throw new Gap("Gap. Finish an active question before starting another.");
-    const cursor = after ?? randomBytes(12).toString("hex");
-    const state = after === undefined ? begin(digest, key, now) : active[cursor];
-    if (state?.question !== digest)
-      throw new Gap("Gap. This continuation has expired or belongs to another question.");
-    if (done) {
-      if (state.eligible[key] !== 0 || page !== 1)
-        throw new Gap("Gap. Use the original key and omit --page to finish this question.");
-      delete active[cursor];
-      return "";
-    }
-    if (!state.remaining) throw new Gap("Gap. The Jira lookup budget is exhausted.");
-    const data = page === 1 ? fetch(state, key, jira, ports, save) : resume(state, key, page);
-    const body = next(state, key, page, data);
-    active[cursor] = state;
-    return `${body}\nUse --after ${cursor} for this question. Finish with the original key and --done.`;
-  });
+  return sessions(
+    ports.workspace ?? process.cwd(),
+    now,
+    (active, save) => {
+      if (after === undefined && Object.keys(active).length >= 4)
+        throw new Gap("Gap. Finish an active question before starting another.");
+      const cursor = after ?? `v2-${randomBytes(12).toString("hex")}`;
+      const state = after === undefined ? begin(digest, key, now) : active[cursor];
+      if (state?.question !== digest)
+        throw new Gap("Gap. This continuation has expired or belongs to another question.");
+      if (done) {
+        if (state.eligible[key] !== 0 || page !== 1)
+          throw new Gap("Gap. Use the original key and omit --page to finish this question.");
+        delete active[cursor];
+        return "";
+      }
+      if (!state.remaining) throw new Gap("Gap. The Jira lookup budget is exhausted.");
+      const data = page === 1 ? fetch(state, key, jira, ports, save) : resume(state, key, page);
+      const body = next(state, key, page, data);
+      active[cursor] = state;
+      return `${body}\nUse --after ${cursor} for this question. Finish with the original key and --done.`;
+    },
+    after,
+  );
 }

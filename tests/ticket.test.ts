@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
-import { chmodSync, closeSync, openSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, closeSync, openSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { personalStorage } from "../src/core/files.ts";
 import { flock } from "../src/core/linux.ts";
 import { ticket } from "../src/surface/ticket.ts";
@@ -56,7 +56,7 @@ test("invalid reads stop safely", async () => {
 });
 
 const question = ["--question", "Require a carrier?"];
-const after = (text: string) => ["--after", /Use --after ([0-9a-f]{24})/.exec(text)?.[1] ?? ""];
+const after = (text: string) => ["--after", /Use --after (v2-[0-9a-f]{24})/.exec(text)?.[1] ?? ""];
 const linked = (key: string) => ({ outwardIssue: { key, fields: { summary: "Route fees" } } });
 test("questions only follow a live, same-site two-hop chain and expire after 15 minutes", async () => {
   const reads: string[] = [];
@@ -283,9 +283,157 @@ test("issue and attachment list must agree on exact identity and shared metadata
   }
 });
 
+test("an interrupted replacement preserves the original question for a later page", async () => {
+  const options = { workspace: "/rename", jira, run: () => issue(key, { description: "a".repeat(7000) }) };
+  const cursor = after(await ticket([key, ...question], "", options));
+  const read = () => ticket([key, ...question, ...cursor, "--page", "2"], "", options);
+  const interruption = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
+    throw Error("interrupted");
+  });
+  try {
+    await expect(read()).rejects.toThrow("private Jira");
+  } finally {
+    interruption.mockRestore();
+  }
+  expect(await read()).toContain("aaaa");
+});
+
+test("a v1 cursor requires a new question without fetching anything", async () => {
+  const run = vi.fn(() => issue(key));
+  await expect(ticket([key, ...question, "--after", "a".repeat(24)], "", { jira, run })).rejects.toThrow(
+    "new question",
+  );
+  expect(run).not.toHaveBeenCalled();
+});
+
+test.each(["expired", "partial", "future", "busy", "unsafe", "corrupt", "linked", "extra"])(
+  "v2 can start with %s legacy data and only removes fully expired private questions",
+  async (kind) => {
+    const workspace = `/legacy-${kind}`;
+    const file = join(personalStorage(true), `jira-${hash("sha256", workspace)}`);
+    const now = 1_700_000_000_000;
+    const legacy = {
+      question: "a".repeat(64),
+      started: now - 900_000,
+      site,
+      remaining: 4,
+      ms: 30000,
+      eligible: { [key]: 0 },
+      seen: { [key]: [2, ""] },
+    };
+    const records = Object.fromEntries(
+      ["a", "b", "c", "d"].map((letter) => [letter.repeat(24), { ...legacy }]),
+    );
+    if (kind === "future" || kind === "partial")
+      records["d".repeat(24)] = { ...legacy, started: now + (kind === "future" ? 1 : -1) };
+    if (kind === "extra") legacy.seen[key].push("extra");
+    const content = kind === "corrupt" ? "{" : JSON.stringify(records);
+    writeFileSync(file, content, { mode: kind === "unsafe" ? 0o644 : 0o600 });
+    if (kind === "linked") fs.linkSync(file, `${file}.copy`);
+    const fd = openSync(file, "r+");
+    try {
+      if (kind === "busy") flock(fd, { nonblocking: true });
+      expect(
+        await ticket([key, ...question], "", { jira, workspace, run: () => issue(key), now: () => now }),
+      ).toContain("--after v2-");
+      if (kind === "expired") expect(fs.existsSync(file)).toBe(false);
+      else expect(fs.readFileSync(file, "utf8")).toBe(content);
+    } finally {
+      closeSync(fd);
+    }
+  },
+);
+
+test.each(["private", "linked", "readable"])(
+  "after an interruption only a private draft can be discarded (%s)",
+  async (kind) => {
+    const workspace = `/draft-${kind}`;
+    const draft = join(personalStorage(true), `.jira-v2-${hash("sha256", workspace)}.draft`);
+    writeFileSync(draft, "unfinished", { mode: kind === "readable" ? 0o644 : 0o600 });
+    if (kind === "linked") fs.linkSync(draft, `${draft}.copy`);
+    const run = vi.fn(() => issue(key));
+    const start = ticket([key, ...question], "", { jira, workspace, run });
+    if (kind === "private") {
+      await expect(start).resolves.toContain("Count orders");
+      expect(fs.existsSync(draft)).toBe(false);
+    } else {
+      await expect(start).rejects.toThrow("private Jira");
+      expect(run).not.toHaveBeenCalled();
+      expect(fs.readFileSync(draft, "utf8")).toBe("unfinished");
+    }
+  },
+);
+
+test.each(["file", "directory"])(
+  "a failed %s sync during reservation withholds the linked read",
+  async (kind) => {
+    const workspace = `/sync-${kind}`;
+    const first = await ticket([key, ...question], "", {
+      workspace,
+      jira,
+      run: () => issue(key, { issuelinks: [linked("QA-2")] }),
+    });
+    const run = vi.fn(() => issue("QA-2"));
+    const follow = () => ticket(["QA-2", ...question, ...after(first)], "", { workspace, jira, run });
+    const sync = fs.fsyncSync;
+    const fault = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+      if (fs.fstatSync(fd).isDirectory() === (kind === "directory")) throw Error("interrupted");
+      sync(fd);
+    });
+    try {
+      await expect(follow()).rejects.toThrow("private Jira");
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      fault.mockRestore();
+    }
+    if (kind === "file") await expect(follow()).resolves.toContain("QA-2");
+    else await expect(follow()).rejects.toThrow("Already checked");
+  },
+);
+
+test("short writes preserve a complete continuation", async () => {
+  const workspace = "/short";
+  const options = { workspace, jira, run: () => issue(key, { description: "a".repeat(7000) }) };
+  const write = fs.writeSync;
+  const short = vi
+    .spyOn(fs, "writeSync")
+    .mockImplementationOnce((fd, data) => write(fd, Buffer.from(data).subarray(0, 3)));
+  try {
+    const first = await ticket([key, ...question], "", options);
+    expect(await ticket([key, ...question, ...after(first), "--page", "2"], "", options)).toContain("aaaa");
+  } finally {
+    short.mockRestore();
+  }
+});
+
+test.each(["link", "hardlink", "array", "too large", "mixed", "lock mode", "invalid UTF-8"])(
+  "unsafe storage stops a new question before reading Jira (%s)",
+  async (kind) => {
+    const workspace = `/unsafe-${kind}`;
+    const name = join(personalStorage(true), `jira-v2-${hash("sha256", workspace)}`);
+    if (kind === "lock mode") writeFileSync(`${name}.lock`, "", { mode: 0o644 });
+    else if (kind === "link" || kind === "hardlink") {
+      writeFileSync(`${name}.other`, "{}", { mode: 0o600 });
+      if (kind === "link") fs.symlinkSync(`${name}.other`, name);
+      else fs.linkSync(`${name}.other`, name);
+    } else {
+      const inputs = {
+        array: "[]",
+        "too large": "{}".padEnd(1048577),
+        mixed: JSON.stringify({ ["a".repeat(24)]: {} }),
+        "invalid UTF-8": Buffer.from([0xff]),
+      };
+      writeFileSync(name, inputs[kind as keyof typeof inputs], { mode: 0o600 });
+    }
+    const run = vi.fn(() => issue(key));
+    await expect(ticket([key, ...question], "", { workspace, jira, run })).rejects.toThrow("private Jira");
+    expect(run).not.toHaveBeenCalled();
+  },
+);
+
 test("private continuations refuse unsafe permissions and busy files before Jira access", async () => {
   const workspace = "/secured";
-  const file = join(personalStorage(true), `jira-${hash("sha256", workspace)}`);
+  const file = join(personalStorage(true), `jira-v2-${hash("sha256", workspace)}`);
   const first = await ticket([key, ...question], "", {
     jira,
     workspace,
@@ -301,10 +449,13 @@ test("private continuations refuse unsafe permissions and busy files before Jira
   chmodSync(file, 0o644);
   await expect(follow()).rejects.toThrow("private Jira");
   chmodSync(file, 0o600);
-  const fd = openSync(file, "r+");
+  const fd = openSync(`${file}.lock`, "r+");
   try {
     flock(fd, { nonblocking: true });
+    const start = performance.now();
     await expect(follow()).rejects.toThrow("private Jira");
+    expect(performance.now() - start).toBeGreaterThanOrEqual(240);
+    expect(performance.now() - start).toBeLessThan(1500);
   } finally {
     closeSync(fd);
   }
