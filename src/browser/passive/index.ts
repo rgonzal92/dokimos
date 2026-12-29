@@ -221,7 +221,7 @@ export class Monitor {
     this.#batch = batch;
     this.#health.phase = "batch before actions";
   }
-  take() {
+  take(allowRaw = true) {
     if (this.#frames.size || this.#documents.size) this.#events.add("frame_load_incomplete");
     this.#frames.clear();
     this.#documents.clear();
@@ -233,6 +233,7 @@ export class Monitor {
     this.#endStartup();
     const { counts, errors, details, dropped } = this.#events;
     const raw =
+      allowRaw &&
       this.#cfg.browser.keep_raw_console &&
       !this.undrained &&
       !this.stopped &&

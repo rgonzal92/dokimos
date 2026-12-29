@@ -7,7 +7,14 @@ import { isPrivate } from "../core/sanitize.ts";
 import type { Stability } from "../core/stability.ts";
 import type { Capture } from "../store/report-images.ts";
 import { ApprovalError, type Approvals, type Preparation } from "./approval.ts";
-import type { AccessibilityCheck, ApiCheck, ApiResult, Monitor, ScanResult } from "./passive/index.ts";
+import {
+  type AccessibilityCheck,
+  type ApiCheck,
+  type ApiResult,
+  HealthError,
+  type Monitor,
+  type ScanResult,
+} from "./passive/index.ts";
 import type { Act, PointerGate, Step } from "./types.ts";
 import type { View } from "./ui/index.ts";
 
@@ -36,6 +43,7 @@ export type Binding = Observed & {
   captured?: (image: Capture) => void;
   claimed?: boolean;
   interrupted?: boolean;
+  sessionMismatch?: boolean;
   recorded?: (journey: JourneyStep[]) => void;
   diagnostics?: (observed: Pick<ReturnType<Monitor["take"]>, "details" | "dropped" | "raw">) => void;
 };
@@ -45,9 +53,19 @@ function ensure(
 ): asserts valid {
   if (!valid) throw new ApprovalError(message);
 }
-async function verify(root: Locator, markers: Marker[], row = false) {
+async function verify(
+  root: Locator,
+  markers: Marker[],
+  { row, session }: { row?: boolean; session?: Binding } = {},
+) {
   const valid = markers.every(([selector]) => /^[#.]?[a-zA-Z_][\w-]{0,79}$/.test(selector));
-  ensure(valid && (await matching(root, markers, row)).every(Boolean));
+  ensure(valid);
+  const matched = (await matching(root, markers, row)).every(Boolean);
+  if (!matched && session?.claimed && session.accessibility) {
+    session.sessionMismatch = true;
+    throw new HealthError("Account, Agency or role changed. Stop the run and verify the session.");
+  }
+  ensure(matched);
 }
 export async function matching(root: Locator, markers: Marker[], row = false) {
   ensure(markers.length <= 20 && new Set(markers.map((m) => m[0])).size === markers.length);
@@ -153,7 +171,7 @@ export class DispatchGuard {
     if (!after) await this.#view.validate(row);
     const root = this.#view.root(row);
     await inFrame(frame, root);
-    await verify(root, authority.markers(p, after), true);
+    await verify(root, authority.markers(p, after), { row: true });
     if (!after) {
       const info = await this.#view.inspect({ ...step, op: "wait", scope: null, target: row });
       ensure(["row", "listitem"].includes(info.role));
@@ -197,7 +215,7 @@ export class DispatchGuard {
       live = d.live ?? v?.live;
     ensure(live && live.route === this.#route());
     const body = this.#page.locator("body");
-    await verify(body, [live.account, live.agency, live.role]);
+    await verify(body, [live.account, live.agency, live.role], { session: binding });
     if (v)
       ensure(this.#page.url() === new URL(live.route.replace(":id", String(v.number)), b.environment).href);
     else ensure(cmd.steps.every((s) => !s.save_as && (s.scope ?? "") === (b.row || b.frame)));
@@ -213,7 +231,7 @@ export class DispatchGuard {
       if (phase !== "after") await this.#view.validate(b.row);
       const row = this.#view.root(b.row);
       await inFrame(frame, row);
-      await verify(row, [live.identity, live.state], true);
+      await verify(row, [live.identity, live.state], { row: true });
     }
   }
   async #verify(cmd: Act, binding: Binding, step = cmd.steps[0], admission = false, destination?: string) {

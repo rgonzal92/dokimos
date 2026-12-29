@@ -1,5 +1,6 @@
 import type * as v from "valibot";
-import { supportedApi } from "../api.ts";
+import { publicScanScope } from "../accessibility.ts";
+import { passiveApiPath, publicApi, supportedApi } from "../api.ts";
 import { pageRoute } from "../endpoints.ts";
 import {
   answers,
@@ -30,11 +31,19 @@ export function checked(value: unknown) {
 }
 
 type Edits = v.InferOutput<typeof edit>;
+export function publicProof({ api, accessibility }: Planned) {
+  return {
+    api: api && (!publicApi(api) || !passiveApiPath(api.path)) ? undefined : api,
+    accessibility: accessibility && !publicScanScope(accessibility) ? undefined : accessibility,
+  };
+}
 export function blocked(c: Planned) {
   if (c.status === "BLOCKED") return c.reason || "Blocked";
   if (!c.steps.trim() || !c.source.trim() || !c.expected.trim())
     return "Add steps, source and expected result.";
-  if (c.api && !supportedApi(c.api)) return "Unsupported API proof.";
+  const { api, accessibility } = publicProof(c);
+  if (c.api && (!api || !supportedApi(api))) return "Unsupported API proof.";
+  if (c.accessibility && !accessibility) return "Unsupported accessibility scope.";
   return "";
 }
 function confirmed(item: Edits["cases"][number], known?: Planned) {

@@ -1,4 +1,4 @@
-import { accessibilityRules } from "../../core/accessibility.ts";
+import { accessibilityRules, scanLimits } from "../../core/accessibility.ts";
 import { explicitRole } from "../ui/index.ts";
 export const prepare = `
 (() => {
@@ -77,19 +77,19 @@ axe.frameMessenger({open(){}, post(){return false}});
  if(initial) return {gap:initial};
  const report = await axe.run(root, {iframes:false, preload:false, elementRef:true,
  runOnly:{type:'rule', values:${JSON.stringify(accessibilityRules)}}});
- const rows = [];
+ const rows = [], {sampleSize, maxCount, maxPosition} = ${JSON.stringify(scanLimits)};
  let gap = (root === document ? window.frames.length : root.matches('iframe,frame'))
     || root.querySelector('iframe,frame') ? 'frames omitted' : '';
  for(const [key,outcome] of [['violations','violation'],['incomplete','manual review'],
     ['passes','passed'],['inapplicable','inapplicable']]) {
    for(const {id, impact, nodes} of report[key]) {
-     const positions = nodes.slice(0,32).map(n=>elements.indexOf(n.element)+1);
+     const positions = nodes.slice(0,sampleSize).map(n=>elements.indexOf(n.element)+1);
      const index = positions[0] || 0;
-     const targets = positions.filter(i=>i>0 && i<=99999);
+     const targets = positions.filter(i=>i>0 && i<=maxPosition);
      if(outcome === 'violation' && targets.length !== nodes.length) gap = 'truncated';
-     if(nodes.length > 999 || index > 99999) gap = 'truncated';
-     rows.push({rule:id, outcome, targets, impact:impact || 'none',count:Math.min(nodes.length,999),
-       hint:index > 0 && index <= 99999 ? 'element '+index : 'document'});
+     if(nodes.length > maxCount || index > maxPosition) gap = 'truncated';
+     rows.push({rule:id, outcome, targets, impact:impact || 'none',count:Math.min(nodes.length,maxCount),
+       hint:index > 0 && index <= maxPosition ? 'element '+index : 'document'});
    }
  }
  const final = verify();

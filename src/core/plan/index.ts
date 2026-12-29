@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import { publicScanScope, scanExpectation, scanScope } from "../accessibility.ts";
-import { apiExpectation, publicApi, supportedApi } from "../api.ts";
+import { scanExpectation, scanScope } from "../accessibility.ts";
+import { apiExpectation, supportedApi } from "../api.ts";
 import { type Case, openingMatches, type Start } from "../report/index.ts";
 import { fence, mask, shown, specText } from "../sanitize.ts";
 import { digest, type Item, insist, type Plan, type Planned } from "./_model.ts";
-import { blocked } from "./_save.ts";
+import { blocked, publicProof } from "./_save.ts";
 
 export { checkPlan, compareInventory, seed, trialId } from "./_inventory.ts";
 export {
@@ -54,8 +54,7 @@ function forRun(plan: Plan, c: Planned) {
     dependencies: c.dependencies,
     fix_components: c.fix_components,
     intent_basis: c.intent_basis,
-    api: c.api,
-    accessibility: c.accessibility,
+    ...publicProof(c),
     plan_digest: caseDigest(plan, c),
     blocked: !!blocked(c),
   };
@@ -261,9 +260,10 @@ function notices(plan: Plan, selected: string[], opts: Choice) {
   return { exclusions, outside_browser, questions, advisories, gaps, caseNotices };
 }
 const proofTitle = { required: "Required proof", advisory: "Advisory", blocked: "BLOCKED" };
-function proofs({ api, accessibility }: Planned) {
+function proofs(c: Planned) {
+  const { api, accessibility } = publicProof(c);
   const checks: { kind: keyof typeof proofTitle; label: string; reason?: string }[] = [];
-  if (api && !publicApi(api)) checks.push({ kind: "blocked", label: "API [withheld]" });
+  if (c.api && !api) checks.push({ kind: "blocked", label: "API [withheld]" });
   else if (api) {
     const label = apiExpectation(api);
     if (supportedApi(api)) checks.push({ kind: "required", label });
@@ -274,8 +274,7 @@ function proofs({ api, accessibility }: Planned) {
         reason: ` requires ${api.requires}. Only 2xx status checks are supported.`,
       });
   }
-  if (accessibility && !publicScanScope(accessibility))
-    checks.push({ kind: "blocked", label: "Accessibility [withheld]" });
+  if (c.accessibility && !accessibility) checks.push({ kind: "blocked", label: "Accessibility [withheld]" });
   else if (accessibility) {
     if (accessibility.required) checks.push({ kind: "required", label: scanExpectation(accessibility) });
     else checks.push({ kind: "advisory", label: `Accessibility scan in ${scanScope(accessibility)}` });

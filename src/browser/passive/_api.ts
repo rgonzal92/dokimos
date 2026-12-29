@@ -1,7 +1,7 @@
 import type { Frame, Page, Request, Response } from "playwright-core";
+import { passiveApiPath } from "../../core/api.ts";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
 import { normalizeRoute, pageRoute, recordId } from "../../core/endpoints.ts";
-import { isPrivate } from "../../core/sanitize.ts";
 import type { clock } from "../_timeout.ts";
 import type { PointerGate } from "../types.ts";
 import { evaluate, observe, world } from "./_observe.ts";
@@ -58,11 +58,10 @@ export function restriction(check: ApiCheck) {
 }
 function target(cfg: Config, url: string, path: string) {
   if (!allowed(cfg.app, url, true) || signInUrl(cfg.app, url)) return;
-  if (!/^\/[A-Za-z][a-zA-Z_-]{0,39}(?:\/(?:[a-zA-Z][a-zA-Z_-]{0,39}|:id)){0,5}$/.test(path)) return;
-  if (isPrivate(path) || /graphql/i.test(path) || signInUrl(cfg.app, new URL(path, url).href)) return;
+  if (!passiveApiPath(path) || signInUrl(cfg.app, new URL(path, url).href)) return;
   if (path.includes(":id")) {
     const id = recordId(normalizeRoute(url), new URL(url).pathname);
-    if (!id || path.indexOf(":id") !== path.lastIndexOf(":id")) return;
+    if (!id) return;
     path = path.replace(":id", id);
   }
   if (!cfg.app.graphql_paths.includes(path)) return new URL(path, url);

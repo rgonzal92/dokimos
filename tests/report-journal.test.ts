@@ -53,6 +53,19 @@ function workspace(ownHome = true) {
   });
   return { db, root };
 }
+test.each(["/graphql", "/items/:ID", "/items/:ID/:id"])(
+  "older starts retain their original API path %s without authorizing a new request",
+  (path) => {
+    const { db, root } = workspace();
+    const api = { method: "POST", path, status: 200 };
+    const historical = { ...start, cases: [{ ...order, api }] };
+    importRun(db, "trial", [historical]);
+    expect(readRun(db, "trial")[0]).toEqual(historical);
+    expect(evaluateRun(db, "trial", root).results[0]).toMatchObject({ c: { api }, verdict: "BLOCKED" });
+    expect(() => record(db, "trial", decision, { workspace: root })).toThrow(/closed|finished/i);
+  },
+);
+
 test("one immutable start preserves full ticket scope and blocks unrecorded actions", () => {
   const { db, root } = workspace();
   expect(() => startRun(db, "trial", { ...start, selected: [] }, root)).toThrow(/selected/);
@@ -2685,7 +2698,14 @@ test.each([
   expect(readRun(db, "trial").slice(0, -1)).toEqual(entries);
 });
 
-test.each([
+const scanBindings = [
+  { problem: "a blank record", batch: { record: "" } },
+  { problem: "a malformed record", batch: { record: "bad record" } },
+  { problem: "no environment", batch: { environment: undefined } },
+  { problem: "a malformed environment", batch: { environment: "invalid" } },
+  { problem: "a different turn", batch: { turn: "s7" } },
+  { problem: "a pre-issued batch", batch: { turn: "" }, valid: true },
+  { problem: "a matching turn", batch: { turn: "s1" }, valid: true },
   { problem: "another rule", decision: { expected: "Accessibility label in #panel" } },
   { problem: "partial approval", decision: { expected: "Accessibility button-name in #panel only" } },
   { problem: "another source", decision: { source: "Suggestion" } },
@@ -2697,22 +2717,37 @@ test.each([
   { problem: "mixed checks", batch: { verify_api: true } },
   { problem: "no scan request", batch: { scan: false } },
   { problem: "another operation", ops: ["wait"] },
-])("a saved scan with $problem cannot verify a Finding", ({ decision, batch, ops = ["check"] }) => {
-  const { db, root, id } = savedScanRun((original) => {
-    const e = decode(original);
-    if (e.kind === "decision") return { ...e, ...decision };
-    if (e.kind === "batch") return { ...e, ...batch };
-    if (e.kind === "began") return { ...e, ops, binding: { ...e.binding, ...batch } };
-    if (e.kind === "observation")
-      return {
-        ...e,
-        live_checked: true,
-        began: { ...e.began, ops, binding: { ...e.began.binding, ...batch } },
-      };
-    return original;
-  });
-  expect(evidenceSource(db, root).read(id)).toMatchObject({ verdict: "BLOCKED", digest: "" });
-});
+];
+test.each(
+  scanBindings.flatMap(({ valid, ...binding }) => [
+    { ...binding, row: passed, verdict: valid ? "PASS" : "BLOCKED" },
+    { ...binding, row: violation, verdict: valid ? "FAIL" : "BLOCKED" },
+  ]),
+)(
+  "a saved $row.outcome scan with $problem gives $verdict for reports and Findings",
+  ({ decision, batch, ops = ["check"], row, verdict }) => {
+    const { db, root, id, entries } = savedScanRun((original) => {
+      const e = decode(original);
+      if (e.kind === "decision") return { ...e, ...decision };
+      if (e.kind === "batch") return { ...e, ...batch };
+      if (e.kind === "began") return { ...e, ops, binding: { ...e.binding, ...batch } };
+      if (e.kind === "observation")
+        return {
+          ...e,
+          live_checked: true,
+          scan: { ...cleanScan, rules: [row, ...remaining] },
+          began: { ...e.began, ops, binding: { ...e.began.binding, ...batch } },
+        };
+      return original;
+    });
+    expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe(verdict);
+    expect(evidenceSource(db, root).read(id)).toMatchObject({
+      verdict,
+      digest: verdict === "BLOCKED" ? "" : expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(readRun(db, "trial").slice(0, -1)).toEqual(entries);
+  },
+);
 
 test("export refuses to drop a requested advisory scan with no saved result", () => {
   const { db, root } = workspace();

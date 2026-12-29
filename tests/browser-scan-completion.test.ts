@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { control } from "../src/browser/hosts/index.ts";
 import { render } from "../src/core/report/index.ts";
@@ -31,7 +33,11 @@ async function open(shared: boolean, body: string, required: boolean, frame: boo
   };
   const run = await recordedRun(
     (_, res) => void res.writeHead(200, { "content-type": "text/html" }).end(header + body),
-    { pages, settings: `shared=${shared}\nheadless=false`, start: { cases: [item] } },
+    {
+      pages,
+      settings: `shared=${shared}\nheadless=false\nkeep_raw_console=true`,
+      start: { cases: [item, { ...item, id: "C2", accessibility: undefined }], selected: ["C1", "C2"] },
+    },
   );
   const { workspace, client, send, reset, batch, decision } = run;
   if (shared)
@@ -85,7 +91,16 @@ async function scan(
   const last = history.at(-1);
   if (last?.kind !== "fault") record(db, "trial", assessment, { workspace });
   const report = evaluateRun(db, "trial", workspace);
-  return { result, row, last, verdict: report.results[0]?.verdict, text: render("trial", report).text };
+  const next = () => record(db, "trial", decision(1, { case: "C2" }), { workspace });
+  return {
+    result,
+    row,
+    last,
+    next,
+    workspace,
+    verdict: report.results[0]?.verdict,
+    text: render("trial", report).text,
+  };
 }
 
 const named = "<section id=panel><button>OK</button></section>";
@@ -200,19 +215,49 @@ for (const shared of [false, true]) {
   test.each([
     ["account", "text=Ready", 1],
     ["agency", "text=Closed", 0],
+    ["role", "text=Ready", 1],
+    ["dispatch", "text=Ready", 0],
   ] as const)(
-    `a changed %s at completion prevents either verdict (shared=${shared})`,
+    `a changed identity during a scan stops the run (%s, shared=${shared})`,
     async (marker, value, completed) => {
-      const changed = onRead(`document.getElementById("${marker}").textContent = "Other";`);
-      const checked = await scan(shared, changed, { required: false, value });
+      const changed =
+        marker === "dispatch"
+          ? `<script>let reads=0; Object.defineProperty(document.getElementById("account"), "innerText", {
+            get() { return ++reads === 1 ? "Sandbox" : "Other"; }
+          })</script>`
+          : onRead(`document.getElementById("${marker}").textContent = "Other"; console.error("Other");`);
+      const checked = await scan(shared, named + changed, { required: false, value });
       expect(checked).toMatchObject({
-        result: { ok: false, steps_completed: completed, error: expect.stringMatching(/Agency changed/) },
-        row: { live_checked: false, error: "read_interrupted" },
+        result: { ok: false, steps_completed: completed, screenshot_path: null },
+        row: { live_checked: false, error: "safety", screenshot: null, diagnostics: [], raw_console: false },
+        last: { kind: "fault", category: "safety" },
         verdict: "BLOCKED",
       });
+      expect(checked.result.check_failed).toBeFalsy();
+      expect(JSON.stringify(checked)).not.toContain("Other");
+      expect(existsSync(join(checked.workspace, ".dokimos/runs/trial/console-raw.jsonl"))).toBe(false);
+      expect(checked.next).toThrow(/safety fault stops the run/i);
     },
     30000,
   );
+
+  test(`a lost readiness marker leaves other cases available (shared=${shared})`, async () => {
+    const changed = onRead('document.querySelector("h1").textContent = "Loading";');
+    const checked = await scan(shared, named + changed, { value: "text=Ready" });
+    expect(checked.row).toMatchObject({ live_checked: false, error: "read_interrupted" });
+    expect(checked.next).not.toThrow();
+  }, 30000);
+
+  test(`a mismatch before claiming a scan leaves the run unchanged (shared=${shared})`, async () => {
+    const { db, send, decision, batch, target, snapshot_id } = await open(shared, named, false, false);
+    const saved = readRun(db, "trial");
+    const wrong = { ...live, account: ["#account", "Other"] };
+    const plan = [decision(2, { live: wrong }), { ...batch(2), scan: true, snapshot_id }];
+    const refused = await send(snapshot_id, [{ op: "check", target, value: "visible" }], plan);
+    expect(refused).toMatchObject({ ok: false, steps_completed: 0, screenshot_path: null });
+    expect(refused.error).toContain("Nothing was sent or saved");
+    expect(readRun(db, "trial")).toEqual(saved);
+  }, 30000);
 
   test(`an interrupted read keeps its error when the target changes (shared=${shared})`, async () => {
     const stopped = onRead('this.setAttribute("aria-label", "Other"); throw Error("private details");');
