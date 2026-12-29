@@ -61,6 +61,9 @@ function pasted(text: string) {
   const [summary = "", ...rest] = text.trim().split("\n");
   return header.test(summary) ? { description: text } : { summary, description: rest.join("\n") };
 }
+function followUpKey(key: string, site: string, options: Options) {
+  return options.full && site && (!options.site || site === options.site) ? key : "";
+}
 function parse(raw: string, jira: Jira, key: string, options: Options) {
   const doc: unknown = key || raw.trimStart().startsWith("{") ? JSON.parse(raw) : pasted(raw);
   if (!object(doc)) throw new Error("Invalid ticket.");
@@ -73,8 +76,9 @@ function parse(raw: string, jira: Jira, key: string, options: Options) {
     throw new Error("Invalid ticket.");
   const cited = evidence.claims.map((c) => `${c.status} [${c.source}] ${c.expected}`).join("\n");
   const full = !!options.full;
-  const request = options.site !== undefined && (!site || (options.site && site !== options.site)) ? "" : key;
-  const { all, ...notes } = comments(fields.comment ?? fields.comments, request, jira, full, options.run);
+  const request = followUpKey(key, site, options);
+  const data = Object.hasOwn(fields, "comment") ? fields.comment : fields.comments;
+  const { all, ...notes } = comments(data, request, jira, full, options.run);
   return {
     ...empty(),
     ...evidence,
