@@ -119,7 +119,7 @@ test("review hooks check a real Git worktree and compare both refs through a loc
   };
   writeFileSync(
     join(root, "gh"),
-    `#!/bin/sh\ncase "$1 $2" in\n'repo view') echo '${JSON.stringify(repo)}';;\n'pr view') echo "$FIXTURE_PR";;\n*)exit 1;;\nesac\n`,
+    `#!/bin/sh\ncase "$1 $2" in\n'repo view') echo '${JSON.stringify(repo)}';;\n'pr view') [ "$3" = 42 ] && echo "$FIXTURE_PR";;\n*)exit 1;;\nesac\n`,
     { mode: 0o700 },
   );
   const runReview = (cmd: string, change: object = {}) =>
@@ -131,6 +131,29 @@ test("review hooks check a real Git worktree and compare both refs through a loc
   expect(runReview("gh pr ready 42").status).toBe(0);
   expect(runReview("gh pr merge --rebase 42", { headRefOid: "wrong" }).status).toBe(2);
   expect(runReview("gh pr merge --rebase 42", { baseRefOid: "wrong" }).status).toBe(2);
+  for (const cmd of [
+    "gh pr merge 42 --rebase 2>&1",
+    "gh pr merge 42 --rebase 2>&1 | tail -3",
+    "gh pr merge 42 --rebase >result.txt",
+    "gh pr merge 42 --rebase &>> 'my result.txt'",
+    "gh pr merge 2> errors.txt 42 --rebase",
+    "2>/dev/null gh pr merge 42 --rebase",
+    "gh pr merge 42 --subject 'explain 2>&1 and > file'",
+  ]) {
+    expect(runReview(cmd).stderr, cmd).toBe("");
+    expect(runReview(cmd, { headRefOid: "wrong" }).stderr, cmd).toContain("PR head differs");
+  }
+  for (const cmd of [
+    "gh pr merge > >(tee log) 99",
+    "gh pr merge 42 > >(tee log) --repo other/repo",
+    "gh pr merge 42 >$(mktemp) --repo other/repo",
+    "gh pr merge 99>out",
+    "gh pr merge 42 99>out",
+  ])
+    expect(runReview(cmd).status, cmd).toBe(2);
+  expect(runReview("gh pr merge 42 --body-file <(echo hi)").stderr).toBe("");
+  expect(runReview("gh pr merge 42 43 2>&1").stderr).toContain('Unexpected argument "43"');
+  expect(runReview("gh pr merge 42 '>'").stderr).toContain('Unexpected argument ">"');
   expect(runReview("GH_REPO=other/repo gh pr ready 1").status).toBe(2);
   expect(runReview("gh pr create --head main").status).toBe(2);
   writeFileSync(join(linked, "pending.ts"), "hello");
@@ -145,6 +168,7 @@ test("review hooks check a real Git worktree and compare both refs through a loc
     "true && gh pr create --draft=false --title 'quoted --draft'",
     "gh pr ready 42",
     "gh pr merge --rebase 42",
+    "gh pr merge --rebase 42 2>&1",
   ])
     expect(runReview(cmd).stderr).toContain("clean worktree");
 }, 20000);
