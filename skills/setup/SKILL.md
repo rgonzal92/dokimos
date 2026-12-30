@@ -9,9 +9,6 @@ If variables are missing, reopen the project and type /dokimos:setup.
 ```sh
 "${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"
 ```
-For a Shared Browser release, skip setup and follow `skills/setup/shared.md`.
-PDF checks are user-only. Follow `skills/setup/pdf-check.md` and never run pdf-check yourself.
-
 ## 1. Prepare the Workspace
 
 Run `setup preflight --json`. On `approval_required` explain the private, locked npm
@@ -31,29 +28,14 @@ Never initialize Git. A ready preflight alone proves no browser access.
 On storage or import errors stop and preserve originals. For each sealed run in
 `sealedRuns` tell the user to review `report ID` and finish manually with `report ID --finish`. Stop before browser work until the user resolves them. Rerun preflight to see any remaining runs.
 
-## 2. Confirm settings
+## 2. Configure the workspace
 
-Use the local facts and diagnostics per `skills/setup/workspace.md`. Skip questions for
-unchanged valid settings. Apply confirmed changes in one Edit to `.dokimos/config.toml`.
-Use `skills/setup/options.md` for optional diagnostics, screenshot masks and Start Checks.
-Require the Guard diff to confirm any write policy and verified Jira criteria per
-`skills/setup/jira.md`. Stop on missing or declined review. After edits rerun preflight,
-discarding earlier profile evidence even for a browser path or URL change. Include
-`--jira` for requested Jira validation. Require `settings=configured`, at least one
-source and `browsers.configured=true`. Shared mode requires `browsers.sharedAvailable`.
-Resolve missing display support for visible windows before launching.
+Follow `${CLAUDE_PLUGIN_ROOT}/skills/setup/config.md`. Review changed settings
+with the user, then rerun preflight. Refresh the map when sources are configured.
+Report gaps and missing sources without assuming coverage.
 
-Run `map sync --json` once alongside only the Info-only Check from `skills/setup/sign-in.md`.
-Wait for both before any reset, login or page access. Report Generation and indexed files
-by source, offline Gaps and separate Notes. On competing publication report the winning
-Generation. For a historical result warn that coverage is out of date and suggest
-/dokimos:map. Stop on blocked storage, missing results or unclassified errors.
+## 3. Verify the browser
 
-## 3. Verify sign-in and Agency
-
-Follow `skills/setup/sign-in.md` using the current Info-only Check and preflight results.
-Report browser readiness separately from coverage. Keep any historical warning visible.
-Only after verifying sign-in and the active Agency, finish with this message. Run neither command.
-
-Dokimos is ready. You can now use `/dokimos:test <ticket>` to test a ticket or
-`/dokimos:bug-hunt <route>` to look for defects on a Page.
+Follow `${CLAUDE_PLUGIN_ROOT}/skills/setup/browser.md` for sign-in, scope and
+recovery. Compare the current Info-only Check with preflight before opening a
+page. Report browser readiness and source coverage separately.

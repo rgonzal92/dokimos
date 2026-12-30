@@ -55,7 +55,7 @@ ADR-0006. Hash the exact string `jira <site> <project> <source>` without
 a newline. Use the lowercase HTTPS origin, uppercase project key, and
 either the dedicated `customfield_<digits>` ID or `section`. This keeps
 a settings edit from transferring approval to another field. Only the
-user edits the file. See [setup](../../skills/setup/jira.md).
+user edits the file. See [setup](../../skills/setup/config.md).
 
 Verify the issue key and the issue's top-level `self` reference from the
 same live read. Require an HTTPS Jira issue path ending in its key or

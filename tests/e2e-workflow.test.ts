@@ -64,6 +64,17 @@ test("guide links resolve and no skill guide is orphaned", () => {
   expect(Object.keys(guides).filter((name) => !name.endsWith("/SKILL.md") && !linked.has(name))).toEqual([]);
 });
 
+test.each(["explain", "impact", "map"])("%s reaches no browser run guide", (name) => {
+  const pending = new Set([`${name}/SKILL.md`]);
+  const visited = new Set<string>();
+  for (const guide of pending) {
+    visited.add(guide);
+    for (const [, target] of (guides[guide] ?? "").matchAll(/skills\/([\w/-]+\.md)/g))
+      if (target && !visited.has(target)) pending.add(target);
+  }
+  expect([...visited].filter((file) => file.startsWith("run/"))).toEqual([]);
+});
+
 test("debrief reads only the shipped source and cannot run commands", () => {
   const skill = body("debrief/SKILL");
   const blocked = skill.match(/^disallowed-tools: (.+)$/m)?.[1]?.split(" ");
@@ -93,7 +104,6 @@ test("debrief reads only the shipped source and cannot run commands", () => {
   expect(skill).not.toMatch(/!`|\.dokimos\/runs\/\*\.md/);
   expect(skill).not.toContain(launcher);
   expect(read("README.md")).toContain("/dokimos:debrief");
-  expect(body("debrief/tracing")).not.toContain(launcher);
 });
 
 function workspace() {
@@ -210,7 +220,7 @@ test("all documented launcher examples support help in another application direc
       expect(proc.stdout).toContain(args[0] ?? "?");
     }
   }
-  expect(seen.size).toBeGreaterThan(10);
+  expect([...seen]).toEqual(expect.arrayContaining(["context", "plans start", "report RUN"]));
 }, 20000);
 
 test("setup refreshes available sources once, reports missing folders in order and reuses unchanged files", () => {

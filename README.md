@@ -25,7 +25,7 @@ claude plugin install --scope local dokimos@dokimos
 Start Claude Code there and run `/dokimos:setup`. Review and approve the locked npm packages
 when prompted, enter your staging settings, review the proposed edit to
 `.dokimos/config.toml` and sign in personally when asked. For Jira tickets,
-sign in to `acli` first (see [Jira setup](skills/setup/jira.md)).
+sign in to `acli` first (see [Jira setup](skills/setup/config.md)).
 
 Review the real `--install` command and lock fingerprint before approving.
 An optional `target_agency` remembers the expected visible Agency without
@@ -103,7 +103,7 @@ before enabling it in an authorized test environment.
 
 Update Dokimos from Claude Code; if an update stays pending, save open work and
 run `/reload-plugins` or start a new session. Release a
-[shared browser](skills/setup/shared.md) before updating. Run `/dokimos:setup`
+[shared browser](skills/setup/browser.md) before updating. Run `/dokimos:setup`
 if packages changed, and run `/dokimos:map` if an older Source Map needs a
 refresh.
 
@@ -114,9 +114,8 @@ from the same application folder and compare the printed version and build hash
 ## Guides
 
 - [Knowledge lookups and map warnings](docs/knowledge.md)
-- [Shared browser mode (native Linux only)](skills/setup/shared.md) and
-  [browser recovery](skills/setup/recovery.md)
-- [Record preparation and shared settings](skills/run/preparation.md) and
-  [intermittent symptoms](skills/run/intermittent.md)
-- [Private PDF checks](skills/setup/pdf-check.md)
+- [Shared browser and recovery](skills/setup/browser.md)
+- [Record preparation and shared settings](skills/run/safety-and-recovery.md) and
+  [intermittent symptoms](skills/run/recording.md)
+- [Private PDF checks](skills/setup/config.md#check-one-exported-pdf)
 - [Glossary](GLOSSARY.md) and [ADRs](docs/adr/)
