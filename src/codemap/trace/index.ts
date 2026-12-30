@@ -2,14 +2,13 @@ import { settingKey } from "../../core/models.ts";
 import { describeEffect } from "../../core/rules.ts";
 import { evidenceText, shown, shownPattern } from "../../core/sanitize.ts";
 import type { Lookup, Node } from "../../store/codemap/lookup.ts";
-import { chain, concerns, declarations, type Fact, lines } from "./facts.ts";
-import { key, label, linkedPages, site, targets, upstream, walk } from "./paths.ts";
+import { chain, concerns, type Fact, lines } from "./facts.ts";
+import { key, linkedPages, site, targets, upstream, walk } from "./paths.ts";
 
 type Question = {
   mode: string;
   target: string | null;
   setting: string | null;
-  criterion: string | null;
   focus: string | null;
   cite: string | null;
   page: number | null;
@@ -116,13 +115,7 @@ function explain(map: Lookup, starts: Node[], notes: string[], parents: Node[] =
     notes.push(`Proof --cite ${map.generation.slice(0, 12)}.${shown(anchor.kind)}:${key(anchor)}`);
   notes.push(...writers.map((f) => `${f.text} (${f.source})`));
   concerns(map, nodes);
-  const root = nodes.find((n) => n.kind === "route");
-  const reviewed = declarations(map, nodes, root ? label(root) : "");
-  const note = reviewed.some((c) => c.required) ? "" : " No reviewed expectation.";
-  notes.push(
-    `Indexed evidence, ${nodes.length} definitions.${note}`,
-    ...reviewed.map((c) => `${c.text} (${c.source})`),
-  );
+  notes.push(`Indexed evidence, ${nodes.length} definitions. No reviewed expectation.`);
   const facts = lines(nodes);
   const links = nodes.filter(
     (n) => !["ui_text", "flag", "guard", "storage_key", "query_param"].includes(n.kind),
@@ -198,14 +191,6 @@ function proof(map: Lookup, cite: string, page: number) {
 export function trace(map: Lookup, q: Question) {
   const target = q.target?.trim() ?? "";
   if (q.cite) return proof(map, q.cite, q.page ?? 1);
-  if (q.criterion) {
-    const claim = map.claims.find((c) => c.id === q.criterion && c.required);
-    if (!claim) return ["No active reviewed criterion."];
-    const notes = [`${claim.text} (${claim.source})`];
-    if (claim.general) return notes;
-    const matches = targets(map, claim.subject);
-    return matches.length ? explain(map, matches, notes) : [...notes, ...setting(map, claim.subject)];
-  }
   if (q.setting) return setting(map, q.setting);
   if (q.mode === "trace") return route(map, target, q.focus);
   const found = search(map, target);

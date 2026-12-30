@@ -69,7 +69,7 @@ feature phrase for planners).
 
 ## Check page stability
 
-For an approved General QA Render or Interact check, add
+For a stability check, add
 `"stability":true` to the individual report batch. The Run Report shows
 unexpected layout shifts and main-thread freezes during that action. A
 shift score above 0.1 or a task longer than 500 ms fails the check.

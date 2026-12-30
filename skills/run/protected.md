@@ -92,7 +92,7 @@ Inspect the destination, checks and counts. Arrival proves no business result.
 Require selected protected cases with identical known prerequisites, one
 current rule each, no open decisions, one verified row, distinct UI Checks
 and no effects. Exclude transitions, preparation, sampling, recovery,
-reopened decisions, Jira or General QA authority, dependencies and any need
+reopened decisions, Jira authority, dependencies and any need
 for judgment between cases.
 
 Use the first case's Current decision with source `User this run`, verified

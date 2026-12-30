@@ -1,10 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { applicationBase, knownId } from "../config.ts";
-import { supportedApi } from "../endpoints.ts";
-import { checkpoints, generalPage } from "../general.ts";
+import { declaredPageRoute, supportedApi } from "../endpoints.ts";
 import { uniqueClaim } from "../jira-claims.ts";
 import { snapshotId } from "../operations.ts";
-import { evidenceField } from "../sanitize.ts";
+import { evidenceField, shown } from "../sanitize.ts";
 import { type Batch, type Case, type Decision, requireAdmission, type Start, type Ticket } from "./_types.ts";
 
 export function hasEvidence(d: Decision) {
@@ -139,13 +138,15 @@ export function checkAuthority(
       c.criteria.length === 1 &&
       c.criteria[0] === d.expected &&
       c.pages.length === 1 &&
-      c.pages.every(generalPage) &&
+      c.pages.every(
+        (page) => shown(page) === page && !page.includes("#") && declaredPageRoute(page) === page,
+      ) &&
       /^[a-f0-9]{64}$/.test(d.source) &&
       !!applicationBase(d.general.application) &&
       !!d.general.role.trim() &&
       !!d.general.build.trim() &&
       d.general.prerequisites.some((item) => item.trim()) &&
-      checkpoints.has(d.expected) &&
+      ["Render", "Interact", "Persist", "Withhold"].includes(d.expected) &&
       (d.expected !== "Persist" || c.transition))
   );
 }

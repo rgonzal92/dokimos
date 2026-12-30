@@ -1760,8 +1760,6 @@ test("private text and sign-in paths cannot become draft evidence", () => {
   });
 });
 
-import { reviewGeneral } from "./general-qa.ts";
-
 const measured = { ...batch, stability: true };
 const stable = {
   cls_score: 0.1,
@@ -1771,19 +1769,13 @@ const stable = {
   roles: ["region"],
   gap: "",
 };
-function reviewed(expected: "Render" | "Interact" | "Withhold", opening = {}) {
+function measuredRun(expected: "Render" | "Interact") {
   const { root, db } = workspace(false);
-  const { general, source } = reviewGeneral(root, expected);
   const criteria = [expected];
-  startRun(
-    db,
-    "trial",
-    { ...start, ...opening, criteria, cases: [{ ...order, criteria, prerequisites: general.prerequisites }] },
-    root,
-  );
+  startRun(db, "trial", { ...start, criteria, cases: [{ ...order, criteria }] }, root);
   const append = (data: unknown) => record(db, "trial", data, { workspace: root }).batch;
-  append({ ...decision, expected, source, general });
-  return { db, root, general, source, append };
+  append({ ...decision, expected });
+  return { db, root, append };
 }
 
 test.each([
@@ -1796,14 +1788,14 @@ test.each([
   [{ ...stable, gap: "timeout", max_blocking_ms: 1700 }, "FAIL"],
   [{ ...stable, gap: "timeout" }, "BLOCKED"],
   [undefined, "BLOCKED"],
-] as const)("grades requested General QA measurements %j as %s", async (stability, verdict) => {
-  const { root, db, general, append } = reviewed("Render");
+] as const)("grades requested stability measurements %j as %s", async (stability, verdict) => {
+  const { root, db, append } = measuredRun("Render");
   const id = append(measured);
   const p = prepareBatch(db, root, id);
   expect(() => p.claim(["click"])).toThrow(/stability/i);
   expect(p.claim(["check"])).toBe(true);
   p.observe(result(shot(root), { current_url: "https://app.test/items" }), stability ? { stability } : {});
-  append({ ...assess(id), general });
+  append(assess(id));
   const output = await report(["trial"], "", root);
   expect(output).toContain(`Ticket verdict ${verdict}`);
   if (stability) {
@@ -1814,7 +1806,7 @@ test.each([
 });
 
 test("an ordinary matching final read cannot hide a measured freeze on the interaction", async () => {
-  const { root, db, general, append } = reviewed("Interact");
+  const { root, db, append } = measuredRun("Interact");
   const p = prepareBatch(db, root, append(measured));
   expect(() => p.claim(["click", "check"])).toThrow(/stability/i);
   expect(p.claim(["click"])).toBe(true);
@@ -1824,14 +1816,10 @@ test("an ordinary matching final read cannot hide a measured freeze on the inter
   const read = prepareBatch(db, root, id);
   read.claim(["check"]);
   read.observe(result(shot(root), url));
-  append({ ...assess(id), general });
+  append(assess(id));
   expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe("FAIL");
 });
 
-test("measuring stability rejects unsupported General QA checkpoints while allowing read-only Current checks", () => {
-  const { append } = reviewed("Withhold");
-  expect(() => append(measured)).toThrow(/Current or Suggestion/);
-});
 test("ordinary expectations can request read-only stability without General QA, while injected measurements remain blocked", () => {
   const { root, db } = workspace();
   startRun(db, "trial", start, root);
@@ -1842,7 +1830,7 @@ test("ordinary expectations can request read-only stability without General QA, 
 });
 
 test("a safety stop during measurement persists the fault and forbids replay", () => {
-  const { root, db, append } = reviewed("Render");
+  const { root, db, append } = measuredRun("Render");
   const id = append(measured);
   const p = prepareBatch(db, root, id);
   expect(p.claim(["check"])).toBe(true);
@@ -2481,14 +2469,6 @@ test("adding General QA details to a console rule cannot hide a warning", () => 
   const { review, results } = replay([...entries, answer]);
   expect([...review.pending]).toEqual([key, `Invalid saved review at entry ${entries.length + 1}`]);
   expect(results[0]?.verdict).toBe("BLOCKED");
-});
-
-test("a verified General QA opening rule remains valid in a workspace without the original map", () => {
-  const { db, source, append } = reviewed("Render", requirement);
-  append({ ...observationAnswer(source), source: "rule", evidence: "Render" });
-  const { review } = replay(readRun(db, "trial"));
-  expect(review.unresolved).toEqual([]);
-  expect([...review.pending]).toEqual([]);
 });
 
 test.each([

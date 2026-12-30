@@ -14,7 +14,6 @@ Start with one lookup (use `map_query` when MCP is connected, or the launcher co
 - `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" find -- "<phrase>"`
 - `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" trace --focus "<definition>" -- "<route>"` (omit focus for the whole Page)
 - `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" trace --setting "<key>"`
-- `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" trace --criterion "<id>"`
 - `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" trace --cite "<reference>" --page 1`
 
 For a named Gap use the shared discovery budget in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.

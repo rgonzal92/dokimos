@@ -122,24 +122,9 @@ function read(repo: Repo, path: string, stamps: Map<string, string | null>) {
   }
 }
 
-function eligible(
-  path: string,
-  warnings: Warning[],
-  repo: string,
-  cited: ReadonlySet<string>,
-  contract: boolean,
-) {
+function eligible(path: string, warnings: Warning[], repo: string, contract: boolean) {
   if (!safeInput(path)) return false;
-  if (
-    !(
-      contract ||
-      code.test(path) ||
-      path.endsWith(".json") ||
-      path === "index.scip" ||
-      (path.endsWith(".md") && cited.has(path))
-    )
-  )
-    return false;
+  if (!(contract || code.test(path) || path.endsWith(".json") || path === "index.scip")) return false;
   if (isBuild(path) || generated.test(path)) {
     if (code.test(path) && warnings.length === 100)
       warnings.push({
@@ -176,7 +161,7 @@ function skippedPaths(stamps: Map<string, string | null>, repo: string, warnings
     }
   return skipped;
 }
-function collect(repo: Repo, paths: string[], warnings: Warning[], cited: ReadonlySet<string>) {
+function collect(repo: Repo, paths: string[], warnings: Warning[]) {
   const files = new Map<string, string>(),
     hashes = new Map<string, string>();
   const contracts = new Map<string, string>();
@@ -187,7 +172,7 @@ function collect(repo: Repo, paths: string[], warnings: Warning[], cited: Readon
     const contract =
       /(?:^|\/)(?:openapi|swagger)\.(?:json|ya?ml)$/i.test(path) ||
       (requested.has(path) && /\.(?:json|ya?ml)$/i.test(path));
-    if (!eligible(path, warnings, repo.id, cited, contract)) continue;
+    if (!eligible(path, warnings, repo.id, contract)) continue;
     if (contract) {
       requested.delete(path);
       const doc = readContract(repo, path, warnings);
@@ -233,7 +218,7 @@ function history(root: string, run: Git) {
   for (const path of log?.split("\0") ?? []) if (path) churn.set(path, (churn.get(path) ?? 0) + 1);
   return { head, churn, available: log !== null };
 }
-export function capture(input: Repo, known: boolean, run: Git = git, cited: ReadonlySet<string> = new Set()) {
+export function capture(input: Repo, known: boolean, run: Git = git) {
   const repo = { ...input, root: resolve(input.root.replace(/^~(?=\/|$)/, homedir())) };
   const root = identity(repo.root);
   const warnings: Warning[] = [];
@@ -243,7 +228,7 @@ export function capture(input: Repo, known: boolean, run: Git = git, cited: Read
         limited = true;
       })
     : { tracked: known, paths: [] };
-  const data = collect(repo, listed.paths, warnings, cited);
+  const data = collect(repo, listed.paths, warnings);
   if (limited)
     warnings.push({
       repo: repo.id,
@@ -273,7 +258,7 @@ export function capture(input: Repo, known: boolean, run: Git = git, cited: Read
     if (again.tracked !== listed.tracked) throw new Error("Map inputs changed during scan.");
     if (again.tracked && (run(repo.root, "rev-parse", "--verify", "HEAD")?.trim() ?? null) !== stats.head)
       throw new Error("Git history changed during scan.");
-    const { stamps } = collect(repo, again.paths, [], cited);
+    const { stamps } = collect(repo, again.paths, []);
     return [...new Set([...data.stamps.keys(), ...stamps.keys()])]
       .filter((path) => data.stamps.get(path) !== stamps.get(path))
       .map((path) => ({ repo: repo.id, path, line: 1, reason: "Gap: file changed during sync. Sync again" }));

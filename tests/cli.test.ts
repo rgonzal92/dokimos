@@ -410,11 +410,6 @@ test("saved Page details agree with scoped MCP until the next refresh", async ()
     expect(before).toEqual(expect.any(String));
     const version = ledger.pragma("data_version", { simple: true });
     order(9);
-    writeFileSync(
-      join(cwd, ".dokimos/config.toml"),
-      '\n[[knowledge]]\nid="rule"\nrepo="ui"\nfile="missing.json"\npurpose="requirement"\nrevision=1\n',
-      { flag: "a" },
-    );
     const data = await savedDetails();
     expect(data.pages[0]).toMatchObject({
       controls: [expect.stringContaining("seats")],
@@ -427,7 +422,6 @@ test("saved Page details agree with scoped MCP until the next refresh", async ()
     expect(ledger.pragma("data_version", { simple: true })).toBe(version);
     const changed = run("context", "--details", "/orders");
     expect(changed).toContain("seats max 9");
-    expect(changed).toContain("Missing or stale declaration");
     expect(stamp()).not.toBe(before);
   } finally {
     ledger.close();

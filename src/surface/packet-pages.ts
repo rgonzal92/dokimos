@@ -1,11 +1,11 @@
-import { concerns, declarations, facts } from "../codemap/trace/facts.ts";
+import { concerns, facts } from "../codemap/trace/facts.ts";
 import { editors } from "../codemap/trace/index.ts";
 import { impact, label, moduleHint } from "../codemap/trace/paths.ts";
 import { shownPattern } from "../core/sanitize.ts";
 import type { Lookup, Node } from "../store/codemap/lookup.ts";
 
-function dossier(map: Lookup, nodes: Node[], route: string) {
-  return [...declarations(map, nodes, route), ...nodes.flatMap(facts), ...editors(map, nodes)];
+function dossier(map: Lookup, nodes: Node[]) {
+  return [...nodes.flatMap(facts), ...editors(map, nodes)];
 }
 
 export function packetPages(map: Lookup, target: string, details: boolean) {
@@ -26,12 +26,12 @@ export function packetPages(map: Lookup, target: string, details: boolean) {
       views,
       nodes,
       details: map.details(hit, hit.route + fragment, nodes),
-      facts: dossier(map, nodes, hit.route),
+      facts: dossier(map, nodes),
       frame: hit.frame,
     };
   });
   const rest = forward.nodes.filter((n) => !reached.has(n));
-  const general = dossier(map, rest, "");
+  const general = dossier(map, rest);
   concerns(map, [...reached, ...rest]);
   const more = hits.slice(limit).map((h) => shownPattern(h.route));
   if (more.length)

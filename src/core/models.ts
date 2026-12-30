@@ -119,7 +119,6 @@ export const mapQuery = v.strictObject({
   focus: optionalText,
   gaps: optionalText,
   setting: optionalText,
-  criterion: optionalText,
   cite: optionalText,
   page: optionalInt,
   top: v.optional(int, 10),

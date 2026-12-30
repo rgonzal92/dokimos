@@ -55,7 +55,6 @@ test("load the shipped template, apply defaults, and reject stale or linked sett
   expect(loadConfig(file)).toMatchObject({
     target_scope: "Acme East",
     map: { frame_routes: [{ origin: "https://module.example.test" }] },
-    knowledge: [{ id: "R1", purpose: "requirement" }],
     policy: { allow_writes: ["create", "edit", "save", "cleanup_owned"] },
   });
   const saved = load(repo);
@@ -320,14 +319,6 @@ test("accept one GitLab environment or release prefix for each unique component"
     expect(() => load(bad)).toThrow(/Check settings in gitlab/);
 });
 
-test("knowledge declarations refer to configured repositories and ordinary files only", () => {
-  const item = '[[knowledge]]\nid="K1"\nrepo="web"\nfile="rules.json"\npurpose="requirement"\nrevision=1\n';
-  expect(load(repo + item).knowledge[0]?.purpose).toBe("requirement");
-  for (const path of ["SECRET.json", "Tokens.json", "app/Auth.json", "PRIVATE.json", "../rules.json"])
-    expect(() => load(repo + item.replace("rules.json", path))).toThrow(/knowledge/);
-  expect(() => load(item)).toThrow(/knowledge/);
-  expect(() => load(repo + item + item)).toThrow(/knowledge/);
-});
 test("a citation must match a current verified frontend line", () => {
   const repos = load(repo.replace('root="."', `root="${workspace}"`)).repos;
   const line = { file: "web:page.tsx", line: 2, text: "<p>Total</p>" };

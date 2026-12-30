@@ -8,7 +8,6 @@ import { MissingDatabase, verifiedSnapshot } from "../_open.ts";
 import { ledgerSchema, mapSchema } from "../_schema.ts";
 import { queryFacts } from "../facts.ts";
 import { existingTests, mappedRoute, pageHints, pageMemories } from "../navigation.ts";
-import { claims } from "./lookup-grants.ts";
 import { findings } from "./lookup-ledger.ts";
 import { type CodeSymbol, EXTRACTION_REVISION, pageLimits, type Warning } from "./types.ts";
 
@@ -67,7 +66,6 @@ class SavedMap {
   #links: number;
 
   readonly #ledger: Database | undefined;
-  readonly claims: ReturnType<typeof claims>;
 
   details(page: Page, route: string, nodes: Node[]) {
     const [samples, controls, regressed] = pageHints(this.#db, page.id, page.route, "", "", 100);
@@ -169,31 +167,12 @@ class SavedMap {
     });
   }
 
-  root(repo: string) {
-    return this.#db
-      .prepare<[string], string>("SELECT root FROM repos WHERE repo_id=? AND last_synced_ms IS NOT NULL")
-      .pluck()
-      .get(repo);
-  }
-
-  supported(repo: string, patterns: string[]) {
-    return this.#db
-      .prepare<[string, string], string>(`SELECT route_pattern FROM pages
-      JOIN page_nodes USING(page_id) JOIN code_nodes USING(node_id) JOIN indexed_files USING(file_id)
-      WHERE route_pattern IN (SELECT value FROM json_each(?)) GROUP BY route_pattern
-      HAVING count(*)=1 AND repo_id=? AND attrs IS NOT NULL AND kind='route'
-      AND NOT coalesce(json_extract(attrs,'$.ambiguous'),0) ORDER BY route_pattern`)
-      .pluck()
-      .all(JSON.stringify(patterns), repo);
-  }
-
-  constructor(db: Database, maxNodes: number, path: string, ledger?: Database) {
+  constructor(db: Database, maxNodes: number, ledger?: Database) {
     this.#db = db;
     this.generation = this.meta("generation");
     this.saved = Number(this.meta("saved_ms"));
     this.#maxNodes = maxNodes;
     this.#ledger = ledger;
-    this.claims = ledger ? claims(ledger, this, path) : [];
     this.#links = Math.max(maxNodes * 4, 32000);
   }
 
@@ -463,7 +442,7 @@ export function readMap<T>(
   const db = snapshot(path);
   const ledger = ledgerPath ? optionalLedger(ledgerPath) : undefined;
   try {
-    const map = new SavedMap(db, maxNodes, path, ledger);
+    const map = new SavedMap(db, maxNodes, ledger);
     if (ledgerPath && !ledger) map.gaps.add("Ledger unavailable. Requirements and Findings unknown.");
     const revision = map.meta("extraction_revision");
     if (!map.generation || !/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision)))

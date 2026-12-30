@@ -17,7 +17,7 @@ export function generationLabel(value?: string) {
 function traceError(q: Query) {
   if (
     q.top !== 10 ||
-    [q.target, q.setting, q.criterion, q.cite].filter(Boolean).length !== 1 ||
+    [q.target, q.setting, q.cite].filter(Boolean).length !== 1 ||
     (q.focus !== null && !(q.focus && q.target)) ||
     (q.gaps !== null && q.cite) ||
     (q.page !== null && (!q.cite || q.page < 1))

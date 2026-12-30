@@ -196,18 +196,6 @@ const optLabel = v.optional(
   "",
 );
 const sensitiveFile = /secret|credential|password|token|private|keyfile|auth|environment/i;
-const knowledge = v.strictObject({
-  id: v.pipe(text, v.regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/)),
-  repo: text,
-  file: v.pipe(
-    text,
-    v.regex(/^(?:[\w-]+\/)*[\w-]+\.json$/),
-    v.check((s) => !sensitiveFile.test(s)),
-  ),
-  purpose: v.picklist(["requirement"]),
-  revision: v.literal(1),
-  source_repo: blank,
-});
 export function pageLabel(value: string) {
   return (
     /^[\p{L}\p{M}\p{N}_.:/-]+(?: [\p{L}\p{M}\p{N}_.:/-]+)*$/u.test(value) &&
@@ -258,14 +246,6 @@ const settings = v.pipe(
   v.strictObject({
     target_agency: v.optional(v.pipe(text, v.check(pageLabel))),
     target_scope: v.optional(v.pipe(text, v.check(pageLabel))),
-    knowledge: v.optional(
-      v.pipe(
-        v.array(knowledge),
-        v.maxLength(200),
-        v.check((items) => uniqueIds(items)),
-      ),
-      () => [],
-    ),
     app: appSchema,
     browser: v.optional(browser, () => ({})),
     jira: v.optional(jira, () => ({})),
@@ -308,8 +288,6 @@ function decode(raw: Buffer, diagnose: boolean) {
     throw problem("Check settings in map.frame_routes");
   if (!uniqueIds(cfg.repos))
     throw new SettingsError(`Duplicate repository ID. Choose unique IDs ${location}`);
-  const ids = new Set(cfg.repos.map((r) => r.id));
-  if (cfg.knowledge.some((k) => !ids.has(k.repo))) throw problem("Check settings in knowledge");
   freeze(cfg);
   return cfg;
 }

@@ -18,7 +18,7 @@ field values or raw traffic. Keep each entry or group under 64 KiB and the run u
 write failure. Never edit the record directly.
 
 For protected cases, designated numeric record visits or independent checks on one row, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/protected.md` before start. Require live markers. Shortcuts also require a visible deployment revision.
-For a Trusted Jira Criterion or General QA Requirement, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/authority.md` before start, decision or assessment. Never repeat the save.
+For a Trusted Jira Criterion, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/authority.md` before start, decision or assessment. Never repeat the save.
 For VERIFY FIX, multiple components, possible resume or a deployment change, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/deployment.md` before start or continuing. Pause on any change. Use the start’s configured revision when the deployment guide allows it. Otherwise require current linked proof.
 For GraphQL evidence, API checks or accessibility scans read `${CLAUDE_PLUGIN_ROOT}/skills/run/optional-evidence.md` before start and review on resume. Never issue independent requests.
 For changes across states, unchanged values across intervals or field retention, read `${CLAUDE_PLUGIN_ROOT}/skills/run/transition.md` before start and before resuming. Plan both screenshots in the same Attempt.
@@ -71,7 +71,7 @@ For changes across states, unchanged values across intervals or field retention,
    A label stating the rule cannot prove it holds across states.
    Use `false` for a single state only.
    Set `"visual":true` only on a case about layout, appearance or anything that
-   UI Checks and the Snapshot cannot show, including General QA `Render`. That
+   UI Checks and the Snapshot cannot show. That
    case needs its picture opened. Every other case is graded from text.
    With `start_check=on`, follow `${CLAUDE_PLUGIN_ROOT}/skills/run/start-check.md` before recording start or resuming. Stop on identity mismatch. Never disable the check.
 

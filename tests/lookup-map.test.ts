@@ -1,10 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { hash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { personalStorage, trustWorkspace } from "../src/core/files.ts";
 import { EXTRACTION_REVISION } from "../src/store/codemap/types.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
 import { invalidateFact, saveFact } from "../src/store/facts.ts";
@@ -180,49 +178,6 @@ test("Find links indexed words, focused proofs and setting readers to their Page
 function review() {
   const db = saved(),
     log = connectLedger(ledger);
-  const put = log.prepare("INSERT INTO evidence_declarations VALUES(?, 'requirement','web','policy.md',?,?)");
-  const spec = { id: "approved", repo: "web", file: "R1.json", purpose: "requirement", revision: 1 };
-  const source = "heading\nreviewed\n";
-  const digest = hash("sha256", source);
-  const fact = {
-    subject: "web:orders.tsx#Checkout",
-    relation: "requires",
-    target: "SeatRule",
-    scope: "Site",
-    reason: "reviewed",
-    source: "policy.md",
-    line: 2,
-    digest,
-    role: "Viewer",
-  };
-  writeFileSync(join(dir, fact.source), source);
-  writeFileSync(join(dir, spec.file), JSON.stringify(fact), { mode: 0o600 });
-  const root = dir;
-  db.prepare("UPDATE repos SET root=?").run(root);
-  db.prepare(
-    "INSERT INTO indexed_files(repo_id,rel_path,blake3_hash,lang,last_synced_ms,module_json) VALUES('web','policy.md',?,'md',1,null)",
-  ).run(digest);
-  writeFileSync(
-    join(dirname(map), "config.toml"),
-    `[app]
-base_url="https://app.example.test"
-[[repos]]
-id="web"
-root="${root}"
-role="frontend"
-[[knowledge]]
-id="approved"
-repo="web"
-file="R1.json"
-purpose="requirement"
-revision=1
-`,
-    { mode: 0o600 },
-  );
-  trustWorkspace(dir);
-  put.run("approved", digest, JSON.stringify(fact));
-  put.run("stale", "old", JSON.stringify({ ...fact, target: "StaleRule" }));
-  put.run("rejected", digest, JSON.stringify({ ...fact, approved: true, target: "UnapprovedRule" }));
   for (const title of ["Duplicate order", "Wrong invoice"])
     addFinding({ map: db, ledger: log }, { route: "/orders/42", title, symptom: "wrong amount" });
   log.exec("UPDATE findings SET status='VERIFIED FIXED' WHERE title='Wrong invoice'");
@@ -250,13 +205,11 @@ revision=1
     INSERT INTO code_edges VALUES(50,1,'visits')`);
   log.close();
   db.close();
-  return { spec, fact };
 }
 
-test("Context joins only current approved declarations and active Findings by Page", () => {
+test("Context reports active Findings and source evidence by Page", () => {
   review();
   const packet = lookupMap(map, ledger, { mode: "context", target: "/orders/23" });
-  expect(packet).toContain("SeatRule");
   expect(packet).toContain("Duplicate order");
   expect(packet).toContain("seats min 2");
   expect(packet).toContain("submitOrder");
@@ -265,11 +218,6 @@ test("Context joins only current approved declarations and active Findings by Pa
   expect(packet).toMatch(/<\/untrusted_evidence>\nmap saved saved=/);
   expect(packet.match(/<\/untrusted_evidence>/g)).toHaveLength(1);
   expect(Buffer.byteLength(packet)).toBeLessThan(24000);
-  const criterion = lookupMap(map, ledger, { mode: "trace", criterion: "approved" });
-  expect(criterion).toContain("SeatRule");
-  expect(lookupMap(map, ledger, { mode: "trace", criterion: "rejected" })).toContain(
-    "No active reviewed criterion",
-  );
 });
 
 function inventory(target: string, details = false) {
@@ -374,29 +322,6 @@ test("node and subprocess deadlines report unknown paths", () => {
   expect(stalled).toMatch(/^<untrusted_evidence>\nGap: .*250 ms deadline.*\n<\/untrusted_evidence>$/);
 });
 
-test("personal approval is scoped to the complete reviewed rule and checked again after revocation", () => {
-  review();
-  const find = { mode: "find", target: "Checkout" } as const;
-  const trace = { mode: "trace", target: "/orders/:id" } as const;
-  expect(lookupMap(map, ledger, find)).toContain("SeatRule");
-  expect(lookupMap(map, ledger, trace)).toContain("Site/Viewer");
-  const log = connectLedger(ledger);
-  log.exec(
-    "UPDATE evidence_declarations SET declaration=json_set(declaration,'$.role','Editor','$.approved',json('true'))",
-  );
-  expect(lookupMap(map, ledger, trace)).not.toContain("SeatRule");
-  log.exec(
-    "UPDATE evidence_declarations SET declaration=json_remove(json_set(declaration,'$.role','Viewer'),'$.approved')",
-  );
-  log.close();
-  writeFileSync(join(personalStorage(), "workspaces.trust"), "", { mode: 0o600 });
-  for (const query of [find, trace, { mode: "context", target: "/orders/:id", inventory: true }] as const) {
-    const answer = lookupMap(map, ledger, query);
-    expect(answer).not.toContain("SeatRule");
-    expect(answer).toContain("withheld");
-  }
-});
-
 test("scoped non-stale app_facts surface automatically in context packets and stale facts are excluded", () => {
   review();
   const log = connectLedger(ledger);
@@ -429,16 +354,6 @@ test("scoped non-stale app_facts surface automatically in context packets and st
   expect(packet).not.toContain("Obsolete old label Urgent");
 });
 
-test("a reviewed rule cannot be reused after its source digest changes", () => {
-  review();
-  const query = { mode: "trace", target: "/orders/:id" } as const;
-  expect(lookupMap(map, ledger, query)).toContain("SeatRule");
-  const db = connectMap(map);
-  db.exec("UPDATE indexed_files SET blake3_hash='changed' WHERE rel_path='policy.md'");
-  db.close();
-  expect(lookupMap(map, ledger, query)).not.toContain("SeatRule");
-});
-
 test.each([5, 6, 102])("Trace and Find disclose omitted choices among %i candidates", (count) => {
   const db = saved();
   db.exec("DELETE FROM page_nodes");
@@ -458,63 +373,6 @@ test.each([5, 6, 102])("Trace and Find disclose omitted choices among %i candida
   const matches = lookupMap(map, ledger, { mode: "find", target: "Item" });
   expect(matches.match(/web:Choice/g)).toHaveLength(5);
   expect(matches.includes("Gap: partial: additional matches omitted")).toBe(count > 5);
-});
-
-test("General QA requires a current declaration, citation and unique Page", () => {
-  const { spec, fact } = review();
-  const check = "Ready Page shows usable content";
-  const body = "This document\napplies here";
-  const digest = hash("sha256", body);
-  const rule = {
-    ...fact,
-    subject: "Page",
-    target: "Render",
-    digest,
-    build: "v1",
-    general: {
-      application: "https://app.example.test",
-      include: ["/orders/:id"],
-      exclude: ["/invoices"],
-      prerequisites: ["SignedIn"],
-    },
-  };
-  const file = join(dir, spec.file);
-  writeFileSync(file, JSON.stringify(rule), { mode: 0o600 });
-  writeFileSync(join(dir, fact.source), body);
-  trustWorkspace(dir);
-  const log = connectLedger(ledger);
-  log
-    .prepare(
-      "UPDATE evidence_declarations SET purpose='general_qa',digest=?,declaration=? WHERE declaration_id='approved'",
-    )
-    .run(digest, JSON.stringify(rule));
-  log.close();
-  const db = connectMap(map);
-  db.prepare("UPDATE indexed_files SET blake3_hash=? WHERE rel_path='policy.md'").run(digest);
-  const answer = () => lookupMap(map, ledger, { mode: "trace", criterion: "approved" });
-  expect(answer()).toContain(check);
-  writeFileSync(file, JSON.stringify({ ...rule, role: "Manager" }));
-  expect(answer()).not.toContain(check);
-  writeFileSync(file, JSON.stringify(rule));
-  writeFileSync(join(dir, fact.source), "changed");
-  expect(answer()).not.toContain(check);
-  writeFileSync(join(dir, fact.source), body);
-  db.exec(
-    "INSERT INTO code_nodes VALUES(3,1,'route','/orders/:id','',22,'{}'); INSERT INTO page_nodes VALUES(1,3)",
-  );
-  db.close();
-  expect(answer()).not.toContain(check);
-});
-
-test("stale or missing local declarations withdraw reviewed rules immediately", () => {
-  const { spec, fact } = review();
-  const answer = () => lookupMap(map, ledger, { mode: "trace", target: "/orders/:id" });
-  expect(answer()).toContain("SeatRule");
-  const file = join(dir, spec.file);
-  writeFileSync(file, JSON.stringify({ ...fact, role: "Manager" }));
-  expect(answer()).not.toContain("SeatRule");
-  rmSync(file);
-  expect(answer()).not.toContain("SeatRule");
 });
 
 test.each([
@@ -581,6 +439,9 @@ test("invalid Page details stay distinct from unavailable evidence", () => {
 
 test("the CLI keeps masked frames, linked tests, Findings and per-kind omissions", () => {
   review();
+  writeFileSync(join(dir, ".dokimos/config.toml"), '[app]\nbase_url="https://app.example.test"\n', {
+    mode: 0o600,
+  });
   const db = connectMap(map);
   db.exec("UPDATE pages SET frame_chain='private-token'");
   const rules = Array.from({ length: 170 }, (_, i) => [`value${i}`, "max", "5"]);
