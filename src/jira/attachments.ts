@@ -1,4 +1,5 @@
 import { isWorkspaceTrusted } from "../core/files.ts";
+import { verifiedSite } from "../core/jira-claims.ts";
 import type { Runner } from "../core/remote.ts";
 import { fence } from "../core/sanitize.ts";
 import { call, type Jira, object, origin, ticketKey } from "./_auth.ts";
@@ -67,8 +68,7 @@ function trustedAttachments(jira: Jira, site: string, workspace?: string) {
 }
 function check({ jira, site, id, key, run, workspace }: Lookup & { workspace?: string }) {
   if (!/^[1-9][0-9]{0,18}$/.test(id)) return { reason: "Supply a numeric attachment ID.", ask: manual };
-  if (!/^https:\/\/[a-z0-9.-]+$/.test(site))
-    return { reason: "Supply the approved HTTPS Jira site.", ask: manual };
+  if (verifiedSite(site) !== site) return { reason: "Supply the approved HTTPS Jira site.", ask: manual };
   const project = jira.project_key.toUpperCase();
   if (!key || key.length > 100 || key.split("-")[0] !== project || !trustedAttachments(jira, site, workspace))
     return { reason: "Attachment access disabled for this site or project.", ask: manual };

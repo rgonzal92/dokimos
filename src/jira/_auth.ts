@@ -1,4 +1,5 @@
 import type { loadConfig } from "../core/config.ts";
+import { verifiedSite } from "../core/jira-claims.ts";
 import { type AcliCode, installed, type Runner, sandboxed } from "../core/remote.ts";
 import { fence } from "../core/sanitize.ts";
 export type Jira = ReturnType<typeof loadConfig>["jira"];
@@ -20,9 +21,8 @@ export function origin(doc: Record<string, unknown>, key: string) {
   if (!key || doc.key !== key || typeof self !== "string" || !object(fields)) return "";
   const project = fields.project === undefined ? {} : fields.project;
   if (!object(project) || ("key" in project && project.key !== key.split("-")[0])) return "";
-  const [, site, id] = /^https:\/\/([A-Za-z0-9.-]+)\/rest\/api\/[23]\/issue\/([A-Z0-9_-]+)$/.exec(self) ?? [];
-  if (site && id && (id === key || (/^\d+$/.test(id) && id === doc.id)))
-    return verifiedSite(site.toLowerCase());
+  const [, site, id] = /^(https:\/\/[^?#]+?)\/rest\/api\/[23]\/issue\/([A-Z0-9_-]+)$/.exec(self) ?? [];
+  if (site && id && (id === key || (/^\d+$/.test(id) && id === doc.id))) return verifiedSite(site);
   return "";
 }
 export function criteriaConfigured(key: string, jira: Jira) {
@@ -73,18 +73,8 @@ function siteFrom(text: string) {
   if (text.length > 6000) return "";
   const sites = Array.from(text.matchAll(/^[ \t]*Site:[ \t]*([^\r\n]*)/gim));
   if (/\P{ASCII}/u.test(sites[0]?.[1] ?? "")) return "";
-  const site = sites[0]?.[1]
-    ?.trim()
-    .toLowerCase()
-    .replace(/^https:\/\//, "")
-    .replace(/\/$/, "");
-  return sites.length === 1 && site ? verifiedSite(site) : "";
-}
-function verifiedSite(site: string) {
-  if (site.length > 253 || !site.includes(".")) return "";
-  if (site.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
-    return `https://${site}`;
-  return "";
+  const site = sites[0]?.[1]?.trim().replace(/\/$/, "");
+  return sites.length === 1 && site ? verifiedSite(/^https:\/\//i.test(site) ? site : `https://${site}`) : "";
 }
 function siteDetails(site: string, jira: Jira) {
   const details = [`Reported Jira site ${site}.`];

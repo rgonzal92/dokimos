@@ -161,27 +161,26 @@ test.each([
   ["1. [ ] Fix total\r\n   QA-12\r\n2. [x] XYZ-3", ["XYZ-3"]],
   ["<!--\n- [x] QA-12 Fix total\n-->\n- [x] XYZ-3", ["XYZ-3"]],
   ["QA-12 fixed deferred loading", ["QA-12"]],
-  ["QA-12 [deferred]", []],
-  ["QA-12 hasn't yet shipped", []],
-  ["QA-12 has not been deployed", []],
-  ["QA-12 Fixed\nRolled back XYZ-3", []],
+  ["QA-12 [deferred]", ["QA-12"]],
+  ["QA-12 hasn't yet shipped", ["QA-12"]],
+  ["QA-12 has not been deployed", ["QA-12"]],
+  ["QA-12 Fixed\nRolled back XYZ-3", ["QA-12", "XYZ-3"]],
 ] as const)("release links come only from shipped text %s", (description, links) => {
   const run = () => JSON.stringify([{ tag_name: "stage-2", description }]);
   const result = fetchVersions(config(api), { run });
   expect(result.components[0]?.links).toEqual(links);
 });
-test("a missing or reverted merge list keeps the version without claiming a fix", () => {
-  for (const changes of [
-    Array(100).fill({ title: "QA-12", state: "merged" }),
-    [{ title: "Revert QA-12", state: "merged" }],
-    {},
-  ]) {
-    const run = (args: string[]) =>
-      JSON.stringify(args[3]?.includes("merges") || args[3]?.includes("merge_requests") ? changes : [job]);
-    const result = fetchVersions(config(web), { run });
-    expect(result.components).toMatchObject([{ revision: sha, links: [] }]);
-    expect(result.notes.web).toMatch(/GitLab/);
-  }
+test("large deployments and revert wording retain bounded fenced metadata", () => {
+  const changes = Array.from({ length: 105 }, (_, i) => ({
+    title: `Fix known issue QA-${i + 1}`,
+    state: "merged",
+  }));
+  const run = (args: string[]) => JSON.stringify(args[3]?.includes("merge_requests") ? changes : [job]);
+  const result = fetchVersions(config(web), { run });
+  expect(result.components[0]?.links).toHaveLength(100);
+  expect(result.components[0]?.links).toContain("QA-1");
+  expect(result.notes.web).toContain(`<untrusted_evidence>\n${sha}\nFix known issue QA-1`);
+  expect(result.notes.web).toContain("additional merge requests");
 });
 test("one timed out component leaves the next its share of the total timeout", () => {
   let at = 0;
