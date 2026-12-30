@@ -4,9 +4,9 @@ import { stability } from "./_stability.ts";
 
 export type { AccessibilityCheck, ScanResult } from "./_accessibility.ts";
 
-import { type ApiCheck, type ApiResult, api, LiveRequests, restriction } from "./_api.ts";
+import { type ApiCheck, type ApiResult, api, LiveRequests, restriction } from "./_background.ts";
 
-export type { ApiCheck, ApiResult } from "./_api.ts";
+export type { ApiCheck, ApiResult } from "./_background.ts";
 
 import type { ConsoleMessage, Frame, Page, Request, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";

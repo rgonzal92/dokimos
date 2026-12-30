@@ -1,7 +1,13 @@
 import type * as v from "valibot";
 import { publicScanScope } from "../accessibility.ts";
-import { passiveApiPath, publicApi, supportedApi } from "../api.ts";
-import { canonicalPageRoute, pageRoute, type RouteMapping } from "../endpoints.ts";
+import {
+  canonicalPageRoute,
+  pageRoute,
+  passiveApiPath,
+  publicApi,
+  type RouteMapping,
+  supportedApi,
+} from "../endpoints.ts";
 import {
   answers,
   clean,

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { scanExpectation } from "../accessibility.ts";
-import { apiExpectation } from "../api.ts";
 import { knownId, safeMarkerSelector } from "../config.ts";
+import { apiExpectation } from "../endpoints.ts";
 import { interaction, snapshotId } from "../operations.ts";
 import { mask, printable } from "../sanitize.ts";
 import { checkDecision, confirmedExpectation, passiveBatch } from "./_evidence.ts";

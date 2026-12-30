@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { scanExpectation, scanScope } from "../accessibility.ts";
-import { apiExpectation, supportedApi } from "../api.ts";
+import { apiExpectation, supportedApi } from "../endpoints.ts";
 import { type Case, openingMatches, type Start } from "../report/index.ts";
 import { fence, mask, shown, specText } from "../sanitize.ts";
 import { digest, type Item, insist, type Plan, type Planned } from "./_model.ts";

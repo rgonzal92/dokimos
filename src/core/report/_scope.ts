@@ -1,5 +1,5 @@
 import { publicScanScope } from "../accessibility.ts";
-import { publicApi } from "../api.ts";
+import { publicApi } from "../endpoints.ts";
 import { MAX_ENTRY } from "../files.ts";
 import { mask } from "../sanitize.ts";
 import { HUNT_PAGE_LIMIT, huntPage } from "./_hunt.ts";

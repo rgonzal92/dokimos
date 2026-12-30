@@ -25,7 +25,7 @@ test("only unrestricted parameters share a declared Page, including the Page in 
   expect(normalizeRoute("/orders/:order")).toBe("/orders/:id");
   expect(normalizeRoute("/orders/abc/")).toBe("/orders/abc");
   expect(recordId("/orders/:id", "/people/12")).toBe("");
-  expect(recordId("/orders/:id", "/orders/name")).toBe("");
+  expect(recordId("/orders/:id", "/orders/name")).toBe("name");
   expect(recordId("/:id/:id", "/2/3")).toBe("");
 });
 

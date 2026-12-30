@@ -10,7 +10,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { publicApi } from "../src/core/api.ts";
 import {
   allowed,
   changedLimits,
@@ -20,6 +19,7 @@ import {
   loadConfig,
   signInUrl,
 } from "../src/core/config.ts";
+import { publicApi } from "../src/core/endpoints.ts";
 
 let workspace: string;
 let file: string;

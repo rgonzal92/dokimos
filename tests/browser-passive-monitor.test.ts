@@ -533,6 +533,18 @@ test("network diagnostics redact variables and PII while keeping error context, 
   expect(monitor.take().counts).toMatchObject({ console: 0, unassigned_console: 1 });
 });
 const api = { method: "PATCH", path: "/api/orders/:id", status: 200 } as const;
+test("observes an API request for an opaque Page identifier", async () => {
+  const path = "/v1.2/api/orders/ord_17";
+  serve("/orders/ord_17", `<button onclick="fetch('${path}',{method:'PATCH'})">Save</button>`);
+  serve(path, "saved");
+  await page.goto(`${base}/orders/ord_17`);
+  expect(
+    await monitor.observeApi({ ...api, path: "/v1.2/api/orders/:id" }, "/orders/:id", async () => {
+      await page.getByRole("button", { name: "Save" }).click();
+    }),
+  ).toEqual({ status: 200 });
+});
+
 test.each([
   ["fetch('/api/orders/17',{method:'PATCH'})", 200],
   ["fetch('/api/orders/17',{method:'PATCH'});fetch('/api/orders/17',{method:'PATCH'})", "ambiguous"],
