@@ -348,7 +348,7 @@ async function start(db: Database, plan: Plan, args: string[], services: Service
       inferred,
       jira_notice: jiraNotice(evidence, draft, plan),
     };
-    return `${show(linked)}\n${fenceJson(reply)}`;
+    return [show(linked), ...Object.values(context.versions?.notes ?? {}), fenceJson(reply)].join("\n");
   } catch {
     throw new Error(
       `Run ${run} already started. Could not confirm the plan copy or reply. Check report ${run}. Do not restart. Republish with plans ${plan.plan_id}.`,

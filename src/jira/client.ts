@@ -1,11 +1,11 @@
-import { readRegular } from "../core/files.ts";
+import { hash } from "node:crypto";
+import { isWorkspaceTrusted, readRegular } from "../core/files.ts";
+import { jiraCitation } from "../core/jira-claims.ts";
 import type { Runner } from "../core/remote.ts";
 import { evidenceText, fence, mask, printable } from "../core/sanitize.ts";
 import { call, field, type Jira, object, origin, ticketPattern } from "./_auth.ts";
 import { comments, links } from "./_comments.ts";
-import { flatten, header } from "./_content.ts";
-import { extract } from "./_criteria.ts";
-import { prose } from "./_lines.ts";
+import { flatten, header, section } from "./_content.ts";
 
 export { authStatus, criteriaConfigured, ticketKey } from "./_auth.ts";
 export type Ticket = {
@@ -64,6 +64,60 @@ function pasted(text: string) {
 function followUpKey(key: string, site: string, options: Options) {
   return options.full && site && (!options.site || site === options.site) ? key : "";
 }
+function evidence(
+  fields: Record<string, unknown>,
+  jira: Jira,
+  site: string,
+  key: string,
+  workspace?: string,
+) {
+  const description = flatten(fields.description).trim();
+  const name = jira.acceptance_criteria_field;
+  const custom = field.test(name) ? flatten(fields[name]).trim() : "";
+  const sources = [
+    [name, custom],
+    ["section", section(description)],
+  ] as const;
+  const trusted =
+    !!site &&
+    site === jira.trusted_criteria_site &&
+    key.split("-")[0] === jira.project_key &&
+    !!workspace &&
+    isWorkspaceTrusted(workspace);
+  const accepted = sources.filter(
+    ([label, value]) =>
+      trusted && !!value && jira.trusted_criteria.includes(label) && value === evidenceText(value),
+  );
+  const revision = hash("sha256", JSON.stringify(accepted)).slice(0, 16);
+  const cites = new Map<string, string[]>();
+  for (const [label, value] of accepted) cites.set(value, [...(cites.get(value) ?? []), label]);
+  const claims = [...cites].map(([expected, labels]) => ({
+    status: "Approved",
+    source: jiraCitation(site, key, labels, revision),
+    expected,
+  }));
+  const values = [...new Set(sources.map(([, value]) => value).filter(Boolean))];
+  const cited_criteria = values
+    .map((value) => {
+      const labels = cites.get(value);
+      return labels ? `Approved [${jiraCitation(site, key, labels, revision)}] ${value}` : value;
+    })
+    .join("\n");
+  return {
+    description: mask(description),
+    criteria: mask(values.join("\n")),
+    cited_criteria: mask(cited_criteria),
+    claims,
+    grant_note:
+      site && sources.some(([label, value]) => value && !accepted.some(([found]) => found === label))
+        ? "Some Jira text has no configured criteria citation."
+        : "",
+  };
+}
+function singleDescription(site: string, key: string, value: unknown) {
+  if (!site || typeof value !== "string" || !printable(value) || value !== evidenceText(value)) return {};
+  return { [value.trim()]: `${site} ${key} description line 1` };
+}
 function parse(raw: string, jira: Jira, key: string, options: Options) {
   const doc: unknown = key || raw.trimStart().startsWith("{") ? JSON.parse(raw) : pasted(raw);
   if (!object(doc)) throw new Error("Invalid ticket.");
@@ -71,24 +125,25 @@ function parse(raw: string, jira: Jira, key: string, options: Options) {
   const fields = Object.hasOwn(doc, "fields") ? doc.fields : doc;
   if (!object(fields)) throw new Error("Invalid ticket.");
   const summary = mask(flatten(fields.summary)).trim();
-  const evidence = extract(fields, jira, site, key, options.workspace);
-  if (!(summary + flatten(fields.description) + evidence.criteria).trim() && !fields.attachment)
+  const content = evidence(fields, jira, site, key, options.workspace);
+  if (!(summary + content.description + content.criteria).trim() && !fields.attachment)
     throw new Error("Invalid ticket.");
-  const cited = evidence.claims.map((c) => `${c.status} [${c.source}] ${c.expected}`).join("\n");
   const full = !!options.full;
   const request = followUpKey(key, site, options);
   const data = Object.hasOwn(fields, "comment") ? fields.comment : fields.comments;
-  const { all, ...notes } = comments(data, request, jira, full, options.run);
+  const notes = comments(data, request, jira, full, options.run);
   return {
     ...empty(),
-    ...evidence,
+    ...content,
     ...notes,
     ...links(full ? fields.issuelinks : null),
-    prose: site && !evidence.criteria && !notes.partial ? prose(site, key, evidence.description, all) : {},
+    prose:
+      !content.criteria && !notes.partial && !notes.comments
+        ? singleDescription(site, key, fields.description)
+        : {},
     site,
     key: site ? key : "",
     summary,
-    cited_criteria: cited || evidence.criteria,
     issuetype: name(fields.issuetype),
     status: name(fields.status),
     resolution: name(fields.resolution),

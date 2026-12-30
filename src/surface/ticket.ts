@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { loadConfig } from "../core/config.ts";
+import { verifiedSite } from "../core/jira-claims.ts";
 import { attachmentGap } from "../jira/attachments.ts";
 import { readTicket, searchTickets, ticketKey } from "../jira/client.ts";
 import { type Ports, readLinked, ticketPage } from "../jira/investigation.ts";
@@ -61,7 +62,7 @@ function readLive(
     throw new Error("Supply a ticket key and a positive page number.");
   if (flags.snapshot !== undefined && !/^[a-f0-9]{16}$/.test(flags.snapshot))
     throw new Error("Use the printed --snapshot value from page 1.");
-  if (flags.site !== undefined && !/^https:\/\/[a-z0-9.-]+$/.test(flags.site))
+  if (flags.site !== undefined && verifiedSite(flags.site) !== flags.site)
     throw new Error("Supply a valid HTTPS Jira site origin.");
   const result = readTicket(key, jira, flags.paste, {
     full: true,

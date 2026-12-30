@@ -4,6 +4,7 @@ import { parse } from "smol-toml";
 import * as v from "valibot";
 import { unfilled } from "./endpoints.ts";
 import { openRegular, readBounded, readRegular, safeFile } from "./files.ts";
+import { verifiedSite } from "./jira-claims.ts";
 import { evidenceText, mask, printable } from "./sanitize.ts";
 
 export class SettingsError extends Error {}
@@ -132,8 +133,6 @@ const browser = v.strictObject({
   keep_raw_console: flag,
   mask_selectors: v.optional(v.pipe(v.array(selector), v.maxLength(100)), () => []),
 });
-const label = /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?/;
-const jiraSite = new RegExp(`^https://${label.source}(?:\\.${label.source})+$`);
 const jira = v.pipe(
   v.strictObject({
     project_key: blank,
@@ -152,8 +151,8 @@ const jira = v.pipe(
     if (/^customfield_\d+$/.test(config.acceptance_criteria_field))
       allowed.add(config.acceptance_criteria_field);
     return (
-      site.length <= 261 &&
-      jiraSite.test(site) &&
+      !!site &&
+      verifiedSite(site) === site &&
       /^[A-Z][A-Z0-9_]*$/.test(key) &&
       sources.length > 0 &&
       sources.every((s) => allowed.has(s))

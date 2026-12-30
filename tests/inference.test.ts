@@ -274,7 +274,7 @@ test("a requested case retains its exact approved citation but still asks about 
   }
   respond(criteria("\nShow prices"));
   const changed = message(start("changed"));
-  expect(changed.jira_notice).toEqual({ citation_changed: ["C1"] });
+  expect(changed.jira_notice).toEqual({ no_match: ["C1"] });
   expect(changed.questions).toEqual(["Confirm the intent for C1", "Confirm the expected result for C1"]);
 }, 20000);
 
@@ -363,14 +363,14 @@ test("refresh compares only matching trusted citations and forgets an unavailabl
   start("drift");
   expect(refresh()).toBe("Recorded refresh-jira (entry 2).\n");
   criteria("\nShow prices");
-  expect(refresh()).toContain("The Jira citation changed.");
+  expect(refresh()).toContain("No applicable trusted Jira criterion matched.");
   expect(read()).toBe(1);
   respond("denied");
   expect(refresh()).not.toContain("citation");
   criteria();
   expect(refresh()).toBe("Recorded refresh-jira (entry 5).\n");
   criteria("\nHide orders");
-  expect(refresh()).toContain("Trusted Jira criteria conflict.");
+  expect(refresh()).toContain("No applicable trusted Jira criterion matched.");
 });
 
 test("changed trust affects new decisions after refresh while earlier decisions keep their source", () => {

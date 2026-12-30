@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import { knownId, type loadConfig } from "../core/config.ts";
 import { type Runner, sandboxed } from "../core/remote.ts";
-import { clean, mask } from "../core/sanitize.ts";
+import { clean, fence, mask } from "../core/sanitize.ts";
 
 type Config = ReturnType<typeof loadConfig>;
 type Component = Config["gitlab"]["components"][number];
@@ -48,8 +48,6 @@ const merges = v.array(
   }),
 );
 const digest = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-const undone =
-  /revert|roll(?:ed|s|ing)?[ -]?back|known issue|unresolved|(?:\bnot|n['’]t)\s+(?:(?:yet|fully)\s+)?(?:been\s+)?(?:fixed|included|resolved|deployed|done|shipped)\b|\bdeferred(?:\s+(?:to|until|for)\b|[ \t]*(?:[.,:;!)*`\]\n]|$))|still (?:open|wrong|broken|fail)/i;
 const encode = (value: string) =>
   encodeURIComponent(value).replace(/[!'()*]/g, (s) => `%${s.charCodeAt(0).toString(16).toUpperCase()}`);
 const timeout = "GitLab did not answer in time.";
@@ -84,14 +82,20 @@ function client(target: Component, stop: number, clock: () => number, run: Runne
   };
 }
 function version(revision: string, texts: string[], commits: (string | null | undefined)[]): Version {
-  const body = clean(texts.join("\n"));
-  if (undone.test(body)) return { revision, links: [], note: "GitLab mentions reverted or unfinished work." };
+  const body = mask(clean(texts.filter(Boolean).join("\n")));
   const keys = body.match(/(?<![\p{L}\p{N}_])[A-Z][A-Z0-9_]*-[0-9]+(?![\p{L}\p{N}_])/gu) ?? [];
   const links = [
     ...new Set([...commits.filter((c): c is string => !!c && digest.test(c)), ...keys.filter(knownId)]),
   ];
-  if (links.length > 100) return { revision, links: [], note: "GitLab lists too many changes to check." };
-  return { revision, links, note: links.length ? "" : "GitLab links no ticket or commit." };
+  const omitted = Math.max(0, links.length - 100);
+  const note = [
+    omitted ? `GitLab omitted ${omitted} additional change references.` : "",
+    links.length ? "" : "GitLab links no ticket or commit.",
+    fence([revision, body].filter(Boolean).join("\n"), { maxLines: 41, maxChars: 6000 }),
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return { revision, links: links.slice(0, 100), note };
 }
 type Get = ReturnType<typeof client>;
 function deployment({ environment }: Component, get: Get): Version {
@@ -105,16 +109,18 @@ function deployment({ environment }: Component, get: Get): Version {
   const revision = tagged ? row.ref : row.sha;
   try {
     const changes = get(`deployments/${row.id}/merge_requests?per_page=100`, merges);
-    if (changes.length >= 100) throw new Unavailable("GitLab lists too many changes to check.");
+
     const shipped = changes.filter((m) => m.state === "merged");
     const texts = [
       row.deployable?.commit?.title ?? "",
       ...shipped.flatMap((m) => [m.title, m.source_branch]),
     ];
-    return version(revision, texts, [
+    const result = version(revision, texts, [
       row.sha,
       ...shipped.map((m) => m.merge_commit_sha || m.squash_commit_sha || m.sha),
     ]);
+    if (changes.length >= 100) result.note += "\nGitLab may have additional merge requests.";
+    return result;
   } catch (e) {
     return { revision, links: [], note: reason(e) };
   }

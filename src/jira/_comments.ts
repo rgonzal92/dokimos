@@ -2,7 +2,6 @@ import type { Runner } from "../core/remote.ts";
 import { mask } from "../core/sanitize.ts";
 import { call, type Jira, object, ticketPattern } from "./_auth.ts";
 import { flatten } from "./_content.ts";
-import { conflicts } from "./_lines.ts";
 
 type Row = { id: string; body: string };
 type Comments = { rows: Row[]; total: number; invalid: boolean; changed: boolean };
@@ -16,7 +15,7 @@ function parse(data: unknown): Comments {
   for (const value of values) {
     const id = object(value) && value.id != null ? String(value.id) : "";
     const body = flatten(object(value) ? (value.body ?? value) : value);
-    if (!body.trim()) {
+    if (!object(value) && typeof value !== "string") {
       invalid = true;
       continue;
     }
@@ -68,13 +67,11 @@ function merge(first: Comments, next: Comments): Comments {
   return { rows: first.rows.concat(extra), total, invalid: true, changed };
 }
 function cite({ rows, changed }: Comments) {
-  const conflict = conflicts(rows.flatMap((row) => row.body.split("\n")));
-  const warning = conflict.size ? "Gap. Possible conflicting comments.\n" : "";
   const note = changed ? "Gap. Jira returned different versions of the same comment.\n" : "";
-  const lines = rows.map(
-    ({ id, body }, i) => `Comment ${/^\d+$/.test(id) ? id : `#${i + 1}`} · Lead\n${body}`,
-  );
-  return warning + note + mask(lines.join("\n"));
+  const lines = rows
+    .filter(({ body }) => body.trim())
+    .map(({ id, body }, i) => `Comment ${/^\d+$/.test(id) ? id : `#${i + 1}`} · Lead\n${body}`);
+  return note + mask(lines.join("\n"));
 }
 function older(items: Comments, key: string, jira: Jira, run?: Runner) {
   const cmd = ["jira", "workitem", "comment", "list", "--key", key, "--json", "--paginate"];
@@ -91,15 +88,7 @@ export function comments(data: unknown, key: string, jira: Jira, full: boolean, 
   const initial = parse(data === undefined ? [] : data);
   const found = key && partial(initial) ? older(initial, key, jira, run) : initial;
   const all = mask(found.rows.map((r) => r.body).join("\n")).trim();
-  const comments = full
-    ? all
-    : mask(
-        found.rows
-          .slice(-3)
-          .map((r) => r.body)
-          .join("\n"),
-      ).trim();
-  return { comments, all, partial: partial(found), cited_comments: full ? cite(found) : "" };
+  return { comments: all, partial: partial(found), cited_comments: full ? cite(found) : "" };
 }
 export function links(rows: unknown) {
   const labels = new Map<string, string>();

@@ -161,11 +161,15 @@ function append(db: Database, run: string, data: unknown, workspace: string, ser
     const [e] = inputs(data);
     ensure(e?.kind === "start", "Missing report entry.");
     checkHuntScope(e);
-    const { opened: start, evidence } = startPlan(e, startContext(workspace, services))(db, run);
+    const context = startContext(workspace, services);
+    const { opened: start, evidence } = startPlan(e, context)(db, run);
     const n = start.selected.length;
     return (
       `Recorded start for ${run} (${n} selected case${n === 1 ? "" : "s"}, entry 1, started_ms ${start.started_ms}).` +
-      explain(jiraNotice(evidence, start))
+      explain(jiraNotice(evidence, start)) +
+      Object.values(context.versions?.notes ?? {})
+        .map((note) => `\n${note}`)
+        .join("")
     );
   }
   const rollout = !!first && typeof first === "object" && (first as { kind?: unknown }).kind === "deployment";
