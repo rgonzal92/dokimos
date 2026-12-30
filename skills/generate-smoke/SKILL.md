@@ -9,4 +9,4 @@ disable-model-invocation: true
 
 Cover P0 and P1 readiness, the main action and its key result. Add a negative or boundary case when a core criterion or critical risk requires it.
 
-Use the generator workflow in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`.
+Use the generator workflow in `${CLAUDE_PLUGIN_ROOT}/skills/run/planning.md`.

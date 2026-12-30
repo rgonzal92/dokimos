@@ -46,7 +46,7 @@ function read(file_path: unknown, cwd = project) {
 
 it.each([
   ["{plugin}/skills/run/SKILL.md", "allow"],
-  ["{plugin}/skills/run/report.md", "allow"],
+  ["{plugin}/skills/run/recording.md", "allow"],
   ["{plugin}/docs/adr/0008-guard-hook-enforces-read-only-jira.md", "allow"],
   ["{plugin}/docs/knowledge.md", "allow"],
   ["{plugin}/README.md", ""],

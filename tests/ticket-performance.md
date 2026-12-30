@@ -70,7 +70,7 @@ The three changed routine guides (test skill, test verification and run
 report) measured 71,841 UTF-8 bytes together before the split at 0e498507.
 After the split they total 59,025 bytes. This includes the new guidance
 on scoped discovery. The report alone fell from 49,162 to 35,730 bytes.
-Recheck with `wc -c skills/test/{SKILL,verification}.md skills/run/report.md`.
+Recheck with `wc -c skills/test/{SKILL,evidence}.md skills/run/recording.md`.
 Include any conditional guides a task triggers in a real reading comparison.
 For example, transition evidence adds 1,667 bytes.
 

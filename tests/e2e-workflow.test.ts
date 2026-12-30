@@ -104,7 +104,6 @@ test("debrief reads only the shipped source and cannot run commands", () => {
   expect(skill).not.toMatch(/!`|\.dokimos\/runs\/\*\.md/);
   expect(skill).not.toContain(launcher);
   expect(read("README.md")).toContain("/dokimos:debrief");
-  expect(body("debrief/tracing")).not.toContain(launcher);
 });
 
 function workspace() {

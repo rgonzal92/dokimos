@@ -9,4 +9,4 @@ disable-model-invocation: true
 
 Cover each affected route, changed action and relevant boundary. Check shared consumers and cross-screen dependencies when the cited source supports them.
 
-Use the generator workflow in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`.
+Use the generator workflow in `${CLAUDE_PLUGIN_ROOT}/skills/run/planning.md`.
