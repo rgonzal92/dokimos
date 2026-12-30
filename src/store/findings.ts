@@ -123,8 +123,9 @@ function verifies(old: CaseEvidence, check: CaseEvidence) {
   const [primary, ...rest] = check.components ?? [];
   return (
     deployedChange(old, check) &&
-    isDeepStrictEqual(identity(old), identity(check)) &&
-    old.record === check.record &&
+    old.conditions === check.conditions &&
+    old.checkpoint === check.checkpoint &&
+    isDeepStrictEqual(old.scope, check.scope) &&
     old.environment === check.environment &&
     main === primary &&
     isDeepStrictEqual(others.sort(), rest.sort()) &&

@@ -38,7 +38,6 @@ viewport = { width = 1280, height = 720 }
 
 [jira]
 # Require manual confirmation even when ticket prose and verified code agree.
-# strict_confirmation = true
 ticket_timeout_seconds = 90
 auth_timeout_seconds = 5
 # project_key = "DEMO"

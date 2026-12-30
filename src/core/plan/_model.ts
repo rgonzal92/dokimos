@@ -57,12 +57,12 @@ const obligation = v.strictObject({
   digest: blank,
   also: list,
   parent: blank,
-  kept_for_confirmation: flag,
+  kept_for_confirmation: v.optional(v.boolean()),
   manual_partial: v.optional(v.literal(true)),
 });
 const fields = {
   id,
-  obligation_ids: v.pipe(items, v.minLength(1)),
+  obligation_ids: list,
   status: v.picklist(["PLANNED", "UNCONFIRMED", "BLOCKED"]),
   intent,
   priority: v.picklist(["P0", "P1", "P2", "P3"]),

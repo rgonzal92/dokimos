@@ -295,7 +295,7 @@ function options(args: string[]) {
   };
 }
 function resolvedRules(plan: Plan, draft: ReturnType<typeof prepareSelection>, snapshot: Ticket) {
-  const resolved = new Set(Object.keys(snapshot.inferred));
+  const resolved = new Set<string>();
   if (!snapshot.site) return resolved;
   for (const c of plan.cases) {
     if (!c.requested) continue;
@@ -314,7 +314,7 @@ function preview({ plan_link, ...content }: ReturnType<typeof select>) {
     check(json === original, "Printing this start safely would change its text. Use plans start with --run.");
   });
 }
-async function start(db: Database, plan: Plan, args: string[], services: Services) {
+function start(db: Database, plan: Plan, args: string[], services: Services) {
   const { choice, next, runs, run } = options(args);
   const link = run ? randomBytes(16).toString("hex") : "";
   const progress = next ? prior(db, plan, runs) : undefined;
@@ -322,19 +322,13 @@ async function start(db: Database, plan: Plan, args: string[], services: Service
   if (!run) return preview(select(plan, opts));
   const draft = prepareSelection(plan, opts);
   const context = startContext(process.cwd(), services);
-  const evidence =
-    choice.command === "test"
-      ? await (await import("./inference.ts")).infer(plan, draft, services)
-      : plan.pasted
-        ? emptyTicket("pasted")
-        : snapshotForRun(process.cwd(), draft, services.jira);
+  const evidence = plan.pasted ? emptyTicket("pasted") : snapshotForRun(process.cwd(), draft, services.jira);
   const { snapshot } = evidence;
-  const { inferred } = snapshot;
   const opened = completeSelection(draft, resolvedRules(plan, draft, snapshot));
   const { plan_link, cases, ...content } = opened;
   const linked = { ...plan, run_ids: [...plan.run_ids, run], run_links: [...plan.run_links, link] };
   const commit = startPlan(opened, context, evidence);
-  commitStart(db, inferred, () => {
+  commitStart(db, () => {
     progress?.verify();
     linkPlan(db, plan, run, link);
     commit(db, run);
@@ -345,7 +339,6 @@ async function start(db: Database, plan: Plan, args: string[], services: Service
       run,
       ...content,
       cases: compactCases(cases),
-      inferred,
       jira_notice: jiraNotice(evidence, draft, plan),
     };
     return [show(linked), ...Object.values(context.versions?.notes ?? {}), fenceJson(reply)].join("\n");
@@ -355,15 +348,10 @@ async function start(db: Database, plan: Plan, args: string[], services: Service
     );
   }
 }
-function commitStart(db: Database, inferred: Ticket["inferred"], persist: () => void) {
-  const immediate = Object.keys(inferred).length > 0;
+function commitStart(db: Database, persist: () => void) {
   const release = runLock(process.cwd());
   try {
-    write(db, persist, immediate ? 0 : undefined);
-  } catch (error) {
-    if (immediate && (error as NodeJS.ErrnoException)?.code === "SQLITE_BUSY")
-      throw new Error("The ledger is busy. Retry plans start to recheck the source before testing.");
-    throw error;
+    write(db, persist);
   } finally {
     release();
   }

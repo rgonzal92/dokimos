@@ -107,7 +107,8 @@ function choose(plan: Plan, { mode = "regression", size = 0, named, done, comman
   const linked = ticketLinks(plan);
   const required = (c: Planned) => Number(c.required || linked(c));
   const automated = new Set(plan.obligations.filter((o) => o.disposition === "automated").map((o) => o.id));
-  const fullyAutomated = (c: Planned) => Number(c.obligation_ids.every((id) => automated.has(id)));
+  const fullyAutomated = (c: Planned) =>
+    Number(c.obligation_ids.length > 0 && c.obligation_ids.every((id) => automated.has(id)));
   const all = eligible
     .filter((c) => !done?.has(c.id) && c.priority <= lowest[mode])
     .sort(
@@ -116,7 +117,7 @@ function choose(plan: Plan, { mode = "regression", size = 0, named, done, comman
         required(b) - required(a) ||
         fullyAutomated(a) - fullyAutomated(b),
     );
-  const limit = size || (mode === "smoke" ? Math.max(7, all.filter((c) => c.priority === "P0").length) : 20);
+  const limit = size || all.length;
   insist(all.length, "No eligible case remains in this mode.");
   return all.slice(0, limit).map((c) => c.id);
 }

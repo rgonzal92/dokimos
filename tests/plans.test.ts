@@ -61,18 +61,18 @@ const final = () =>
     rest: [{ disposition: "uncovered", reason: "Later" }],
     final: true,
   });
-test("a saved plan cannot invent coverage or skip unknown ticket rules", () => {
+test("a saved plan records uncovered rules and rejects invented coverage", () => {
   expect(
     update(plan(), { final: true }).obligations.every(
       (o) => o.disposition === "uncovered" || o.disposition === "needs_confirmation",
     ),
   ).toBe(true);
-  expect(() =>
+  expect(
     update(plan(), {
       obligations: [{ id: "AC1", text: "Required claim", page: "/orders", origin: "jira" }],
       final: true,
-    }),
-  ).toThrow(/unknown/i);
+    }).obligations.find((o) => o.id === "AC1"),
+  ).toMatchObject({ disposition: "uncovered", reason: "No planned case covers this requirement" });
   expect(() => update(plan(), { dispositions: [{ ids: ["limit"], disposition: "covered" }] })).toThrow();
   expect(() => update(plan(), { cases: [{ ...entry, obligation_ids: ["missing"] }] })).toThrow();
   const next = final();

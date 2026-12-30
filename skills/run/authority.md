@@ -15,8 +15,6 @@
    At plan start, `jira_notice` groups affected case IDs by reason. A direct
    start or refresh explains the reason in its reply. Confirm the expected
    result for those cases. A missing match alone cannot prove a grant changed.
-   Refresh retires Ticket + Code expectations. Start a new test to check
-   them again. Keep earlier results as recorded.
    A Jira refusal issues no batch, and a decision
    grouped with that batch is not saved either. Record the decision alone as the
    Gap, continue independent cases and never replay a change. Review changed

@@ -174,20 +174,22 @@ function verify(key: string, checks: findings.CaseEvidence[]) {
   );
 }
 
-test("fixes need fresh evidence for every original record and Page and cannot replay after a recurrence", () => {
+test("fixes can use a new record and revised wording but cannot replay after recurrence", () => {
   const { finding_id: key } = record(makeProof("first"));
   record(makeProof("other", { finding: key, record: "row2" }));
-  const fixed = correction(key, "ok");
-  expect(verify(key, [fixed])).toMatchObject({ status: "OPEN", missing: ["/items/:id"] });
-  const both = [fixed, correction(key, "ok2", { record: "row2" })];
-  expect(verify(key, both)).toMatchObject({ status: "VERIFIED FIXED", covered: ["/items/:id"] });
+  const fixed = correction(key, "ok", {
+    record: "fresh-record",
+    source: "Updated ticket",
+    expected: "Keeps the saved value",
+  });
+  expect(verify(key, [fixed])).toMatchObject({ status: "VERIFIED FIXED", covered: ["/items/:id"] });
   expect(findings.openFindingsForPage(store, "/items/1")).toEqual([]);
   expect(() => record(makeProof("late", { finding: key }))).toThrow(/fresh Case Evidence/);
   expect(findings.findingDetail(store, key, read)?.fields.status).toBe("VERIFIED FIXED");
   const again = makeProof("again", { finding: key, started_ms: 12, finished_ms: 13, revision: "B" });
   record(again);
   record(again);
-  expect(verify(key, both).status).toBe("REOPENED");
+  expect(verify(key, [fixed]).status).toBe("REOPENED");
   expect(findings.openFindingsForPage(store, "/items/2")).toHaveLength(1);
   expect(findings.findingDetail(store, key, read)?.states).toEqual(["OPEN", "VERIFIED FIXED", "REOPENED"]);
 });
@@ -216,7 +218,6 @@ test("a changed report rolls back all saved sightings and the status transition"
 test.each([
   { revision: "A" },
   { revision: "A " },
-  { source: "Different" },
   { checkpoint: "Other" },
   { trigger: "Discard" },
   { conditions: "Viewer" },

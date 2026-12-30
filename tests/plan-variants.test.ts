@@ -303,7 +303,7 @@ export const routes = [{path:"/one",component: Order},{path:"${other}",component
     }),
   );
   const start = (run: string) => cli("plans", "start", "demo", "--command", "test", "--run", run);
-  expect(start("original")).toContain("Ticket + Code");
+  expect(start("original")).toContain("Confirm the expected result for C1");
   order("/three");
   cli("map", "sync");
   expect(cli("plans", "check", "demo", "--no-sync")).toContain("Stale Cases (1): C1");

@@ -128,7 +128,6 @@ test.each([
         cases: [
           {
             id: "C1",
-            obligation_ids: ["REQ1"],
             status: "PLANNED",
             intent: expectedGoal[0],
             priority: "P1",

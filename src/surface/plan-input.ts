@@ -1,4 +1,3 @@
-import { currentGeneration } from "../codemap/changes.ts";
 import { loadConfig } from "../core/config.ts";
 import { canonicalPageRoute } from "../core/endpoints.ts";
 import type { Plan } from "../core/plan/index.ts";
@@ -146,16 +145,6 @@ function serial(jobs: ReturnType<typeof inventoryJobs>, run?: Runner) {
   return rows;
 }
 
-export function savedTicket(cfg: Config, ticket: Ticket, run?: Runner) {
-  const o = { target: ticket.key };
-  try {
-    const input = { cfg, key: ticket.key, ticket, ...targets(o, cfg, ticket) };
-    const found = lookup(input, serial(inventoryJobs(input), run), run);
-    if (currentGeneration(cfg.repos, found.data.generation)) return found;
-  } catch {
-    return;
-  }
-}
 type Inputs = ReturnType<typeof targets> & {
   cfg: Config;
   key: string;
