@@ -25,18 +25,22 @@ ignored untracked targets. Suggest tests for Playwright and backend for C# serve
 For optional field checks follow `skills/test/verification.md`. With `glab` available,
 offer optional GitLab staging versions per `skills/setup/gitlab.md`.
 
-## Approvals and General QA Requirements
+## Approvals, trust and optional checks
 
 In the next turn, with `acli` available, offer a read-only Jira project key and criteria
-trust for the named site and project per `skills/setup/jira.md`. Default to neither
-criteria source. Never edit `jira.allow`.
+trust (`[jira].trusted_criteria_site`, `[jira].trusted_criteria`, and optional
+`allow_attachment_metadata`) per `skills/setup/jira.md`. Default to neither criteria source.
 
-Offer optional root-level `target_agency` before any TOML section in either mode for an exact visible match. It grants no
-permission to switch or change anything. Keep the Start Check independent.
+Offer optional root-level `target_scope` (and `[start_check.context_markers]`) before any
+TOML section for multi-tenant apps. Single-tenant apps need no scope marker.
 
-Offer Standing Approval in default mode. Ask for the staging Agency, optional test role
-and which of save, create or edit to allow in advance. A Shared Browser ignores Standing
-Approval. Never widen it during planning or runs.
+Offer `[policy]` (`allow_writes`, optional `scope` and `role`) for routine staging writes
+and verified owned cleanup (`cleanup_owned`). Shared settings, non-owned deletes, and
+`send`/`command` remain separately confirmed.
+
+After the user reviews `.dokimos/config.toml`, ask them to confirm running
+`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" trust`
+so workspace policy, `[jira].trusted_criteria`, and `[app].known_startup_errors` take effect.
 
 Offer the four optional General QA Requirements separately per `skills/setup/options.md`.
-Also consult that guide for slow staging, console errors or Counted Controls as needed.
+Also consult that guide for slow staging or origin-scoped `[app].known_startup_errors`.

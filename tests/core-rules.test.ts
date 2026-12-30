@@ -25,19 +25,6 @@ test.each([
 });
 
 test.each([
-  ['(!allows("invoice.void"))', true],
-  ['button (Void) disabled if !allows("invoice.void")', true],
-  ["(mayEditInvoice(row))", true],
-  ["(rules.allows(row))", false],
-  ["(allowsNothing(row))", false],
-  ["(allows && ready(row))", false],
-  ['(label === "allows(x)")', false],
-] as const)("match configured helper names in %s outside literals and attributes", (condition, expected) => {
-  expect(accessCheck(condition)).toBe(false);
-  expect(accessCheck(condition, ["allows", "may*Invoice"])).toBe(expected);
-});
-
-test.each([
   "dialogs[active.id] && rows[0] === rows[index + 1]",
   "threshold + 5 > row.minutes",
   "open ? first : second",

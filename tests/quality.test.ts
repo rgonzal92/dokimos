@@ -11,6 +11,7 @@ function a(x,y,z,a,b,c,d){\n${"action();\n".repeat(42)}}
 function b(){\n${"if (x) action();\n".repeat(10)}}`,
     "src/core/long.ts": "// text\n".repeat(501),
     "src/other/test.ts": "export const n=1",
+    "src/core/guide.ts": 'const note="Select a test case.";',
     "src/store/good.ts": 'db.prepare("SELECT name FROM users")',
   };
   const result = spawnSync(process.execPath, ["scripts/check-source.ts", "--inspect-files"], {
@@ -31,5 +32,5 @@ function b(){\n${"if (x) action();\n".repeat(10)}}`,
     "layer",
   ])
     expect(result.stderr).toContain(reason);
-  expect(result.stderr).not.toContain("good.ts");
+  expect(result.stderr).not.toMatch(/good\.ts|guide\.ts/);
 });

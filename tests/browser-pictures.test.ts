@@ -389,13 +389,12 @@ test("a checked control under a covered area is reported as hidden proof", async
 
 const hide = `<div data-pii style="width:100px;height:40px;${secret}">Ann</div>`;
 test.each([
-  ["an object", '<object data="/child" style="display:block;width:200px;height:80px"></object>', true],
+  ["an object", '<object data="/child" style="display:block;width:200px;height:80px"></object>'],
   [
     "a hidden shadow root",
     '<div id=box></div><script>box.attachShadow({mode:"closed"}).innerHTML=`<iframe src="/child"></iframe>`</script>',
-    true,
   ],
-])("private content in %s is never saved, also when the first picture fails", async (_, html, saved) => {
+])("private content in %s is never saved, also when the first picture fails", async (_, html) => {
   const { page, run, leaks } = await live();
   pages.set("/child", shell(hide));
   pages.set("/host", shell(html));
@@ -410,8 +409,8 @@ test.each([
     throw new Error("timeout");
   };
   const { screenshot_path } = await run([{ op: "wait", target: "css:html" }]);
-  expect(!!screenshot_path).toBe(saved);
-  if (screenshot_path) expect(leaks(screenshot_path)).toBe(false);
+  expect(screenshot_path).toBeTruthy();
+  expect(leaks(screenshot_path ?? "")).toBe(false);
 });
 
 test.each([
@@ -432,6 +431,7 @@ test.each([
       const seen = await run([{ op: "wait", target: "css:html" }], { snapshot: false });
       if (seen.screenshot_path) found.push(leaks(seen.screenshot_path));
     }
+    expect(found.length).toBeGreaterThan(0);
     expect(found).not.toContain(true);
   },
   60000,

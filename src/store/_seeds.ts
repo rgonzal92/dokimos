@@ -6,7 +6,7 @@ import { reusableIntent } from "./_bounds.ts";
 import { write } from "./db.ts";
 
 type Owned = { owner?: number; handler?: string };
-export type SourceSeeds = {
+type SourceSeeds = {
   frames?: ReadonlyMap<number, string>;
   controls?: readonly (Locator & Owned)[];
   components?: readonly { owner: number; control: Locator }[];
@@ -65,7 +65,7 @@ export function discardUnused(db: Database, id: number) {
 
 function retire(db: Database) {
   db.exec(`UPDATE pages SET frame_chain='',frame_from_source=0 WHERE frame_from_source;
-    DELETE FROM page_locators WHERE seeded AND NOT hit_count AND NOT heal_count;
+    DELETE FROM page_locators WHERE seeded AND NOT hit_count;
     DELETE FROM locator_cache WHERE locator_id NOT IN (SELECT locator_id FROM page_locators);
     UPDATE locator_cache SET from_source=0,owner_node_id=NULL`);
 }

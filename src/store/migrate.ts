@@ -39,7 +39,7 @@ function plans(ledger: Database, dir: string) {
       requireValid(knownId(run) && !links.has(run));
       if (link === "") continue;
       requireValid(link);
-      linkPlan(ledger, plan, run, link, []);
+      linkPlan(ledger, plan, run, link);
       links.set(run, link);
     }
     receipt(`plans/${name}`, raw, plan.cases.length);

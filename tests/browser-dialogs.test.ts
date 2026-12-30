@@ -505,7 +505,7 @@ test.each([false, true])(
   },
 );
 
-test("shutdown during an idle failed answer skips a pinned field's blocked cleanup", async () => {
+test("shutdown during an idle failed dialog answer does not stall", async () => {
   const shown = Promise.withResolvers<() => Promise<void>>();
   const { live, page, answers } = await trial(
     async () => {},
@@ -516,11 +516,6 @@ test("shutdown during an idle failed answer skips a pinned field's blocked clean
       throw new Error("failed before release");
     },
   );
-  await page.setContent(
-    '<div data-testid="items"><div data-testid="item"><input type="number" aria-label="Count" data-testid="qty"></div></div>',
-  );
-  const snapshotResult = await live.execute(parse(snapshot, {}));
-  expect(snapshotResult.text).toContain("spinbutton Count");
   const suspended = page.evaluate(() => alert("Closing"));
   const release = await shown.promise;
   const closing = live.close();

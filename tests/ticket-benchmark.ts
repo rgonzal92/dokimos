@@ -4,13 +4,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { profileId } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { readPlan } from "../src/store/plans.ts";
 import { readRun } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
+import { profileId } from "./browser-profile.ts";
 import { instruments, summarize } from "./ticket-driver.ts";
 
 const journeys = ["read", "form", "defect", "blocked", "interrupted"] as const;

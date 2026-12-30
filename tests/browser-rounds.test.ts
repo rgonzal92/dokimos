@@ -5,15 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as v from "valibot";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { Browser, profileId } from "../src/browser/hosts/index.ts";
+import { Browser } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { readPng } from "../src/core/png.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
-import { ensurePage, getLocator } from "../src/store/navigation.ts";
+import { getLocator, pageId, pageWriter } from "../src/store/navigation.ts";
 import { evaluateRun, finishRun, planBatch, readRun, record, startRun } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
+import { profileId } from "./browser-profile.ts";
 
 const fields = ["Town", "Colour", "Street", "House", "Item"];
 const form = fields.map((name) => `<input data-testid="${name}" aria-label="${name}">`).join("");
@@ -82,7 +83,7 @@ beforeEach(async () => {
     mode: 0o700,
   });
   const map = connectMap(join(workspace, ".dokimos/map.db"));
-  ensurePage(map, "/items");
+  pageWriter(map)("/items");
   map.close();
   db = connectLedger(join(workspace, ".dokimos/ledger.db"));
   const { criteria, pages, id } = item;
@@ -295,7 +296,7 @@ test("unexpected wording is dismissed and locks the record, and no answer is lef
   ]);
   const map = connectMap(join(workspace, ".dokimos/map.db"));
   try {
-    expect(getLocator(map, ensurePage(map, "/items"), "remove")).toBeUndefined();
+    expect(getLocator(map, pageId(map, "/items"), "remove")).toBeUndefined();
   } finally {
     map.close();
   }

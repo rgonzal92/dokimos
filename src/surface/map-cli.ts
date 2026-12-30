@@ -20,12 +20,7 @@ function proposal(file: string) {
   requireOption(item);
   const { row, grant } = item;
   requireOption(
-    readMap(
-      map,
-      200,
-      ledger,
-      (m) => !!m.generation && (row.purpose !== "link" || m.digest(row.repo, row.path) === row.digest),
-    ),
+    readMap(map, 200, ledger, (m) => !!m.generation),
     "Refresh the map first.",
   );
   return `${fence(row.declaration)}\nUnreviewed proposal. Review personally before granting this digest: ${grant}`;

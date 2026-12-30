@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { connectLedger, connectMap } from "../src/store/db.ts";
 import * as findings from "../src/store/findings.ts";
-import { ensurePage } from "../src/store/navigation.ts";
+import { pageWriter } from "../src/store/navigation.ts";
 
 let dir: string, store: { map: ReturnType<typeof connectMap>; ledger: ReturnType<typeof connectLedger> };
 beforeEach(() => {
@@ -33,7 +33,7 @@ test("repeat reports keep the original ID and evidence, while changed symptoms r
   );
   expect(again).toBe(id);
   expect(id).toBe("130769bbf3fb818e");
-  const row = findings.getFinding(store, id);
+  const row = findings.findingDetail(store, id, () => undefined)?.fields;
   expect(row).toMatchObject({
     route: "/items/:id",
     first_seen_ms: 10,
@@ -51,28 +51,25 @@ test("repeat reports keep the original ID and evidence, while changed symptoms r
   expect(findings.searchFindings(store, "timeout")).toEqual([]);
 });
 
-test("legacy numeric groupings stay uncertain after a fixed step appears and disappears", () => {
-  const old = findings.addFinding(store, first);
+test("mapped routes separate fixed segments from dynamic patterns and reject ambiguous matches", () => {
   const { map } = store;
   map.exec(`INSERT INTO repos(repo_id,root,role) VALUES('web','.','frontend');
     INSERT INTO indexed_files(repo_id,rel_path,blake3_hash,lang,last_synced_ms,module_json) VALUES('web','a.ts','hash','ts',1,NULL);
     INSERT INTO code_nodes VALUES(1,1,'component','Editor','save',1,NULL)`);
+  const writePage = pageWriter(map);
   for (const route of ["/items/1", "/items/:item", "/area/:zone/2", "/area/1/:record", "/items/:item?/*"])
-    map.prepare("INSERT INTO page_nodes VALUES(?,1)").run(ensurePage(map, route));
-  expect(findings.refreshFindingRoutes(store)).toContain("/items/:id");
-  expect(findings.getFinding(store, old)?.route).toBe("Page unknown");
+    map.prepare("INSERT INTO page_nodes VALUES(?,1)").run(writePage(route));
   const add = (route: string) => findings.addFinding(store, { ...first, route });
   const fixed = add("/items/1"),
     record = add("/items/3"),
     tab = add("/items/3#tab");
-  expect(new Set([fixed, record, old, tab, add("/items/:item?/*")]).size).toBe(5);
+  expect(new Set([fixed, record, tab, add("/items/:item?/*")]).size).toBe(4);
   expect(add("/items/alpha")).toBe(record);
   expect(findings.openFindingsForPage(store, "/items/abc#tab").map((item) => item.finding_id)).toEqual([tab]);
   const ambiguous = add("/area/1/2");
-  expect(findings.getFinding(store, ambiguous)?.route).toBe("Page unknown");
+  expect(findings.findingDetail(store, ambiguous, () => undefined)?.fields.route).toBe("Page unknown");
   expect(add("/area/1/2")).not.toBe(ambiguous);
   map.exec("DELETE FROM pages WHERE route_pattern='/items/1'");
-  findings.refreshFindingRoutes(store);
   expect(add("/items/2")).toBe(record);
   expect(findings.openFindingsForPage(store, "/items/2").map((item) => item.finding_id)).toEqual([record]);
 });
@@ -186,7 +183,7 @@ test("fixes need fresh evidence for every original record and Page and cannot re
   expect(verify(key, both)).toMatchObject({ status: "VERIFIED FIXED", covered: ["/items/:id"] });
   expect(findings.openFindingsForPage(store, "/items/1")).toEqual([]);
   expect(() => record(makeProof("late", { finding: key }))).toThrow(/fresh Case Evidence/);
-  expect(findings.getFinding(store, key)?.status).toBe("VERIFIED FIXED");
+  expect(findings.findingDetail(store, key, read)?.fields.status).toBe("VERIFIED FIXED");
   const again = makeProof("again", { finding: key, started_ms: 12, finished_ms: 13, revision: "B" });
   record(again);
   record(again);

@@ -315,7 +315,7 @@ async function start(db: Database, plan: Plan, args: string[], services: Service
   const commit = startPlan(opened, context, evidence);
   commitStart(db, inferred, () => {
     progress?.verify();
-    linkPlan(db, plan, run, link, opened.selected);
+    linkPlan(db, plan, run, link);
     commit(db, run);
     savePlan(db, linked, plan);
   });

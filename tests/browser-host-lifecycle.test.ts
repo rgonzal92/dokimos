@@ -18,11 +18,12 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import * as v from "valibot";
 import { beforeEach, expect, test } from "vitest";
-import { Browser, control, profileId } from "../src/browser/hosts/index.ts";
+import { Browser, control } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { browserPath } from "./browser-path.ts";
+import { profileId } from "./browser-profile.ts";
 import { idOf } from "./run-client.ts";
 
 let workspace: string, settings: string;
@@ -552,7 +553,7 @@ test("local disconnect stops a running batch before the next action", async ({ o
 });
 
 import { connectLedger, connectMap } from "../src/store/db.ts";
-import { ensurePage } from "../src/store/navigation.ts";
+import { pageWriter } from "../src/store/navigation.ts";
 import { readRun, record, startRun } from "../src/store/report.ts";
 import { report } from "../src/surface/report/index.ts";
 
@@ -568,7 +569,7 @@ test("an active report requires its batch even on the first navigation and never
   const client = new Browser(workspace),
     db = connectLedger(join(workspace, ".dokimos/ledger.db"));
   const map = connectMap(join(workspace, ".dokimos/map.db"));
-  ensurePage(map, "/items");
+  pageWriter(map)("/items");
   map.close();
   try {
     await client.execute({ reload_auth: false });

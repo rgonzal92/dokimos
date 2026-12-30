@@ -88,7 +88,6 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
       rule_confirmed: confirmed(item, known),
       requested:
         item.status === "UNCONFIRMED" && !!known && (known.requested || known.status !== "UNCONFIRMED"),
-      deferred: "",
       after_runs: plan.run_ids.length,
       edited: plan.final || !!known?.edited,
     };
@@ -186,9 +185,9 @@ function applyRest(rows: Item[], rest: Edits["rest"], links: Map<string, Planned
   }
 }
 
-function defaultCandidates(rows: Item[], prior?: Set<string>) {
+function defaultCandidates(rows: Item[]) {
   for (const row of rows) {
-    if (row.disposition !== "unknown" || row.origin !== "map" || prior?.has(row.id)) continue;
+    if (row.disposition !== "unknown" || row.origin !== "map") continue;
     row.disposition = "uncovered";
     row.reason = "Unreviewed map candidate";
   }
@@ -212,7 +211,7 @@ function settle(plan: Plan, changes: Edits, proof?: Proof, prior?: Set<string>) 
     decisions.delete(row.id);
   }
   applyRest(plan.obligations, changes.rest, links, prior);
-  if (plan.final) defaultCandidates(plan.obligations, prior);
+  if (plan.final) defaultCandidates(plan.obligations);
   insist(!decisions.size);
   const open = plan.obligations.filter((o) => o.disposition === "unknown");
   insist(

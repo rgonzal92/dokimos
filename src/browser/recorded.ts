@@ -47,6 +47,7 @@ function binding(
     claim,
     change,
     expected_http: p.expected_http,
+    expected_http_path: p.expected_http_path,
     checks: {
       batch: b,
       decision,
@@ -148,7 +149,7 @@ async function perform(db: Ledger, live: LivePage, request: Request, workspace: 
     extras.live_checked = true;
     if (intermittent) extras.generation = Number(intermittent.generation[1]) + offset;
     extras.setting_result = bound.change
-      ? bound.change.authority.markers(bound.change.target, true)
+      ? bound.change.authority.markers(bound.change.target, true, bound.change.observedVersion)
       : (markers?.settings ?? []);
   }
   if (safety) extras.safety = true;

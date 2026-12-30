@@ -74,7 +74,23 @@ test.each(["BLOCKED", "UNCONFIRMED", "PLANNED"])(
       final: true,
     });
     const cases = [{ ...check, obligation_ids: ["limit"] }];
-    expect(() => update(saved, { cases, final: true })).toThrow("Unknown obligations: limit:A");
+    const finalUnlinked = update(saved, { cases, final: true });
+    expect(finalUnlinked.obligations.find((o) => o.id === "limit:A")).toMatchObject({
+      disposition: "uncovered",
+    });
+    const jiraCase = {
+      ...check,
+      id: "C_JIRA",
+      steps: "Check manual requirement",
+      obligation_ids: ["manual"],
+    };
+    const jiraSaved = update(saved, {
+      cases: [jiraCase],
+      final: true,
+    });
+    expect(() =>
+      update(jiraSaved, { cases: [{ ...jiraCase, obligation_ids: ["limit"] }], final: true }),
+    ).toThrow("Unknown obligations: manual");
     const draft = update(saved, { cases });
     expect(draft.obligations.slice(1)).toMatchObject([
       { id: "limit:A", disposition: "unknown", reason: "" },

@@ -19,10 +19,8 @@ import { write } from "./db.ts";
 export { type CaseEvidence, findingDetail, recordFailure } from "./_history.ts";
 export {
   addFinding,
-  getFinding,
   listFindings,
   openFindingsForPage,
-  refreshFindingRoutes,
   searchFindings,
 } from "./_records.ts";
 

@@ -1,4 +1,5 @@
 import type { Locator, Page } from "playwright-core";
+import { safeMarkerSelector } from "../core/config.ts";
 import { pageRoute } from "../core/endpoints.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import { interaction } from "../core/operations.ts";
@@ -23,6 +24,7 @@ type Change = {
   target: Preparation;
   authority: Approvals;
   grants: Record<string, string>;
+  observedVersion?: string;
 };
 export type Observed =
   | { api: ApiCheck; status: (result: ApiResult) => void; accessibility?: never; measured?: never }
@@ -37,6 +39,7 @@ export type Binding = Observed & {
   id: string;
   pages: string[];
   expected_http?: 401 | 403;
+  expected_http_path?: string;
   change?: Change;
   checks?: { transitionRead: boolean; batch: Batch; decision: Decision; verified?: boolean };
   // The run journal must commit this claim before any action. A stopped attempt is consumed.
@@ -50,21 +53,24 @@ export type Binding = Observed & {
 };
 function ensure(
   valid: unknown,
-  message = "The selected record or staging Agency changed. Stop and verify.",
+  message = "The selected record or verified scope changed. Stop and verify.",
 ): asserts valid {
   if (!valid) throw new ApprovalError(message);
+}
+function liveContext(live: Pick<Live, "agency" | "context">): Marker[] {
+  return [...(live.agency ? [live.agency] : []), ...Object.values(live.context ?? {})];
 }
 async function verify(
   root: Locator,
   markers: Marker[],
   { row, session }: { row?: boolean; session?: Binding } = {},
 ) {
-  const valid = markers.every(([selector]) => /^[#.]?[a-zA-Z_][\w-]{0,79}$/.test(selector));
+  const valid = markers.every(([selector]) => safeMarkerSelector.test(selector));
   ensure(valid);
   const matched = (await matching(root, markers, row)).every(Boolean);
   if (!matched && session?.claimed && session.accessibility) {
     session.sessionMismatch = true;
-    throw new HealthError("Account, Agency or role changed. Stop the run and verify the session.");
+    throw new HealthError("Account, scope or role changed. Stop the run and verify the session.");
   }
   ensure(matched);
 }
@@ -139,6 +145,42 @@ function sameGrants(change: Change) {
   );
 }
 
+async function readSharedVersion(
+  root: Locator,
+  shared: NonNullable<Preparation["live"]["prepare"]["shared"]>,
+) {
+  const [sel, before] = shared.version;
+  ensure(safeMarkerSelector.test(sel));
+  const observed = (await root.locator(sel).innerText({ timeout: 500 })).trim().replace(/\s+/g, " ");
+  ensure(
+    observed &&
+      observed !== before &&
+      (!shared.after_version || observed === shared.after_version) &&
+      /^[\w .:/-]{1,80}$/.test(observed) &&
+      !isPrivate(observed),
+  );
+  return observed;
+}
+async function verifyButton(
+  root: Locator,
+  view: View,
+  step: Step,
+  row: string,
+  c: Preparation["live"]["prepare"],
+) {
+  ensure(
+    ["row", "listitem"].includes(
+      (await view.inspect({ ...step, op: "wait", scope: null, target: row })).role,
+    ),
+  );
+  const control = await view.inspect(step);
+  ensure(control.role === "button" && control.name === c.button);
+  const button = root.getByRole("button", { name: c.button, exact: true });
+  ensure(
+    (await button.count()) === 1 && (await button.isVisible()) && (await button.isEnabled({ timeout: 500 })),
+  );
+  ensure(!(!c.shared && /\b(?:On|Off)\s+v\d+\b/i.test(await button.innerText({ timeout: 500 }))));
+}
 export class DispatchGuard {
   readonly #page: Page;
   readonly #view: View;
@@ -164,7 +206,7 @@ export class DispatchGuard {
     );
     ensure(this.#route() === live.route && authority.appliesTo(this.#page.url()));
     const body = this.#page.locator("body");
-    await verify(body, [live.account, live.agency, live.role]);
+    await verify(body, [live.account, live.role, ...liveContext(live)]);
     const frame = p.frame ? await this.#view.frame(p.frame) : body;
     ensure(!!live.frame_origin === !!p.frame && (!p.frame || /^s\d+:f\d+$/.test(p.frame)));
     await verifyOrigin(frame, live.frame_origin);
@@ -172,20 +214,11 @@ export class DispatchGuard {
     if (!after) await this.#view.validate(row);
     const root = this.#view.root(row);
     await inFrame(frame, root);
-    await verify(root, authority.markers(p, after), { row: true });
+    if (after && c.shared) change.observedVersion = await readSharedVersion(root, c.shared);
+    await verify(root, authority.markers(p, after, change.observedVersion), { row: true });
     if (!after) {
-      const info = await this.#view.inspect({ ...step, op: "wait", scope: null, target: row });
-      ensure(["row", "listitem"].includes(info.role));
       await needed(frame, p);
-      const control = await this.#view.inspect(step);
-      ensure(control.role === "button" && control.name === c.button);
-      const button = root.getByRole("button", { name: c.button, exact: true });
-      ensure(
-        (await button.count()) === 1 &&
-          (await button.isVisible()) &&
-          (await button.isEnabled({ timeout: 500 })),
-      );
-      ensure(/\b(?:On|Off)\s+v\d+\b/i.test(await button.innerText({ timeout: 500 })) === !!c.shared);
+      await verifyButton(root, this.#view, step, row, c);
       sameGrants(change);
     }
   }
@@ -216,9 +249,12 @@ export class DispatchGuard {
       live = d.live ?? v?.live;
     ensure(live && live.route === this.#route());
     const body = this.#page.locator("body");
-    await verify(body, [live.account, live.agency, live.role], { session: binding });
+    await verify(body, [live.account, live.role, ...liveContext(live)], { session: binding });
     if (v)
-      ensure(this.#page.url() === new URL(live.route.replace(":id", String(v.number)), b.environment).href);
+      ensure(
+        this.#page.url() ===
+          new URL(live.route.replace(/:[a-zA-Z_][\w-]*/, String(v.number)), b.environment).href,
+      );
     else ensure(cmd.steps.every((s) => !s.save_as && (s.scope ?? "") === (b.row || b.frame)));
     const frame = v?.frame
       ? this.#page.frameLocator(v.frame).locator("body")
@@ -273,7 +309,9 @@ export class DispatchGuard {
       cmd.run_id.slice(15),
       cmd.run_id,
       binding.checks?.batch.graphql_required,
-      binding.expected_http,
+      binding.expected_http
+        ? { status: binding.expected_http, routes: binding.pages, path: binding.expected_http_path }
+        : undefined,
     );
     this.#view.spend(cmd.steps);
     return route;
@@ -347,7 +385,7 @@ async function verifyComponent(frame: Locator, live: Live, d: Decision, admissio
   if (sample) {
     const [sel, value] = sample.generation;
     const generation = String(Number(value) + d.offset);
-    ensure(/^[#.]?[a-zA-Z_][\w-]{0,79}$/.test(sel));
+    ensure(safeMarkerSelector.test(sel));
     if (admission)
       await frame
         .locator(sel)

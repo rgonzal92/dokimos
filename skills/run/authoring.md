@@ -73,16 +73,9 @@ but only the Submit rule. The ticket also mentions Cancel.
    multi-user concurrency (`manual`) and randomized input fuzzing (`unit`).
    Never attempt them in
    Dokimos's passive single-tab browser. They need no Test Case.
-   For comparisons include identical, visible-only, name-only, mixed and
-   other hidden-only pairs where relevant.
-   Specify the expected UI for each separately. Require the requirement owner to
-   identify the hidden field and
-   confirm the rule for each pair. Link each dependent row to a separate manual
-   or API Outside-Browser Check.
-   Require the work team to verify both inputs and their exact differences
-   independently and supply a redacted
-   result for that pair and revision. A rename alone cannot establish what
-   reached the comparison.
+   For comparison or parity rules that depend on non-visible data, note the
+   unobservable inputs as an Outside-Browser Check or Gap rather than inferring
+   hidden fields from visible UI output alone.
 
 A plan grants no approval. It proves nothing about the live site. `/dokimos:run`
 rechecks every case.

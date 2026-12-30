@@ -1,6 +1,6 @@
 import { hash } from "node:crypto";
 import type { ConsoleMessage, Request } from "playwright-core";
-import { fence, isPrivate, mask } from "../../core/sanitize.ts";
+import { fence, isPrivate, sanitizeDiagnostic } from "../../core/sanitize.ts";
 import type { Traffic } from "./_background.ts";
 import { graphName, type Operations, object } from "./_operations.ts";
 
@@ -24,28 +24,9 @@ const errorNames = new Set(
     "InvalidStateError NotSupportedError QuotaExceededError DataCloneError"
   ).split(" "),
 );
-const words = new Set(
-  (
-    "at blocked connection denied deprecated error expected failed for found from invalid load memory " +
-    "missing network not null of origin refused request resource response retry script startup timeout " +
-    "to unavailable unsupported warning"
-  ).split(" "),
-);
-
 function preview(text: string) {
-  if (text.length > 2048 || /\b[A-Z0-9_]{6,}\b|[{}<>]/.test(text) || isPrivate(text) || mask(text) !== text)
-    return withheld;
-  const fields = text
-    .replace(/\s+/g, " ")
-    .replace(/"[^"]*"|'[^']*'|`[^`]*`|\S*[=?:%/\\@.]\S*|[\w-]{24,}|\b\w*\d\w*\b/g, withheld)
-    .slice(0, 200)
-    .toLowerCase()
-    .split(" ")
-    .map((word) => (words.has(word) ? word : withheld));
-  return fields
-    .filter((v, i) => v !== fields[i - 1])
-    .join(" ")
-    .slice(0, 200);
+  if (!text.trim()) return withheld;
+  return sanitizeDiagnostic(text.replace(/\s+/g, " ").trim(), 240);
 }
 function label(value: string) {
   return /^[A-Za-z-]{1,32}$/.test(value) && !isPrivate(value) && !/^[A-Z]{7,}$/.test(value)

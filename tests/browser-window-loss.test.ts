@@ -5,12 +5,13 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as v from "valibot";
 import { expect, onTestFinished, test } from "vitest";
-import { control, profileId } from "../src/browser/hosts/index.ts";
+import { control } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { readRun, record } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
+import { profileId } from "./browser-profile.ts";
 import { recordedRun } from "./run-client.ts";
 
 function watchChrome(workspace: string) {

@@ -110,7 +110,11 @@ function workspace() {
 test("reading and inspecting a legacy final plan repair missing confirmation without a map", () => {
   const { db, cli } = workspace();
   const plan = { ...draft(), final: true, cases: [{ ...suggestion, status: "PLANNED" }] };
-  db.prepare("INSERT INTO plans VALUES(?,?,?,?)").run("test", 1, "", JSON.stringify(plan));
+  db.prepare("INSERT INTO plans(plan_id,seeded_ms,details) VALUES(?,?,?)").run(
+    "test",
+    1,
+    JSON.stringify(plan),
+  );
   expect(readPlan(db, "test").cases[0]).toMatchObject({ status: "UNCONFIRMED", requested: true });
   const inspected = cli("test", "--inspect");
   expect(inspected.status, inspected.stderr).toBe(0);

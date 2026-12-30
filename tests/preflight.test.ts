@@ -14,9 +14,9 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { beforeEach, expect, test } from "vitest";
-import { profileId } from "../src/browser/hosts/index.ts";
 import { shippedFiles } from "../src/core/build.ts";
 import { loadConfig } from "../src/core/config.ts";
+import { profileId } from "./browser-profile.ts";
 
 let home: string;
 let cwd: string;

@@ -1,9 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { sanitizeDiagnostic } from "../src/core/sanitize.ts";
 import { runIsolatedTests } from "../src/surface/test-runner.ts";
@@ -110,42 +109,13 @@ test("allowed read works, unauthorized host and DELETE are blocked, env stripped
     /trusted workspace/,
   );
 
-  mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
-  const fakePw = join(root, "node_modules/.bin/playwright");
-  writeFileSync(fakePw, "#!/bin/sh\nexit 0\n");
-  chmodSync(fakePw, 0o755);
   writeFileSync(join(root, "smoke.spec.ts"), "export {};\n", { mode: 0o600 });
-
-  let seenCmd = "";
-  let seenArgs: string[] = [];
-  const pwRun = await runIsolatedTests(["smoke.spec.ts", "--sandbox"], root, {
-    run: async (cmd, args) => {
-      seenCmd = cmd;
-      seenArgs = args;
-      return { status: 0, output: "1 passed", timedOut: false };
-    },
-  });
-  expect(pwRun).toMatchObject({ ok: true, runner: "playwright" });
-  expect(seenCmd).toContain("bwrap");
-  expect(seenArgs).toContain(fakePw);
-  expect(seenArgs).toContain("--trace=off");
-  expect(seenArgs).toContain("--video=off");
-
-  const repoRoot = resolve(import.meta.dirname, "..");
-  for (const sub of ["run-tests", "trust", "readback", "records", "fact"]) {
-    const out = spawnSync(process.execPath, [join(repoRoot, "dist/guard.mjs")], {
-      cwd: repoRoot,
-      input: JSON.stringify({
-        tool_name: "Bash",
-        tool_input: {
-          command: `"${repoRoot}/scripts/dokimos" "/tmp/dokimos-data" "${repoRoot}" ${sub}`,
-        },
-      }),
-      encoding: "utf8",
-    });
-    expect(out.status).toBe(0);
-    expect(out.stdout).not.toContain('"permissionDecision":"allow"');
-  }
+  await expect(runIsolatedTests(["smoke.spec.ts"], root)).rejects.toThrow(
+    /Playwright execution is restricted/,
+  );
+  await expect(runIsolatedTests(["hostile.test.mjs", "--runner", "playwright"], root)).rejects.toThrow(
+    /Playwright execution is restricted/,
+  );
 });
 
 test("ticket --search executes read-only Jira JQL duplicate search and fences masked results", async () => {

@@ -2,7 +2,7 @@ import ts from "typescript";
 import { declared } from "./_values.ts";
 
 type Classes = Map<string, ts.ClassLikeDeclaration>;
-export type Fixtures = { calls: ts.CallExpression[]; classes: Classes };
+type Fixtures = { calls: ts.CallExpression[]; classes: Classes };
 type Read = (body: ts.Node) => ts.CallExpression[];
 
 function extensions(node: ts.Expression, checker: ts.TypeChecker) {

@@ -4,16 +4,17 @@ import { isDeepStrictEqual } from "node:util";
 import { isProductionUrl, type loadConfig } from "../core/config.ts";
 import { isWorkspaceTrusted, readAllowlist } from "../core/files.ts";
 import { snapshotId } from "../core/operations.ts";
-import { isPrivate } from "../core/sanitize.ts";
+import { isPrivate, printable } from "../core/sanitize.ts";
 
 type Config = ReturnType<typeof loadConfig>;
 type Effect = "save" | "create" | "edit" | "delete" | "command" | "send";
 type Marker = [string, string];
 type Shared = {
-  protection: "staging-display-cas" | "version-cas";
+  protection: "version-cas";
   version: Marker;
   receipt: Marker;
   operation: string;
+  after_version?: string;
 };
 type Change = {
   designation: "user" | "rule";
@@ -37,7 +38,8 @@ export type Preparation = {
   live: {
     route: string;
     account: Marker;
-    agency: Marker;
+    agency?: Marker;
+    context?: Record<string, Marker>;
     role: Marker;
     ready: Marker;
     flags?: Marker[];
@@ -49,21 +51,28 @@ export type Preparation = {
   };
 };
 export class ApprovalError extends Error {}
-type Prior = { target: Preparation; grants: Record<string, string>; verified: boolean };
-function reverse(prior: Preparation, current: Preparation) {
+type Prior = {
+  target: Preparation;
+  grants: Record<string, string>;
+  verified: boolean;
+  observedVersion?: string;
+};
+function liveScope(live: Pick<Preparation["live"], "agency" | "context">) {
+  return live.agency?.[1] ?? Object.values(live.context ?? {})[0]?.[1] ?? "";
+}
+function reverse(prior: Preparation, current: Preparation, observedVersion?: string) {
   const { prepare: a, ...before } = prior.live;
   const { prepare: b, ...now } = current.live;
   if (a.shared || b.shared) {
     if (!a.shared || !b.shared) return false;
-    const { version, receipt, operation } = a.shared;
+    const { version, receipt, operation, after_version } = a.shared;
+    const expectedVersion = observedVersion || after_version;
     if (
-      !isDeepStrictEqual(
-        [b.shared.version, b.shared.receipt],
-        [
-          [version[0], `v${Number(version[1].slice(1)) + 1}`],
-          [receipt[0], operation],
-        ],
-      )
+      b.shared.version[0] !== version[0] ||
+      !b.shared.version[1].trim() ||
+      b.shared.version[1] === version[1] ||
+      (expectedVersion && b.shared.version[1] !== expectedVersion) ||
+      !isDeepStrictEqual(b.shared.receipt, [receipt[0], operation])
     )
       return false;
   }
@@ -82,28 +91,24 @@ function reverse(prior: Preparation, current: Preparation) {
     isDeepStrictEqual(now, { ...before, state: [before.state[0], a.after] })
   );
 }
+function validVersion(value: string) {
+  return value.length >= 1 && value.length <= 80 && printable(value) && !isPrivate(value);
+}
 function unsafeShared(p: Preparation, shared: Shared) {
-  const { ready, identity, state, prepare: c } = p.live;
+  const { prepare: c } = p.live;
   const {
     version: [, version],
     receipt: [, receipt],
     operation,
+    after_version,
   } = shared;
-  const displayCas = shared.protection === "staging-display-cas";
-  if (!displayCas && shared.protection !== "version-cas") return true;
-  if (
-    displayCas &&
-    (c.button !== [identity[1], c.after, version, operation].join(" ") ||
-      !["On", "Off"].every((value) => [state[1], c.after].includes(value)))
-  )
-    return true;
   return (
-    !/^v(?:0|[1-9]\d{0,4})$/.test(version) ||
-    Number(version.slice(1)) > (c.restore ? 99998 : 99997) ||
+    shared.protection !== "version-cas" ||
+    !validVersion(version) ||
+    (after_version !== undefined && (!validVersion(after_version) || after_version === version)) ||
     !/^[a-zA-Z0-9][\w.-]{0,79}$/.test(operation) ||
     isPrivate(operation) ||
     receipt === operation ||
-    !/\bstaging\b/i.test(ready[1]) ||
     c.designation !== "user" ||
     !c.button.trim() ||
     c.cleanup !== (c.restore ? "none" : "restore") ||
@@ -145,11 +150,11 @@ function verifyTarget(p: Preparation) {
     c.after,
     live.route,
     live.frame_origin,
-    live.agency[1],
+    liveScope(live),
   ].join(" ");
   if (
     live.state[1] === c.after ||
-    /permis|secur|access|auth|admin|privilege|mfa|2fa|sso|role|prod(?:uction)?\b|polic(?:y|ies)|grant|login|protect|firewall|encryption/i.test(
+    /\b(?:permis\w*|secur\w*|access(?:control|level)?|auth\w*|admin\w*|privilege\w*|mfa|2fa|sso|roles?|prod(?:uction)?|polic(?:y|ies)|grants?|login|sign-?in|protect\w*|firewall|encryption)\b/i.test(
       labels,
     )
   )
@@ -159,23 +164,7 @@ function verifyTarget(p: Preparation) {
   )
     throw new ApprovalError("Verify the shared setting, version, operation and cleanup.");
 }
-function standing(cfg: Config, { live }: Preparation, effect: Effect) {
-  const s = cfg.standing_approval;
-  const { prepare: c } = live;
-  return (
-    !!s &&
-    !cfg.browser.shared &&
-    !c.shared &&
-    s.agency === live.agency[1] &&
-    (!s.role || s.role === live.role[1]) &&
-    s.allow.some((e) => e === effect)
-  );
-}
 type OwnedCheck = (runId: string, recordId: string) => boolean;
-type GrantKind = "standing" | "policy" | "goal";
-function grantToken(kind: GrantKind, digest: string) {
-  return `${kind} ${digest}`;
-}
 function policyAllows(
   workspace: string,
   cfg: Config,
@@ -185,10 +174,10 @@ function policyAllows(
 ) {
   const { prepare: c } = live;
   if (cfg.browser.shared || c.shared) return false;
-  const s = cfg.standing_approval;
-  if (s && (s.agency !== live.agency[1] || (s.role && s.role !== live.role[1]))) return false;
-  const writes = cfg.policy.allow_writes;
+  const { allow_writes: writes, scope, role } = cfg.policy;
   if (!writes.length) return false;
+  if (scope && scope !== liveScope(live)) return false;
+  if (role && role !== live.role[1]) return false;
   const permitted =
     effect === "delete"
       ? !!owned && writes.includes("cleanup_owned")
@@ -216,7 +205,6 @@ export function authorizer(workspace: string, config: () => Config, owned?: Owne
 export class Approvals {
   readonly #workspace: string;
   readonly #config: () => Config;
-  readonly #goals = new Set<string>();
   readonly #history: () => Prior[];
   readonly #owned?: OwnedCheck;
   constructor(
@@ -244,52 +232,30 @@ export class Approvals {
       effect,
     ]);
   }
-  key(p: Preparation, effect: Effect) {
-    const cfg = this.#config();
-    validate(p, cfg);
-    return this.#key(p, effect, cfg);
-  }
-  approveGoal(p: Preparation, effect: Effect) {
-    const { prepare: c } = p.live;
-    if (c.shared || c.restore || c.designation !== "user" || !c.effects.includes(effect))
-      throw new ApprovalError("A separate personal approval is required.");
-    this.#goals.add(this.key(p, effect));
-  }
-  requireGoal(p: Preparation, effect: Effect) {
-    const digest = this.key(p, effect);
-    if (!this.#goals.has(digest)) throw new ApprovalError("Personal approval required for this goal.");
-    return grantToken("goal", digest);
-  }
   #historyAllowsStanding(p: Preparation, cfg: Config) {
     const { prepare: c } = p.live;
     let found = false,
       routine = true;
-    for (const { target, grants, verified } of this.#history()) {
+    for (const { target, grants, verified, observedVersion } of this.#history()) {
       if (target.batch.slice(15) !== p.batch.slice(15)) continue;
-      const { identity, agency, prepare: before } = target.live;
+      const { identity, prepare: before } = target.live;
       if (
         target.record !== p.record &&
-        (identity[1] !== p.live.identity[1] || agency[1] !== p.live.agency[1])
+        (identity[1] !== p.live.identity[1] || liveScope(target.live) !== liveScope(p.live))
       )
         continue;
       if (!verified) throw new ApprovalError("Uncertain preparation. Never replay.");
-      if (found || !reverse(target, p)) throw new ApprovalError("Cannot repeat or restore this change.");
+      if (found || !reverse(target, p, observedVersion))
+        throw new ApprovalError("Cannot repeat or restore this change.");
       for (const effect of before.effects) {
         const key = this.#key(target, effect, cfg);
         if (grants[effect] === key) routine = false;
-        else if (
-          grants[effect] !== grantToken("standing", key) &&
-          grants[effect] !== grantToken("policy", key)
-        )
-          throw new ApprovalError("Restore approval changed.");
+        else if (grants[effect] !== `policy ${key}`) throw new ApprovalError("Restore approval changed.");
       }
       found = true;
     }
     if (!found && c.restore) throw new ApprovalError("No verified change to restore.");
     return routine;
-  }
-  end() {
-    this.#goals.clear();
   }
   appliesTo(url: string) {
     const base = new URL(this.#config().app.base_url);
@@ -299,15 +265,17 @@ export class Approvals {
       `${current.pathname}/`.startsWith(`${base.pathname.replace(/\/$/, "")}/`)
     );
   }
-  markers(p: Preparation, after: boolean): Marker[] {
+  markers(p: Preparation, after: boolean, observedVersion?: string): Marker[] {
     const { identity, state, prepare: c } = p.live;
     const result: Marker[] = [identity, after ? [state[0], c.after] : state];
     if (c.shared) {
-      const { version, receipt, operation } = c.shared;
-      if (after) result.push([version[0], `v${Number(version[1].slice(1)) + 1}`], [receipt[0], operation]);
-      else {
+      const { version, receipt, operation, after_version } = c.shared;
+      if (after) {
+        const next = observedVersion || after_version;
+        if (next) result.push([version[0], next]);
+        result.push([receipt[0], operation]);
+      } else {
         result.push(version, receipt);
-        if (c.shared.protection === "staging-display-cas") result.push(["button", c.button]);
       }
     }
     return result;
@@ -321,9 +289,8 @@ export class Approvals {
     const isOwned = this.#owned?.(p.batch.slice(15), p.record);
     for (const effect of c.effects) {
       const digest = this.#key(p, effect, cfg);
-      if (routine && standing(cfg, p, effect)) grants[effect] = grantToken("standing", digest);
-      else if (routine && policyAllows(this.#workspace, cfg, p, effect, isOwned))
-        grants[effect] = grantToken("policy", digest);
+      if (routine && policyAllows(this.#workspace, cfg, p, effect, isOwned))
+        grants[effect] = `policy ${digest}`;
       else if (personal().has(digest)) grants[effect] = digest;
       else throw new ApprovalError(`Personal approval required in effects.allow for ${effect} ${digest}`);
     }

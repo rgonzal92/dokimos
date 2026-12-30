@@ -7,10 +7,11 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { control, profileId } from "../src/browser/hosts/index.ts";
+import { control } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { browserPath } from "./browser-path.ts";
+import { profileId } from "./browser-profile.ts";
 import { stress } from "./mapper-refresh.ts";
 
 import { checkout, checkoutPage, task, tasks } from "./mapper-tasks.ts";

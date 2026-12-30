@@ -12,23 +12,8 @@ const address =
 const route = /^\/(?:[A-Za-z][\w-]{0,39}(?:\/:?[A-Za-z][\w-]{0,39}){0,5}\/?)?$/;
 const verb = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/;
 
-function matchesCall(call: string, pattern: string) {
-  const i = pattern.indexOf("*");
-  return i < 0
-    ? call === pattern
-    : call.length >= pattern.length - 1 &&
-        call.startsWith(pattern.slice(0, i)) &&
-        call.endsWith(pattern.slice(i + 1));
-}
-
-export function accessCheck(condition: string, helpers: readonly string[] = []) {
-  if (/\b(?:roles?|permissions?)\b/i.test(condition) || access.test(condition)) return true;
-  if (!helpers.length) return false;
-  const words = condition.replace(quoted, "");
-  for (const call of words.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\(/g)) {
-    if (helpers.some((pattern) => matchesCall(call[1] ?? "", pattern))) return true;
-  }
-  return false;
+export function accessCheck(condition: string) {
+  return /\b(?:roles?|permissions?)\b/i.test(condition) || access.test(condition);
 }
 
 export function literal(content: string, field = "", permission = false) {

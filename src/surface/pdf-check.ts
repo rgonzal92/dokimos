@@ -49,10 +49,7 @@ function matches(bytes: Buffer, { prefix, expected }: Rule) {
   const lines = text.split("\n");
   return lines.some((line, i) => line === `${prefix} ${expected}` && !lines[i + 1]?.trim());
 }
-export async function checkPdf(
-  { path, rule, limit = 20 }: Request,
-  { run = sandboxWorker }: { run?: Worker } = {},
-) {
+async function checkPdf({ path, rule, limit = 20 }: Request, { run = sandboxWorker }: { run?: Worker } = {}) {
   let result = "";
   try {
     const deadline = performance.now() + 5000;
@@ -136,11 +133,20 @@ async function prompt() {
     await lines.return(undefined);
   }
 }
-export async function pdfCheck(args: string[], run?: Worker): Promise<string> {
+export async function pdfCheck(
+  args: string[],
+  deps?: { run?: Worker; build?: typeof bwrapCommand },
+): Promise<string> {
   let result = "BLOCKED";
   try {
-    if (!args.length && process.stdin.isTTY && process.stdout.isTTY)
+    if (!args.length && process.stdin.isTTY && process.stdout.isTTY) {
+      const run =
+        deps?.run ??
+        (deps?.build
+          ? (data, page, limit, deadline) => sandboxWorker(data, page, limit, deadline, deps.build)
+          : sandboxWorker);
       result = await checkPdf(await prompt(), { run });
+    }
   } catch {}
   if (result.includes("BLOCKED")) throw new Error(result);
   return result;
@@ -218,7 +224,7 @@ function exchange(child: ChildProcess, data: Buffer, limit: number, deadline: nu
     }
   });
 }
-export async function sandboxWorker(
+async function sandboxWorker(
   data: Buffer,
   page: number | null,
   limit: number,

@@ -96,12 +96,8 @@ export const effect = v.object({
   guards: v.optional(v.array(text), () => []),
   storage: blank,
   hidden: blank,
-  shared_input: off,
 });
 export type Effect = v.InferOutput<typeof effect>;
-export function hasUnknown({ subject, value, when }: Effect) {
-  return [subject, value, when].some((s) => s.replaceAll("??", "").includes("?"));
-}
 export function settingKey({ action, subject, storage }: Effect) {
   if (!["reads", "writes"].includes(action) || subject === "?") return "";
   return storage ? `${storage}:${subject}` : subject;
@@ -136,9 +132,6 @@ export const mapQuery = v.strictObject({
   max_nodes: optionalInt,
 });
 
-export function packageImport(ref: string) {
-  return ref.includes("#") && ![".", "@/", "~/", "#", "/"].some((prefix) => ref.startsWith(prefix));
-}
 function list<T extends v.GenericSchema>(item: T) {
   return v.optional(v.array(item), () => []);
 }
@@ -152,7 +145,6 @@ const input = v.object({
   line: int,
   target: blank,
   prop: blank,
-  parent: blank,
   state: blank,
   producer: blank,
   call_line: zero,
@@ -170,14 +162,9 @@ export const codeSymbol = v.object({
   aliases: strings,
   effects: list(effect),
   inputs: list(input),
-  parameters: strings,
   method: blank,
   checks: list(numbered),
   ambiguous: off,
-  exported: off,
-  forwards: off,
-  wrapped: v.optional(v.record(text, numbered), () => ({})),
-  clients: list(numbered),
   reason: blank,
   category: blank,
   owner: v.optional(v.union([text, v.array(text)]), ""),
@@ -186,8 +173,6 @@ export const codeSymbol = v.object({
   frames: strings,
   links: list(pair),
   headings: strings,
-  spreads: strings,
-  fragments: strings,
 });
 
 const counts = v.record(text, int);

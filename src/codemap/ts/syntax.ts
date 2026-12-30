@@ -91,10 +91,8 @@ export function ownerOf(node: ts.Node) {
   const kind = ownerKind(name, value, !!exported);
   if (!kind) return;
   const item = symbol(kind, name, node.name ?? node);
-  item.exported = !!exported;
   item.end_line = node.getSourceFile().getLineAndCharacterOfPosition(node.end).line + 1;
   if (name.startsWith("use")) item.aliases.push(name.slice(3));
-  if (ts.isFunctionLike(value)) item.parameters = value.parameters.map((p) => p.name.getText());
   return item;
 }
 export function issue(owner: CodeSymbol, text: string) {

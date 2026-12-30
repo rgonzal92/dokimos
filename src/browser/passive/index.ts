@@ -10,7 +10,7 @@ export type { ApiCheck, ApiResult } from "./_api.ts";
 
 import type { ConsoleMessage, Frame, Page, Request, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
-import { Background, noise } from "./_background.ts";
+import { Background, type ExpectedHttp, matchesExpectedHttp, noise } from "./_background.ts";
 import { Health, HealthError } from "./_health.ts";
 import { Notices } from "./_notices.ts";
 import { saveRaw } from "./_raw.ts";
@@ -107,21 +107,13 @@ export class Monitor {
   readonly #polls: Background;
   readonly #overdue = new WeakSet<Request>();
   #required = false;
-  #expectedHttp = 0;
+  #expectedHttp?: ExpectedHttp;
   readonly #live = new LiveRequests();
   readonly #active = new Map<Request, State>();
   readonly #reading = new Map<Request, State>();
   readonly #frames = new Set<Frame>();
   readonly #documents = new Set<Request>();
   #owned = new WeakSet<Request>();
-  get activity() {
-    return (
-      this.#busy ||
-      !!this.pendingDialogs ||
-      [...this.#active.values()].some((item) => item.fetch) ||
-      Object.values(this.#events.counts).some(Boolean)
-    );
-  }
   #spare({ traffic }: State) {
     return traffic.quiet || (!this.#required && this.#polls.repeats(traffic));
   }
@@ -186,7 +178,7 @@ export class Monitor {
       time,
     );
     this.#polls = new Background(cfg.app, now);
-    this.#notices = new Notices(page, cfg.app);
+    this.#notices = new Notices(page, cfg.app, workspace);
     page.on("console", this.#console).on("pageerror", this.#error).on("download", this.#download);
     this.#health = new Health(page, cfg, now, {
       count: (kind) => this.#events.add(this.#run ? kind : `unassigned_${kind}`),
@@ -216,7 +208,7 @@ export class Monitor {
       .off("dialog", this.#dialogs.handle);
     this.#dialogs.take();
   }
-  begin(runId: string, batch = runId, required = false, expectedHttp = 0) {
+  begin(runId: string, batch = runId, required = false, expectedHttp?: ExpectedHttp) {
     this.#required = required;
     this.#expectedHttp = expectedHttp;
     this.#run = runId;
@@ -224,7 +216,7 @@ export class Monitor {
     this.#health.phase = "batch before actions";
   }
   take(allowRaw = true) {
-    this.#expectedHttp = 0;
+    this.#expectedHttp = undefined;
     if (this.#frames.size || this.#documents.size) this.#events.add("frame_load_incomplete");
     this.#frames.clear();
     this.#documents.clear();
@@ -366,7 +358,7 @@ export class Monitor {
       return;
     }
     if (state.status >= 500 || (state.status >= 400 && allowed(this.#cfg.app, response.url()))) {
-      if (owned && this.#expectedHttp && state.status === this.#expectedHttp) {
+      if (owned && matchesExpectedHttp(this.#expectedHttp, state.status, response.url())) {
         this.#events.add("http_expected", `HTTP ${state.status} ${endpoint(request)} (expected)`);
       } else {
         this.#events.add(owned ? "http" : "unassigned_http", `HTTP ${state.status} ${endpoint(request)}`);

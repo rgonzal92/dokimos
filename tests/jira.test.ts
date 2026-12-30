@@ -1,13 +1,20 @@
-import { hash } from "node:crypto";
-import { chmodSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
-import { personalStorage } from "../src/core/files.ts";
+import { afterAll, expect, test } from "vitest";
+import { personalStorage, trustWorkspace } from "../src/core/files.ts";
 import { authStatus, criteriaConfigured, readTicket, ticketKey } from "../src/jira/client.ts";
 
 const site = "https://jira.example.test",
   field = "customfield_10000",
   key = "PROJ-1";
+const trustedRoot = mkdtempSync(join(tmpdir(), "jira-trusted-"));
+mkdirSync(join(trustedRoot, ".dokimos"), { mode: 0o700 });
+writeFileSync(join(trustedRoot, ".dokimos/config.toml"), '[app]\nbase_url="https://app.test"\n', {
+  mode: 0o600,
+});
+trustWorkspace(trustedRoot);
+afterAll(() => rmSync(trustedRoot, { recursive: true, force: true }));
 const jira = {
   project_key: "PROJ",
   acceptance_criteria_field: field,
@@ -25,25 +32,24 @@ const issue = (description: unknown, criteria: unknown = "", extra = {}) => ({
   fields: { summary: "Orders", [field]: criteria, description, ...extra },
 });
 const live = (description: unknown, criteria?: unknown, extra = {}) =>
-  readTicket(key, jira, null, { run: () => JSON.stringify(issue(description, criteria, extra)) });
-test("personal grants bind site, project and source, and an unsafe file cannot provide approval", () => {
+  readTicket(key, jira, null, {
+    run: () => JSON.stringify(issue(description, criteria, extra)),
+    workspace: trustedRoot,
+  });
+test("workspace criteria configuration binds site and project without jira.allow", () => {
   expect(ticketKey("1", jira)).toBe(key);
   expect(ticketKey("PRoj-1", jira)).toBe(key);
   expect(ticketKey(" --edit", jira)).toBe("");
-  const path = join(personalStorage(true), "jira.allow");
-  const digest = hash("sha256", `jira ${site} PROJ section`);
-  writeFileSync(path, `${digest}\n`, { mode: 0o600 });
-  expect(criteriaConfigured(key, personal)).toBe(true);
+  expect(criteriaConfigured(key, personal)).toBe(false);
+  expect(criteriaConfigured(key, jira)).toBe(true);
   const run = (args: string[]) => {
     expect(args).toEqual(["auth", "status"]);
     return "Site: JIRA.example.test/\nEmail: user@example.test\nToken: hidden";
   };
-  const status = authStatus(true, personal, run);
-  expect(status).toContain("customfield_10000 unmatched, section matched, attachments unmatched");
-  for (const v of [digest, "hidden", "user@example.test"]) expect(status).not.toContain(v);
-  chmodSync(path, 0o644);
-  expect(criteriaConfigured(key, personal)).toBe(false);
-  expect(authStatus(true, personal, run)).toContain("could not be read safely");
+  const status = authStatus(true, { ...jira, allow_attachment_metadata: true }, run);
+  expect(status).toContain("Workspace criteria site for PROJ matched.");
+  expect(status).toContain("Workspace attachment metadata for PROJ enabled.");
+  for (const v of ["hidden", "user@example.test"]) expect(status).not.toContain(v);
   expect(authStatus(true, personal, () => "Site: user:private@jira.example.test")).not.toContain("private");
 });
 test("only the confirmed live issue supplies an approved citation, and a local copy stays a Lead", () => {
@@ -53,7 +59,7 @@ test("only the confirmed live issue supplies an approved citation, and a local c
     args.push(command);
     return JSON.stringify(response);
   };
-  const result = readTicket(key, jira, null, { run });
+  const result = readTicket(key, jira, null, { run, workspace: trustedRoot });
   expect(args).toEqual([
     [
       "jira",
@@ -266,9 +272,27 @@ test("comparison endpoints retain decimal precision", () => {
   );
   expect(result.claims.map((c) => c.status)).toEqual(["Conflict", "Conflict"]);
 });
+test("an untrusted workspace cannot approve Jira criteria from config alone", () => {
+  const untrusted = mkdtempSync(join(tmpdir(), "jira-untrusted-"));
+  try {
+    mkdirSync(join(untrusted, ".dokimos"), { mode: 0o700 });
+    writeFileSync(join(untrusted, ".dokimos/config.toml"), '[app]\nbase_url="https://app.test"\n', {
+      mode: 0o600,
+    });
+    const run = () => JSON.stringify(issue("Requirements:\nDisplay total", "Keep date"));
+    const blocked = readTicket(key, jira, null, { run, workspace: untrusted });
+    expect(blocked.claims.every((c) => c.status === "Lead")).toBe(true);
+    trustWorkspace(untrusted);
+    const approved = readTicket(key, jira, null, { run, workspace: untrusted });
+    expect(approved.claims.every((c) => c.status === "Approved")).toBe(true);
+  } finally {
+    rmSync(untrusted, { recursive: true, force: true });
+  }
+});
 test("a non-approved source cannot dispute an approved expectation", () => {
   const result = readTicket(key, { ...jira, trusted_criteria: [field] }, null, {
     run: () => JSON.stringify(issue("Requirements:\nDon’t show the total!", "Display total")),
+    workspace: trustedRoot,
   });
   expect(result.claims.map((c) => c.status)).toEqual(["Approved", "Lead"]);
   expect(result.grant_note).toContain("section");

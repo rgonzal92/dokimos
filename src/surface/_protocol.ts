@@ -99,7 +99,7 @@ export const error = (code: number, message: string) => ({ error: { code, messag
 export const content = (text: string, isError = false) => ({ content: [{ type: "text", text }], isError });
 export type Payload = { result?: unknown; error?: { code: number; message: string } };
 type Id = number | string | null;
-export type Response = Payload & { id: Id; jsonrpc: "2.0" };
+type Response = Payload & { id: Id; jsonrpc: "2.0" };
 const envelope = (id: Id, body: Payload): Response => ({ id, jsonrpc: "2.0", ...body });
 type Dispatch = (params: Record<string, unknown>) => Promise<Payload>;
 async function method(name: string, params: unknown, call: Dispatch): Promise<Payload> {

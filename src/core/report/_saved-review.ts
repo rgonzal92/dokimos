@@ -154,18 +154,14 @@ export function resolutionProblem(s: State, e: Review, auth?: Authority) {
   if (o.error || incomplete(kind) || kind.startsWith("incomplete_") || b.graphql_required)
     return "Leave incomplete and required activity open.";
   if (e.source === "observation") return explanation(s, e, o, auth?.read);
-  return ruleProblem(s, e, o, kind, auth);
+  return ruleProblem(s, e, o, auth);
 }
-function ruleProblem(s: State, e: Review, o: Observation, kind: string, auth?: Authority) {
+function ruleProblem(s: State, e: Review, o: Observation, auth?: Authority) {
   const b = o.began.binding;
   const d = e.source === "rule" && authority(s, e, b.case, auth);
   if (!d) return "Require a verified approved rule with exact expected text and source.";
-  if (
-    !same(d, b) ||
-    s.events.indexOf(d) >= s.events.indexOf(o) ||
-    !d.expected.toLowerCase().split(/\W+/).includes(kind)
-  )
-    return "The rule must explicitly cover this activity.";
+  if (!same(d, b) || s.events.indexOf(d) >= s.events.indexOf(o))
+    return "The rule must precede this activity in the same attempt.";
 }
 export function activityProblem(e: Review, book: Pick<Book, "pending" | "incidental" | "accepted">) {
   const keys = [...e.resolved, ...e.acknowledged];

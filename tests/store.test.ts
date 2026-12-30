@@ -75,16 +75,16 @@ test("a version 1 map is backed up, then upgraded with everything the browser le
   try {
     expect(rows("SELECT name FROM code_fts('saving') ORDER BY name")).toHaveLength(2);
     expect(rows("SELECT src,dst,kind FROM code_edges")).toEqual([{ src: 4, dst: 5, kind: "render" }]);
-    expect(rows("SELECT page_id,frame_from_source,page_objects,last_tested_ms FROM pages LIMIT 2")).toEqual([
-      { page_id: 21, frame_from_source: 1, page_objects: '["Page"]', last_tested_ms: 9 },
-      { page_id: 22, frame_from_source: 0, page_objects: null, last_tested_ms: null },
+    expect(rows("SELECT page_id,frame_from_source,page_objects FROM pages LIMIT 2")).toEqual([
+      { page_id: 21, frame_from_source: 1, page_objects: '["Page"]' },
+      { page_id: 22, frame_from_source: 0, page_objects: null },
     ]);
     expect(rows("SELECT route_pattern,sample_path FROM route_samples JOIN pages USING(page_id)")).toEqual([
       { route_pattern: "/a/:id", sample_path: "/a/7" },
       { route_pattern: "/gone", sample_path: "/gone" },
     ]);
     expect(
-      rows(`SELECT p.intent,aria_name,seeded,handler,hit_count,heal_count,a11y_regressed FROM page_locators p
+      rows(`SELECT p.intent,aria_name,seeded,handler,hit_count,a11y_regressed FROM page_locators p
         JOIN locator_cache USING(locator_id) ORDER BY 1`),
     ).toEqual([
       {
@@ -93,7 +93,6 @@ test("a version 1 map is backed up, then upgraded with everything the browser le
         seeded: 0,
         handler: null,
         hit_count: 5,
-        heal_count: 2,
         a11y_regressed: 1,
       },
       {
@@ -102,7 +101,6 @@ test("a version 1 map is backed up, then upgraded with everything the browser le
         seeded: 1,
         handler: "onSeed",
         hit_count: 0,
-        heal_count: 0,
         a11y_regressed: 0,
       },
     ]);
@@ -142,7 +140,7 @@ test("an upgrade that fails leaves the version 1 map unchanged", () => {
     old.close();
   }
   const db = connectMap(mapPath);
-  expect(db.pragma("user_version", { simple: true })).toBe(3);
+  expect(db.pragma("user_version", { simple: true })).toBe(4);
   db.close();
 });
 
@@ -391,13 +389,46 @@ test("version 2 keeps locator history and saves a usable backup before upgrading
   chmodSync(mapPath, 0o600);
   const db = connectMap(mapPath);
   try {
-    expect(db.pragma("user_version", { simple: true })).toBe(3);
+    expect(db.pragma("user_version", { simple: true })).toBe(4);
     const backup = new Database(join(dir, "map-v2.db"), { readonly: true, nativeBinding: verifyRuntime() });
     try {
       expect(backup.pragma("user_version", { simple: true })).toBe(2);
       const query =
-        "SELECT * FROM page_locators JOIN locator_cache USING(locator_id) JOIN pages USING(page_id)";
-      expect(db.prepare(query).get()).toEqual({ ...(backup.prepare(query).get() as object), area: null });
+        "SELECT page_id,p.intent,locator_id,p.frame_chain,seeded,handler,hit_count,a11y_regressed,updated_ms,aria_name,route_pattern FROM page_locators p JOIN locator_cache USING(locator_id) JOIN pages USING(page_id)";
+      expect(db.prepare(query).get()).toEqual(backup.prepare(query).get());
+      expect(db.prepare("SELECT area FROM page_locators").pluck().get()).toBeNull();
+    } finally {
+      backup.close();
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("version 3 map upgrades to version 4 preserving areas and saving a backup", () => {
+  const old = new Database(mapPath, { nativeBinding: verifyRuntime() });
+  const v3 = readFileSync("tests/fixtures/map-v2.sql", "utf8")
+    .replace(
+      "    updated_ms INTEGER NOT NULL,\n    PRIMARY KEY(page_id, intent)",
+      "    updated_ms INTEGER NOT NULL,\n    area TEXT,\n    PRIMARY KEY(page_id, intent)",
+    )
+    .replace("PRAGMA user_version = 2;", "PRAGMA user_version = 3;");
+  old.exec(v3);
+  old.exec(`INSERT INTO pages(page_id,route_pattern) VALUES(7,'/orders');
+ INSERT INTO locator_cache(locator_id,intent,aria_name) VALUES(5,'save','Save');
+ INSERT INTO page_locators VALUES(7,'save',5,'iframe',1,'submit',2,3,1,99,'dialog')`);
+  old.close();
+  chmodSync(mapPath, 0o600);
+  const db = connectMap(mapPath);
+  try {
+    expect(db.pragma("user_version", { simple: true })).toBe(4);
+    expect(db.prepare("SELECT area,hit_count FROM page_locators").get()).toEqual({
+      area: "dialog",
+      hit_count: 3,
+    });
+    const backup = new Database(join(dir, "map-v3.db"), { readonly: true, nativeBinding: verifyRuntime() });
+    try {
+      expect(backup.pragma("user_version", { simple: true })).toBe(3);
     } finally {
       backup.close();
     }

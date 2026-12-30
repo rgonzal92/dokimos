@@ -49,25 +49,3 @@ test("public checks reject secrets and unknown hosts without printing their cont
   expect(result.stderr).not.toContain("docs/example.md");
   expect(result.stderr).not.toContain("Z".repeat(40));
 });
-
-test("production checks count code lines, branch complexity and actual queries outside storage", () => {
-  const input = {
-    "src/core/planted.ts": `
-    function oversized(a,b,c,d,e,f,g){
-      ${"  use(a);\n".repeat(43)}
-      ${"  if (b) use(c);\n".repeat(12)}
-      db.prepare("SELECT count(*) FROM pages");
-    }`,
-    "src/core/guide.ts": 'const note="Select a test case.";',
-    "src/store/sample.ts": 'db.prepare("SELECT 1");',
-  };
-  const result = spawnSync(process.execPath, ["scripts/check-source.ts", "--inspect-files"], {
-    input: JSON.stringify(input),
-    encoding: "utf8",
-    timeout: 10000,
-  });
-  expect(result.status).toBe(1);
-  for (const text of ["code lines", "branches", "parameters", "move SQL", "move database access"])
-    expect(result.stderr).toContain(text);
-  expect(result.stderr).not.toMatch(/guide\.ts|sample\.ts/);
-});

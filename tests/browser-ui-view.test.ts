@@ -9,7 +9,7 @@ import { View } from "../src/browser/ui/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { act, qualify, snapshot } from "../src/core/models.ts";
 import { connectMap } from "../src/store/db.ts";
-import { listRouteSamples } from "../src/store/navigation.ts";
+import { intentNames, pageHints, pageId, rememberControl, visit } from "../src/store/navigation.ts";
 import { browserPath } from "./browser-path.ts";
 
 let browser: Browser;
@@ -623,17 +623,6 @@ test("scroll moves only the named region, retires its refs and stops after five 
   await expect(run([{ op: "scroll", scope }])).rejects.toThrow(/Five-scroll/);
 });
 
-test("general validity UI check inspects a number field without exposing its value", async () => {
-  const { shot, run } = await live(
-    '<div data-testid="items"><div data-testid="item"><input type=number aria-label="Count" required min="7" data-testid="qty" value="8231"></div></div>',
-  );
-  const text = await shot();
-  expect(text).not.toContain("8231");
-  const target = `s1:${token(text, "spinbutton Count")}`;
-  const [out] = await run([{ op: "check", target, value: "valid" }]);
-  expect(out?.check_failed).toBeUndefined();
-  expect(JSON.stringify(out)).not.toContain("8231");
-});
 test("validity and retention use the exact control and the current run", async () => {
   const { run, shot, page } = await live('<input aria-label="Count" type=number max=4>');
   const target = `s1:${token(await shot(), "spinbutton Count")}`;
@@ -724,7 +713,7 @@ test("taking a snapshot never teaches the map sensitive route values", async () 
   const path = "/projects/token=synthetic-example";
   await page.goto(`${base}${path}?query=private`);
   await shot();
-  expect(listRouteSamples(db, path)).toEqual([]);
+  expect(pageHints(db, pageId(db, path), path, "")[0]).toEqual([]);
 });
 
 test.each([
@@ -747,7 +736,6 @@ test.each([
 });
 
 import { LivePage } from "../src/browser/session.ts";
-import { commitLocator } from "../src/store/navigation.ts";
 
 test.each([false, true])("a disconnect after the click leaves no saved button (burst %s)", async (burst) => {
   const { page, db, config, root } = await live('<button onclick="console.log(42)">Save</button>');
@@ -771,9 +759,8 @@ test("old buttons learn an area on exact reuse and cannot heal under a dialog", 
     '<div role="dialog" id="orders"><button style="position:fixed" id="new" data-testid="save">Save</button>',
   );
   const page_id = locate(db, page.url())[1];
-  commitLocator(
-    db,
-    {
+  rememberControl(db, visit(db, page.url()), {
+    anchor: {
       page_id,
       intent: "save",
       frame_chain: "",
@@ -782,8 +769,8 @@ test("old buttons learn an area on exact reuse and cannot heal under a dialog", 
       test_id: "save",
       stable_selector: "#old",
     },
-    null,
-  );
+    cached: null,
+  })();
   const click = () => run([{ op: "click", target: "save" }]);
   await expect(click()).rejects.toThrow(/area/);
   await page.locator("button").evaluate((e) => {
@@ -913,7 +900,7 @@ test("an old exact match in an unnamed dialog stays unscoped", async () => {
     test_id: null,
     stable_selector: null,
   };
-  commitLocator(db, old, null);
+  rememberControl(db, visit(db, page.url()), { anchor: old, cached: null })();
   await run([{ op: "click", target: "save" }]);
   expect(getLocator(db, page_id, "save")).toEqual(old);
 });
@@ -972,7 +959,7 @@ test.each(["old", "source"])("a burst cannot follow an outdated %s name to Archi
     test_id: null,
     stable_selector: "#archive",
   };
-  if (kind === "old") commitLocator(db, old, null);
+  if (kind === "old") rememberControl(db, visit(db, page.url()), { anchor: old, cached: null })();
   else replaceSourceSeeds(db, { controls: [old] }, 1);
   const session = new LivePage(page, config(), db, () => 1, root);
   try {
@@ -1173,7 +1160,7 @@ test("a late failure rolls back all burst learning without replaying clicks", as
       }),
     );
     expect(await page.title()).toBe("11");
-    expect(db.prepare("SELECT intent FROM page_locators").all()).toEqual([]);
+    expect(intentNames(db, pageId(db, "/orders"))).toEqual([]);
     expect(result?.cache).toEqual([]);
     expect(db.pragma("busy_timeout", { simple: true })).toBe(5000);
   } finally {
@@ -1199,12 +1186,12 @@ test("an unseen route reports masked evidence without writing until the first el
       matched_route: "/orders/:id",
     });
     expect(result?.evidence).toBeDefined();
-    expect(db.prepare("SELECT * FROM pages").all()).toEqual([]);
-    expect(listRouteSamples(db, "/orders/:id")).toEqual([]);
+    expect(pageId(db, "/orders/:id")).toBe(0);
+    expect(pageHints(db, 0, "/orders/:id", "")[0]).toEqual([]);
     await run([{ op: "wait", target: "role:button:Save", save_as: "save" }]);
     expect(await shot()).toContain("Cached (effects unknown): save");
-    expect(db.prepare("SELECT route_pattern FROM pages").pluck().all()).toEqual(["/orders/:id"]);
-    expect(listRouteSamples(db, "/orders/:id")).toEqual(["/orders/42"]);
+    expect(pageId(db, "/orders/:id")).toBeGreaterThan(0);
+    expect(pageHints(db, pageId(db, "/orders/:id"), "/orders/:id", "")[0]).toEqual(["/orders/42"]);
   } finally {
     await session.close();
   }
@@ -1218,7 +1205,7 @@ test("a successful navigation keeps a query-free Route Sample without a locator"
       v.parse(act, { steps: [{ op: "goto", target: "/orders/42?secret=ignored" }], snapshot: false }),
     );
     expect(result?.ok).toBe(true);
-    expect(listRouteSamples(db, "/orders/:id")).toEqual(["/orders/42"]);
+    expect(pageHints(db, pageId(db, "/orders/:id"), "/orders/:id", "")[0]).toEqual(["/orders/42"]);
   } finally {
     await session.close();
   }

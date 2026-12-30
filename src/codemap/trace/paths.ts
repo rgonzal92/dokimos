@@ -18,7 +18,7 @@ export function label(n: Node) {
   return shown(n.name);
 }
 
-export type Reach = { nodes: Node[]; paths: Map<number, Node[]>; edges: Edge[] };
+type Reach = { nodes: Node[]; paths: Map<number, Node[]>; edges: Edge[] };
 export type Hit = Page & { root?: Node; reason: string; path: Node[]; shared?: boolean };
 
 export function walk(map: Lookup, roots: Node[], depth = 128): Reach {
@@ -63,9 +63,12 @@ export function upstream(map: Lookup, starts: Node[], { narrow = false, only = 0
   const back = parents(found);
   const nodes = map.load(new Set(found.ids));
   const byId = new Map(nodes.map((n) => [n.id, n]));
-  for (const id of found.stopped) {
+  for (const { id, callers } of found.stopped) {
     const helper = byId.get(id);
-    if (helper) map.gaps.add(`${label(helper)} has more than 10 callers. Remaining unknown.`);
+    if (helper)
+      map.gaps.add(
+        `${label(helper)} has ${callers} callers (>10 cutoff). Run impact ${label(helper)} to retrieve callers in bounded pages.`,
+      );
   }
   const paths = new Map<number, Node[]>();
   const wanted = new Set([only, ...starts.map((n) => n.id)]);
@@ -183,7 +186,7 @@ function siblings(map: Lookup, hits: Hit[], forward: Reach) {
     const omitted = byNode.get(first)?.length ?? 0;
     if (omitted + 1 >= 5) {
       map.gaps.add(
-        `shared dependency with at least 5 consumers (${label(first)}: ${omitted} Pages omitted; run Impact on ${label(first)}).`,
+        `shared dependency ${label(first)} has ${omitted + 1} consumers (${omitted} Pages omitted; run impact ${label(first)}).`,
       );
       continue;
     }

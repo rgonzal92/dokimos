@@ -1,16 +1,18 @@
 import { join } from "node:path";
 import type * as v from "valibot";
+import { safeMarkerSelector } from "../core/config.ts";
 import type { act } from "../core/models.ts";
 import { type Batch, ensure, exact, type State, selected } from "../core/report/index.ts";
 import { openDatabase } from "./_open.ts";
 import { mappedRoute, pageId } from "./navigation.ts";
 
 type Visit = NonNullable<Batch["visit"]>;
+const param = /:[a-zA-Z_][\w-]*/;
 function example(workspace: string, v: Visit, target: string) {
   const db = openDatabase(join(workspace, ".dokimos/map.db"), true);
   try {
     const route = v.live.route,
-      sample = route.replace(":id", String(v.example));
+      sample = route.replace(param, String(v.example));
     const saved = Number(db.prepare("SELECT value FROM meta WHERE key='saved_ms'").pluck().get());
     if (!saved || mappedRoute(db, target) !== route || mappedRoute(db, sample) !== route) return;
     const rows = db
@@ -62,7 +64,7 @@ export function visit(s: State, b: Batch, workspace: string, cmd?: v.InferOutput
     c = selected(s.start, b.case);
   const { live, number } = v,
     { route, prepare: change } = live;
-  const path = route.replace(":id", String(number));
+  const path = route.replace(param, String(number));
   ensure(
     c.intent === "CHECK BEHAVIOR" &&
       c.pages.length === 1 &&
@@ -77,15 +79,15 @@ export function visit(s: State, b: Batch, workspace: string, cmd?: v.InferOutput
     "Review one explicitly authorized visit.",
   );
   ensure(
-    /^([/][\w-]+)*\/:id([/][\w-]+)*$/.test(route) &&
-      number <= 999999999 &&
-      v.example <= 999999999 &&
+    /^([/][\w-]+)*\/:[a-zA-Z_][\w-]*([/][\w-]+)*$/.test(route) &&
+      (typeof number === "string" || number <= 999999999) &&
+      (typeof v.example === "string" || v.example <= 999999999) &&
       path.startsWith(`${new URL(b.environment).pathname.replace(/\/$/, "")}/`) &&
       !live.identity &&
       !change &&
-      live.release?.[1] === b.revision &&
+      (!live.release || live.release[1] === b.revision) &&
       !!v.frame === !!live.frame_origin &&
-      (!v.frame || /^#[a-z_][\w-]{0,79}$/i.test(v.frame)),
+      (!v.frame || safeMarkerSelector.test(v.frame)),
     "Verify visit route, frame and release.",
   );
   current(workspace, v, path);

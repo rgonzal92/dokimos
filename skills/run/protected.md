@@ -3,23 +3,22 @@
 Keep `record` on the batch. For initial discovery and verified visits
 omit `live` from the `Prerequisite` decision and omit snapshot fields.
 Use a plain batch for discovery and `batch.visit.live` for visits.
-Supply `live` on each protected business decision. A fictional
-order uses `"live":{"route":"/items/:id","account":["#account","Sandbox"],"agency":["#agency","North"],"role":["#role","Viewer"],"ready":["h1","Orders"],"identity":[".order","Sample"],"state":[".state","Pending"]}`.
-Each pair names one CSS ID, class or tag and its exact visible public
-label. Use at most 20 distinct selectors. Keep account, Agency and role
-in the top document. Check `ready` and any `flags` and `settings` lists
+Supply `live` on each protected business decision. Example:
+`"live":{"route":"/items/:id","account":["#account","Sandbox"],"role":["#role","Viewer"],"ready":["h1","Orders"],"context":{"tenant":["#tenant","Acme"]},"identity":[".order","Sample"],"state":[".state","Pending"]}`.
+Each pair names one safe selector (CSS ID, class, tag, or `[data-testid="..."]`)
+and its exact visible public label. Use at most 20 distinct selectors. Keep account,
+role and any configured `context` scope markers in the top document (omit `context`
+for single-tenant applications). Check `ready` and any `flags` and `settings` lists
 of pairs in the target document. For a frame include its exact
 `frame_origin`, such as `https://example.test`. Use `identity` and `state`
 together inside the chosen row or list item. The identity must be
-unique in that document. For a list spanning Agencies require a visible
-Agency-qualified identity inside the row. Omit both for page checks.
+unique in that document. Omit both for page checks.
 Never include personal names, private IDs or field values.
 
-If the result hides a difference, verify both distinct inputs and
-independent authorized evidence in the same document. Use three
-visible pairs in that order in `comparison`. Cite their independent
-origin in `note`. Never inspect hidden fields or infer the inputs
-from the result. If safe public proof is unavailable, block this case.
+If a comparison check depends on visible markers in the same document, list the
+relevant visible marker pairs in `comparison` (1 to 10 pairs) and cite their origin
+in `note`. Never inspect hidden fields or infer hidden inputs from the result. If
+safe public proof is unavailable, block this case.
 
 On each protected business batch add the current `snapshot_id`. Include the full
 frame and row Refs when applicable, e.g.
@@ -32,7 +31,7 @@ stricter read-only rules in step 3.
 These checks grant no permission, including in a Shared Browser.
 
 **Live Prerequisites for protected cases.** Search within the authorized
-staging Agency first. Use read-only filters only where step 3 allows
+environment and configured scope first. Use read-only filters only where step 3 allows
 them. Prefer an existing suitable record. Verify the selected row, state,
 frame and unique ready marker in a fresh unfiltered Snapshot. A source
 condition or saved locator only suggests where to look. Inspect
@@ -45,7 +44,7 @@ reset, reconnect, sign-in or any change to identity, settings, configuration
 or deployment. Obtain fresh evidence before continuing. Keep selection
 rules only after repeated success within the same scope. Revalidate on
 every use and retire stale rules. Never save live record values for reuse.
-Stop for uncertain sign-in, account, Agency or configuration. With a
+Stop for uncertain sign-in, account, scope or configuration. With a
 confirmed safe session, a missing role, flag, marker or suitable record
 blocks only dependent work. Continue independent checks under Execution
 faults. Never replay an uncertain action.
@@ -53,9 +52,10 @@ faults. Never replay an uncertain action.
 ## Verified read-only shortcuts
 
 Only for independent CHECK BEHAVIOR designated by the user this run.
-Verify current account, Agency, role, scope and readiness. Require
-`"release":["#build","abc"]` in live with a unique visible top-level
-revision matching the batch. Retain every safety, fault and capture rule.
+Verify current account, role, configured scope and readiness. When a visible
+top-level revision marker exists, include `"release":["#build","abc"]` matching
+the batch (otherwise supply the verified configured or deployment revision).
+Retain every safety, fault and capture rule.
 Use ordinary checks if ineligible. On divergence stop, inspect the report
 and last completed step, preserve the first failure and never replay.
 

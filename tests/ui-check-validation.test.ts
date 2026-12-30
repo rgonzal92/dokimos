@@ -118,13 +118,23 @@ test.each([
   20000,
 );
 
-test("UI Check detects delayed recovery back to valid", async () => {
+test("UI Check detects delayed recovery back to valid and allows harmless Shipping Address and Card Title fields", async () => {
   const { shot, run } = await live(
     `<input aria-label="Count" type="number" aria-invalid="true" value="5">
+     <input aria-label="Shipping Address" type="text" required value="123 Main St">
+     <input aria-label="Card Title" type="text" required value="Sprint Goal">
      <script>setTimeout(() => document.querySelector("input").setAttribute("aria-invalid", "false"), 200)</script>`,
   );
-  const target = `s1:${token(await shot(), "spinbutton Count")}`;
-  expect(await run([{ op: "check", target, value: "valid" }])).toEqual([{}]);
+  const view = await shot();
+  expect(
+    await run([{ op: "check", target: `s1:${token(view, "spinbutton Count")}`, value: "valid" }]),
+  ).toEqual([{}]);
+  expect(
+    await run([{ op: "check", target: `s1:${token(view, "textbox Shipping Address")}`, value: "valid" }]),
+  ).toEqual([{}]);
+  expect(
+    await run([{ op: "check", target: `s1:${token(view, "textbox Card Title")}`, value: "valid" }]),
+  ).toEqual([{}]);
 }, 20000);
 
 test.each([

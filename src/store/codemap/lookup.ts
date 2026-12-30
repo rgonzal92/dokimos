@@ -6,6 +6,7 @@ import { shown } from "../../core/sanitize.ts";
 import { reusableIntent } from "../_bounds.ts";
 import { MissingDatabase, verifiedSnapshot } from "../_open.ts";
 import { ledgerSchema, mapSchema } from "../_schema.ts";
+import { queryFacts } from "../facts.ts";
 import { existingTests, mappedRoute, pageHints, pageMemories } from "../navigation.ts";
 import { claims } from "./lookup-grants.ts";
 import { findings } from "./lookup-ledger.ts";
@@ -52,7 +53,7 @@ export type Control = {
 };
 const hubs = `SELECT e.dst FROM code_nodes n CROSS JOIN code_edges e ON e.dst=n.node_id
   WHERE n.kind='function' AND e.kind IN ('call','event')`;
-export type Upstream = { ids: number[]; edges: Edge[]; stopped: number[] };
+export type Upstream = { ids: number[]; edges: Edge[]; stopped: { id: number; callers: number }[] };
 const traced = "e.kind NOT IN ('tentative','import','unresolved','alias')";
 const business = "e.kind IN ('render','store','operation','request','handles','inner','call','event')";
 
@@ -103,6 +104,23 @@ class SavedMap {
     if (shared.length > pageLimits.tests)
       this.gaps.add("Additional shared selector test candidates omitted.");
     const testCount = visiting.length + partial.length;
+    const appFacts = this.#ledger
+      ? (() => {
+          try {
+            return queryFacts(this.#ledger, { route_scope: route, limit: 20 }).facts.map(
+              ({ fact_id, summary, role, build, source_ref }) => ({
+                id: fact_id,
+                summary,
+                role,
+                build,
+                source: source_ref,
+              }),
+            );
+          } catch {
+            return [];
+          }
+        })()
+      : [];
     return {
       samples,
       controls,
@@ -110,6 +128,7 @@ class SavedMap {
       tests,
       candidateTests,
       testCount,
+      appFacts,
       ...findings(this.#ledger, route),
     };
   }
@@ -322,15 +341,18 @@ class SavedMap {
       this.gaps.add(`partial: impact stopped at ${cap} definitions. Paths remaining unknown.`);
     const visited = JSON.stringify(ids.slice(0, cap));
     const helpers = this.#db
-      .prepare<[string, string], number>(`${hubs} AND e.dst IN (SELECT value FROM json_each(?))
+      .prepare<
+        [string, string],
+        { id: number; callers: number }
+      >(`SELECT e.dst id, count(DISTINCT e.src) callers FROM code_nodes n CROSS JOIN code_edges e ON e.dst=n.node_id
+      WHERE n.kind='function' AND e.kind IN ('call','event') AND e.dst IN (SELECT value FROM json_each(?))
       AND e.dst NOT IN (SELECT value FROM json_each(?)) GROUP BY e.dst HAVING count(DISTINCT e.src)>10`)
-      .pluck()
       .all(visited, from);
     const stopped = stop ? helpers : [];
     const edges = this.#db
       .prepare<[string, string], Edge>(`SELECT src,dst,kind FROM code_edges e
       WHERE dst IN (SELECT value FROM json_each(?)) AND dst NOT IN (SELECT value FROM json_each(?)) AND ${kinds}`)
-      .all(visited, JSON.stringify(stopped));
+      .all(visited, JSON.stringify(stopped.map((s) => s.id)));
     return { ids: ids.slice(0, cap), edges, stopped };
   }
 
@@ -391,11 +413,10 @@ class SavedMap {
     return [...ids].flatMap((id) => this.#nodes.get(id) ?? []);
   }
 
-  edges(front: Node[], back = false) {
-    const key = back ? "dst" : "src";
+  edges(front: Node[]) {
     const rows = this.#db
       .prepare<[string, number], Edge>(
-        `SELECT src,dst,kind FROM code_edges WHERE ${key} IN (SELECT value FROM json_each(?)) LIMIT ?`,
+        "SELECT src,dst,kind FROM code_edges WHERE src IN (SELECT value FROM json_each(?)) LIMIT ?",
       )
       .all(JSON.stringify(front.map((n) => n.id)), this.#links + 1);
     if (rows.length > this.#links) {

@@ -34,7 +34,10 @@ export function packetPages(map: Lookup, target: string, details: boolean) {
   const general = dossier(map, rest, "");
   concerns(map, [...reached, ...rest]);
   const more = hits.slice(limit).map((h) => shownPattern(h.route));
-  if (more.length) map.gaps.add(`Affected Pages not shown (${more.length}). Use Impact.`);
+  if (more.length)
+    map.gaps.add(
+      `Affected Pages not shown (${more.length}: ${more.slice(0, 5).join(", ")}${more.length > 5 ? ", ..." : ""}). Run impact ${shownPattern(target)} to inspect all Pages.`,
+    );
   if (!pages.length)
     map.gaps.add(
       target.startsWith("/")

@@ -8,7 +8,6 @@ import { type Config, config, hold, message, OPERATION, type Profile, SETUP } fr
 import { Activity, fail, ok, Tabs } from "./_tabs.ts";
 
 export { browsers } from "./_diagnostics.ts";
-export { profileId } from "./_profile.ts";
 
 type Options = {
   timeoutMs?: number;

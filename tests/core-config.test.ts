@@ -2,14 +2,15 @@ import { appendFileSync, chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { publicApi } from "../src/core/api.ts";
 import {
   allowed,
   changedLimits,
   currentSourceLine,
   InvalidApplicationRevision,
+  isProductionUrl,
   loadConfig,
   signInUrl,
-  signingIn,
 } from "../src/core/config.ts";
 
 let workspace: string;
@@ -106,7 +107,7 @@ test("sign-in and application origins stay separate, including implied default p
     expect(allowed(target, url), url).toBe(false);
     expect(signInUrl(target, url)).toBe(false);
   }
-  expect(signingIn(target, "https://login.example.test/")).toBe(true);
+  expect(signInUrl(target, "https://login.example.test/")).toBe(true);
   expect(signInUrl(target, "https://cdn.example.test/sign-in")).toBe(true);
   expect(signInUrl(target, "https://app.example.test/?next=/login")).toBe(false);
   expect(allowed(target, "https://cdn.example.test/", true)).toBe(false);
@@ -166,14 +167,9 @@ test.each([
 
 test("diagnostics reveal approved section and limit names only", () => {
   expect(changedLimits(load("").map)).toBe("");
-  expect(
-    changedLimits(load('[map]\ndiscovery_lookups=21\npermission_helpers=["allows","may*Invoice"]').map),
-  ).toBe(" discovery_lookups=21");
+  expect(changedLimits(load("[map]\ndiscovery_lookups=21").map)).toBe(" discovery_lookups=21");
   const check = () =>
-    load(
-      '[browser]\nsecret_marker=1\n[jira]\nauth_timeout_seconds=97\n[map]\npermission_helpers=["a*b*c"]',
-      true,
-    );
+    load('[browser]\nsecret_marker=1\n[jira]\nauth_timeout_seconds=97\n[map]\nframe_routes=["bad"]', true);
   expect(check).toThrow(/browser[\s\S]*jira[\s\S]*map/);
   expect(check).not.toThrow(/97|secret_marker/);
   expect(() => load("[[private]]\nsecret_marker=1", true)).toThrow(/unknown sections or keys/);
@@ -243,16 +239,34 @@ test("accept generic target_scope and start_check.context_markers aliases while 
   }
 });
 
-test.each([
-  ["", "save"],
-  ["/items", " "],
-  ["https://app.example.test", "save"],
-  ["/items", "save"],
-] as const)("require exact, unique Counted Controls for %s %s", (route, intent) => {
-  const entry = `[[counted_controls]]\nroute="${route}"\nintent="${intent}"\n`;
-  expect(() => load(route === "/items" && intent === "save" ? entry + entry : entry)).toThrow(
-    /Check settings in/,
+test("isProductionUrl and publicApi handle non-prod production-domain names and versioned API paths", () => {
+  expect(isProductionUrl("https://staging.film-production.test")).toBe(false);
+  expect(isProductionUrl("https://stage.example.test")).toBe(false);
+  expect(isProductionUrl("http://127.0.0.1:5173")).toBe(false);
+  expect(isProductionUrl("https://prod.example.test")).toBe(true);
+  expect(isProductionUrl("https://api-production.example.test")).toBe(true);
+  expect(isProductionUrl("https://app.example.test/production/orders")).toBe(true);
+  expect(publicApi({ method: "POST", path: "/api/v1/orders/:id", status: 201, requires: "status" })).toBe(
+    true,
   );
+  expect(publicApi({ method: "POST", path: "/orders/12345", status: 200, requires: "status" })).toBe(false);
+});
+
+test("unified [policy] supports scope and role constraints and normalizes legacy [standing_approval]", () => {
+  const direct = load(
+    '[policy]\nallow_writes=["create","save","cleanup_owned"]\nscope="Clinic East"\nrole="Nurse"\n',
+  );
+  expect(direct.policy).toEqual({
+    allow_writes: ["create", "save", "cleanup_owned"],
+    scope: "Clinic East",
+    role: "Nurse",
+  });
+  const legacy = load('[standing_approval]\nagency="North"\nrole="Manager"\nallow=["save"]\n');
+  expect(legacy.policy).toEqual({
+    allow_writes: ["save"],
+    scope: "North",
+    role: "Manager",
+  });
 });
 
 test("declarative map.frame_routes validates allowed origins, paths, and producers", () => {

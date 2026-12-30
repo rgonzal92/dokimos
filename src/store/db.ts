@@ -40,7 +40,7 @@ function connect(path: string, kind: "map" | "ledger", wait?: Wait) {
     enableWal(db, wait);
     db.pragma(kind === "map" ? "synchronous=NORMAL" : "synchronous=FULL");
     const version = db.pragma("user_version", { simple: true });
-    if (kind === "map" && (version === 1 || version === 2))
+    if (kind === "map" && (version === 1 || version === 2 || version === 3))
       backupDatabase(db, path, `map-v${version}.db`, version);
     initialize(db, kind);
     return db;

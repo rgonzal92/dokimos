@@ -14,6 +14,7 @@ const allowed = new Set([
   "doctor",
   "finding",
   "plans",
+  "readback",
 ]);
 
 function safe(sub: string, rest: string[]) {
@@ -26,6 +27,8 @@ function safe(sub: string, rest: string[]) {
   if (sub === "auth")
     return rest[0] === "status" && (rest.length === 1 || (rest.length === 2 && rest[1] === "--live"));
   if (sub === "map") return rest[0] === "sync" || rest[0] === "unresolved";
+  if (sub === "records") return rest.length === 1 && !rest[0]?.startsWith("-");
+  if (sub === "fact") return rest[0] === "list";
   return allowed.has(sub);
 }
 

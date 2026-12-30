@@ -4,7 +4,7 @@ import { join } from "node:path";
 import * as v from "valibot";
 import { expect, onTestFinished, test } from "vitest";
 import { outcome } from "../src/core/models.ts";
-import { seed, update } from "../src/core/plan/index.ts";
+import { seed, select, update } from "../src/core/plan/index.ts";
 import { render } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { evaluateRun, prepareBatch, record, startRun } from "../src/store/report.ts";
@@ -410,4 +410,361 @@ test("uncertain evidence renders INCONCLUSIVE while keeping stored verdict BLOCK
   const finishedJson = JSON.parse(await report(["inc-run", "--finish", "--summary-only"], "", root));
   expect(finishedJson.jira_comment_path).toBe(".dokimos/runs/inc-run/jira-comment.md");
   expect(existsSync(join(root, ".dokimos/runs/inc-run/jira-comment.md"))).toBe(true);
+});
+
+test("plans propagate persistence and expected_http fields and reject wrong-field persistence checks", () => {
+  const plan = seed("p1-prop", "PROJ-35", { pages: [] }, { build: "release", now: 100, ticket: "PROJ-35" });
+  const updated = update(plan, {
+    obligations: [
+      { id: "o1", text: "Priority persists", page: "/tickets/1", origin: "jira" },
+      { id: "o2", text: "Admin denied", page: "/admin/sla", origin: "jira" },
+    ],
+    cases: [
+      {
+        id: "C1",
+        obligation_ids: ["o1"],
+        status: "PLANNED",
+        intent: "CHECK BEHAVIOR",
+        priority: "P0",
+        pages: ["/tickets/1"],
+        source: "Jira AC1",
+        steps: "Save and reload",
+        expected: "Priority persists as Critical",
+        persistence: true,
+        persistence_target: "priority",
+        persistence_value: "Critical",
+      },
+      {
+        id: "C2",
+        obligation_ids: ["o2"],
+        status: "PLANNED",
+        intent: "CHECK BEHAVIOR",
+        priority: "P0",
+        pages: ["/admin/sla"],
+        source: "Jira AC2",
+        steps: "Open admin page",
+        expected: "Denied with 403",
+        expected_http: 403,
+        expected_http_path: "/api/admin/sla",
+      },
+    ],
+    final: true,
+  });
+  const started = select(updated);
+  expect(started.cases[0]).toMatchObject({
+    id: "C1",
+    persistence: true,
+    persistence_target: "priority",
+    persistence_value: "Critical",
+  });
+  expect(started.cases[1]).toMatchObject({
+    id: "C2",
+    expected_http: 403,
+    expected_http_path: "/api/admin/sla",
+  });
+
+  const { root, db } = setup();
+  startRun(db, "persist-target", { ...started, selected: ["C1"] }, root);
+  const append = (data: unknown) => record(db, "persist-target", data, { workspace: root });
+  const runPersistenceAttempt = (attempt: number, checkIntent: string, checkValue: string) => {
+    const b1 = append([
+      {
+        kind: "decision",
+        case: "C1",
+        attempt,
+        rule: "Current",
+        note: "Save, reload, check field",
+        expected: "Priority persists as Critical",
+        source: "User this run",
+        authorized: true,
+        verified: true,
+      },
+      { kind: "batch", case: "C1", attempt, revision: "r-300", record: "rec1" },
+    ]).batch;
+    const p1 = prepareBatch(db, root, b1);
+    p1.claim(["click"]);
+    p1.observe(obs(shot(root, "persist-target", `s-${attempt}`), "/tickets/1"));
+    const b2 = append({ kind: "batch", case: "C1", attempt, revision: "r-300", record: "rec1" }).batch;
+    const p2 = prepareBatch(db, root, b2);
+    p2.claim(["reload"]);
+    p2.observe(obs(shot(root, "persist-target", `r-${attempt}`), "/tickets/1"));
+    const b3 = append({ kind: "batch", case: "C1", attempt, revision: "r-300", record: "rec1" }).batch;
+    const p3 = prepareBatch(db, root, b3);
+    p3.claim(["check"]);
+    p3.observe(obs(shot(root, "persist-target", `c-${attempt}`), "/tickets/1"), {
+      journey: [{ op: "check", route: "/tickets/1", intent: checkIntent, value: checkValue }],
+    });
+    append({
+      kind: "assessment",
+      case: "C1",
+      attempt,
+      batch: b3,
+      actual: "Checked field after reload",
+      conclusion: "match",
+      decisive: true,
+      viewed: true,
+    });
+  };
+
+  runPersistenceAttempt(1, "footer_banner", "text=Copyright");
+  expect(evaluateRun(db, "persist-target", root).results[0]?.verdict).toBe("BLOCKED");
+  runPersistenceAttempt(2, "priority_select", "text=Critical");
+  expect(evaluateRun(db, "persist-target", root).results[0]?.verdict).toBe("PASS");
+});
+
+test("autoCarry fills active case, attempt, revision, record, and batch on follow-up records", () => {
+  const { root, db } = setup();
+  const c1 = {
+    id: "C1",
+    intent: "CHECK BEHAVIOR",
+    criteria: ["Order total updates"],
+    pages: ["/orders/1"],
+    prerequisites: [],
+  };
+  startRun(
+    db,
+    "carry-run",
+    {
+      kind: "start",
+      command: "test",
+      ticket: "PROJ-40",
+      criteria: c1.criteria,
+      pages: c1.pages,
+      cases: [c1],
+      selected: ["C1"],
+    },
+    root,
+  );
+  const append = (data: unknown) => record(db, "carry-run", data, { workspace: root });
+  const b1 = append([
+    {
+      kind: "decision",
+      case: "C1",
+      attempt: 1,
+      rule: "Current",
+      note: "Verify total",
+      expected: "Order total updates",
+      source: "User this run",
+      authorized: true,
+      verified: true,
+    },
+    { kind: "batch", record: "ord-40" },
+  ]).batch;
+  const p1 = prepareBatch(db, root, b1);
+  p1.claim(["check"]);
+  p1.observe(obs(shot(root, "carry-run", "s1"), "/orders/1"));
+
+  const b2 = append({ kind: "batch" }).batch;
+  const p2 = prepareBatch(db, root, b2);
+  p2.claim(["check"]);
+  p2.observe(obs(shot(root, "carry-run", "s2"), "/orders/1"));
+
+  append({
+    kind: "assessment",
+    actual: "Total updated cleanly",
+    conclusion: "match",
+    decisive: true,
+    viewed: true,
+  });
+
+  const graded = evaluateRun(db, "carry-run", root);
+  expect(graded.results[0]?.verdict).toBe("PASS");
+});
+
+const altPng = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC",
+  "base64",
+);
+
+test("retain_screen passes on unchanged diff (0 changed pixels) and blocks if screen mutated unexpectedly", () => {
+  const { root, db } = setup();
+  const c1 = {
+    id: "C1",
+    intent: "CHECK BEHAVIOR",
+    criteria: ["Cancel modal keeps form unchanged"],
+    pages: ["/settings"],
+    prerequisites: [],
+    transition: true,
+    retain_screen: true,
+  };
+  startRun(
+    db,
+    "retain-run",
+    {
+      kind: "start",
+      command: "test",
+      ticket: "PROJ-41",
+      criteria: c1.criteria,
+      pages: c1.pages,
+      cases: [c1],
+      selected: ["C1"],
+    },
+    root,
+  );
+  const append = (data: unknown) => record(db, "retain-run", data, { workspace: root });
+  const writeShot = (name: string, data: Buffer) => {
+    const rel = `.dokimos/runs/retain-run/${name}.png`;
+    mkdirSync(join(root, ".dokimos/runs/retain-run"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(root, rel), data, { mode: 0o600 });
+    return rel;
+  };
+  const runCase = (attempt: number, afterBuf: Buffer) => {
+    const b1 = append([
+      {
+        kind: "decision",
+        case: "C1",
+        attempt,
+        rule: "Current",
+        note: "Cancel keeps state",
+        expected: "Cancel modal keeps form unchanged",
+        source: "User this run",
+        authorized: true,
+        verified: true,
+      },
+      { kind: "batch", case: "C1", attempt, revision: "r-300", record: "cfg-1" },
+    ]).batch;
+    const p1 = prepareBatch(db, root, b1);
+    p1.claim(["check"]);
+    p1.observe(obs(writeShot(`before-${attempt}`, png), "/settings"));
+    const b2 = append({ kind: "batch", case: "C1", attempt, revision: "r-300", record: "cfg-1" }).batch;
+    const p2 = prepareBatch(db, root, b2);
+    p2.claim(["click"]);
+    p2.observe(obs(writeShot(`after-${attempt}`, afterBuf), "/settings"));
+    append({
+      kind: "assessment",
+      case: "C1",
+      attempt,
+      batch: b2,
+      actual: "Form unchanged after cancel",
+      conclusion: "match",
+      decisive: true,
+      viewed: true,
+    });
+  };
+
+  runCase(1, altPng);
+  expect(evaluateRun(db, "retain-run", root).results[0]?.verdict).toBe("BLOCKED");
+  runCase(2, png);
+  expect(evaluateRun(db, "retain-run", root).results[0]?.verdict).toBe("PASS");
+});
+
+test("reopened map suggestions do not block final plan save and inconclusive attempts keep INCONCLUSIVE label beside 0-attempt blocks", () => {
+  const plan = seed(
+    "p4-reopen",
+    "PROJ-42",
+    {
+      pages: [
+        {
+          route: "/items",
+          obligations: [
+            {
+              id: "map:reopen1",
+              kind: "rule",
+              text: "Optional helper check",
+              digest: "d1",
+              also: [],
+              seeds: [],
+            },
+          ],
+        },
+      ],
+    },
+    { build: "release", now: 42, ticket: "PROJ-42" },
+  );
+  const withReq = update(plan, {
+    obligations: [{ id: "ticket:req1", text: "Primary flow", page: "/items", origin: "jira" }],
+  });
+  const firstObligation = withReq.obligations[0];
+  if (firstObligation) {
+    firstObligation.disposition = "unknown";
+    firstObligation.reason = "Source changed";
+  }
+  const finalized = update(withReq, {
+    cases: [
+      {
+        id: "C1",
+        obligation_ids: ["ticket:req1"],
+        status: "PLANNED",
+        intent: "CHECK BEHAVIOR",
+        priority: "P0",
+        pages: ["/items"],
+        source: "Jira",
+        steps: "Check",
+        expected: "Works",
+      },
+    ],
+    final: true,
+  });
+  expect(finalized.obligations.find((o) => o.id === "map:reopen1")?.disposition).toBe("uncovered");
+
+  const { root, db } = setup();
+  const c1 = {
+    id: "C1",
+    intent: "CHECK BEHAVIOR",
+    criteria: ["Primary flow"],
+    pages: ["/items"],
+    prerequisites: [],
+  };
+  const c2 = {
+    id: "C2",
+    intent: "CHECK BEHAVIOR",
+    criteria: ["Admin flow"],
+    pages: ["/admin"],
+    prerequisites: [],
+  };
+  startRun(
+    db,
+    "inc-run",
+    {
+      kind: "start",
+      command: "test",
+      ticket: "PROJ-42",
+      criteria: ["Primary flow", "Admin flow"],
+      pages: ["/items", "/admin"],
+      cases: [c1, c2],
+      selected: ["C1", "C2"],
+    },
+    root,
+  );
+  const b1 = record(
+    db,
+    "inc-run",
+    [
+      {
+        kind: "decision",
+        case: "C1",
+        attempt: 1,
+        rule: "Current",
+        note: "Attempted check",
+        expected: "Primary flow",
+        source: "User this run",
+        authorized: true,
+        verified: true,
+      },
+      { kind: "batch", case: "C1", attempt: 1, revision: "r-300", record: "item-1" },
+    ],
+    { workspace: root },
+  ).batch;
+  const p1 = prepareBatch(db, root, b1);
+  p1.claim(["check"]);
+  p1.observe(obs(shot(root, "inc-run", "s1"), "/items"));
+  record(
+    db,
+    "inc-run",
+    {
+      kind: "assessment",
+      case: "C1",
+      attempt: 1,
+      batch: b1,
+      actual: "Ambiguous UI state",
+      conclusion: "uncertain",
+      decisive: false,
+      viewed: true,
+    },
+    { workspace: root },
+  );
+  const rendered = render("inc-run", evaluateRun(db, "inc-run", root));
+  expect(rendered.summary.verdict).toBe("BLOCKED");
+  expect(rendered.summary.label).toContain("INCONCLUSIVE");
+  expect(rendered.text).toContain("INCONCLUSIVE");
 });

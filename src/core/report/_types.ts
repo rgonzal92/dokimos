@@ -29,6 +29,7 @@ const testCase = v.strictObject({
   pages: array,
   prerequisites: array,
   transition: flag,
+  retain_screen: v.optional(v.boolean()),
   protected: flag,
   shared: v.optional(v.array(v.pipe(text, v.regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/i))), () => []),
   dependencies: list,
@@ -37,7 +38,10 @@ const testCase = v.strictObject({
   plan_digest: blank,
   blocked: flag,
   persistence: v.optional(v.boolean()),
+  persistence_target: v.optional(v.pipe(text, v.maxLength(200))),
+  persistence_value: v.optional(v.pipe(text, v.maxLength(200))),
   expected_http: v.optional(v.picklist([401, 403])),
+  expected_http_path: v.optional(v.pipe(text, v.regex(/^\/[^?#\s]*$/))),
   visual: v.optional(v.boolean()),
   api: v.nullish(api),
   accessibility: v.nullish(accessibility),
@@ -115,10 +119,11 @@ export function parseStart(data: unknown) {
 }
 
 const shared = v.strictObject({
-  protection: v.picklist(["staging-display-cas", "version-cas"]),
+  protection: v.literal("version-cas"),
   version: marker,
   receipt: marker,
   operation: text,
+  after_version: v.optional(text),
 });
 const change = v.strictObject({
   record: text,
@@ -133,7 +138,8 @@ const change = v.strictObject({
 const live = v.strictObject({
   route: text,
   account: marker,
-  agency: marker,
+  agency: v.optional(marker),
+  context: v.optional(v.record(text, marker)),
   role: marker,
   ready: marker,
   identity: v.nullish(marker),
@@ -141,7 +147,7 @@ const live = v.strictObject({
   frame_origin: blank,
   flags: v.optional(v.array(marker), () => []),
   settings: v.optional(v.array(marker), () => []),
-  comparison: v.nullish(v.strictTuple([marker, marker, marker])),
+  comparison: v.nullish(v.pipe(v.array(marker), v.minLength(1), v.maxLength(10))),
   prepare: v.nullish(change),
   release: v.nullish(marker),
 });
@@ -254,11 +260,12 @@ const assessment = v.strictObject({
   viewed: v.optional(v.boolean()),
   general: v.nullish(general),
 });
+const visitId = v.union([positive, v.pipe(text, v.regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/))]);
 const visit = v.strictObject({
   live,
-  number: positive,
+  number: visitId,
   selector: text,
-  example: positive,
+  example: visitId,
   frame: blank,
   generation: zero,
 });

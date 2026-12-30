@@ -96,6 +96,16 @@ no lock. Follow its reason:
 - The steps do not match: correct them to what the batch and decision allow,
   then send the call again. Record no fault.
 
+## Reconciling state and saving verified facts
+
+- **Independent readback:** Verify saved server state after writes or uncertain interruptions with
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" readback "<URL>" [--expect "<context>"]`.
+- **Owned records:** Inspect records created in the current run with
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" records "<run>"`.
+- **Application facts:** List cached observations with `fact list --route "<route>"` (they also surface
+  automatically in `map_query` / `context`). Save or invalidate durable verified observations with
+  user-confirmed `fact save` / `fact invalidate`. Facts never authorize actions or override ticket criteria.
+
 ## Recording a fault
 
 Record execution problems before assessment and before the next Attempt using the same launcher and `report RUN --record` with single-quoted JSON such as

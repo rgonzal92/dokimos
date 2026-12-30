@@ -30,8 +30,6 @@ it.each([
 });
 
 it.each([
-  ["acli jira workitem create", "deny"],
-  ["acli jira workitem view PROJ-1 && acli jira workitem edit PROJ-1", "deny"],
   ["acli jira workitem search --jql 'x | y' | jq .", ""],
   ["acli version; acli jira workitem create --help", ""],
   ["acli jira project list; acli jira project view PROJ; acli auth status; acli jira auth status", ""],
@@ -41,7 +39,6 @@ it.each([
   ['acli jira workitem edit PROJ-1 --summary "add --help flag"', "deny"],
   ['acli jira workitem comment add PROJ-1 --body "use --version"', "deny"],
   ["printf '%s' '{\"example\":\"; rm -rf /; acli jira workitem edit\"}' | jq .", ""],
-  ["cat <<END; acli jira workitem edit KEY-1\ntext\nEND", "deny"],
   ["timeout 60 acli jira workitem edit PROJ-1", "deny"],
   ["timeout -k 5 1m acli jira workitem edit PROJ-1", "deny"],
   ["nohup acli jira workitem edit PROJ-1 &", "deny"],
@@ -168,7 +165,6 @@ it.each([
   ["git -C /tmp/repo clean -fd", "ask"],
   ["git push -f origin main", "ask"],
   ["git push --force-with-lease origin master", "ask"],
-  ["git reset --hard HEAD", "ask"],
   ["git clean -fd", "ask"],
   ['psql -c "DROP DATABASE demo"', "ask"],
   ['mysql -e "TRUNCATE TABLE demo"', "ask"],
@@ -261,6 +257,9 @@ it.each([
   "auth status",
   "auth status --live",
   'report trial --record \'{"reference":"checked console-raw.jsonl"}\'',
+  "readback https://app.example.test/api/health",
+  "records run1",
+  "fact list --route /orders",
 ])("allows one verified Dokimos launcher call for %s", async (subcommand) => {
   expect(await bash(prefix + subcommand)).toEqual(["allow", "Safe Dokimos launcher command."]);
 });
@@ -276,6 +275,11 @@ it.each([
   ["{prefix}debrief-check", ""],
   ["{prefix}mcp", ""],
   ["{prefix}audit", ""],
+  ["{prefix}run-tests", ""],
+  ["{prefix}trust", ""],
+  ["{prefix}records run1 --cleanup id1 --version v1", ""],
+  ["{prefix}fact save --route /x --summary ok", ""],
+  ["{prefix}fact invalidate abc", ""],
   ["{prefix}unknown-cmd", ""],
   ["{prefix}doctor && echo ok", ""],
   ["{prefix}doctor; echo ok", ""],

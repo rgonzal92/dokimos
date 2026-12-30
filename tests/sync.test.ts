@@ -179,7 +179,7 @@ test("a component on two Pages owns its controls once, and a repair on one Page 
     expect(db.prepare("SELECT count(*) FROM locator_cache").pluck().get()).toBe(1);
     const seed = nav.getLocator(db, nav.pageId(db, "/a"), "save");
     if (!seed) throw new Error("Expected a source control");
-    nav.recordHeal(db, { ...seed, test_id: "store" });
+    nav.rememberControl(db, nav.visit(db, "/a"), { anchor: { ...seed, test_id: "store" }, cached: seed })();
     const repaired = [
       { route: "/a", ...shared, selector_value: "store", test_id: "store" },
       { route: "/b", ...shared },
@@ -303,11 +303,13 @@ test("after a browser has used a source control and frame, a full refresh preser
   run();
   const db = connectMap(path);
   try {
-    const id = nav.ensurePage(db, "/orders/:id");
+    const id = nav.pageWriter(db)("/orders/:id");
     const seed = nav.getLocator(db, id, "save");
     expect(seed?.frame_chain).toBe("#payment");
     if (!seed) throw new Error("Expected a source control");
-    expect(nav.commitLocator(db, seed, seed)[0]).toBe("stored");
+    expect(nav.rememberControl(db, nav.visit(db, "/orders/1"), { anchor: seed, cached: seed })()?.[0]).toBe(
+      "stored",
+    );
     file("edit.tsx", "export function Edit(){return <div/>;}");
     run(true);
     expect(nav.getLocator(db, id, "save")?.frame_chain).toBe("#payment");
@@ -321,16 +323,18 @@ test("only safe source files count and a previous Git repository cannot fall bac
   const { root, file, repos, path } = sample();
   symlinkSync(join(root, "edit.tsx"), join(root, "other.tsx"));
   file("absent.spec.ts", "test('excluded',()=>page.goto('/orders/8'))");
+  let logArgs: string[] | undefined;
   const result = syncMap(path, repos, {
     git: (_, cmd, ...args) => {
       if (cmd === "ls-files") return "edit.tsx\0other.tsx\0";
       if (cmd === "log") {
-        expect(args).toContain("--since=30 days ago");
+        logArgs = args;
         return "edit.tsx\0";
       }
       return "c".repeat(40);
     },
   });
+  expect(logArgs).toContain("--since=30 days ago");
   expect(result.parsed).toBe(1);
   expect(() => syncMap(path, repos, { git: () => null })).toThrow(/Git could not list/);
 });
@@ -432,8 +436,9 @@ test("two copies of a component cannot supply a unique control or frame, but a p
   run();
   const db = connectMap(path);
   try {
-    const one = nav.ensurePage(db, "/single"),
-      two = nav.ensurePage(db, "/double");
+    const writePage = nav.pageWriter(db);
+    const one = writePage("/single"),
+      two = writePage("/double");
     expect(nav.getLocator(db, one, "preview")?.aria_name).toBe("Review");
     expect(nav.pageFrame(db, one)).toBe("#detail");
     expect(nav.getLocator(db, two, "preview")).toBeFalsy();

@@ -1,7 +1,8 @@
 import { hash } from "node:crypto";
+import { isWorkspaceTrusted } from "../core/files.ts";
 import { jiraCitation } from "../core/jira-claims.ts";
 import { capLines, evidenceText, mask } from "../core/sanitize.ts";
-import { field, grants, hasGrant, type Jira } from "./_auth.ts";
+import { field, type Jira } from "./_auth.ts";
 import { flatten, section, validContent } from "./_content.ts";
 import { conflicts, criterion } from "./_lines.ts";
 
@@ -37,7 +38,13 @@ function claims(site: string, key: string, sources: Source[], matched: Set<strin
     };
   });
 }
-export function extract(fields: Record<string, unknown>, jira: Jira, site: string, key: string) {
+export function extract(
+  fields: Record<string, unknown>,
+  jira: Jira,
+  site: string,
+  key: string,
+  workspace?: string,
+) {
   const name = jira.acceptance_criteria_field;
   const raw = field.test(name) ? fields[name] : undefined;
   const { description, body, valid, ambiguous } = section(fields.description);
@@ -52,19 +59,20 @@ export function extract(fields: Record<string, unknown>, jira: Jira, site: strin
       .join("\n"),
   );
   if (!site) return { description: mask(description).trim(), criteria, claims: [], grant_note: "" };
-  const { hashes, problem } = grants();
   const project = key.split("-")[0] ?? "";
-  const matched = new Set(
-    sources.map((s) => s.label).filter((label) => hasGrant(hashes, site, project, label)),
-  );
-  if (site === jira.trusted_criteria_site && project === jira.project_key)
-    for (const label of jira.trusted_criteria) matched.add(label);
+  const matched = new Set<string>();
+  const trusted =
+    !!workspace &&
+    site === jira.trusted_criteria_site &&
+    project === jira.project_key &&
+    isWorkspaceTrusted(workspace);
+  if (trusted) for (const label of jira.trusted_criteria) matched.add(label);
   const missing = sources
     .filter((s) => s.text && !matched.has(s.label))
     .map((s) => s.label)
     .join(", ");
   const scope = capLines(`${site} ${project} ${missing}`, { maxLines: 1, maxChars: 480 });
-  const note = problem ? `${problem}. Check grants for ${scope}.` : `No jira.allow grant matched ${scope}.`;
+  const note = `Workspace trust or [jira].trusted_criteria required for ${scope}.`;
   return {
     description: mask(description).trim(),
     criteria,

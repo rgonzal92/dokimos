@@ -9,7 +9,7 @@ import { isWorkspaceTrusted } from "../core/files.ts";
 import { bubblewrap } from "../core/sandbox.ts";
 import { fence, sanitizeDiagnostic } from "../core/sanitize.ts";
 
-export type IsolationPolicy = {
+type IsolationPolicy = {
   base_origin: string;
   allowed_hosts: string[];
   auth_hosts: string[];
@@ -24,7 +24,7 @@ type ChildRunner = (
   env: Record<string, string>,
   timeoutMs: number,
 ) => Promise<ChildOutcome>;
-export type TestRunnerDeps = { run?: ChildRunner };
+type TestRunnerDeps = { run?: ChildRunner };
 
 const SAFE_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "NODE_ENV"] as const;
 const preloadScript = [
@@ -69,9 +69,6 @@ function safeEnvironment(policy: IsolationPolicy, preloadUrl: string) {
   for (const key of SAFE_ENV_KEYS) if (process.env[key]) env[key] = process.env[key];
   env.BASE_URL = policy.base_origin;
   env.DOKIMOS_TEST_POLICY = JSON.stringify(policy);
-  env.PLAYWRIGHT_TRACE = "off";
-  env.PLAYWRIGHT_VIDEO = "off";
-  env.PW_TEST_HTML_REPORT_OPEN = "never";
   env.NODE_OPTIONS = `--import=${preloadUrl}`;
   return env;
 }
@@ -93,45 +90,37 @@ function parseRunnerArgs(args: string[]) {
     });
     if (!spec || extra.length) throw new Error();
     const timeoutSec = values.timeout ? Number(values.timeout) : 30;
-    const runner = values.runner ?? "auto";
-    if (
-      !Number.isInteger(timeoutSec) ||
-      timeoutSec < 1 ||
-      timeoutSec > 120 ||
-      !["auto", "node", "playwright"].includes(runner)
-    )
+    const runner = values.runner ?? "node";
+    if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 120 || runner !== "node") {
+      if (runner === "playwright")
+        throw new Error(
+          "Playwright execution is restricted in run-tests until Chromium browser-context isolation is verified. Run Node/API specs via --runner node or test browser behavior through Dokimos browser tools.",
+        );
       throw new Error();
+    }
     return {
       spec,
       allowWrites: !!values["allow-writes"],
       sandbox: !!values.sandbox,
-      runner: runner as "auto" | "node" | "playwright",
+      runner: "node" as const,
       timeoutMs: timeoutSec * 1000,
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("Playwright execution is restricted")) throw err;
     throw new Error(
-      "Use run-tests <spec-file> [--runner auto|node|playwright] [--sandbox] [--allow-writes] [--timeout 1..120].",
+      "Use run-tests <spec-file> [--runner node] [--sandbox] [--allow-writes] [--timeout 1..120].",
     );
   }
 }
 
-function selectCommand(
-  runner: "auto" | "node" | "playwright",
-  root: string,
-  target: string,
-  sandbox: boolean,
-  tempDir: string,
-) {
-  const pwBin = join(root, "node_modules/.bin/playwright");
-  const wantPw =
-    runner === "playwright" || (runner === "auto" && /\.spec\.[jt]sx?$/i.test(target) && existsSync(pwBin));
-  if (wantPw && !existsSync(pwBin)) throw new Error("Local Playwright binary not found in workspace.");
-  const baseCmd = wantPw ? pwBin : process.execPath;
-  const baseArgs = wantPw
-    ? ["test", target, "--trace=off", "--video=off", "--reporter=line"]
-    : ["--test", target];
-  const kind = wantPw ? ("playwright" as const) : ("node" as const);
-  if (!sandbox) return { cmd: baseCmd, args: baseArgs, kind };
+function selectCommand(root: string, target: string, sandbox: boolean, tempDir: string) {
+  if (/\.spec\.[jt]sx?$/i.test(target))
+    throw new Error(
+      "Playwright execution is restricted in run-tests until Chromium browser-context isolation is verified. Run Node/API specs via --runner node or test browser behavior through Dokimos browser tools.",
+    );
+  const baseCmd = process.execPath;
+  const baseArgs = ["--test", target];
+  if (!sandbox) return { cmd: baseCmd, args: baseArgs, kind: "node" as const };
   const [bwrap, ...bwrapFlags] = bubblewrap({ network: true });
   const mounts = ["/usr", "/lib", "/lib64", "/bin", "/etc/ssl", "/etc/resolv.conf"].filter(existsSync);
   const args = [
@@ -149,7 +138,7 @@ function selectCommand(
     baseCmd,
     ...baseArgs,
   ];
-  return { cmd: bwrap, args, kind };
+  return { cmd: bwrap, args, kind: "node" as const };
 }
 
 function defaultRunChild(
@@ -186,7 +175,7 @@ function defaultRunChild(
 }
 
 export async function runIsolatedTests(args: string[], workspace = process.cwd(), deps: TestRunnerDeps = {}) {
-  const { spec, allowWrites, sandbox, runner, timeoutMs } = parseRunnerArgs(args);
+  const { spec, allowWrites, sandbox, timeoutMs } = parseRunnerArgs(args);
   const policy = buildPolicy(workspace, allowWrites);
   const { root, full } = resolveSpec(workspace, spec);
   const dir = mkdtempSync(join(tmpdir(), "dokimos-test-iso-"));
@@ -194,7 +183,7 @@ export async function runIsolatedTests(args: string[], workspace = process.cwd()
   try {
     writeFileSync(preload, preloadScript, { mode: 0o600 });
     const env = safeEnvironment(policy, pathToFileURL(preload).href);
-    const chosen = selectCommand(runner, root, full, sandbox, dir);
+    const chosen = selectCommand(root, full, sandbox, dir);
     const exec = deps.run ?? defaultRunChild;
     const { status: code, output, timedOut } = await exec(chosen.cmd, chosen.args, root, env, timeoutMs);
     const sanitized = sanitizeDiagnostic(output, 6000);

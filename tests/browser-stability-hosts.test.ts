@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as v from "valibot";
 import { expect, onTestFinished, test } from "vitest";
-import { Browser, control, profileId } from "../src/browser/hosts/index.ts";
+import { Browser, control } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
@@ -13,6 +13,7 @@ import { stabilityResult } from "../src/core/stability.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { evaluateRun, finishRun, prepareBatch, readRun, record, startRun } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
+import { profileId } from "./browser-profile.ts";
 import { reviewGeneral } from "./general-qa.ts";
 
 const html = `<!doctype html><link rel=icon href="data:,">

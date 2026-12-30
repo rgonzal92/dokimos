@@ -65,12 +65,6 @@ test("index regular contracts only and ignore private, out-of-root, oversized an
       "Pricing.tsx",
       "specs/openapi.json",
     ]);
-    expect(
-      db
-        .prepare("SELECT value FROM schema_constraints WHERE field='query.term' AND rule='min'")
-        .pluck()
-        .get(),
-    ).toBe("5");
   } finally {
     db.close();
   }

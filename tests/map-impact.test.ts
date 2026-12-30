@@ -130,7 +130,9 @@ test("many users of a component, hook or API are all followed, but a general hel
     expect(json(target, { top: 50 }).pages.total).toBe(count);
   const stopped = json("deep");
   expect(stopped.pages.total).toBe(0);
-  expect(stopped.gaps).toContain("tidy has more than 10 callers. Remaining unknown.");
+  expect(stopped.gaps).toContain(
+    "tidy has 15 callers (>10 cutoff). Run impact tidy to retrieve callers in bounded pages.",
+  );
   const first = json("Badge", { top: 5 });
   const second = json("Badge", { top: 5, after: first.pages.next });
   expect(new Set([...routes(first), ...routes(second)]).size).toBe(10);

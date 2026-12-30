@@ -124,12 +124,12 @@ function saveRepos(db: Database, scans: Scan[], now: number) {
 
 function saveWarnings(db: Database, warnings: Warning[], files: FileIds) {
   const save = db.prepare(
-    `INSERT INTO unresolved_refs(repo_id,file_id,src_node_id,rel_path,line,target_symbol,expected_kind,reason)
-    VALUES(?,?,?,?,?,?,?,?)`,
+    `INSERT INTO unresolved_refs(repo_id,file_id,src_node_id,rel_path,line,target_symbol,reason)
+    VALUES(?,?,?,?,?,?,?)`,
   );
-  for (const { repo, path, line, reason, target = null, kind = null, node } of warnings) {
+  for (const { repo, path, line, reason, target = null, node } of warnings) {
     const file = files.get(fileKey(repo, path)) ?? null;
-    save.run(repo, file, node === undefined ? null : node + 1, path, line, target, kind, reason);
+    save.run(repo, file, node === undefined ? null : node + 1, path, line, target, reason);
   }
 }
 
@@ -147,9 +147,6 @@ function saveGraph(db: Database, graph: Graph, files: FileIds, ensure: Page) {
     WHERE (file_id,kind,name,terms,line,attrs) IS NOT
       (excluded.file_id,excluded.kind,excluded.name,excluded.terms,excluded.line,excluded.attrs)`);
   const edge = db.prepare("INSERT OR IGNORE INTO code_edges VALUES(?,?,?)");
-  const rule = db.prepare(
-    "INSERT OR IGNORE INTO schema_constraints(node_id,field,rule,value) VALUES(?,?,?,?)",
-  );
   const page = db.prepare("INSERT INTO page_nodes VALUES(?,?)");
   for (const [index, { repo, path, symbol: s }] of graph.nodes.entries()) {
     const id = index + 1;
@@ -163,7 +160,6 @@ function saveGraph(db: Database, graph: Graph, files: FileIds, ensure: Page) {
       ...s.effects.map((e) => e.subject),
     ];
     node.run(id, files.get(fileKey(repo, path)), s.kind, s.name, terms.join(" "), s.line, compact(s));
-    for (const item of s.rules) rule.run(id, ...item);
     if (s.kind === "route") page.run(ensure(s.name), id);
   }
   for (const [from, to, kind] of graph.edges) edge.run(from + 1, to + 1, kind);
@@ -256,9 +252,7 @@ export function publish(path: string, update: Update, validate: () => Warning[])
         throw new RefreshConflict("Another refresh saved a newer Source Map.");
       const files = unchangedFiles(db, update);
       if (files) {
-        db.exec(
-          "DELETE FROM unresolved_refs; DELETE FROM page_nodes; DELETE FROM code_edges; DELETE FROM schema_constraints",
-        );
+        db.exec("DELETE FROM unresolved_refs; DELETE FROM page_nodes; DELETE FROM code_edges");
         db.prepare("DELETE FROM code_nodes WHERE node_id > ? OR node_id < 1").run(graph.nodes.length);
       }
       const ids = files ?? saveRepos(db, scans, now);

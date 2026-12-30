@@ -3,7 +3,7 @@ import type { Database } from "better-sqlite3";
 import { evidenceText } from "../core/sanitize.ts";
 import { write } from "./db.ts";
 
-export type AppFact = {
+type AppFact = {
   fact_id: string;
   route_scope: string;
   role: string;
@@ -16,7 +16,7 @@ export type AppFact = {
   stale: number;
 };
 
-export type FactInput = Omit<AppFact, "fact_id" | "stale"> & { fact_id?: string };
+type FactInput = Omit<AppFact, "fact_id" | "stale"> & { fact_id?: string };
 
 export function saveFact(db: Database, input: FactInput): string {
   const summary = evidenceText(input.summary).replace(/\s+/g, " ").trim().slice(0, 500);

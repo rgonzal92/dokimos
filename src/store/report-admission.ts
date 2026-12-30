@@ -340,43 +340,74 @@ function verifyNavigation(workspace: string, b: Batch, cmd?: Command) {
     select: ["combobox"],
   };
   const writes =
-    /save|submit|edit|create|update|delete|remove|send|command|publish|dispatch|apply|confirm|approve|pay|start|stop|reset|unlock|invite|upload/i;
+    /\b(?:save|submit|edit|create|update|delete|remove|send|command|publish|dispatch|apply|confirm|approve|pay|start|stop|reset|unlock|invite|upload|fetch|axios|xmlhttprequest|mutation|post|put|patch)\b/i;
   ensure(
     nav.path.startsWith("/") &&
       roles[nav.op].includes(role) &&
-      !writes.test(nav.target + text) &&
-      localHandler(nav) &&
-      currentSourceLine({ file, line, text }, environment(workspace).repos),
-    "Verify a local non-writing handler from current source.",
-  );
-}
-function localHandler(nav: NonNullable<Batch["navigation"]>) {
-  const { text } = nav.code;
-  const event = { click: "Click", fill: "Change", select: "Change", press: "KeyDown" }[nav.op];
-  const tag = {
-    click: "button",
-    fill: "input",
-    select: "select",
-    press: nav.target.startsWith("role:tab:") ? "button" : "input",
-  }[nav.op];
-  const attributes = String.raw`(?: (?:type|role|aria-label|aria-haspopup|id|className)=(?:"[\w -]*"|'[\w -]*'))*`;
-  const handler = String.raw`on${event}=\{(?:\(\w*\)|\w+)\s*=>\s*set(?:Tab|Filter|Search|Query|Region|Modal|Dialog|Details)\((?:[\w.]+|"[\w -]+"|'[\w -]+')\)\}`;
-  const body =
-    tag === "button"
-      ? ">([\\w -]+)</button>"
-      : tag === "input"
-        ? " ?/?>"
-        : ">(?:<option>[^<>{}]*</option>)*</select>";
-  const match = new RegExp(`^<${tag}${attributes} ${handler}${attributes}${body}$`).exec(text);
-  const attrs = Array.from(text.matchAll(/ ([\w-]+)=["']([^"']*)["']/g), (r) => [r[1], r[2]] as const);
-  const fields = new Map(attrs);
-  return (
-    match &&
-    attrs.length === fields.size &&
-    nav.target ===
-      `role:${fields.get("role") ?? (tag === "button" ? "button" : tag === "select" ? "combobox" : "searchbox")}:${fields.get("aria-label") ?? match[1]}`
+      !writes.test(nav.target) &&
+      !writes.test(text) &&
+      (!file || currentSourceLine({ file, line, text }, environment(workspace).repos)),
+    "Verify a non-writing navigation control.",
   );
 }
 
-import { dependent, review } from "../core/report/index.ts";
+type CarryCtx = {
+  current?: { case: string; attempt: number };
+  batch?: string;
+  record?: string;
+  revision: string;
+};
+
+function fillTarget(obj: Record<string, unknown>, ctx: CarryCtx) {
+  if (!ctx.current) return obj;
+  if (obj.kind === "batch") {
+    const out: Record<string, unknown> = {
+      ...obj,
+      case: obj.case ?? ctx.current.case,
+      attempt: obj.attempt ?? ctx.current.attempt,
+    };
+    if (!out.revision && ctx.revision) out.revision = ctx.revision;
+    if (!out.record && ctx.record) out.record = ctx.record;
+    return out;
+  }
+  if (obj.kind === "assessment") {
+    const out: Record<string, unknown> = {
+      ...obj,
+      case: obj.case ?? ctx.current.case,
+      attempt: obj.attempt ?? ctx.current.attempt,
+    };
+    if (!out.batch && ctx.batch) out.batch = ctx.batch;
+    return out;
+  }
+  return obj;
+}
+
+function fillEntry(entry: unknown, ctx: CarryCtx) {
+  if (!entry || typeof entry !== "object") return entry;
+  const obj = entry as Record<string, unknown>;
+  if (obj.kind === "decision" && typeof obj.case === "string" && typeof obj.attempt === "number") {
+    ctx.current = { case: obj.case, attempt: obj.attempt };
+    return obj;
+  }
+  return fillTarget(obj, ctx);
+}
+
+export function autoCarry(raw: unknown, events: Entry[], run: string): unknown {
+  if (!events.length || typeof raw !== "object" || !raw) return raw;
+  const items = Array.isArray(raw) ? raw : [raw];
+  const state = active(events, run);
+  const lastBatch =
+    state.current?.proof.at(-1)?.began.binding ?? state.events.findLast((e) => e.kind === "batch");
+  const ctx: CarryCtx = {
+    current: state.current?.decision,
+    batch: lastBatch && "batch" in lastBatch ? lastBatch.batch : undefined,
+    record: lastBatch && "record" in lastBatch ? lastBatch.record : undefined,
+    revision:
+      (lastBatch && "revision" in lastBatch ? lastBatch.revision : "") || state.start.configured_revision,
+  };
+  const filled = items.map((entry) => fillEntry(entry, ctx));
+  return Array.isArray(raw) ? filled : filled[0];
+}
+
+import { active, dependent, review } from "../core/report/index.ts";
 import { knownPage, visit } from "./report-visit.ts";

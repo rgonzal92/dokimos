@@ -6,7 +6,7 @@ import { readbackCheck } from "../core/readback.ts";
 import { fence } from "../core/sanitize.ts";
 import { runLedger } from "../store/db.ts";
 import { invalidateFact, queryFacts, saveFact } from "../store/facts.ts";
-import { markCleanedUp, ownedRecords, recordCreated } from "../store/records.ts";
+import { markCleanedUp, ownedRecords } from "../store/records.ts";
 
 const str = { type: "string" } as const;
 const flag = { type: "boolean" } as const;
@@ -32,26 +32,13 @@ function recordsOp(args: string[], workspace: string) {
   const { values: v, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { add: str, endpoint: str, version: str, op: str, cleanup: str },
+    options: { version: str, cleanup: str },
   });
   const [run, ...extra] = positionals;
-  if (!run || extra.length || !knownId(run) || (v.add && v.cleanup))
-    throw new Error(
-      "Use records <run> [--add <id> --endpoint <ep> --version <v>] [--cleanup <id> --version <v>].",
-    );
+  if (!run || extra.length || !knownId(run))
+    throw new Error("Use records <run> [--cleanup <id> --version <v>].");
   const { db, close } = runLedger(workspace);
   try {
-    if (v.add) {
-      recordCreated(db, {
-        run_id: run,
-        record_id: v.add,
-        endpoint: v.endpoint ?? "",
-        version: v.version ?? "",
-        operation: v.op ?? "",
-        created_ms: Date.now(),
-      });
-      return `Recorded owned record ${v.add} for run ${run}.`;
-    }
     if (v.cleanup) {
       const res = markCleanedUp(db, { run_id: run, record_id: v.cleanup, current_version: v.version });
       if (!res.cleaned) process.exitCode = 1;

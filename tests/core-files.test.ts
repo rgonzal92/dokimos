@@ -17,20 +17,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import {
-  openDirectory,
-  personalStorage,
-  readAllowlist,
-  readRegular,
-  requireApproval,
-} from "../src/core/files.ts";
+import { openDirectory, personalStorage, readAllowlist, readRegular } from "../src/core/files.ts";
 import {
   flock,
   memfdCreate,
   openAt,
   peerCredentials,
   pidfdOpen,
-  unlock,
   writeProcessFilter,
 } from "../src/core/linux.ts";
 import { bwrapCommand } from "../src/core/sandbox.ts";
@@ -66,43 +59,39 @@ test("read a bounded regular file without following any link", () => {
 });
 
 test("a held workspace lock rejects competing writers immediately", () => {
-  const held = openDirectory(home);
+  let held: number | null = openDirectory(home);
   const contender = openDirectory(home);
   try {
     flock(held, { shared: true });
     expect(() => flock(contender, { nonblocking: true })).toThrow(/EAGAIN/);
-    unlock(held);
+    closeSync(held);
+    held = null;
     flock(contender, { nonblocking: true });
     const fd = openAt(contender, "state", constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY);
     closeSync(fd);
     expect(statSync(join(home, "state")).mode & 0o777).toBe(0o600);
   } finally {
-    closeSync(held);
+    if (held !== null) closeSync(held);
     closeSync(contender);
   }
 });
 
-test("grant one control in one workspace from private storage only", () => {
+test("private allowlist storage enforces owner-only 0600 files and valid SHA-256 digests", () => {
   vi.stubEnv("HOME", home);
   try {
     const root = join(home, ".local/share/dokimos");
-    const identity = ["/items", "3 Pending"];
-    const digest = createHash("sha256")
-      .update(JSON.stringify([process.cwd(), identity]))
-      .digest("hex");
-    expect(() => requireApproval(identity, "button")).toThrow(digest);
-    expect(personalStorage()).toBe(root);
+    const digest = createHash("sha256").update("sample").digest("hex");
+    expect(personalStorage(true)).toBe(root);
     expect(statSync(root).mode & 0o7777).toBe(0o700);
-    const grant = join(root, "counted.allow");
+    const grant = join(root, "effects.allow");
     writeFileSync(grant, `${digest}\r\n`, { mode: 0o600 });
-    requireApproval(identity, "button");
-    expect(() => requireApproval(["else"], "button")).toThrow(/Personal approval required/);
+    expect(readAllowlist("effects.allow").has(digest)).toBe(true);
     chmodSync(grant, 0o640);
-    expect(() => requireApproval(identity, "button")).toThrow(/0600/);
+    expect(() => readAllowlist("effects.allow")).toThrow(/Unsafe/);
     chmodSync(grant, 0o600);
     writeFileSync(grant, `${digest}\nbroken`);
-    expect(() => readAllowlist("counted.allow")).toThrow(/SHA-256/);
-    expect(() => readAllowlist("../counted.allow")).toThrow(/direct path/);
+    expect(() => readAllowlist("effects.allow")).toThrow(/SHA-256/);
+    expect(() => readAllowlist("../effects.allow")).toThrow(/direct path/);
     chmodSync(root, 0o755);
     expect(() => personalStorage()).toThrow(/Unsafe/);
   } finally {

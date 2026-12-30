@@ -10,7 +10,7 @@ import { loadConfig } from "../src/core/config.ts";
 import type { JourneyStep } from "../src/core/journey.ts";
 import { act } from "../src/core/models.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
-import { getLocator, isSource, listLocators, locate, replaceSourceSeeds } from "../src/store/navigation.ts";
+import { getLocator, intentNames, isSource, locate, replaceSourceSeeds } from "../src/store/navigation.ts";
 import { record, startRun } from "../src/store/report.ts";
 import { specEvidence } from "../src/store/spec.ts";
 import { browserPath } from "./browser-path.ts";
@@ -92,7 +92,7 @@ test("navigating clicks keep their starting Page and omit query secrets and fiel
   const anchors = evidence.slice(1).map((s) => getLocator(db, page, s.intent ?? ""));
   expect(anchors).toMatchObject([{ test_id: "search" }, { aria_role: "button", aria_name: "Find" }]);
   for (const a of anchors) expect(a && isSource(db, a)).toBe(false);
-  expect(listLocators(db, page).some((item) => item.intent.startsWith(":observed:"))).toBe(false);
+  expect(intentNames(db, page).some((intent) => intent.startsWith(":observed:"))).toBe(false);
 });
 
 test("a failed Snapshot Ref check saves the verified nested frames for the assertion", async () => {

@@ -120,7 +120,7 @@ function planRun(round: number, skip: boolean) {
       write(db, () => {
         if (phase === "start") {
           const opened = select(p, { command: "test", link });
-          linkPlan(db, p, "run", link, opened.selected);
+          linkPlan(db, p, "run", link);
           startRun(db, "run", opened, process.cwd(), () => 1234);
         }
         if (skip) saveMetadata(db, next, p);
@@ -142,8 +142,8 @@ function planRun(round: number, skip: boolean) {
         other.close();
       }
     }
-    const details = ["plan_cases", "plan_obligations", "plan_gaps", "plan_runs"].map((table) =>
-      db.prepare(`SELECT * FROM ${table} ORDER BY 2`).all(),
+    const details = ["plans", "plan_runs"].map((table) =>
+      db.prepare(`SELECT * FROM ${table} ORDER BY 1`).all(),
     );
     return { copies, details };
   } finally {
