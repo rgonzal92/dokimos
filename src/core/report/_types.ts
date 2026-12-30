@@ -115,7 +115,7 @@ export function parseStart(data: unknown) {
 }
 
 const shared = v.strictObject({
-  protection: v.literal("staging-display-cas"),
+  protection: v.picklist(["staging-display-cas", "version-cas"]),
   version: marker,
   receipt: marker,
   operation: text,

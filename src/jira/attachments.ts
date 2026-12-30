@@ -1,3 +1,4 @@
+import { isWorkspaceTrusted } from "../core/files.ts";
 import type { Runner } from "../core/remote.ts";
 import { fence } from "../core/sanitize.ts";
 import { call, grants, hasGrant, type Jira, object, origin, ticketKey } from "./_auth.ts";
@@ -51,29 +52,34 @@ function metadata({ jira, key, site, id, run }: Lookup) {
     return { reason: "Unverified issue or attachment.", ask: manual };
   }
 }
-function check({ jira, site, id, key, run }: Lookup) {
+function trustedAttachments(jira: Jira, site: string, workspace?: string) {
+  return (
+    !!jira.allow_attachment_metadata &&
+    site === jira.trusted_criteria_site &&
+    !!workspace &&
+    isWorkspaceTrusted(workspace)
+  );
+}
+function check({ jira, site, id, key, run, workspace }: Lookup & { workspace?: string }) {
   if (!/^[1-9][0-9]{0,18}$/.test(id)) return { reason: "Supply a numeric attachment ID.", ask: manual };
   if (!/^https:\/\/[a-z0-9.-]+$/.test(site))
     return { reason: "Supply the approved HTTPS Jira site.", ask: manual };
   const project = jira.project_key.toUpperCase();
-  if (
-    !key ||
-    key.length > 100 ||
-    key.split("-")[0] !== project ||
-    !hasGrant(grants().hashes, site, project, "attachments")
-  )
+  const allowedByGrant =
+    hasGrant(grants().hashes, site, project, "attachments") || trustedAttachments(jira, site, workspace);
+  if (!key || key.length > 100 || key.split("-")[0] !== project || !allowedByGrant)
     return { reason: "Attachment access disabled for this site or project.", ask: manual };
   return metadata({ jira, site, id, key, run });
 }
-type Flags = { target: string; site?: string; attachment?: string; question?: string };
+type Flags = { target: string; site?: string; attachment?: string; question?: string; workspace?: string };
 export function attachmentGap(
-  { target, site = "", attachment: id = "", question = "" }: Flags,
+  { target, site = "", attachment: id = "", question = "", workspace }: Flags,
   jira: Jira,
   run?: Runner,
 ) {
   if (!/^[\p{L}\p{N}_ ?:!(),'-]{1,240}$/u.test(question) || !/\p{L}/u.test(question))
     return "Gap. Name one short question without links. No Jira access. Continue independent checks.";
   const key = jira.project_key ? ticketKey(target, jira) : "";
-  const { reason, ask } = check({ jira, key, site, id, run });
+  const { reason, ask } = check({ jira, key, site, id, run, workspace });
   return `Gap. ${reason} The Guard limits this check to metadata only. Continue independent checks. At the end ask for the smallest relevant ${ask}.\n${fence(question)}`;
 }

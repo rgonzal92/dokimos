@@ -10,6 +10,7 @@ const migrations = [
   ["002-findings.sql", "d42d628735e977b13e0950f0fdeab6d2815120cc71eeb66871e244a9d77166d9"],
   ["003-import.sql", "bbfbd95b4e11d23d7e1873e6f23ead780bf5f303d2348522d2f3e6a0ba5ac752"],
   ["004-visual.sql", "3ed493a96e7b4367b28bec7782779215152f937e79d4e7c9177ccf0f1aa0db3a"],
+  ["005-records-facts.sql", "84b0dbb2fb32067bac11ac12a384e7836883414b1e579c5df49c2c5e5ede0321"],
 ] as const;
 
 function sqlFile(file: string, expected: string) {

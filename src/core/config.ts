@@ -40,6 +40,7 @@ const appSchema = v.strictObject({
   ignore_noise: list,
   graphql_paths: v.optional(v.array(route), () => []),
   background_operations: v.optional(v.pipe(v.array(helper), v.maxLength(100)), () => []),
+  known_startup_errors: v.optional(v.pipe(v.array(required), v.maxLength(32)), () => []),
   revision: v.optional(v.pipe(text, v.check(validRevision)), ""),
 });
 const repo = v.strictObject({
@@ -122,6 +123,7 @@ const jira = v.pipe(
     acceptance_criteria_field: blank,
     trusted_criteria_site: blank,
     trusted_criteria: list,
+    allow_attachment_metadata: v.optional(v.boolean()),
     strict_confirmation: flag,
     ticket_timeout_seconds: bounded([1, 300, 90]),
     auth_timeout_seconds: bounded([1, 30, 5]),
@@ -245,6 +247,15 @@ const startCheck = v.pipe(
     return used.length > 0 && unique(used);
   }),
 );
+const policy = v.strictObject({
+  allow_writes: v.optional(
+    v.pipe(
+      v.array(v.picklist(["create", "edit", "save", "cleanup_owned"])),
+      v.check((items) => unique(items)),
+    ),
+    () => [],
+  ),
+});
 const settings = v.pipe(
   v.strictObject({
     target_agency: v.optional(v.pipe(text, v.check(pageLabel))),
@@ -263,6 +274,7 @@ const settings = v.pipe(
     gitlab: v.optional(gitlab, () => ({})),
     repos: v.optional(v.array(repo), () => []),
     standing_approval: v.nullish(standing, null),
+    policy: v.optional(policy, () => ({})),
     start_check: v.nullish(startCheck, null),
     counted_controls: v.optional(controls, () => []),
     map: v.optional(map, () => ({})),

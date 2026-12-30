@@ -92,8 +92,10 @@ export class Paths {
 export function approval(path: string): Decision | undefined {
   if (/\.dokimos\/[./]*config\.toml\b/.test(path))
     return ["ask", "Verify the exact Dokimos settings and approvals."];
-  if (/\.allow\b/.test(path)) {
-    const name = /\b(counted|jira|knowledge|effects|console)\.allow\b/.exec(path)?.[1] ?? "personal";
+  if (/\.(?:allow|trust)\b/.test(path)) {
+    const name =
+      /\b(counted|jira|knowledge|effects|console|workspaces)\.(?:allow|trust)\b/.exec(path)?.[1] ??
+      "personal";
     return ["ask", `Confirm the exact ${name} approval change.`];
   }
 }

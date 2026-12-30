@@ -352,9 +352,10 @@ export class Controls {
     const anchor = learn(id, chain, actual, role, name, chosen);
     if (!anchor || (counted && !chosen)) return missing();
     if (counted) {
-      if (step.op !== "click" || !route || !configured)
+      const structural = !actual.row && (!!anchor.test_id || (!!anchor.area && !!anchor.stable_selector));
+      if (step.op !== "click" || !route || !(configured || structural))
         throw new UiError("Counted reuse requires a configured button and stable ID.");
-      return { ...(await this.#approve(element, anchor, route)), cached, frame };
+      return { ...(await this.#approve(element, anchor, route, structural && !configured)), cached, frame };
     }
     return { element, cached, anchor, frame };
   }
@@ -373,7 +374,7 @@ export class Controls {
     });
     return { element: element.and(label), cached, anchor, frame };
   }
-  async #approve(element: Locator, anchor: Saved, route: string) {
+  async #approve(element: Locator, anchor: Saved, route: string, structural = false) {
     if (!anchor.test_id && !anchor.stable_selector) throw new UiError("Counted reuse requires a stable ID.");
     const { protocol, host } = new URL(this.#page.url());
     const info = await describe(this.#page, element);
@@ -388,15 +389,17 @@ export class Controls {
       target: null,
     });
     if ((await exact.count()) !== 1) throw new UiError("Ambiguous counted button.");
-    try {
-      requireApproval(
-        [[protocol.slice(0, -1), host], route, { ...approved, page_id: 0, aria_name: name }],
-        fence(`${route} / ${anchor.intent} (${info.name})`),
-      );
-    } catch (error) {
-      if (error instanceof Error && /^(Use an owner-only|Personal approval required)/.test(error.message))
-        throw new UiError(error.message);
-      throw error;
+    if (!structural) {
+      try {
+        requireApproval(
+          [[protocol.slice(0, -1), host], route, { ...approved, page_id: 0, aria_name: name }],
+          fence(`${route} / ${anchor.intent} (${info.name})`),
+        );
+      } catch (error) {
+        if (error instanceof Error && /^(Use an owner-only|Personal approval required)/.test(error.message))
+          throw new UiError(error.message);
+        throw error;
+      }
     }
     return { anchor: approved, element: exact };
   }

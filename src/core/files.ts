@@ -1,7 +1,18 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync, type Stats } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  type Stats,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { createDirectoryAt, openAt } from "./linux.ts";
 
 function directPath(path: string) {
@@ -119,7 +130,7 @@ export function personalStorage(create = false) {
 }
 
 export function readAllowlist(name: string, createDir = false) {
-  if (!/^[a-z]+\.allow$/.test(name)) throw new Error("Use a direct path.");
+  if (!/^[a-z]+\.(?:allow|trust)$/.test(name)) throw new Error("Use a direct path.");
   const { fd } = storage(createDir);
   try {
     const raw = verifiedRead(openAt(fd, name, constants.O_RDONLY), { limit: 65536 }).toString("latin1");
@@ -128,6 +139,47 @@ export function readAllowlist(name: string, createDir = false) {
     if (lines.some((line) => !/^[0-9a-f]{64}$/.test(line)))
       throw new Error("Invalid grant. Use one SHA-256 per line.");
     return new Set(lines);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function workspaceTrustDigest(workspace: string, configText: string) {
+  const cfgHash = createHash("sha256").update(configText).digest("hex");
+  return createHash("sha256")
+    .update(JSON.stringify([realpathSync(workspace), cfgHash]))
+    .digest("hex");
+}
+
+export function isWorkspaceTrusted(workspace: string, configText?: string) {
+  try {
+    const raw = configText ?? readFileSync(join(workspace, ".dokimos/config.toml"), "utf8");
+    return readAllowlist("workspaces.trust").has(workspaceTrustDigest(workspace, raw));
+  } catch {
+    return false;
+  }
+}
+
+export function trustWorkspace(workspace: string, configText: string) {
+  const digest = workspaceTrustDigest(workspace, configText);
+  const { fd } = storage(true);
+  try {
+    let existing = new Set<string>();
+    try {
+      existing = readAllowlist("workspaces.trust", true);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (existing.has(digest)) return digest;
+    existing.add(digest);
+    const out = openAt(fd, "workspaces.trust", constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC);
+    try {
+      writeFileSync(out, `${[...existing].join("\n")}\n`);
+      fsyncSync(out);
+    } finally {
+      closeSync(out);
+    }
+    return digest;
   } finally {
     closeSync(fd);
   }
