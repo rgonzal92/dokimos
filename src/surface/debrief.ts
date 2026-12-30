@@ -7,7 +7,7 @@ import { mask } from "../core/sanitize.ts";
 function words(names: string) {
   return new Set(names.trim().split(/\s+/));
 }
-const names = words(`.dokimos/config.toml counted.allow effects.allow jira.allow knowledge.allow console.allow
+const names = words(`.dokimos/config.toml effects.allow workspaces.trust
 console-raw.jsonl report.jsonl GLOSSARY.md tsconfig.json jsconfig.json map.db ledger.db
 Component-to-Backend parameter-compatible application-specific Application-specific fault.independent_evidence independent_evidence
 review.item review.source review.reference review.evidence review.acknowledged review.resolved

@@ -1,5 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { expect, test } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { expect, onTestFinished, test } from "vitest";
 
 function inspect(files: Record<string, string>) {
   return spawnSync(process.execPath, ["scripts/check-budgets.ts", "--inspect-files"], {
@@ -48,4 +51,20 @@ test("public checks reject secrets and unknown hosts without printing their cont
   expect(result.stderr).toContain("src/core/probe.ts");
   expect(result.stderr).not.toContain("docs/example.md");
   expect(result.stderr).not.toContain("Z".repeat(40));
+});
+
+test("budget limits act as upper bounds and allow lower comment and patch counts", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "budgets-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const dir of ["docs/adr", "src", "tests"]) mkdirSync(join(cwd, dir), { recursive: true });
+  writeFileSync(join(cwd, "src/clean.ts"), "export const ok = true;\n");
+  expect(spawnSync("git", ["init", "-q"], { cwd }).status).toBe(0);
+  expect(spawnSync("git", ["add", "src/clean.ts"], { cwd }).status).toBe(0);
+  const result = spawnSync(process.execPath, [resolve("scripts/check-budgets.ts")], {
+    cwd,
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).not.toContain("Lower ");
 });

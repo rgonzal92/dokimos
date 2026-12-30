@@ -479,12 +479,12 @@ update the digest before syncing again.
    `dokimos knowledge record -- web/criteria/R1.json`. Use `requirement` for
    a documented rule, `observation` with a `build` for a scoped run or `link`
    for a Code Lead pinned to indexed code. Save the returned review digest.
-3. For a requirement or observation, the human owner checks the exact input,
-   source, interpretation, role, scope and version personally. Only that person
-   may add a matching digest on its own line in
-   `~/.local/share/dokimos/knowledge.allow`. Use a private directory (0700)
-   and file (0600). This is a same-account review procedure. Anyone with
-   control of your account can change your approvals.
+3. For a requirement declaration, the human owner checks the exact input,
+   source, interpretation, role, scope and version personally, then confirms
+   workspace trust with `dokimos trust` (stored under private
+   `~/.local/share/dokimos/workspaces.trust`, directory 0700, file 0600, no
+   links). This is a same-account review procedure. Anyone with control of your
+   account can change your approvals.
 4. Run `dokimos map sync` again. A Code Lead needs no grant and remains
    unverified. A missing or unsafe approval list hides reviewed records.
    Remove a digest to revoke it immediately. Re-submit and review changed

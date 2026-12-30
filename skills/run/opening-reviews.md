@@ -2,7 +2,7 @@
 
 Resolve one exact opening item per review. Record independent answers
    together as one group. Example for a current user answer
-   `{"kind":"review","item":"q1","source":"user","reference":"Use Dispatcher","resolved":["Which role?"],"evidence":"User confirmed the required role"}`.
+   `{"kind":"review","item":"q1","source":"user","reference":"Use Reviewer","resolved":["Which role?"],"evidence":"User confirmed the required role"}`.
    Verify the quote in this conversation. The journal cannot authenticate it.
    For `rule` use the bound case's current approved source and exact expected
    result as reference and evidence. For `observation` use the bound passing

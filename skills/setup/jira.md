@@ -32,25 +32,21 @@ trusted_criteria = ["customfield_10000", "section"]
 ```
 
 Omit both trust settings to disable Workspace trust. Keep field selection
-separate from trust. Reconfirm before changing scope. Verify with a live
-ticket after setup. Only matching sources on that issue's verified site
-and project qualify. Check the section headings in `skills/run/plan-format.md`.
-
-Existing personal `jira.allow` grants still apply independently across
-Workspaces. Only the user can remove those grants. Never edit the file or
-require terminal steps for Workspace criteria.
+separate from trust. Reconfirm before changing scope. After the user reviews
+`.dokimos/config.toml`, confirm running
+`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" trust`
+so `[jira].trusted_criteria` takes effect. Verify with a live ticket after
+setup. Only matching sources on that issue's verified site and project qualify.
+Check the section headings in `skills/run/plan-format.md`.
 
 ## Optional attachment metadata
 
-Offer this separately, off by default. It allows checking a named attachment,
-without downloads or criteria trust. Only the user may append the 64 lowercase
-hex digits from this command, one per line, to their private
-`~/.local/share/dokimos/jira.allow` (directory 0700, file 0600, no links).
-Substitute the verified site and project. Remove that line to revoke.
-
-```sh
-printf %s 'jira https://jira.example.test PROJ attachments' | sha256sum
-```
+Offer this separately, off by default. It allows checking a named attachment's
+metadata without downloads or criteria trust. Set
+`allow_attachment_metadata = true` under `[jira]` alongside verified
+`project_key` and `trusted_criteria_site`, then confirm workspace trust with
+`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" trust`.
+Remove the setting to disable it.
 
 Follow `skills/test/verification.md`. Keep the Guard in place. Never add
 credentials or sign in again for attachment access.

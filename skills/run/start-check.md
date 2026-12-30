@@ -1,7 +1,7 @@
 # Identity with Start Check
 
-If `start_check=on` and this run needs another role or Agency, name it once at
-   the top level, such as `"start_check":{"role":"Dispatcher"}`. Never name an account.
+If `start_check=on` and this run needs another role or context marker, name it once at
+   the top level, such as `"start_check":{"role":"Reviewer"}`. Never name an account.
 
 **Start Check.** With `start_check=on` in the Info-only Check, the first call on
    the blank page opens the application, verifies account, role and Agency on
