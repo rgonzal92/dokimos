@@ -63,10 +63,36 @@ At the end of each run compare elapsed time and calls per risk for like
 workloads. Divide by distinct risks resolved. Count repeated attempts once.
 Report unknown if evidence is incomplete or none are resolved.
 
-## Generator research and layout
+Select General QA Requirements once per investigation from the Context
+Packet. For a saved plan check current Trace by criterion ID or Page when
+needed. Reuse each review digest and checkpoint across dependent cases and
+carry them into the Run Report. Intersect the supported Pages with the
+requested scope. Never add cases to a saved selection or infer its goal from a grant.
+Business rules need their own authority. For example, a ready form can
+render correctly while displaying the wrong price. Check the price only
+against a separate applicable rule. Revalidate changed inputs as in
+`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`.
 
-For a generator, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/authoring.md` before research or writing a plan. It contains Generator research, Layout and Before saving.
-For a saved selection skip authoring, preview and the remaining planning sections. For a hunt use only the risk sections below.
+## Generator workflow
+
+Treat the argument as one ticket, branch diff, route, symbol or feature.
+Use an existing seeded plan for a ticket workflow. Otherwise choose a
+new plan ID and get context once. See
+`${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` for working with plans.
+
+Read the cited requirements, existing tests and findings. Inspect source
+where a gap could change the plan. Give each case a concrete expected
+result and include only prerequisites and effects that matter to that
+result. Identify missing or conflicting rules and preserve their sources.
+Keep uncertain goals or rules unconfirmed. Keep sensitive values local.
+
+Save the plan privately and report its ID and unresolved cases. Ask once
+for needed clarification, then record the user's answers. Use
+`/dokimos:run <plan>` to execute the reviewed plan. Planning is read-only
+with respect to the application and issue tracker.
+
+For layout and the final review see
+`${CLAUDE_PLUGIN_ROOT}/skills/run/authoring.md`.
 
 ## Risk Priority and category checklist
 

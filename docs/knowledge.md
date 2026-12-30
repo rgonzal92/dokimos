@@ -13,7 +13,7 @@ particular screen use its route.
 
 The direct commands below start in the application workspace. Use the launcher
 prefix in the [explain skill](../skills/explain/SKILL.md) in an installed
-plugin. For manual use, see the [terminal shortcut](../skills/map/terminal.md)
+plugin. For manual use, see the [terminal shortcut](map-terminal.md)
 and [how to compare builds](../README.md#updates).
 
 ```sh

@@ -64,6 +64,17 @@ test("guide links resolve and no skill guide is orphaned", () => {
   expect(Object.keys(guides).filter((name) => !name.endsWith("/SKILL.md") && !linked.has(name))).toEqual([]);
 });
 
+test.each(["explain", "impact", "map"])("%s reaches no browser run guide", (name) => {
+  const pending = new Set([`${name}/SKILL.md`]);
+  const visited = new Set<string>();
+  for (const guide of pending) {
+    visited.add(guide);
+    for (const [, target] of (guides[guide] ?? "").matchAll(/skills\/([\w/-]+\.md)/g))
+      if (target && !visited.has(target)) pending.add(target);
+  }
+  expect([...visited].filter((file) => file.startsWith("run/"))).toEqual([]);
+});
+
 test("debrief reads only the shipped source and cannot run commands", () => {
   const skill = body("debrief/SKILL");
   const blocked = skill.match(/^disallowed-tools: (.+)$/m)?.[1]?.split(" ");
