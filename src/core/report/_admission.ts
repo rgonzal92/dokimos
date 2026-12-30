@@ -261,7 +261,6 @@ function assess(s: State, c: Case, a: Assessment) {
   ensure(!a.cause || a.independent_evidence.trim(), "Provide independent evidence for the cause.");
   ensure(a.relevance !== "unrelated" || a.exclusion.trim(), "Explain unrelated activity.");
   if (!isDeepStrictEqual(a.general, current.decision.general)) a.decisive = false;
-  a.require_same_record = true;
   a.viewed ??= false;
 }
 function fault(s: State, f: Fault) {

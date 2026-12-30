@@ -64,7 +64,7 @@ function obs(screenshot: string, route: string, counts: Record<string, number> =
   return r;
 }
 
-test("final plan defaults untouched map candidates to uncovered while still requiring ticket obligations and exclusion reasons", () => {
+test("final plans preserve uncovered requirements and still need reasons for exclusions", () => {
   const plan = seed(
     "p3-plan",
     "PROJ-30",
@@ -91,7 +91,9 @@ test("final plan defaults untouched map candidates to uncovered while still requ
     obligations: [{ id: "ticket:1", text: "Rename priority label", page: "/tickets/new", origin: "jira" }],
   });
 
-  expect(() => update(withTicket, { final: true })).toThrow("Unknown obligations: ticket:1");
+  expect(update(withTicket, { final: true }).obligations).toContainEqual(
+    expect.objectContaining({ id: "ticket:1", disposition: "uncovered" }),
+  );
   expect(() =>
     update(withTicket, {
       dispositions: [{ ids: ["ticket:1"], disposition: "excluded", reason: "   " }],

@@ -258,7 +258,7 @@ const assessment = v.strictObject({
   exclusion: blank,
   cause: blank,
   independent_evidence: blank,
-  require_same_record: flag,
+  require_same_record: v.optional(v.boolean()),
   viewed: v.optional(v.boolean()),
   general: v.nullish(general),
 });

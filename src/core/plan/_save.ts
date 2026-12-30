@@ -62,7 +62,7 @@ function confirmed(item: Edits["cases"][number], known?: Planned) {
   );
   if (planned)
     insist(
-      known.status === "PLANNED" && sameRule && known.intent_basis === item.intent_basis,
+      known.status === "PLANNED" && known.intent_basis === item.intent_basis,
       "Save a changed case as UNCONFIRMED and use plans confirm.",
     );
   return (
@@ -112,6 +112,17 @@ function rebindObligationPages(rows: Map<string, Item>, c: Planned, before: stri
       .filter((p, i, arr) => p && pageRoute(p) !== pageRoute(row.page) && arr.indexOf(p) === i);
   }
 }
+function requirementLinks(item: Edits["cases"][number], rows: Map<string, Item>, pages: string[]) {
+  if (item.obligation_ids.length) return item.obligation_ids;
+  return Array.from(rows.values())
+    .filter(
+      (row) =>
+        (row.origin === "jira" || row.origin === "user") &&
+        row.text === item.expected &&
+        (!row.page || [row.page, ...row.also].some((page) => pages.includes(page))),
+    )
+    .map((row) => row.id);
+}
 function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>, opts?: SaveOptions) {
   const frameRoutes = opts?.frameRoutes ?? [];
   const cases = new Map(plan.cases.map((c) => [c.id, c]));
@@ -134,6 +145,7 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>, opts?: S
     const c = {
       ...item,
       pages,
+      obligation_ids: requirementLinks(item, rows, pages),
       required: (item.required ?? known?.required) || undefined,
       rule_confirmed: confirmed(item, known),
       requested:
@@ -241,11 +253,12 @@ function applyRest(rows: Item[], rest: Edits["rest"], links: Map<string, Planned
   }
 }
 
-function defaultCandidates(rows: Item[]) {
+function defaultUncovered(rows: Item[]) {
   for (const row of rows) {
-    if (row.disposition !== "unknown" || row.origin !== "map") continue;
+    if (row.disposition !== "unknown") continue;
     row.disposition = "uncovered";
-    row.reason = "Unreviewed map candidate";
+    row.reason =
+      row.origin === "map" ? "Unreviewed map candidate" : "No planned case covers this requirement";
   }
 }
 
@@ -267,16 +280,8 @@ function settle(plan: Plan, changes: Edits, proof?: Proof, prior?: Set<string>) 
     decisions.delete(row.id);
   }
   applyRest(plan.obligations, changes.rest, links, prior);
-  if (plan.final) defaultCandidates(plan.obligations);
+  if (plan.final) defaultUncovered(plan.obligations);
   insist(!decisions.size, "Unknown obligation ID in dispositions.ids.");
-  const open = plan.obligations.filter((o) => o.disposition === "unknown");
-  insist(
-    !plan.final || !open.length,
-    `Unknown obligations: ${open
-      .slice(0, 10)
-      .map((o) => o.id)
-      .join(", ")}`,
-  );
 }
 export function update(
   original: Plan,
@@ -308,7 +313,6 @@ export function update(
         parent: "",
         reason: "",
         outside: "",
-        kept_for_confirmation: false,
       });
   }
   plan.obligations = [...rows.values()];
