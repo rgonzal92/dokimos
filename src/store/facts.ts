@@ -99,7 +99,7 @@ export function invalidateFactsByFiles(db: Database, fileHashes: ReadonlyMap<str
   return write(db, () => {
     const active = db
       .prepare<[], { fact_id: string; source_ref: string; file_hash: string }>(
-        "SELECT fact_id, source_ref, file_hash FROM app_facts WHERE stale = 0 AND source_ref != '' LIMIT 5000",
+        "SELECT fact_id, source_ref, file_hash FROM app_facts WHERE stale = 0 AND source_ref != ''",
       )
       .all();
     const mark = db.prepare("UPDATE app_facts SET stale = 1 WHERE fact_id = ?");

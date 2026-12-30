@@ -66,7 +66,7 @@ export async function control(
 
 function describe(cfg: Config) {
   if (cfg.browser.shared) return `mode=shared approval=none${cfg.start_check ? " start_check=on" : ""}`;
-  const text = cfg.standing_approval ? JSON.stringify(cfg.standing_approval) : "none";
+  const text = cfg.policy.allow_writes.length ? JSON.stringify(cfg.policy) : "none";
   const approval = text.length <= 180 && evidenceText(text) === text ? text : "withheld";
   const start = cfg.start_check ? " start_check=on" : "";
   return `mode=default approval=${approval} headless=${cfg.browser.headless}${start}`;

@@ -88,10 +88,10 @@ before enabling it in an authorized test environment.
 
 - **Staging only and explicit approval**: Jira access is read-only. Runs finish
   every safe check first and ask once at the end for unconfirmed expectations
-  or staging changes. To allow routine saves, creates or edits in one staging
-  agency without asking, configure a
-  [Standing Approval](docs/adr/0005-standing-approval-for-routine-changes.md) in
-  `/dokimos:setup`. Deletes, messages and external commands always ask.
+  or staging changes. Configure `[policy].allow_writes` and trust the workspace
+  in `/dokimos:setup` to allow routine staging changes. For older configurations,
+  move `allow` to `allow_writes` and `agency` to `scope` in `[policy]`, then
+  remove the `[standing_approval]` section and confirm the updated settings.
 - **Keep local files private**: `.dokimos/` stores plans, reports and full-page
   screenshots (including visible form values). Use fictional data and review
   screenshots before sharing.

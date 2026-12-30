@@ -188,33 +188,12 @@ const gitlab = v.strictObject({
   ),
   timeout_seconds: bounded([1, 60, 20]),
 });
-function mergePolicy(pol: v.InferOutput<typeof policy>, s: v.InferOutput<typeof standing> | null) {
-  return {
-    allow_writes: pol.allow_writes.length ? pol.allow_writes : s ? [...s.allow] : [],
-    scope: pol.scope || s?.agency || "",
-    role: pol.role || s?.role || "",
-  };
-}
 const optLabel = v.optional(
   v.pipe(
     text,
     v.check((s) => !s || printable(s)),
   ),
   "",
-);
-const standing = v.pipe(
-  v.strictObject({
-    agency: v.optional(v.pipe(text, v.check(printable))),
-    scope: v.optional(v.pipe(text, v.check(printable))),
-    allow: v.pipe(
-      v.array(v.picklist(["save", "create", "edit"])),
-      v.minLength(1),
-      v.check((items) => unique(items)),
-    ),
-    role: optLabel,
-  }),
-  v.check(({ agency, scope }) => !!(agency ?? scope) && (!agency || !scope || agency === scope)),
-  v.transform(({ agency, scope, allow, role }) => ({ agency: (agency ?? scope) as string, allow, role })),
 );
 const sensitiveFile = /secret|credential|password|token|private|keyfile|auth|environment/i;
 const knowledge = v.strictObject({
@@ -292,7 +271,6 @@ const settings = v.pipe(
     jira: v.optional(jira, () => ({})),
     gitlab: v.optional(gitlab, () => ({})),
     repos: v.optional(v.array(repo), () => []),
-    standing_approval: v.nullish(standing, null),
     policy: v.optional(policy, () => ({})),
     start_check: v.nullish(startCheck, null),
     map: v.optional(map, () => ({})),
@@ -300,11 +278,9 @@ const settings = v.pipe(
   v.check(
     ({ target_agency, target_scope }) => !target_agency || !target_scope || target_agency === target_scope,
   ),
-  v.transform(({ target_agency, target_scope, standing_approval, policy: pol, ...rest }) => ({
+  v.transform(({ target_agency, target_scope, ...rest }) => ({
     ...rest,
     target_scope: target_scope ?? target_agency,
-    standing_approval,
-    policy: mergePolicy(pol, standing_approval),
   })),
 );
 type WorkspaceConfig = v.InferOutput<typeof settings>;
