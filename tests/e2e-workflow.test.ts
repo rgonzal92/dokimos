@@ -220,7 +220,7 @@ test("all documented launcher examples support help in another application direc
       expect(proc.stdout).toContain(args[0] ?? "?");
     }
   }
-  expect(seen.size).toBeGreaterThan(10);
+  expect([...seen]).toEqual(expect.arrayContaining(["context", "plans start", "report RUN"]));
 }, 20000);
 
 test("setup refreshes available sources once, reports missing folders in order and reuses unchanged files", () => {
