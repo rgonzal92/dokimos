@@ -1,4 +1,12 @@
-import { appendFileSync, chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -40,6 +48,16 @@ test("load the shipped template, apply defaults, and reject stale or linked sett
   });
   expect(cfg.jira).toMatchObject({ ticket_timeout_seconds: 90, auth_timeout_seconds: 5 });
   expect(cfg.app.base_url).toBe("https://app.example.test");
+  const uncommented = readFileSync("config.example.toml", "utf8")
+    .replace(/^# (?=\[|[a-z_]+ = |"\/)/gm, "")
+    .replace("allowed_hosts = []", 'allowed_hosts = ["module.example.test"]');
+  writeFileSync(file, uncommented, { mode: 0o600 });
+  expect(loadConfig(file)).toMatchObject({
+    target_agency: "Acme East",
+    map: { frame_routes: [{ origin: "https://module.example.test" }] },
+    knowledge: [{ id: "R1", purpose: "requirement" }],
+    policy: { allow_writes: ["create", "edit", "save", "cleanup_owned"] },
+  });
   const saved = load(repo);
   expect(loadConfig(file)).toBe(saved);
   expect(saved.repos[0]?.role).toBe("frontend");

@@ -7,7 +7,7 @@ test("debrief recognizes public source, release identifiers and known field cita
     debrief(
       [
         release,
-        "Review jira.allow and knowledge.allow.",
+        "Review effects.allow and workspaces.trust.",
         "Record application-specific or Application-specific facts locally.",
         "See src/store/db.ts:12-13, skills/run/SKILL.md:4.",
         "Provide separate fault.independent_evidence or use category unknown.",
@@ -26,7 +26,7 @@ test.each([
   ["Use review.item, password=hunter2", "secret"],
   ["fault.independent_evidence.example.test", "address, identifier"],
   ["/home/hidden/.dokimos/config.toml", "address, path"],
-  ["Review jira.allow and fern@mist.invalid", "address"],
+  ["Review effects.allow and fern@mist.invalid", "address"],
   [".dokimos/config.toml /home/hidden", "path"],
   [`build=${"a".repeat(64)}`, "identifier"],
   ["review.item:8080", "address"],

@@ -67,9 +67,9 @@ it. The name comes from source. It proves neither deployment nor a live call.
 _Avoid_: contract alone (that is an Evidence Declaration), endpoint
 
 **Evidence Declaration**: A Workspace-scoped local record anchored to a source
-file and digest in the Source Map. Its kind is a Setting, Contract, Requirement,
-Observation or Code Lead. _Avoid_: knowledge input, knowledge record (outside
-the CLI command name)
+file in the Source Map. `.dokimos/config.toml` currently accepts `requirement`
+declarations, enabled when the Workspace is trusted. _Avoid_: knowledge input,
+knowledge record (outside the CLI command name)
 
 **Requirement**: An **Evidence Declaration** of a documented rule that the user
 approved personally for a specific scope. An applicable **Requirement**, a
@@ -119,9 +119,8 @@ blocks a PASS. If a limit could affect a requested check, what a Trace leaves
 unproven becomes a separate **Gap**. _Avoid_: warning, Advisory (that is a Gap)
 
 **Approved Startup Notice**: A known console error during a `goto` page load
-whose exact notice digest the user added to personal `console.allow`. It stays
-visible as a **Note** in the **Run Report**. The approval covers the matching
-startup message, script and application origin.
+matching a trusted `[app].known_startup_errors` entry. It stays visible as a
+**Note** in the **Run Report** for the matching startup message and origin.
 
 **Advisory**: A Gap about mapping, a tentative lead or automation coverage
 that cannot affect the requested check. It remains visible without giving
@@ -344,8 +343,8 @@ the **Prerequisites**, intermediate checkpoints and destination checks.
 The ordered selectors for the frames between the page and a control.
 
 **Counted Control**: A button whose label holds a changing count, such as "3
-Pending", that the user approved personally in `counted.allow` so it can be
-saved as an Intent Locator. _Avoid_: numbered button
+Pending", matched structurally by a stable `data-testid` or `#id` with an area
+outside a list row. _Avoid_: numbered button
 
 **Info-only Check**: A Snapshot call with only `info_only=true`. It reports the
 build, capabilities, configured browser mode, Standing Approval, current time
@@ -378,12 +377,13 @@ ending the browser session.
 
 ## Safety and approval
 
-**Agency**: The organization area selected inside the application after sign-in,
-which decides whose data a user sees. _Avoid_: tenant, organization, workspace
+**Agency**: Legacy term for the organization or tenant scope selected inside
+an application after sign-in, which decides whose data a user sees. Prefer
+`scope` or `context` for general applications.
 
 **Live Effect**: A change that an action makes outside the browser, such as
-saving or deleting a record, sending a message or commanding equipment. Judged
-by what the action does, not by its label.
+saving or deleting a record, sending a message or triggering external commands.
+Judged by what the action does, not by its label.
 
 **Standing Approval**: The kinds of Live Effect a user allows in advance for one
 named staging Agency. It covers only changes named in the Test Plan or Run

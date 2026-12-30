@@ -1,5 +1,5 @@
 # Keep this file in the local workspace. Never enter passwords or tokens here.
-# target_scope = "North Depot"  # Preferred visible scope/Agency only (alias: target_agency). Grants no permissions.
+# target_scope = "Acme East"  # Preferred visible scope only (alias: target_agency). Grants no permissions.
 
 [app]
 base_url = "https://app.example.test"
@@ -17,7 +17,7 @@ background_operations = []  # GraphQL polls and telemetry that never block a cas
 # discovery_lookups = 15  # 1 to 50
 # discovery_excerpts = 10  # 1 to 30, shared by application, test and helper reads
 # discovery_excerpt_lines = 200  # 10 to 500, per excerpt
-# [[map.frame_routes]]
+# [[map.frame_routes]]  # List origin in allowed_hosts when cross-origin.
 # origin = "https://module.example.test"
 # paths = ["/orders", "/orders/:id"]
 # [map.frame_routes.routes]
@@ -76,34 +76,25 @@ auth_timeout_seconds = 5
 # role = "frontend"  # frontend, backend or tests
 # openapi_files = ["contracts/orders.yaml"]  # Extra paths relative to this repository
 
-# Optional exact file relative to this repository. Read docs/knowledge.md before adding.
+# Optional exact requirement declaration relative to this repository. Read docs/knowledge.md before adding.
 # [[knowledge]]
 # id = "R1"
 # repo = "web"
 # file = "criteria/R1.json"
-# purpose = "requirement"  # setting, contract, requirement, observation or link
+# purpose = "requirement"
 # revision = 1
-# For setting or contract only, cite code under a different configured repository.
-# source_repo = "api"  # Keep the JSON in web. Use a relative code path in its source field.
-
-# Candidates still require personal approval in counted.allow.
-# Only for a button with a changing count like "3 Pending".
-# Never use this for a record identifier or Agency selection.
-# [[counted_controls]]
-# route = "/items/:id"
-# intent = "pending"
 
 # Optional. Confirm the exact text in the Guard's edit diff along with your other settings.
 # A Shared Browser ignores this approval.
-# Allows these Live Effects without asking in one staging Agency, for changes the Test Plan names.
-# Only save, create and edit are accepted. Deletes, messages and equipment commands always ask.
+# Allows these Live Effects without asking in one non-production scope, for changes the Test Plan names.
+# Only save, create and edit are accepted. Deletes, messages and external commands always ask.
 # [standing_approval]
-# scope = "Staging"  # Alias: agency
-# role = "Dispatcher"  # Optional test role
+# scope = "Sandbox"  # Alias: agency
+# role = "Reviewer"  # Optional test role
 # allow = ["save", "create", "edit"]
 
 # Optional workspace write policy (requires personal workspace trust receipt and non-production base_url).
-# Non-owned deletes, shared settings, commands and sends always require live approval.
+# Non-owned deletes, shared settings, external commands and sends always require live approval.
 # [policy]
 # allow_writes = ["create", "edit", "save", "cleanup_owned"]
 
@@ -112,7 +103,6 @@ auth_timeout_seconds = 5
 # [start_check]
 # path = "/home"  # Page that shows them, base_url by default
 # account = ["#account", "Sandbox"]
-# role = ["#role", "Dispatcher"]
-# agency = ["#agency", "Staging"]  # Optional legacy Agency marker
+# role = ["#role", "Reviewer"]
 # [start_check.context_markers]
-# environment = ["#env", "Staging"]  # Any custom visible marker (up to 8)
+# environment = ["#env", "Sandbox"]  # Any custom visible marker (up to 8)

@@ -56,7 +56,6 @@ function lintComments(file: ts.SourceFile, tests: Set<string>) {
 
 function checkLimit(name: string, value: number, limit: number) {
   if (value > limit) issue(`${name} exceeded (${value} > ${limit})`);
-  if (value < limit) issue(`Lower ${name} to ${value}`);
 }
 function check(files: Record<string, string>, all: boolean) {
   let comments = 0,

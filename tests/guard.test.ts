@@ -95,16 +95,18 @@ it.each(["Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "Grep"])(
     expect(await check(tool, { [key]: `${root}/a.py` })).toBeUndefined();
   },
 );
-it.each(["counted", "jira", "knowledge", "effects", "console", "example"])(
-  "identifies %s approval edits without leaking the path",
-  async (name) => {
-    const file_path = join(root, ".local/share/dokimos", `${name}.allow`);
-    expect(await check("Edit", { file_path })).toEqual([
-      "ask",
-      `Confirm the exact ${name === "example" ? "personal" : name} approval change.`,
-    ]);
-  },
-);
+it.each([
+  ["effects.allow", "effects"],
+  ["workspaces.trust", "workspaces"],
+  ["example.allow", "personal"],
+  ["legacy.allow", "personal"],
+])("identifies %s approval edits without leaking the path", async (file, expected) => {
+  const file_path = join(root, ".local/share/dokimos", file);
+  expect(await check("Edit", { file_path })).toEqual([
+    "ask",
+    `Confirm the exact ${expected} approval change.`,
+  ]);
+});
 
 const project = join(root, "workspace");
 const config = put(join(project, ".dokimos/config.toml"), "[[repos]]\nroot = '.'");

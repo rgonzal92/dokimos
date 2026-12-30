@@ -91,7 +91,7 @@ before enabling it in an authorized test environment.
   or staging changes. To allow routine saves, creates or edits in one staging
   agency without asking, configure a
   [Standing Approval](docs/adr/0005-standing-approval-for-routine-changes.md) in
-  `/dokimos:setup`. Deletes, messages and equipment commands always ask.
+  `/dokimos:setup`. Deletes, messages and external commands always ask.
 - **Keep local files private**: `.dokimos/` stores plans, reports and full-page
   screenshots (including visible form values). Use fictional data and review
   screenshots before sharing.
