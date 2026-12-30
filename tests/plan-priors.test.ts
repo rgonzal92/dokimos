@@ -237,7 +237,7 @@ test("a one-case start keeps all 220 declarations, accepts manual observations a
   const [saved] = readRun(db, "large");
   expect(saved?.cases).toEqual(draft.cases);
   expect(validateStart(saved).cases).toEqual(expected.cases);
-  expect(preview(complete(env, "large"))).toEqual(Array.from({ length: 20 }, (_, i) => `C${i + 2}`));
+  expect(preview(complete(env, "large"))).toEqual(Array.from({ length: 219 }, (_, i) => `C${i + 2}`));
 });
 
 test("a 500-case selection too large to start returns guidance without partial JSON, a run or a link", () => {

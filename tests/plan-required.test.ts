@@ -101,20 +101,17 @@ test("matching cases merge only when the requirement is equivalent", () => {
   expect(revised.cases.map((c) => c.id)).toEqual(["one", "two"]);
 });
 
-test.each([9, 25])(
-  "smoke expands for %i critical checks while other default batches stop at twenty",
-  (count) => {
-    const cases = Array.from({ length: count }, (_, i) => ({ ...entry(`C${i}`), priority: "P0" }));
-    const saved = update(plan, { obligations: [risk], cases, final: true });
-    expect(select(saved, { mode: "smoke", size: 0 }).selected).toHaveLength(count);
-    for (const mode of ["regression", "comprehensive"] as const)
-      expect(select(saved, { mode }).selected).toHaveLength(Math.min(count, 20));
-    const first = select(saved, { mode: "smoke", size: 1 });
-    expect(first.selected).toEqual(["C0"]);
-    expect(first.gaps.join("\n")).toContain("C1 deferred");
-    expect(select(saved, { size: 1, done: new Set(first.selected) }).selected).toEqual(["C1"]);
-  },
-);
+test.each([9, 25])("all modes include %i eligible critical checks by default", (count) => {
+  const cases = Array.from({ length: count }, (_, i) => ({ ...entry(`C${i}`), priority: "P0" }));
+  const saved = update(plan, { obligations: [risk], cases, final: true });
+  expect(select(saved, { mode: "smoke", size: 0 }).selected).toHaveLength(count);
+  for (const mode of ["regression", "comprehensive"] as const)
+    expect(select(saved, { mode }).selected).toHaveLength(count);
+  const first = select(saved, { mode: "smoke", size: 1 });
+  expect(first.selected).toEqual(["C0"]);
+  expect(first.gaps.join("\n")).toContain("C1 deferred");
+  expect(select(saved, { size: 1, done: new Set(first.selected) }).selected).toEqual(["C1"]);
+});
 
 test("a required minor risk waits for comprehensive mode or a named batch", () => {
   const saved = update(plan, {
