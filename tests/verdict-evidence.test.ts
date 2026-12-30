@@ -576,7 +576,7 @@ const altPng = Buffer.from(
   "base64",
 );
 
-test("retain_screen passes on unchanged diff (0 changed pixels) and blocks if screen mutated unexpectedly", () => {
+test("retain_screen reports pixel changes without overriding the observed result", () => {
   const { root, db } = setup();
   const c1 = {
     id: "C1",
@@ -643,7 +643,9 @@ test("retain_screen passes on unchanged diff (0 changed pixels) and blocks if sc
   };
 
   runCase(1, altPng);
-  expect(evaluateRun(db, "retain-run", root).results[0]?.verdict).toBe("BLOCKED");
+  const result = evaluateRun(db, "retain-run", root).results[0];
+  expect(result?.attempts[0]?.proof.at(-1)?.changed_pixels).toBe(1);
+  expect(result?.verdict).toBe("PASS");
   runCase(2, png);
   expect(evaluateRun(db, "retain-run", root).results[0]?.verdict).toBe("PASS");
 });
