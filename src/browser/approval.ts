@@ -136,32 +136,8 @@ function validate(p: Preparation, cfg: Config) {
     new Set(c.effects).size !== c.effects.length
   )
     throw new ApprovalError("Match the record, build and revision before preparing a change.");
-  verifyTarget(p);
-}
-function verifyTarget(p: Preparation) {
-  const { live } = p;
-  const { prepare: c } = live;
-  const labels = [
-    ...live.ready,
-    ...live.identity,
-    ...live.state,
-    c.record,
-    c.button,
-    c.after,
-    live.route,
-    live.frame_origin,
-    liveScope(live),
-  ].join(" ");
-  if (
-    live.state[1] === c.after ||
-    /\b(?:permis\w*|secur\w*|access(?:control|level)?|auth\w*|admin\w*|privilege\w*|mfa|2fa|sso|roles?|prod(?:uction)?|polic(?:y|ies)|grants?|login|sign-?in|protect\w*|firewall|encryption)\b/i.test(
-      labels,
-    )
-  )
-    throw new ApprovalError("Restricted or already prepared record.");
-  if (
-    c.shared ? unsafeShared(p, c.shared) : /shared|global|feature.?flag|\b(?:On|Off)\s+v\d+\b/i.test(labels)
-  )
+  if (live.state[1] === c.after) throw new ApprovalError("Record is already prepared.");
+  if (c.shared && unsafeShared(p, c.shared))
     throw new ApprovalError("Verify the shared setting, version, operation and cleanup.");
 }
 type OwnedCheck = (runId: string, recordId: string) => boolean;

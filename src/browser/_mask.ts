@@ -3,7 +3,7 @@ import { PNG } from "pngjs";
 import { placed, type Remaining, readFrame } from "./_frames.ts";
 import { type clock, timeLeft } from "./_timeout.ts";
 
-const personal = ["input[type=password]", "[data-pii]", '[autocomplete*="cc-" i]'];
+export const personalSelectors = ["input[type=password]", "[data-pii]", '[autocomplete*="cc-" i]'];
 const inputs = ["input", "textarea", "select", "[contenteditable]"];
 export type Box = { left: number; top: number; right: number; bottom: number };
 type Deadline = { remaining: Remaining; signal: AbortSignal };
@@ -288,7 +288,7 @@ async function attempt(page: Page, { selector, whole, patience, deadline, time }
   }
 }
 export async function shoot(page: Page, { extra, everyField, deadline, patience = 1000, time }: Shot) {
-  const selector = [...personal, ...extra, ...(everyField ? inputs : [])].join(",");
+  const selector = [...personalSelectors, ...extra, ...(everyField ? inputs : [])].join(",");
   for (const whole of [false, true, true]) {
     if (!canSample(deadline)) break;
     const shot = await attempt(page, { selector, whole, patience, deadline, time }).catch(() => undefined);

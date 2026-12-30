@@ -133,14 +133,15 @@ const move = `async (el, value, current, start, valid) => {
     if (!document.execCommand('insertText', false, value)) return "rejected";
     return el.isContentEditable || !el.isConnected || el.value === value || "rejected";
 }`;
-const eligibleField = `(el, pattern, selector) => el.isConnected && el.matches(selector) &&
-    !el.closest('[data-private],[data-sensitive]') &&
-    !new RegExp(pattern, 'i').test([el.id, el.name, el.placeholder, el.getAttribute('aria-label'),
-        el.getAttribute('data-testid'), ...Array.from(el.labels || [], label => label.textContent)]
-        .join(' ')) &&
-    ['', 'off'].includes(el.autocomplete)`;
-export const fillProbe = `(el, [value, pattern]) => {
-    const eligible = () => (${eligibleField})(el, pattern, 'textarea,input:is([type=text],[type=search],[type=number],:not([type]))');
+const eligibleField = `(el, excluded) => {
+    if (!el.isConnected || !el.matches('select,textarea,input:not([type=hidden])')) return false;
+    for (let node = el; node; node = node.assignedSlot || node.parentElement || node.getRootNode().host) {
+        if (node.matches(excluded)) return false;
+    }
+    return true;
+}`;
+export const fillProbe = `(el, [value, excluded]) => {
+    const eligible = () => (${eligibleField})(el, excluded);
     if (!eligible()) return null;
     return (target, check) => {
         if (target !== el || !eligible()) return null;
@@ -150,8 +151,8 @@ export const fillProbe = `(el, [value, pattern]) => {
         return failed === (check === 'invalid');
     };
 }`;
-export const validityProbe = `(el, [pattern, wanted]) => {
-    if (!(${eligibleField})(el, pattern, 'select,textarea,input:not([type=password]):not([type=hidden])'))
+export const validityProbe = `(el, [excluded, wanted]) => {
+    if (!(${eligibleField})(el, excluded))
         return null;
     const rendered = node => Boolean(node) && node.checkVisibility({visibilityProperty:true, opacityProperty:true})
         && node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0;

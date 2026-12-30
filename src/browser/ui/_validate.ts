@@ -1,7 +1,7 @@
 import type { Locator } from "playwright-core";
 import { roles, SHORT_REF } from "../../core/models.ts";
 import { dialogRule } from "../../core/operations.ts";
-import { isPrivate, mask } from "../../core/sanitize.ts";
+import { mask } from "../../core/sanitize.ts";
 import type { Act, Step } from "../types.ts";
 import { ref } from "./_snapshot.ts";
 import { UiError } from "./_types.ts";
@@ -19,7 +19,7 @@ const staticQuantity =
 export const isDynamicCounter = (name: string) => numbered.test(name) && !staticQuantity.test(name);
 export const absent = (step: Step) => step.op === "check" && /^(hidden|count=0+)$/.test(step.value ?? "");
 export function identity(value: string) {
-  return value.length <= 300 && value === mask(value) && !isPrivate(value);
+  return value.length <= 300 && value === mask(value);
 }
 const css =
   /^(?:[.\w#* ,+~-]|>(?!>)|\[(?:data-[\w-]+|id|name|class|type|role|aria-label)(?:=[\w."'-]+)?\])+$/;

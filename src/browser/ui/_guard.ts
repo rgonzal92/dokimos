@@ -1,3 +1,4 @@
+import type { ElementHandle, JSHandle, Locator } from "playwright-core";
 import type { JourneyStep } from "../../core/journey.ts";
 import { interaction } from "../../core/operations.ts";
 import { placed } from "../_frames.ts";
@@ -5,11 +6,23 @@ import { clock, dispatchWindow } from "../_timeout.ts";
 import type { PointerGate, Step } from "../types.ts";
 import { area } from "./_area.ts";
 import type { Control, Controls } from "./_control.ts";
+import {
+  checkInput,
+  choose,
+  Edits,
+  fillSegments,
+  observe,
+  type Recipient,
+  retained,
+  typeSegmented,
+  validateInput,
+} from "./_edit.ts";
 import { verifyLearning } from "./_learn.ts";
-import { key, NotShown, Records } from "./_records.ts";
+import { pressed, reachable } from "./_probes.ts";
+import { key, moved, NotShown, Records } from "./_records.ts";
 import { type PinnedAddress, pinAddress, type Refs, ref } from "./_snapshot.ts";
 import { fields } from "./_tree.ts";
-import { UiError } from "./_types.ts";
+import { type Config, type Options, UiError } from "./_types.ts";
 import { named } from "./_validate.ts";
 
 function scripted(step: Step) {
@@ -95,24 +108,8 @@ function advance(step: Step, found: string, at: Progress, records?: Records) {
   at.entered ||= enters(step);
   return plan;
 }
-
-import type { ElementHandle, JSHandle, Locator } from "playwright-core";
-import {
-  checkInput,
-  choose,
-  Edits,
-  fillSegments,
-  observe,
-  type Recipient,
-  retained,
-  typeSegmented,
-  validateInput,
-} from "./_edit.ts";
-import { pressed, reachable } from "./_probes.ts";
-import { moved } from "./_records.ts";
-import type { Config, Options } from "./_types.ts";
 export class Guard {
-  readonly edits = new Edits();
+  readonly edits: Edits;
   readonly #options: Options;
   readonly #app: Config["app"];
   readonly #limit: number;
@@ -194,6 +191,7 @@ export class Guard {
     this.#options = options;
     this.#clock = { ...clock, ...options.clock };
     this.#app = cfg.app;
+    this.edits = new Edits(cfg.browser.mask_selectors);
     this.#limit = cfg.browser.wait_timeout_seconds * 1000;
     this.#refs = refs;
     this.#controls = controls;

@@ -4,7 +4,7 @@ import { parse } from "smol-toml";
 import * as v from "valibot";
 import { unfilled } from "./endpoints.ts";
 import { openRegular, readBounded, readRegular, safeFile } from "./files.ts";
-import { evidenceText, isPrivate, mask, printable } from "./sanitize.ts";
+import { evidenceText, mask, printable } from "./sanitize.ts";
 
 export class SettingsError extends Error {}
 export class InvalidApplicationRevision extends SettingsError {}
@@ -16,7 +16,7 @@ export function knownId(value: string) {
   return /^[a-z\d][a-z\d_.-]{0,63}$/i.test(value) && !/^(unknown|pending|unverified)$/i.test(value);
 }
 function validRevision(value: string) {
-  return !value || (knownId(value) && mask(value) === value && !isPrivate(value));
+  return !value || (knownId(value) && mask(value) === value);
 }
 
 const unique = (values: readonly unknown[]) => new Set(values).size === values.length;
@@ -231,7 +231,11 @@ const knowledge = v.strictObject({
   source_repo: blank,
 });
 export function pageLabel(value: string) {
-  return /^[\w.:/-]+(?: [\w.:/-]+)*$/.test(value) && value.length <= 80 && !isPrivate(value);
+  return (
+    /^[\p{L}\p{M}\p{N}_.:/-]+(?: [\p{L}\p{M}\p{N}_.:/-]+)*$/u.test(value) &&
+    value.length <= 80 &&
+    mask(value) === value
+  );
 }
 const startMarkerTuple = v.strictTuple([selector, v.pipe(text, v.check(pageLabel))]);
 const startMarker = v.optional(startMarkerTuple);

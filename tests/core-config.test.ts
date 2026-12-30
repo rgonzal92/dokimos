@@ -79,7 +79,6 @@ test.each([
   'base_url = "https://app.example.test"\n[browser]\nmask_selectors = ["a,,b"]',
   'base_url = "https://app.example.test"\n[start_check]\npath = "/home"',
   'base_url = "https://app.example.test"\n[start_check]\nrole = ["#role"]',
-  'base_url = "https://app.example.test"\n[start_check]\nrole = ["#role", "Secretary"]',
   'base_url = "https://app.example.test"\n[start_check]\nrole = ["#role", "Viewer "]',
   'base_url = "https://app.example.test"\n[start_check]\nrole = ["#top", "Viewer"]\nagency = ["#top", "North"]',
   'base_url = "https://app.example.test"\n[start_check]\npath = "/home/:id"\nrole = ["#role", "Viewer"]',
@@ -92,6 +91,14 @@ test.each([
 ] as const)("reject invalid app or browser settings %s", (invalid) => {
   writeFileSync(file, `[app]\n${invalid}`);
   expect(() => loadConfig(file)).toThrow(/Check settings in/);
+});
+
+test.each(["Secretary", "Gérant"])("accepts a visible role and opaque build revisions for %s", (role) => {
+  for (const revision of ["1234567", "a9".repeat(20)]) {
+    const config = load(`revision="${revision}"\n[start_check]\nrole=["#role","${role}"]`);
+    expect(config.app.revision).toBe(revision);
+    expect(config.start_check?.role).toEqual(["#role", role]);
+  }
 });
 
 test("simple mask selectors are accepted", () => {
@@ -160,7 +167,7 @@ test("application URLs require a complete sign-in or sign-out path segment", () 
 });
 
 test("reject unverified and private revisions without echoing the value", () => {
-  for (const revision of ["pending", "UNKNOWN", "with spaces", "password-example", "a".repeat(65), 3]) {
+  for (const revision of ["pending", "UNKNOWN", "with spaces", `ghp_${"x".repeat(22)}`, "a".repeat(65), 3]) {
     const read = () => load(`revision=${JSON.stringify(revision)}`);
     expect(read).toThrow(InvalidApplicationRevision);
     expect(read).toThrow(/Set app\.revision to a known, non-sensitive/);

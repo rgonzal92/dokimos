@@ -224,6 +224,19 @@ test("a field retains a bare key through check and wait, and submits the intende
   expect(hits).toEqual(["/items", "/input-town", "/key-town", "/submit"]);
 });
 
+test("standard autocomplete supports retention, validity, and named absence checks", async () => {
+  const { send } = await site(
+    "<input aria-label=Town autocomplete=street-address required><textarea></textarea>",
+  );
+  const result = await send([
+    { ...fill, value: "1234567" },
+    { op: "check", target: town, value: "retained" },
+    { op: "check", target: town, value: "valid" },
+    { op: "check", target: "text:Missing marker", value: "hidden" },
+  ]);
+  expect(result).toMatchObject({ ok: true, steps_completed: 4 });
+});
+
 test.each(["Tab", "Shift+Tab"])("a targeted %s may leave a native selection", async (key) => {
   const { send, hits } = await site(`<input onfocus="fetch('/previous')">
     <select aria-label=Colour onchange="fetch('/change')"><option>Red</option><option>Blue</option></select>
