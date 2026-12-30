@@ -116,7 +116,7 @@ function choose(plan: Plan, { mode = "regression", size = 0, named, done, comman
         required(b) - required(a) ||
         fullyAutomated(a) - fullyAutomated(b),
     );
-  const limit = size || (mode === "smoke" ? Math.max(7, all.filter((c) => c.priority === "P0").length) : 20);
+  const limit = size || all.length;
   insist(all.length, "No eligible case remains in this mode.");
   return all.slice(0, limit).map((c) => c.id);
 }
