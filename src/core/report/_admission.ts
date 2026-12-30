@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { scanExpectation } from "../accessibility.ts";
 import { apiExpectation } from "../api.ts";
-import { knownId } from "../config.ts";
+import { knownId, safeMarkerSelector } from "../config.ts";
 import { interaction, snapshotId } from "../operations.ts";
 import { isPrivate, printable } from "../sanitize.ts";
 import { checkDecision, confirmedExpectation, passiveBatch } from "./_evidence.ts";
@@ -76,7 +76,8 @@ function prerequisites(live: Live) {
   const markers = [
     live.account,
     live.role,
-    live.agency,
+    ...(live.agency ? [live.agency] : []),
+    ...Object.values(live.context ?? {}),
     live.ready,
     ...live.flags,
     ...live.settings,
@@ -92,7 +93,7 @@ function prerequisites(live: Live) {
   ensure(
     new Set(markers.map((m) => m[0])).size === markers.length &&
       markers.every(
-        ([k, v]) => /^[#.]?[a-zA-Z_][\w-]{0,79}$/.test(k) && v.length <= 80 && printable(v) && !isPrivate(v),
+        ([k, v]) => safeMarkerSelector.test(k) && v.length <= 80 && printable(v) && !isPrivate(v),
       ),
     "Use distinct, safe live markers.",
   );
@@ -162,8 +163,9 @@ function single(d: Decision, b: Batch, label: string) {
 }
 function stability(d: Decision, b: Batch) {
   ensure(
-    d.rule === "Current" && d.general && ["Render", "Interact"].includes(d.expected),
-    "Stability requires a reviewed General QA Render or Interact expectation.",
+    (d.rule === "Current" || d.rule === "Suggestion") &&
+      (!d.general || ["Render", "Interact"].includes(d.expected)),
+    "Stability requires a Current or Suggestion check.",
   );
   ensure(
     !b.visit &&

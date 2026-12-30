@@ -28,7 +28,7 @@ export type Ticket = {
   prose: Record<string, string>;
   cited_criteria: string;
 };
-type Options = { full?: boolean; site?: string; run?: Runner };
+type Options = { full?: boolean; site?: string; run?: Runner; workspace?: string };
 function empty(): Ticket {
   return {
     summary: "",
@@ -71,7 +71,7 @@ function parse(raw: string, jira: Jira, key: string, options: Options) {
   const fields = Object.hasOwn(doc, "fields") ? doc.fields : doc;
   if (!object(fields)) throw new Error("Invalid ticket.");
   const summary = mask(flatten(fields.summary)).trim();
-  const evidence = extract(fields, jira, site, key);
+  const evidence = extract(fields, jira, site, key, options.workspace);
   if (!(summary + flatten(fields.description) + evidence.criteria).trim() && !fields.attachment)
     throw new Error("Invalid ticket.");
   const cited = evidence.claims.map((c) => `${c.status} [${c.source}] ${c.expected}`).join("\n");

@@ -115,15 +115,6 @@ function storage(create: boolean) {
   return { path, fd };
 }
 
-export function withPersonalStorage<T>(visit: (dir: number) => T) {
-  const { fd } = storage(true);
-  try {
-    return visit(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
-
 export function personalStorage(create = false) {
   const { path, fd } = storage(create);
   closeSync(fd);
@@ -202,17 +193,4 @@ export function trustWorkspace(workspace: string, configText?: string) {
   } finally {
     closeSync(fd);
   }
-}
-
-export function requireApproval(identity: readonly unknown[], description: string) {
-  const digest = createHash("sha256")
-    .update(JSON.stringify([process.cwd(), identity]))
-    .digest("hex");
-  try {
-    if (readAllowlist("counted.allow", true).has(digest)) return;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-      throw new Error("Use an owner-only regular counted.allow file (chmod 0600).");
-  }
-  throw new Error(`Personal approval required for ${description}: ${digest}`);
 }

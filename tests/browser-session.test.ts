@@ -13,11 +13,11 @@ import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { readPng } from "../src/core/png.ts";
-import { decode } from "../src/core/report/index.ts";
+import { type Batch, type Decision, decode } from "../src/core/report/index.ts";
 import { connectMap } from "../src/store/db.ts";
 import { browserPath } from "./browser-path.ts";
 
-const html = `<html><body><h1>Orders</h1><button onclick="count.textContent=String(+count.textContent+1)">Add</button><div id="count">0</div><span class="agency">North</span><span class="agency">South</span><div id="agency">North</div><div id="role">Manager</div><div id="account">Sandbox</div><table><tr><td id="sample">Sample</td><td id="state">Draft</td><td><button onclick="state.textContent='Pending'">Save</button></td></tr></table><button onclick="fetch('/api/orders',{method:'POST'})">Submit</button><button onclick="console.error('error unprinted')">Warn</button></body></html>`;
+const html = `<html><body><h1>Orders</h1><button onclick="count.textContent=String(+count.textContent+1)">Add</button><div id="count">0</div><span class="agency">North</span><span class="agency">South</span><div id="agency">North</div><div id="role">Manager</div><div id="account">Sandbox</div><table><tr><td id="sample">Sample</td><td id="state">Draft</td><td><button onclick="state.textContent='Pending'">Save</button></td></tr></table><button onclick="fetch('/api/orders',{method:'POST'})">Submit</button><button onclick="console.error('error for alice@acme.example.test Bearer demo99')">Warn</button></body></html>`;
 let waiting = Promise.withResolvers<void>();
 let live: LivePage,
   page: Page,
@@ -252,11 +252,10 @@ test("a change verifies the selected row, Agency and resulting state on screen",
   const execute = () => perform(() => ++attempts === 1);
   expect((await execute()).result?.ok).toBe(false);
   expect(attempts).toBe(0);
-  target.live.agency[1] = "North";
-  target.live.agency[0] = ".agency";
+  target.live.agency = [".agency", "North"];
   expect((await execute()).result?.ok).toBe(false);
   expect(attempts).toBe(0);
-  target.live.agency[0] = "#agency";
+  target.live.agency = ["#agency", "North"];
   const result = await execute();
   expect(result.result?.ok, JSON.stringify(result)).toBe(true);
   expect(attempts).toBe(1);
@@ -266,7 +265,7 @@ test.each(["agency", "role", "sample", "grant", "unchanged"])(
   "a covered Save rechecks %s against its one original approval",
   async (which) => {
     const { target, execute } = await preparation();
-    target.live.agency[1] = "North";
+    target.live.agency = ["#agency", "North"];
     await page.evaluate(() => {
       const cover = document.createElement("div");
       cover.style.cssText = "position:fixed;inset:0";
@@ -469,8 +468,11 @@ test("a recorded browser diagnostic is available to the journal without returnin
     { id: run_id, pages: ["/orders"], claim: () => true, diagnostics: (observed) => rows.push(observed) },
   );
   expect(result.result?.evidence?.console).toBe(1);
-  expect(rows).toMatchObject([{ details: [{ kind: "console" }], dropped: 0, raw: false }]);
-  expect(JSON.stringify([rows, result])).not.toContain("unprinted");
+  expect(rows).toMatchObject([
+    { details: [{ kind: "console", message: "error for [masked] [masked]" }], dropped: 0, raw: false },
+  ]);
+  expect(JSON.stringify(result)).not.toContain("error for");
+  expect(JSON.stringify([rows, result])).not.toMatch(/alice@acme\.example\.test|demo99/);
 });
 
 test.each(["stale", "unknown"])(
@@ -499,3 +501,309 @@ test.each(["stale", "unknown"])(
     expect(count.result?.ok).toBe(true);
   },
 );
+
+test("version-cas shared setting dispatches Save threshold cleanly and blocks on concurrent version bump", async () => {
+  await order();
+  await page.setContent(`
+    <h1>Orders Staging</h1>
+    <div id="agency">North</div>
+    <div id="role">Manager</div>
+    <div id="account">Sandbox</div>
+    <table>
+      <tr>
+        <td id="setting">Offline threshold</td>
+        <td id="value">15 min</td>
+        <td id="ver">v7</td>
+        <td id="rcpt">init</td>
+        <td><button onclick="document.getElementById('value').textContent='30 min';ver.textContent='v8';rcpt.textContent='set-30'">Save threshold</button></td>
+      </tr>
+    </table>
+  `);
+  const snap = await live.execute(v.parse(snapshot, {}));
+  const image = snap.text;
+  const snapshot_id = image.match(/snapshot=(s\d+)/)?.[1] ?? "";
+  const token = image.match(/((?:f\d+)?e\d+) row\b/)?.[1] ?? "";
+  expect(token, image).not.toBe("");
+
+  const run_id = "b.112233445566.cas";
+  const target: Preparation = {
+    batch: run_id,
+    case: "C1",
+    build: "release",
+    revision: "abc",
+    record: "threshold",
+    snapshot_id,
+    row: `${snapshot_id}:${token}`,
+    live: {
+      route: "/orders",
+      account: ["#account", "Sandbox"],
+      agency: ["#agency", "North"],
+      role: ["#role", "Manager"],
+      ready: ["h1", "Orders Staging"],
+      identity: ["#setting", "Offline threshold"],
+      state: ["#value", "15 min"],
+      prepare: {
+        designation: "user",
+        record: "threshold",
+        effects: ["save"],
+        button: "Save threshold",
+        after: "30 min",
+        cleanup: "restore",
+        shared: {
+          protection: "version-cas",
+          version: ["#ver", "v7"],
+          receipt: ["#rcpt", "init"],
+          operation: "set-30",
+        },
+      },
+    },
+  };
+  const cfg = () => loadConfig(join(root, ".dokimos/config.toml"));
+  const authority = new Approvals(root, cfg);
+  let digest = "";
+  try {
+    authority.authorize(target);
+  } catch (err) {
+    digest = /([0-9a-f]{64})$/.exec(err instanceof Error ? err.message : "")?.[1] ?? "";
+  }
+  expect(digest).toMatch(/^[0-9a-f]{64}$/);
+  const allowPath = join(personalStorage(true), "effects.allow");
+  writeFileSync(allowPath, `${digest}\n`, { mode: 0o600 });
+  const grants = authority.authorize(target);
+  const cmd = v.parse(act, {
+    run_id,
+    snapshot_id,
+    steps: [{ op: "click", scope: token, target: "role:button:Save threshold" }],
+  });
+
+  // Simulate concurrent modification by a second user before dispatch: DispatchGuard must refuse without clicking.
+  await page.evaluate(() => {
+    const el = document.getElementById("ver");
+    if (el) el.textContent = "v8";
+  });
+  let claimed = 0;
+  const conflict = await live.executeRecorded(cmd, {
+    id: run_id,
+    pages: ["/orders"],
+    claim: () => ++claimed === 1,
+    change: { target, authority, grants },
+  });
+  expect(conflict.result?.ok).toBe(false);
+  expect(claimed).toBe(0);
+  expect(await page.locator("#value").innerText()).toBe("15 min");
+
+  // Restore pre-change version v7 and take a fresh snapshot: DispatchGuard succeeds on Save threshold.
+  await page.evaluate(() => {
+    const el = document.getElementById("ver");
+    if (el) el.textContent = "v7";
+  });
+  const freshSnap = await live.execute(v.parse(snapshot, {}));
+  const freshId = freshSnap.text.match(/snapshot=(s\d+)/)?.[1] ?? "";
+  const freshToken = freshSnap.text.match(/((?:f\d+)?e\d+) row\b/)?.[1] ?? "";
+  const freshTarget: Preparation = { ...target, snapshot_id: freshId, row: `${freshId}:${freshToken}` };
+  const freshCmd = v.parse(act, {
+    run_id,
+    snapshot_id: freshId,
+    steps: [{ op: "click", scope: freshToken, target: "role:button:Save threshold" }],
+  });
+  const ok = await live.executeRecorded(freshCmd, {
+    id: run_id,
+    pages: ["/orders"],
+    claim: () => ++claimed === 1,
+    change: { target: freshTarget, authority, grants: authority.authorize(freshTarget) },
+  });
+  expect(ok.result?.ok, JSON.stringify(ok)).toBe(true);
+  expect(claimed).toBe(1);
+  expect(await page.locator("#value").innerText()).toBe("30 min");
+  expect(await page.locator("#ver").innerText()).toBe("v8");
+  expect(await page.locator("#rcpt").innerText()).toBe("set-30");
+  writeFileSync(allowPath, "", { mode: 0o600 });
+});
+
+test("single-tenant app without agency supports opaque version-cas and rejects version change without matching receipt", async () => {
+  await order();
+  await page.setContent(`
+    <h1>Clinic Preferences</h1>
+    <div id="role">Clinician</div>
+    <div id="account">DrSmith</div>
+    <table>
+      <tr>
+        <td data-testid="setting-name">Auto-assign</td>
+        <td data-testid="setting-val">Disabled</td>
+        <td data-testid="setting-ver">etag-2026-04-12</td>
+        <td data-testid="setting-rcpt">seed</td>
+        <td><button onclick="document.querySelector('[data-testid=setting-val]').textContent='Enabled';document.querySelector('[data-testid=setting-ver]').textContent='etag-2026-04-13';if(!window.__skipReceipt)document.querySelector('[data-testid=setting-rcpt]').textContent='toggle-on'">Save preference</button></td>
+      </tr>
+    </table>
+  `);
+  const cfg = () => loadConfig(join(root, ".dokimos/config.toml"));
+  const authority = new Approvals(root, cfg);
+  const makeTarget = (snapId: string, tok: string): Preparation => ({
+    batch: "b.223344556677.clinic",
+    case: "C1",
+    build: "release",
+    revision: "rev-clinic",
+    record: "auto-assign",
+    snapshot_id: snapId,
+    row: `${snapId}:${tok}`,
+    live: {
+      route: "/orders",
+      account: ["#account", "DrSmith"],
+      role: ["#role", "Clinician"],
+      ready: ["h1", "Clinic Preferences"],
+      identity: ['[data-testid="setting-name"]', "Auto-assign"],
+      state: ['[data-testid="setting-val"]', "Disabled"],
+      prepare: {
+        designation: "user",
+        record: "auto-assign",
+        effects: ["save"],
+        button: "Save preference",
+        after: "Enabled",
+        cleanup: "restore",
+        shared: {
+          protection: "version-cas",
+          version: ['[data-testid="setting-ver"]', "etag-2026-04-12"],
+          receipt: ['[data-testid="setting-rcpt"]', "seed"],
+          operation: "toggle-on",
+        },
+      },
+    },
+  });
+  const s1 = await live.execute(v.parse(snapshot, {}));
+  const id1 = s1.text.match(/snapshot=(s\d+)/)?.[1] ?? "";
+  const tok1 = s1.text.match(/((?:f\d+)?e\d+) row\b/)?.[1] ?? "";
+  const t1 = makeTarget(id1, tok1);
+  let digest = "";
+  try {
+    authority.authorize(t1);
+  } catch (err) {
+    digest = /([0-9a-f]{64})$/.exec(err instanceof Error ? err.message : "")?.[1] ?? "";
+  }
+  const allowPath = join(personalStorage(true), "effects.allow");
+  writeFileSync(allowPath, `${digest}\n`, { mode: 0o600 });
+
+  // Version changes without matching receipt -> post-change verification MUST fail!
+  await page.evaluate(() => {
+    (window as unknown as { __skipReceipt?: boolean }).__skipReceipt = true;
+  });
+  const missingReceipt = await live.executeRecorded(
+    v.parse(act, {
+      run_id: t1.batch,
+      snapshot_id: id1,
+      steps: [{ op: "click", scope: tok1, target: "role:button:Save preference" }],
+    }),
+    {
+      id: t1.batch,
+      pages: ["/orders"],
+      claim: () => true,
+      change: { target: t1, authority, grants: authority.authorize(t1) },
+    },
+  );
+  expect(missingReceipt.result?.ok).toBe(false);
+
+  // Reset DOM and allow matching receipt -> succeeds with opaque ETag version and NO Agency marker!
+  await page.evaluate(() => {
+    (window as unknown as { __skipReceipt?: boolean }).__skipReceipt = false;
+    const set = (id: string, val: string) => {
+      const el = document.querySelector(`[data-testid="${id}"]`);
+      if (el) el.textContent = val;
+    };
+    set("setting-val", "Disabled");
+    set("setting-ver", "etag-2026-04-12");
+    set("setting-rcpt", "seed");
+  });
+  const s2 = await live.execute(v.parse(snapshot, {}));
+  const id2 = s2.text.match(/snapshot=(s\d+)/)?.[1] ?? "";
+  const tok2 = s2.text.match(/((?:f\d+)?e\d+) row\b/)?.[1] ?? "";
+  const t2 = makeTarget(id2, tok2);
+  const ok = await live.executeRecorded(
+    v.parse(act, {
+      run_id: t2.batch,
+      snapshot_id: id2,
+      steps: [{ op: "click", scope: tok2, target: "role:button:Save preference" }],
+    }),
+    {
+      id: t2.batch,
+      pages: ["/orders"],
+      claim: () => true,
+      change: { target: t2, authority, grants: authority.authorize(t2) },
+    },
+  );
+  expect(ok.result?.ok, JSON.stringify(ok)).toBe(true);
+  expect(await page.locator('[data-testid="setting-ver"]').innerText()).toBe("etag-2026-04-13");
+  writeFileSync(allowPath, "", { mode: 0o600 });
+});
+
+test("non-React vanilla HTML tab navigation passes non-writing pre-execution check while form buttons fail", async () => {
+  await order();
+  await page.setContent(`
+    <h1>Vanilla Dashboard</h1>
+    <div role="tablist">
+      <button id="summary-tab" type="button" role="tab">Summary</button>
+    </div>
+    <div id="panel">Initial</div>
+    <form action="/submit"><button type="submit">Apply</button></form>
+  `);
+  await page.evaluate(() => {
+    document.getElementById("summary-tab")?.addEventListener("click", () => {
+      const panel = document.getElementById("panel");
+      if (panel) panel.textContent = "Summary view";
+    });
+  });
+  const s = await live.execute(v.parse(snapshot, {}));
+  const snapId = s.text.match(/snapshot=(s\d+)/)?.[1] ?? "";
+  const makeNav = (run_id: string, target: string) => ({
+    id: run_id,
+    pages: ["/orders"],
+    claim: () => true,
+    checks: {
+      transitionRead: false,
+      batch: decode({
+        kind: "batch",
+        case: "C1",
+        attempt: 1,
+        revision: "rev",
+        record: "r1",
+        batch: run_id,
+        environment: loadConfig(join(root, ".dokimos/config.toml")).app.base_url,
+        snapshot_id: snapId,
+        navigation: {
+          path: "/orders",
+          op: "click",
+          target,
+          code: { file: "", line: 1, text: 'summaryTab.addEventListener("click", () => showSummary())' },
+        },
+      }) as Batch,
+      decision: decode({
+        kind: "decision",
+        case: "C1",
+        attempt: 1,
+        note: "Inspect summary tab",
+        rule: "Suggestion",
+        expected: "Summary view shown",
+        source: "UI",
+      }) as Decision,
+    },
+  });
+
+  const navOk = await live.executeRecorded(
+    v.parse(act, {
+      run_id: "b.334455667788.nav",
+      snapshot_id: snapId,
+      steps: [{ op: "click", target: "role:tab:Summary" }],
+    }),
+    makeNav("b.334455667788.nav", "role:tab:Summary"),
+  );
+  expect(navOk.result?.ok, JSON.stringify(navOk)).toBe(true);
+  expect(await page.locator("#panel").innerText()).toBe("Summary view");
+
+  const formBlocked = await live.executeRecorded(
+    v.parse(act, {
+      run_id: "b.445566778899.nav",
+      snapshot_id: snapId,
+      steps: [{ op: "click", target: "role:button:Apply" }],
+    }),
+    makeNav("b.445566778899.nav", "role:button:Apply"),
+  );
+  expect(formBlocked.result?.ok).toBe(false);
+});

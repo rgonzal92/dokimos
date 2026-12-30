@@ -1825,15 +1825,15 @@ test("an ordinary matching final read cannot hide a measured freeze on the inter
   expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe("FAIL");
 });
 
-test("measuring stability needs its own approved Render or Interact batch", () => {
+test("measuring stability rejects unsupported General QA checkpoints while allowing read-only Current checks", () => {
   const { append } = reviewed("Withhold");
-  expect(() => append(measured)).toThrow(/Render or Interact/);
+  expect(() => append(measured)).toThrow(/Current or Suggestion/);
 });
-test("ordinary expectations cannot request or inject a measurement", () => {
+test("ordinary expectations can request read-only stability without General QA, while injected measurements remain blocked", () => {
   const { root, db } = workspace();
   startRun(db, "trial", start, root);
   const append = (data: unknown) => record(db, "trial", data, { workspace: root });
-  expect(() => append([decision, measured])).toThrow(/Render or Interact/);
+  expect(append([decision, measured]).batch).toMatch(/^b\./);
   expect(() => append([decision, { ...batch, stability: stable }])).toThrow();
   expect(() => append({ ...stable, kind: "observation" })).toThrow(/Browser/);
 });
@@ -2180,39 +2180,52 @@ test.each([
   },
 );
 
-test.each(["wrong text", "unapproved source", "later decision", "withdrawn before", "withdrawn after"])(
-  "only a verified rule for this activity at the review entry counts (%s)",
-  (mode) => {
-    const expected = mode === "wrong text" ? "Submit visible" : "Submit visible with console warning";
-    const site = "https://jira.example.test";
-    const source =
-      mode === "unapproved source" ? "User this run" : `jira ${site} ABC-1 section 0123456789abcdef`;
-    const criteria = [expected];
-    const jira = { site, claims: [{ source, expected, status: "Approved" }] };
-    const t = retries({ criteria, cases: [{ ...order, criteria }], jira });
-    const rule = { ...decision, expected, source };
-    t.append(rule);
-    const id = t.observe(1, { console: 1 });
-    t.append(assess(id));
-    const key = `console in ${id}`;
-    const review = { kind: "review", resolved: [key], source: "rule", reference: source, evidence: expected };
-    if (mode === "later decision") t.append({ ...rule, attempt: 2 });
-    if (mode === "withdrawn before") t.append({ kind: "refresh-jira" });
-    if (mode === "withdrawn after") {
-      t.append(review);
-      t.append({ kind: "refresh-jira" });
-      expect(t.grade().results[0]?.verdict).toBe("PASS");
-      expect([...t.grade().review.pending]).toEqual([]);
-      return;
-    }
-    expect(() => t.append(review)).toThrow();
-    const copy = workspace();
-    const entries = [...readRun(t.db, "trial"), review];
-    importRun(copy.db, "trial", entries);
-    const pending = evaluateRun(copy.db, "trial", copy.root).review.pending;
-    expect([...pending]).toEqual([key, `Invalid saved review at entry ${entries.length}`]);
-  },
-);
+test.each([
+  "mismatched evidence",
+  "unapproved source",
+  "later decision",
+  "withdrawn before",
+  "withdrawn after",
+  "paraphrased rule",
+])("only a verified rule for this activity at the review entry counts (%s)", (mode) => {
+  const expected =
+    mode === "paraphrased rule"
+      ? "Deprecation warning expected on save"
+      : "Submit visible with console warning";
+  const site = "https://jira.example.test";
+  const source =
+    mode === "unapproved source" ? "User this run" : `jira ${site} ABC-1 section 0123456789abcdef`;
+  const criteria = [expected];
+  const jira = { site, claims: [{ source, expected, status: "Approved" }] };
+  const t = retries({ criteria, cases: [{ ...order, criteria }], jira });
+  const rule = { ...decision, expected, source };
+  t.append(rule);
+  const id = t.observe(1, { console: 1 });
+  t.append(assess(id));
+  const key = `console in ${id}`;
+  const review = {
+    kind: "review",
+    resolved: [key],
+    source: "rule",
+    reference: source,
+    evidence: mode === "mismatched evidence" ? "Unrelated expectation" : expected,
+  };
+  if (mode === "later decision") t.append({ ...rule, attempt: 2 });
+  if (mode === "withdrawn before") t.append({ kind: "refresh-jira" });
+  if (mode === "withdrawn after" || mode === "paraphrased rule") {
+    t.append(review);
+    if (mode === "withdrawn after") t.append({ kind: "refresh-jira" });
+    expect(t.grade().results[0]?.verdict).toBe("PASS");
+    expect([...t.grade().review.pending]).toEqual([]);
+    return;
+  }
+  expect(() => t.append(review)).toThrow();
+  const copy = workspace();
+  const entries = [...readRun(t.db, "trial"), review];
+  importRun(copy.db, "trial", entries);
+  const pending = evaluateRun(copy.db, "trial", copy.root).review.pending;
+  expect([...pending]).toEqual([key, `Invalid saved review at entry ${entries.length}`]);
+});
 
 test.each(["duplicate", "extra text", "before the activity"])(
   "a saved %s acceptance cannot substitute for an exact open activity",

@@ -22,14 +22,18 @@ await import(process.argv[1]);
 `;
 function scenario(pasted = false, extra = false) {
   const cwd = mkdtempSync(join(tmpdir(), "infer-"));
-  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const home = mkdtempSync(join(tmpdir(), "infer-home-"));
+  onTestFinished(() => {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  });
   let issue = JSON.stringify(live);
   let requests = 0;
   function launch(...args: string[]) {
     return spawnSync(
       process.execPath,
       ["--input-type=module", "-e", script, resolve("src/surface/cli.ts"), ...args],
-      { cwd, env: { HOME: cwd, PATH: process.env.PATH, ISSUE: issue }, encoding: "utf8" },
+      { cwd, env: { HOME: home, PATH: process.env.PATH, ISSUE: issue }, encoding: "utf8" },
     );
   }
   function cli(...args: string[]) {
@@ -45,7 +49,7 @@ function scenario(pasted = false, extra = false) {
   }
   const folder = join(cwd, ".dokimos");
   mkdirSync(folder, { mode: 0o700 });
-  const settings = (strict = false, deployment = false) =>
+  const settings = (strict = false, deployment = false) => {
     writeFileSync(
       join(folder, "config.toml"),
       `[app]
@@ -61,7 +65,10 @@ trusted_criteria=["section"]
 strict_confirmation=${strict}
 ${deployment ? '[[gitlab.components]]\nhost="gitlab.example.test"\nproject="team/ui"\nenvironment="staging"\nid="ui"' : ""}
 `,
+      { mode: 0o600 },
     );
+    cli("trust");
+  };
   settings();
   const text = "return <h1>Orders</h1>";
   const path = join(cwd, "Order.tsx");

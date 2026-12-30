@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { personalStorage } from "../src/core/files.ts";
+import { personalStorage, trustWorkspace } from "../src/core/files.ts";
 import { EXTRACTION_REVISION } from "../src/store/codemap/types.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
+import { invalidateFact, saveFact } from "../src/store/facts.ts";
 import { addFinding } from "../src/store/findings.ts";
 import { replaceSourceSeeds } from "../src/store/navigation.ts";
 import { lookupMap } from "../src/surface/map-lookup.ts";
@@ -95,7 +96,7 @@ function sharedHelper() {
 test("Impact stops at an intermediate helper with 11 callers and pages a direct match", () => {
   sharedHelper();
   const blocked = lookupMap(map, ledger, { mode: "impact", target: "readAmount" });
-  expect(blocked).toContain("Gap: helper has more than 10 callers");
+  expect(blocked).toContain("Gap: helper has 11 callers (>10 cutoff). Run impact helper");
   expect(blocked).not.toContain("/orders");
   const query = { mode: "impact", target: "helper" } as const;
   const first = lookupMap(map, ledger, query);
@@ -218,8 +219,7 @@ revision=1
 `,
     { mode: 0o600 },
   );
-  const grant = hash("sha256", JSON.stringify([dir, root, spec, fact]));
-  writeFileSync(join(personalStorage(true), "knowledge.allow"), `${grant}\n`, { mode: 0o600 });
+  trustWorkspace(dir);
   put.run("approved", digest, JSON.stringify(fact));
   put.run("stale", "old", JSON.stringify({ ...fact, target: "StaleRule" }));
   put.run("rejected", digest, JSON.stringify({ ...fact, approved: true, target: "UnapprovedRule" }));
@@ -389,12 +389,44 @@ test("personal approval is scoped to the complete reviewed rule and checked agai
     "UPDATE evidence_declarations SET declaration=json_remove(json_set(declaration,'$.role','Viewer'),'$.approved')",
   );
   log.close();
-  writeFileSync(join(personalStorage(), "knowledge.allow"), "");
+  writeFileSync(join(personalStorage(), "workspaces.trust"), "", { mode: 0o600 });
   for (const query of [find, trace, { mode: "context", target: "/orders/:id", inventory: true }] as const) {
     const answer = lookupMap(map, ledger, query);
     expect(answer).not.toContain("SeatRule");
     expect(answer).toContain("withheld");
   }
+});
+
+test("scoped non-stale app_facts surface automatically in context packets and stale facts are excluded", () => {
+  review();
+  const log = connectLedger(ledger);
+  const activeId = saveFact(log, {
+    route_scope: "/orders/:id",
+    role: "Viewer",
+    build: "v1",
+    environment: "https://app.example.test",
+    source_ref: "web:Order.tsx:10",
+    file_hash: "h1",
+    summary: "Priority dropdown renders Critical after reload",
+    verified_ms: 1000,
+  });
+  const staleId = saveFact(log, {
+    route_scope: "/orders/:id",
+    role: "Viewer",
+    build: "v1",
+    environment: "https://app.example.test",
+    source_ref: "web:Order.tsx:11",
+    file_hash: "h2",
+    summary: "Obsolete old label Urgent",
+    verified_ms: 900,
+  });
+  invalidateFact(log, staleId);
+  log.close();
+  expect(activeId).toMatch(/^[a-f0-9]{16}$/);
+  const packet = lookupMap(map, ledger, { mode: "context", target: "/orders/:id" });
+  expect(packet).toContain("Cached Application Facts (observations only)");
+  expect(packet).toContain("[cached observation] Priority dropdown renders Critical after reload");
+  expect(packet).not.toContain("Obsolete old label Urgent");
 });
 
 test("a reviewed rule cannot be reused after its source digest changes", () => {
@@ -446,11 +478,10 @@ test("General QA requires a current declaration, citation and unique Page", () =
       prerequisites: ["SignedIn"],
     },
   };
-  const grant = hash("sha256", JSON.stringify([dir, dir, spec, rule, check]));
-  writeFileSync(join(personalStorage(), "knowledge.allow"), grant);
   const file = join(dir, spec.file);
   writeFileSync(file, JSON.stringify(rule), { mode: 0o600 });
   writeFileSync(join(dir, fact.source), body);
+  trustWorkspace(dir);
   const log = connectLedger(ledger);
   log
     .prepare(

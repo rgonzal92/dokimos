@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { beforeEach, expect, test } from "vitest";
 import { Approvals, type Preparation } from "../src/browser/approval.ts";
 import { loadConfig } from "../src/core/config.ts";
+import { trustWorkspace } from "../src/core/files.ts";
 
 let workspace: string;
 const item: Preparation = {
@@ -36,21 +37,26 @@ beforeEach(() => {
   workspace = mkdtempSync(join(tmpdir(), "approval-"));
   return () => rmSync(workspace, { recursive: true, force: true });
 });
-function settings(shared = false, prod = false) {
-  const path = join(workspace, "config.toml");
+function settings(shared = false, prod = false, trust = true) {
+  const dir = join(workspace, ".dokimos");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, "config.toml");
   writeFileSync(
     path,
     `[app]\nbase_url="https://${prod ? "prod" : "stage"}.example.test"\n[browser]\nshared=${shared}\n[standing_approval]\nagency="North"\nrole="Manager"\nallow=["save"]`,
     { mode: 0o600 },
   );
+  if (trust) trustWorkspace(workspace);
   return () => loadConfig(path, { safe: true });
 }
-test("staging approvals bind exact effects, role, Agency and current settings before dispatch", () => {
+test("staging approvals require workspace trust and bind exact effects, role, Agency and current settings", () => {
+  const untrusted = new Approvals(workspace, settings(false, false, false));
+  expect(() => untrusted.authorize(item)).toThrow(/personal approval/i);
   const grants = new Approvals(workspace, settings());
   const permit = grants.authorize(item);
   expect(grants.appliesTo("https://other.example.test/items")).toBe(false);
   expect(grants.appliesTo("https://stage.example.test/items")).toBe(true);
-  expect(permit.save).toMatch(/^standing [0-9a-f]{64}$/);
+  expect(permit.save).toMatch(/^policy [0-9a-f]{64}$/);
   const changed = structuredClone(item);
   changed.live.role[1] = "Other";
   expect(() => grants.authorize(changed)).toThrow(/personal approval/i);
@@ -62,17 +68,18 @@ test("staging approvals bind exact effects, role, Agency and current settings be
   settings(false, true);
   expect(() => grants.authorize(item)).toThrow(/staging/);
 });
-test("shared settings need a current personal grant, a version and a matching receipt", () => {
+test("shared settings use opaque version-cas with non-staging headings and matching receipts", () => {
   const change = structuredClone(item);
+  delete change.live.agency;
   change.live.identity = ["#name", "Compact rows"];
   change.live.state = ["#value", "Off"];
-  change.live.ready = ["h1", "Orders Staging"];
+  change.live.ready = ["h1", "Clinic Settings"];
   Object.assign(change.live.prepare, {
     after: "On",
-    button: "Compact rows On v7 apply",
+    button: "Save compact rows",
     shared: {
-      protection: "staging-display-cas",
-      version: ["#version", "v7"],
+      protection: "version-cas",
+      version: ["#version", "rev-2026.04.12"],
       receipt: ["#receipt", "initial"],
       operation: "apply",
     },
@@ -90,13 +97,24 @@ test("shared settings need a current personal grant, a version and a matching re
   const path = join(directory, "effects.allow");
   writeFileSync(path, `${key}\n`, { mode: 0o600 });
   expect(grants.authorize(change)).toEqual({ save: key });
-  const after = grants.markers(change, true);
-  expect(after).toContainEqual(["#version", "v8"]);
+  const after = grants.markers(change, true, "rev-2026.04.13");
+  expect(after).toContainEqual(["#version", "rev-2026.04.13"]);
   expect(after).toContainEqual(["#receipt", "apply"]);
   writeFileSync(path, "");
   expect(() => grants.authorize(change)).toThrow(/personal approval/i);
-  change.live.prepare.button = "Compact rows On v8 apply";
+  if (change.live.prepare.shared) change.live.prepare.shared.receipt = ["#receipt", "apply"];
   expect(() => grants.authorize(change)).toThrow(/shared/);
+});
+test("word-bounded target filters allow harmless Payroll and Accessories while blocking Role and Admin", () => {
+  const grants = new Approvals(workspace, settings());
+  const payroll = structuredClone(item);
+  payroll.live.ready = ["h1", "Payroll Accessories"];
+  payroll.live.identity = [".order", "Payroll Item"];
+  expect(grants.authorize(payroll).save).toMatch(/^policy /);
+
+  const restricted = structuredClone(item);
+  restricted.live.identity = [".order", "Admin Role"];
+  expect(() => grants.authorize(restricted)).toThrow(/Restricted/);
 });
 test("a restore must reverse a verified change in the same run and cannot inherit personal approval", () => {
   const config = settings();
@@ -118,11 +136,11 @@ test("a restore must reverse a verified change in the same run and cannot inheri
   expect(() => client.authorize(restore)).toThrow(/uncertain/i);
   original.verified = true;
   expect(() => client.authorize(item)).toThrow(/repeat/i);
-  expect(client.authorize(restore).save).toMatch(/^standing /);
+  expect(client.authorize(restore).save).toMatch(/^policy /);
   restore.revision = "different";
   expect(() => client.authorize(restore)).toThrow(/restore/i);
   restore.revision = item.revision;
-  original.grants.save = original.grants.save?.slice(9) ?? "";
+  original.grants.save = original.grants.save?.slice(7) ?? "";
   expect(() => client.authorize(restore)).toThrow(/personal/i);
   expect(() => new Approvals(workspace, config).authorize(restore)).toThrow(/restore/i);
 });

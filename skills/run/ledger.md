@@ -53,8 +53,10 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   a discarded ID. Saving a known ID replaces the case, so include every
   intended link in `obligation_ids` and keep all other intended fields.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans save "<plan>" --record '<JSON>' --expected-revision "<revision>"`
-- **Finish** with `"final":true`. The save is refused while any Obligation is
-  `unknown`, and it names them. Decide those, then save again.
+- **Finish** with `"final":true`. Ticket claims, AI risks and reopened
+  obligations cannot remain `unknown` (the save names any that do). Untouched
+  mapped candidate rows default to `uncovered` (`Unreviewed map candidate`)
+  unless linked or given an explicit disposition.
 
 ```json
 {"obligations":[{"id":"AC1","text":"A clerk can pay","origin":"jira","page":"/checkout","source":"PROJ-7 criterion 1"},{"id":"AC2","text":"Totals survive 1000 users","origin":"jira"}],"cases":[{"id":"C1","obligation_ids":["AC1"],"status":"PLANNED","intent":"CHECK BEHAVIOR","priority":"P1","category":"Happy path","source":"User this run","pages":["/checkout"],"prerequisites":["Clerk signed in"],"steps":"Open /checkout and inspect the form","expected":"Pay is visible","proof":"Form screenshot, passive errors"}],"dispositions":[{"ids":["AC2"],"disposition":"outside_browser","outside":"manual","reason":"Needs concurrent users"}],"rest":[{"disposition":"uncovered","reason":"Outside the core journey"}],"gaps":[{"text":"Ticket history unavailable","advisory":"mapping"}],"notes":["Storage not tested"],"final":true}

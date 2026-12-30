@@ -1,7 +1,7 @@
 import { isWorkspaceTrusted } from "../core/files.ts";
 import type { Runner } from "../core/remote.ts";
 import { fence } from "../core/sanitize.ts";
-import { call, grants, hasGrant, type Jira, object, origin, ticketKey } from "./_auth.ts";
+import { call, type Jira, object, origin, ticketKey } from "./_auth.ts";
 
 const manual = "still, excerpt or timestamped description";
 const media = new Map([
@@ -65,9 +65,7 @@ function check({ jira, site, id, key, run, workspace }: Lookup & { workspace?: s
   if (!/^https:\/\/[a-z0-9.-]+$/.test(site))
     return { reason: "Supply the approved HTTPS Jira site.", ask: manual };
   const project = jira.project_key.toUpperCase();
-  const allowedByGrant =
-    hasGrant(grants().hashes, site, project, "attachments") || trustedAttachments(jira, site, workspace);
-  if (!key || key.length > 100 || key.split("-")[0] !== project || !allowedByGrant)
+  if (!key || key.length > 100 || key.split("-")[0] !== project || !trustedAttachments(jira, site, workspace))
     return { reason: "Attachment access disabled for this site or project.", ask: manual };
   return metadata({ jira, site, id, key, run });
 }

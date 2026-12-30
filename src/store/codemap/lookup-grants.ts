@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Database } from "better-sqlite3";
 import * as v from "valibot";
 import { loadConfig } from "../../core/config.ts";
-import { personalStorage, readAllowlist, readRegular } from "../../core/files.ts";
+import { isWorkspaceTrusted, readRegular } from "../../core/files.ts";
 import { checkpoints, generalPage } from "../../core/general.ts";
 import { shown } from "../../core/sanitize.ts";
 
@@ -22,7 +22,7 @@ type RecordRow = {
   digest: string;
   declaration: string;
 };
-type Context = { workspace: string; map: Inputs; config: Config; grants: Set<string> };
+type Context = { workspace: string; map: Inputs; config: Config; trusted: boolean };
 
 const text = v.string();
 const labels = v.array(text);
@@ -58,16 +58,6 @@ function canonical(input: unknown, depth = 0): Term {
 function wording({ op, key, value, terms }: Term): string {
   if (terms) return `${op}(${terms.map(wording).join(", ")})`;
   return [key, op, value].filter((v) => v !== undefined).join(" ");
-}
-
-function allowlist(workspace: string) {
-  try {
-    const path = personalStorage();
-    if (path === workspace || path.startsWith(`${workspace}/`)) return new Set<string>();
-    return readAllowlist("knowledge.allow");
-  } catch {
-    return new Set<string>();
-  }
 }
 
 function generalScope(ctx: Context, row: RecordRow, d: Fact) {
@@ -109,13 +99,11 @@ function identity(ctx: Context, row: RecordRow, d: Fact) {
   const { map, workspace, config } = ctx;
   const spec = config.knowledge.find((s) => s.id === row.id);
   const purpose = row.purpose === "general_qa" ? "requirement" : row.purpose;
-  if (!spec || spec.purpose !== purpose || row.repo !== (spec.source_repo || spec.repo)) return;
+  if (!spec || spec.purpose !== purpose || purpose !== "requirement" || row.repo !== spec.repo) return;
   const root = map.root(spec.repo);
   const configured = config.repos.find((r) => r.id === spec.repo);
   if (!root || !configured || resolve(workspace, configured.root) !== resolve(workspace, root)) return;
-  if (spec.source_repo && !["setting", "contract"].includes(purpose)) return;
-  if (purpose === "requirement" && !d.source.endsWith(".md")) return;
-  if (purpose === "observation" && !d.build) return;
+  if (!d.source.endsWith(".md")) return;
   if (!generalScope(ctx, row, d)) return;
   const descriptor = {
     id: spec.id,
@@ -142,8 +130,10 @@ function verified(ctx: Context, row: RecordRow) {
   if (!fact.build) delete fact.build;
   const grant = identity(ctx, row, fact);
   if (!grant) return;
-  if (["requirement", "general_qa", "observation"].includes(row.purpose) && !ctx.grants.has(grant)) {
-    ctx.map.gaps.add("Evidence Declaration withheld. Check personal approval.");
+  if (!ctx.trusted) {
+    ctx.map.gaps.add(
+      "Evidence Declaration withheld. Run dokimos trust after reviewing .dokimos/config.toml.",
+    );
     return;
   }
   const checked = current(ctx, row, fact);
@@ -198,11 +188,11 @@ export function claims(db: Database, map: Inputs, path: string) {
   const workspace = resolve(dirname(path), "..");
   try {
     const config = loadConfig(join(dirname(path), "config.toml"), { safe: true });
-    const ctx = { workspace, map, config, grants: allowlist(workspace) };
+    const ctx = { workspace, map, config, trusted: isWorkspaceTrusted(workspace) };
     for (const row of rows.slice(0, 256)) {
       const fact = verified(ctx, row);
       if (fact) found.push(format(row, fact));
-      else map.gaps.add("Stale or withheld Evidence Declaration. Check the cited source and personal grant.");
+      else map.gaps.add("Stale or withheld Evidence Declaration. Check cited source and workspace trust.");
     }
   } catch {
     map.gaps.add("Evidence Declarations withheld. Check settings and citations.");
@@ -211,18 +201,12 @@ export function claims(db: Database, map: Inputs, path: string) {
 }
 
 function declaration(ctx: Context, spec: Config["knowledge"][number]) {
-  const root = ctx.map.root(spec.repo),
-    repo = spec.source_repo || spec.repo;
-  const sourceRoot = ctx.map.root(repo);
-  if (!root || !sourceRoot) throw new Error("Missing evidence root.");
+  const root = ctx.map.root(spec.repo);
+  if (!root) throw new Error("Missing evidence root.");
   const bytes = readRegular(resolve(ctx.workspace, root, spec.file), { limit: 16384 });
   const d = v.parse(record, JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes)));
-  if (
-    !/^(?:[\w-]+\/)*[\w-][\w.-]*\.(md|[cm]?[tj]sx?|cs|graphql|gql)$/i.test(d.source) ||
-    ((spec.source_repo || spec.purpose === "link") && d.source.endsWith(".md"))
-  )
-    throw new Error("Check the cited source.");
-  const source = readRegular(resolve(ctx.workspace, sourceRoot, d.source), {
+  if (!/^(?:[\w-]+\/)*[\w-][\w.-]*\.md$/i.test(d.source)) throw new Error("Check the cited source.");
+  const source = readRegular(resolve(ctx.workspace, root, d.source), {
     private: false,
     limit: 2_000_000,
   });
@@ -234,7 +218,7 @@ function declaration(ctx: Context, spec: Config["knowledge"][number]) {
   const row = {
     id: spec.id,
     purpose: spec.purpose,
-    repo,
+    repo: spec.repo,
     path: d.source,
     digest: d.digest,
     declaration: JSON.stringify(d),
@@ -251,16 +235,10 @@ export function declarations(workspace: string, config: Config, file?: string) {
     supported: () => [],
     gaps: new Set<string>(),
   };
-  const ctx = { workspace, map, config, grants: allowlist(workspace) };
+  const ctx = { workspace, map, config, trusted: isWorkspaceTrusted(workspace) };
   const entries = [];
   for (const spec of config.knowledge) {
-    if (
-      file &&
-      (resolve(roots.get(spec.repo) ?? "", spec.file) !== resolve(file) ||
-        spec.source_repo ||
-        ["setting", "contract"].includes(spec.purpose))
-    )
-      continue;
+    if (file && resolve(roots.get(spec.repo) ?? "", spec.file) !== resolve(file)) continue;
     try {
       entries.push(declaration(ctx, spec));
     } catch {

@@ -195,9 +195,12 @@ function consistent(s: State, c: Case, attempt: Attempt, a: Assessment, last: Ba
   }
   return true;
 }
-function transition(first: Observation, last: Observation, a: Assessment) {
+function transition(c: Case, first: Observation, last: Observation, a: Assessment) {
   if (!first.screenshot || first.screenshot === last.screenshot || !read(first)) return false;
-  return a.conclusion !== "match" || !!(last.diff_path && last.changed_pixels);
+  if (a.conclusion !== "match") return true;
+  return c.retain_screen
+    ? !!last.diff_path && last.changed_pixels === 0
+    : !!(last.diff_path && last.changed_pixels);
 }
 function checked({ began, completed }: Observation) {
   const tried = began.ops.slice(0, completed + 1),
@@ -212,16 +215,40 @@ function examined(c: Case, d: Decision, proof: Observation[], a: Assessment) {
   );
   return needed.every((o) => (a.viewed && o.covered !== "proof") || (!c.visual && !series && checked(o)));
 }
+function persistenceMatched(c: Case, last: Observation) {
+  if (!c.persistence_target && !c.persistence_value) return true;
+  const checks = (last.journey ?? []).filter((step) => step.op === "check");
+  if (!checks.length) return false;
+  const wantTarget = c.persistence_target?.trim().toLowerCase();
+  const wantValue = c.persistence_value?.trim().toLowerCase();
+  return checks.some((step) => {
+    const targetOk =
+      !wantTarget ||
+      (step.intent?.toLowerCase().includes(wantTarget) ?? false) ||
+      (step.signature?.toLowerCase().includes(wantTarget) ?? false);
+    const valueOk = !wantValue || (step.value?.toLowerCase().includes(wantValue) ?? false);
+    return targetOk && valueOk;
+  });
+}
 function persisted(c: Case, proof: Observation[], a: Assessment) {
   if (!c.persistence || a.conclusion !== "match") return true;
   const changed = proof.findIndex((o) => o.began.ops.some(interaction));
   const last = proof.at(-1);
   if (changed < 0 || !last || !read(last) || !checked(last)) return false;
-  return proof.slice(changed + 1).some((o) => o.began.ops.some((op) => op === "goto" || op === "reload"));
+  const reloaded = proof
+    .slice(changed + 1)
+    .find((o) => o.began.ops.some((op) => op === "goto" || op === "reload"));
+  if (!reloaded) return false;
+  const pages = c.pages.map(pageRoute);
+  if (pages.length && !pages.includes(pageRoute(last.route ?? ""))) return false;
+  return persistenceMatched(c, last);
 }
 function expectedHttpVerified(c: Case, proof: Observation[], a: Assessment) {
   if (!c.expected_http || a.conclusion !== "match") return true;
-  return proof.some((o) => (o.counts?.http_expected ?? 0) > 0);
+  const pages = c.pages.map(pageRoute);
+  return proof.some(
+    (o) => (o.counts?.http_expected ?? 0) > 0 && (!pages.length || pages.includes(pageRoute(o.route ?? ""))),
+  );
 }
 function decisive(c: Case, d: Decision, proof: Observation[], a: Assessment) {
   const first = proof[0],
@@ -236,7 +263,7 @@ function decisive(c: Case, d: Decision, proof: Observation[], a: Assessment) {
     !d.authorized
   )
     return false;
-  if (!examined(c, d, proof, a) || (c.transition && !transition(first, last, a))) return false;
+  if (!examined(c, d, proof, a) || (c.transition && !transition(c, first, last, a))) return false;
   if (d.rule === "Suggestion") {
     const { revision, build } = last.began.binding;
     return (

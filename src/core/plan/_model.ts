@@ -77,6 +77,7 @@ const fields = {
   protected: flag,
   visual: v.optional(v.boolean()),
   transition: flag,
+  retain_screen: v.optional(v.boolean()),
   shared: list,
   dependencies: list,
   fix_components: list,
@@ -98,6 +99,11 @@ const fields = {
       required: v.nullish(v.picklist(accessibilityRules)),
     }),
   ),
+  persistence: v.optional(v.boolean()),
+  persistence_target: v.optional(v.pipe(text, v.maxLength(200))),
+  persistence_value: v.optional(v.pipe(text, v.maxLength(200))),
+  expected_http: v.optional(v.picklist([401, 403])),
+  expected_http_path: v.optional(v.pipe(text, v.regex(/^\/[^?#\s]*$/))),
   required: v.optional(v.boolean()),
 };
 const planned = v.strictObject({

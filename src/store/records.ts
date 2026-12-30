@@ -55,10 +55,12 @@ export function markCleanedUp(
   return write(db, () => {
     const row = isOwnedRecord(db, input.run_id, input.record_id);
     if (!row) return { cleaned: false, conflict: true, reason: "Record ownership not established." };
-    if (row.version && (!input.current_version || input.current_version !== row.version)) {
-      const reason = input.current_version
-        ? "Concurrent modification detected (version mismatch); skipped automatic cleanup."
-        : "Version unavailable; skipped automatic cleanup.";
+    if (!row.version.trim() || !input.current_version?.trim() || input.current_version !== row.version) {
+      const reason = !row.version.trim()
+        ? "Stored record version missing; skipped automatic cleanup."
+        : input.current_version?.trim()
+          ? "Concurrent modification detected (version mismatch); skipped automatic cleanup."
+          : "Version unavailable; skipped automatic cleanup.";
       db.prepare("UPDATE created_records SET conflict_note = ? WHERE run_id = ? AND record_id = ?").run(
         reason,
         input.run_id,

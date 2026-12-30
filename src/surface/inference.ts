@@ -29,29 +29,11 @@ function mapped(c: Case, rows: Plan["obligations"], data: Fresh["data"]) {
     ![row.page, ...row.also].includes(c.pages[0] ?? "")
   )
     return;
-  const claim = c.expected.toLowerCase().replace(/\.$/, "");
-  const rule = row.text.toLowerCase(),
-    limit = /^(.+) (max|min) (\d+)$/.exec(rule);
-  if (limit) {
-    if (!current.seeds.some((s) => s.case === limit[2] && s.measure === "value")) return;
-    const wording = `at ${limit[2] === "max" ? "most" : "least"} ${limit[3]} ${limit[1]}`;
-    if (claim !== rule && claim.replace(/^(choose|select|allow|show) /, "") !== wording) return;
-  } else if (rule !== claim) return;
   return `${current.source} · ${row.text} (${row.digest})`;
 }
 async function line(c: Case, fresh: Fresh) {
   const code = c.code;
-  const label = /^(?:display|show) (?:the )?([\w -]+)\.?$/i.exec(c.expected);
-  if (
-    !code ||
-    !label ||
-    /\b(no|not|never|hide|hidden|disabled|without|least|most|minimum|maximum)\b/i.test(c.expected)
-  )
-    return;
-  const literal = /^(?:return )?(?:<main>)?<(h[1-6]|p|span|div|label)>([\w -]+)<\/\1>(?:<\/main>)?$/.exec(
-    code.text,
-  );
-  if (literal?.[2]?.toLowerCase() !== label[1]?.toLowerCase()) return;
+  if (!code || !c.expected.trim()) return;
   const page = fresh.data.pages.find((p) => p.route === c.pages[0]);
   if (!page?.location.startsWith(`${code.file}:`)) return;
   const { ownsLabel } = await import("../codemap/label.ts");
@@ -82,7 +64,7 @@ export async function infer(
   const cfg = loadConfig(undefined, { safe: true });
   const supported = !cfg.jira.strict_confirmation && plan.cases.some(eligible);
   if (!supported && !criteriaConfigured(plan.ticket, cfg.jira)) return emptyTicket("skipped");
-  const t = readTicket(plan.ticket, cfg.jira, undefined, { run: services.jira });
+  const t = readTicket(plan.ticket, cfg.jira, undefined, { run: services.jira, workspace: process.cwd() });
   const evidence = ticketSnapshot(start.criteria, t);
   const { snapshot } = evidence;
   if (!snapshot.site) return evidence;

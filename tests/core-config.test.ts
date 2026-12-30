@@ -2,11 +2,13 @@ import { appendFileSync, chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { publicApi } from "../src/core/api.ts";
 import {
   allowed,
   changedLimits,
   currentSourceLine,
   InvalidApplicationRevision,
+  isProductionUrl,
   loadConfig,
   signInUrl,
 } from "../src/core/config.ts";
@@ -237,16 +239,34 @@ test("accept generic target_scope and start_check.context_markers aliases while 
   }
 });
 
-test.each([
-  ["", "save"],
-  ["/items", " "],
-  ["https://app.example.test", "save"],
-  ["/items", "save"],
-] as const)("require exact, unique Counted Controls for %s %s", (route, intent) => {
-  const entry = `[[counted_controls]]\nroute="${route}"\nintent="${intent}"\n`;
-  expect(() => load(route === "/items" && intent === "save" ? entry + entry : entry)).toThrow(
-    /Check settings in/,
+test("isProductionUrl and publicApi handle non-prod production-domain names and versioned API paths", () => {
+  expect(isProductionUrl("https://staging.film-production.test")).toBe(false);
+  expect(isProductionUrl("https://stage.example.test")).toBe(false);
+  expect(isProductionUrl("http://127.0.0.1:5173")).toBe(false);
+  expect(isProductionUrl("https://prod.example.test")).toBe(true);
+  expect(isProductionUrl("https://api-production.example.test")).toBe(true);
+  expect(isProductionUrl("https://app.example.test/production/orders")).toBe(true);
+  expect(publicApi({ method: "POST", path: "/api/v1/orders/:id", status: 201, requires: "status" })).toBe(
+    true,
   );
+  expect(publicApi({ method: "POST", path: "/orders/12345", status: 200, requires: "status" })).toBe(false);
+});
+
+test("unified [policy] supports scope and role constraints and normalizes legacy [standing_approval]", () => {
+  const direct = load(
+    '[policy]\nallow_writes=["create","save","cleanup_owned"]\nscope="Clinic East"\nrole="Nurse"\n',
+  );
+  expect(direct.policy).toEqual({
+    allow_writes: ["create", "save", "cleanup_owned"],
+    scope: "Clinic East",
+    role: "Nurse",
+  });
+  const legacy = load('[standing_approval]\nagency="North"\nrole="Manager"\nallow=["save"]\n');
+  expect(legacy.policy).toEqual({
+    allow_writes: ["save"],
+    scope: "North",
+    role: "Manager",
+  });
 });
 
 test("declarative map.frame_routes validates allowed origins, paths, and producers", () => {

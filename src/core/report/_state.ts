@@ -187,15 +187,19 @@ export function preparations(s: State, b: Batch, d: Decision) {
         const target = preparation(binding, a.decision);
         if (!target) continue;
         const o = s.observed.get(binding.batch);
-        if (o?.error === "preflight" && !changedMarkers(target).length) continue;
+        const { prepare: c } = target.live;
+        if (o?.error === "preflight" && !c.shared) continue;
+        const observedVersion = sharedObservedVersion(c.shared, o?.setting_result);
         const verified =
           !!o?.live_checked &&
           !o.error &&
           o.completed === 1 &&
           !!o.counts &&
           !activity(o).length &&
-          (!changedMarkers(target).length || isDeepStrictEqual(changedMarkers(target), o.setting_result));
-        history.push({ target, grants: binding.grants, verified });
+          (!c.shared ||
+            (!!observedVersion &&
+              isDeepStrictEqual(changedMarkers(target, observedVersion), o.setting_result)));
+        history.push({ target, grants: binding.grants, verified, observedVersion });
       }
     }
   return { history, preparation: preparation(b, d) };
@@ -335,33 +339,47 @@ export function validateSaved(events: Entry[], run: string) {
 }
 
 type Prepared = NonNullable<ReturnType<typeof preparation>>;
-function changedMarkers({ live }: Prepared) {
-  const { prepare: c, state, identity } = live;
-  const shared = c.shared;
-  return shared
-    ? [
-        identity,
-        [state[0], c.after],
-        [shared.version[0], `v${Number(shared.version[1].slice(1)) + 1}`],
-        [shared.receipt[0], shared.operation],
-      ]
-    : [];
+function sharedObservedVersion(shared: Prepared["live"]["prepare"]["shared"], observed?: [string, string][]) {
+  if (!shared || !observed) return "";
+  const hit = observed.find(([sel]) => sel === shared.version[0])?.[1] ?? "";
+  return hit && hit !== shared.version[1] && (!shared.after_version || hit === shared.after_version)
+    ? hit
+    : "";
 }
-function related(d: Decision, prior: Prepared) {
+function changedMarkers({ live: { prepare: c, state, identity } }: Prepared, observedVersion = "") {
+  const s = c.shared;
+  if (!s) return [];
+  const next = observedVersion || s.after_version || "";
+  return [
+    identity,
+    [state[0], c.after],
+    ...(next ? [[s.version[0], next] as [string, string]] : []),
+    [s.receipt[0], s.operation],
+  ];
+}
+function scopeContext(live: Pick<Prepared["live"], "agency" | "context">) {
+  return [live.agency ?? null, live.context ?? null];
+}
+function related(d: Decision, prior: Prepared, observedVersion = "") {
   const l = d.live;
-  if (!l || !isDeepStrictEqual(l.agency, prior.live.agency)) return false;
+  if (!l || !isDeepStrictEqual(scopeContext(l), scopeContext(prior.live))) return false;
   return (
     isDeepStrictEqual(l.identity, prior.live.identity) ||
-    changedMarkers(prior).some((row) => [...l.flags, ...l.settings].some((marker) => marker[0] === row[0]))
+    changedMarkers(prior, observedVersion).some((row) =>
+      [...l.flags, ...l.settings].some((marker) => marker[0] === row[0]),
+    )
   );
 }
-function matches(expected: Prepared, b: Batch, d: Decision) {
+function matches(expected: Prepared, b: Batch, d: Decision, observedVersion = "") {
   const a = expected.live,
     l = d.live;
   if (!l || expected.build !== b.build || expected.revision !== b.revision) return false;
-  if (!isDeepStrictEqual([a.account, a.agency, a.role], [l.account, l.agency, l.role])) return false;
+  if (!isDeepStrictEqual([a.account, a.role, ...scopeContext(a)], [l.account, l.role, ...scopeContext(l)]))
+    return false;
   const shown = [...l.flags, ...l.settings, l.identity, l.state];
-  return changedMarkers(expected).every((row) => shown.some((marker) => isDeepStrictEqual(row, marker)));
+  return changedMarkers(expected, observedVersion).every((row) =>
+    shown.some((marker) => isDeepStrictEqual(row, marker)),
+  );
 }
 export function settings(s: State, c: Case, d: Decision, b: Batch) {
   if (d.rule === "Prerequisite") return true;
@@ -370,14 +388,20 @@ export function settings(s: State, c: Case, d: Decision, b: Batch) {
   if (change?.shared) required.delete(b.record);
   else if (change && s.start.cases.some((item) => item.shared.includes(b.record))) return false;
   const latest = new Set<string>();
-  for (const { target, verified } of preparations(s, b, d).history.toReversed()) {
+  for (const { target, verified, observedVersion } of preparations(s, b, d).history.toReversed()) {
     const alias = target.record,
       { prepare: before } = target.live;
     if (!before.shared || latest.has(alias)) continue;
     latest.add(alias);
     if (change && alias === b.record) continue;
-    if (alias !== b.record && target.case !== b.case && !required.has(alias) && !related(d, target)) continue;
-    if (!verified || !matches(target, b, d)) return false;
+    if (
+      alias !== b.record &&
+      target.case !== b.case &&
+      !required.has(alias) &&
+      !related(d, target, observedVersion)
+    )
+      continue;
+    if (!verified || !matches(target, b, d, observedVersion)) return false;
     required.delete(alias);
   }
   return !required.size;

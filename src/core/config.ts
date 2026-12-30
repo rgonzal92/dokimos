@@ -8,7 +8,8 @@ import { evidenceText, isPrivate, mask, printable } from "./sanitize.ts";
 
 export class SettingsError extends Error {}
 export class InvalidApplicationRevision extends SettingsError {}
-const revisionHint = "Set app.revision to a known, non-sensitive application revision ID";
+export const safeMarkerSelector =
+  /^(?:[#.]?[a-zA-Z_][\w-]{0,79}|(?:[a-zA-Z][\w-]{0,30})?\[data-testid="[a-zA-Z0-9_.:-]{1,80}"\])$/;
 const hostsHint = "Keep auth_hosts separate from base_url and allowed_hosts";
 const route = v.pipe(v.string(), v.regex(/^\/[^?#\s]*$/));
 export function knownId(value: string) {
@@ -18,6 +19,7 @@ function validRevision(value: string) {
   return !value || (knownId(value) && mask(value) === value && !isPrivate(value));
 }
 
+const unique = (values: readonly unknown[]) => new Set(values).size === values.length;
 const text = v.string();
 const blank = v.optional(text, "");
 const list = v.optional(v.array(text), () => []);
@@ -33,6 +35,16 @@ const helper = v.pipe(
   v.regex(/^[a-zA-Z_$][a-zA-Z0-9_$*]{0,63}$/),
   v.check((pattern) => pattern.split("*").length <= 2),
 );
+const startupError = v.union([
+  required,
+  v.strictObject({
+    origin: v.pipe(
+      text,
+      v.check((s) => /^https?:\/\/[^/?#]+$/.test(s) && !!target(s)),
+    ),
+    message: required,
+  }),
+]);
 const appSchema = v.strictObject({
   base_url: text,
   allowed_hosts: list,
@@ -40,7 +52,7 @@ const appSchema = v.strictObject({
   ignore_noise: list,
   graphql_paths: v.optional(v.array(route), () => []),
   background_operations: v.optional(v.pipe(v.array(helper), v.maxLength(100)), () => []),
-  known_startup_errors: v.optional(v.pipe(v.array(required), v.maxLength(32)), () => []),
+  known_startup_errors: v.optional(v.pipe(v.array(startupError), v.maxLength(32)), () => []),
   revision: v.optional(v.pipe(text, v.check(validRevision)), ""),
 });
 const repo = v.strictObject({
@@ -174,9 +186,20 @@ const gitlab = v.strictObject({
   timeout_seconds: bounded([1, 60, 20]),
 });
 
-function unique(values: readonly unknown[]) {
-  return new Set(values).size === values.length;
+function mergePolicy(pol: v.InferOutput<typeof policy>, s: v.InferOutput<typeof standing> | null) {
+  return {
+    allow_writes: pol.allow_writes.length ? pol.allow_writes : s ? [...s.allow] : [],
+    scope: pol.scope || s?.agency || "",
+    role: pol.role || s?.role || "",
+  };
 }
+const optLabel = v.optional(
+  v.pipe(
+    text,
+    v.check((s) => !s || printable(s)),
+  ),
+  "",
+);
 const standing = v.pipe(
   v.strictObject({
     agency: v.optional(v.pipe(text, v.check(printable))),
@@ -186,21 +209,10 @@ const standing = v.pipe(
       v.minLength(1),
       v.check((items) => unique(items)),
     ),
-    role: v.optional(
-      v.pipe(
-        text,
-        v.check((role) => !role || printable(role)),
-      ),
-      "",
-    ),
+    role: optLabel,
   }),
   v.check(({ agency, scope }) => !!(agency ?? scope) && (!agency || !scope || agency === scope)),
   v.transform(({ agency, scope, allow, role }) => ({ agency: (agency ?? scope) as string, allow, role })),
-);
-const control = v.strictObject({ route, intent: required });
-const controls = v.pipe(
-  v.array(control),
-  v.check((items) => unique(items.map((c) => JSON.stringify(c)))),
 );
 const sensitiveFile = /secret|credential|password|token|private|keyfile|auth|environment/i;
 const knowledge = v.strictObject({
@@ -211,7 +223,7 @@ const knowledge = v.strictObject({
     v.regex(/^(?:[\w-]+\/)*[\w-]+\.json$/),
     v.check((s) => !sensitiveFile.test(s)),
   ),
-  purpose: v.picklist(["setting", "contract", "requirement", "observation", "link"]),
+  purpose: v.picklist(["requirement"]),
   revision: v.literal(1),
   source_repo: blank,
 });
@@ -254,6 +266,8 @@ const policy = v.strictObject({
     ),
     () => [],
   ),
+  scope: optLabel,
+  role: optLabel,
 });
 const settings = v.pipe(
   v.strictObject({
@@ -275,15 +289,16 @@ const settings = v.pipe(
     standing_approval: v.nullish(standing, null),
     policy: v.optional(policy, () => ({})),
     start_check: v.nullish(startCheck, null),
-    counted_controls: v.optional(controls, () => []),
     map: v.optional(map, () => ({})),
   }),
   v.check(
     ({ target_agency, target_scope }) => !target_agency || !target_scope || target_agency === target_scope,
   ),
-  v.transform(({ target_agency, target_scope, ...rest }) => ({
+  v.transform(({ target_agency, target_scope, standing_approval, policy: pol, ...rest }) => ({
     ...rest,
     target_agency: target_agency ?? target_scope,
+    standing_approval,
+    policy: mergePolicy(pol, standing_approval),
   })),
 );
 type WorkspaceConfig = v.InferOutput<typeof settings>;
@@ -391,8 +406,17 @@ function validateApp(app: App) {
     throw problem(hostsHint);
 }
 
+const revisionHint = "Set app.revision to a known, non-sensitive application revision ID";
 export function isProductionUrl(url: string) {
-  return /prod(?:uction)?(?:[^a-z]|$)/i.test(url);
+  try {
+    const { hostname, pathname } = new URL(url);
+    const host = hostname.toLowerCase();
+    if (/(?:^|\.)(?:staging|stage|dev|sandbox|qa|uat|preview|local|localhost)(?:\.|$)/.test(host))
+      return false;
+    return /(?:^|[.-])prod(?:uction)?(?:$|[.-])/.test(host) || /^\/prod(?:uction)?(?:\/|$)/i.test(pathname);
+  } catch {
+    return /(?:^|[./-])prod(?:uction)?(?:$|[./-])/i.test(url);
+  }
 }
 
 function signingIn(app: App, value: string) {

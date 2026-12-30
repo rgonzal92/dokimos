@@ -68,7 +68,6 @@ export function computeCounts(
 export function isInconclusive({ results }: Evaluation, counts: ReportCounts) {
   if (counts.failed || !counts.blocked) return false;
   const unique = uniqueResults(results);
-  if (unique.some((r) => !r.attempts.length)) return false;
   return unique.some((r) => {
     if (r.verdict !== "BLOCKED") return false;
     const latest = r.attempts.at(-1);

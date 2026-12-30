@@ -93,25 +93,22 @@ a failed landing, HTTP errors (including 401 or 503 in `errors_observed`), a non
 `evidence.http` count or an application error, even if the browser call succeeded.
 
 VALID means the live check found no sign-in failure. It proves no identity or permission.
-After login, reset, recovery, reconnect or a switch, check the account and Agency in the current tab.
+After login, reset, recovery, reconnect or a switch, check the account and configured scope in the current tab.
 
 **Account** — Verify the visible signed-in account. On public content, a sign-in prompt,
 unclear identity or disagreement with the check, stop as BLOCKED for personal correction.
 Keep details local.
 
-**Agency** — Verify the active selection. For standalone login or a masked preflight value,
-check the root `target_agency` in `.dokimos/config.toml`. If configured, compare it with
-the exact visible Agency. Stop on conflicting expectations. A unique visible match needs
-no Agency question in either browser mode.
+**Scope / Context** — For multi-tenant apps with `target_scope` (or legacy `target_agency`) or
+`[start_check.context_markers]` configured in `.dokimos/config.toml`, compare the configured
+value against the exact visible marker. Skip scope checks for single-tenant apps with no scope
+marker configured. Stop on conflicting expectations. A unique visible match needs no scope
+question in either browser mode.
 
-In default mode with Standing Approval verify `[standing_approval].agency` against the
-Info-only Check. Only this approval permits switching to its unique visible Agency without
-another question. Shared Browser ignores Standing Approval.
+Otherwise ask for the intended scope only when the app is multi-tenant and no target was supplied.
+On mismatch stop for personal correction or ask for one exact visible switch. The target alone
+never authorizes switching or any Live Effect.
 
-Otherwise ask for the intended Agency only if no target was supplied. On mismatch stop
-for personal correction or ask for one exact visible switch. The target alone never
-authorizes switching or any Live Effect.
-
-Re-read independently after any switch and confirm the Agency. Stop as BLOCKED for a missing,
+Re-read independently after any switch and confirm the scope. Stop as BLOCKED for a missing,
 duplicated or uncertain choice or conflicting approval. Never replay or count-match selection.
 An Intent Locator proves no identity. Keep IDs local.

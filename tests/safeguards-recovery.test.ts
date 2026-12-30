@@ -8,11 +8,13 @@ import { gzipSync } from "node:zlib";
 import { expect, onTestFinished, test } from "vitest";
 import { Approvals, type Preparation } from "../src/browser/approval.ts";
 import { loadConfig } from "../src/core/config.ts";
-import { isWorkspaceTrusted } from "../src/core/files.ts";
+import { isWorkspaceTrusted, trustWorkspace } from "../src/core/files.ts";
 import { readbackCheck } from "../src/core/readback.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { isOwnedRecord, markCleanedUp, ownedRecords, recordCreated } from "../src/store/records.ts";
+import { prepareBatch, record, startRun } from "../src/store/report.ts";
 import { runOp } from "../src/surface/ops.ts";
+import { report } from "../src/surface/report/index.ts";
 import { ticket } from "../src/surface/ticket.ts";
 
 function setupWorkspace(configText: string) {
@@ -147,6 +149,26 @@ test("created_records tracks ownership and leaves a second user's concurrent mod
   const missingVersion = markCleanedUp(db, { run_id: "run1", record_id: "tickets/9919", now: 2100 });
   expect(missingVersion).toMatchObject({ cleaned: false, conflict: true });
 
+  recordCreated(db, {
+    run_id: "run1",
+    record_id: "tickets/empty-ver",
+    endpoint: "/api/tickets/empty-ver",
+    version: "",
+    operation: "op-create",
+    created_ms: 1001,
+  });
+  const emptyStored = markCleanedUp(db, {
+    run_id: "run1",
+    record_id: "tickets/empty-ver",
+    current_version: "v1",
+    now: 2200,
+  });
+  expect(emptyStored).toMatchObject({
+    cleaned: false,
+    conflict: true,
+    reason: expect.stringMatching(/Stored record version missing/),
+  });
+
   const matched = markCleanedUp(db, {
     run_id: "run1",
     record_id: "tickets/9919",
@@ -232,10 +254,10 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
   expect(trustedAttach).not.toContain("Attachment access disabled");
   expect(trustedAttach).toContain("QA-1 attachment 42.");
 
-  expect(
-    await runOp("records", ["run1", "--add", "rec-cli", "--endpoint", "/api/x", "--version", "v1"], root),
-  ).toContain("Recorded owned record");
-  expect(await runOp("records", ["run1"], root)).toContain("rec-cli");
+  await expect(
+    runOp("records", ["run1", "--add", "rec-cli", "--endpoint", "/api/x", "--version", "v1"], root),
+  ).rejects.toThrow();
+  expect(await runOp("records", ["run1"], root)).not.toContain("rec-cli");
   expect(await runOp("fact", ["save", "--route", "/x", "--summary", "Verified"], root)).toContain(
     "Saved fact",
   );
@@ -288,7 +310,7 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
     ["#ver", "v7"],
     ["#rcpt", "init"],
   ]);
-  expect(trusted.markers(versionCas, true)).toEqual([
+  expect(trusted.markers(versionCas, true, "v8")).toEqual([
     ["#setting", "Offline threshold"],
     ["#value", "30 min"],
     ["#ver", "v8"],
@@ -306,4 +328,235 @@ test("Guard requires confirmation on workspaces.trust edits", () => {
   expect(JSON.parse(proc.stdout).hookSpecificOutput).toMatchObject({
     permissionDecision: "ask",
   });
+});
+
+test("report --record enforces ownership for cleanup_owned and 3-state interruption never replays uncertain writes", async () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), "phase1-int-home-"));
+  const priorHome = process.env.HOME;
+  process.env.HOME = fakeHome;
+  onTestFinished(() => {
+    process.env.HOME = priorHome;
+    rmSync(fakeHome, { recursive: true, force: true });
+  });
+
+  let savedOnServer = false;
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ id: "rec-own", saved: savedOnServer, version: "v1" }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  onTestFinished(() => {
+    server.close();
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Missing port");
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  const { root, cfgPath, db } = setupWorkspace(
+    `[app]\nbase_url="${base}"\nrevision="rev-1"\n[policy]\nallow_writes=["create","save","cleanup_owned"]\n`,
+  );
+  trustWorkspace(root);
+
+  startRun(
+    db,
+    "run-own",
+    {
+      kind: "start",
+      command: "test",
+      ticket: "QA-90",
+      criteria: ["Create and delete owned record safely"],
+      pages: ["/tickets"],
+      cases: [
+        {
+          id: "C1",
+          intent: "CHECK BEHAVIOR",
+          criteria: ["Create and delete owned record safely"],
+          pages: ["/tickets"],
+          prerequisites: [],
+        },
+      ],
+      selected: ["C1"],
+    },
+    root,
+  );
+  const deletePrep = {
+    route: "/tickets",
+    account: ["#acct", "tester"],
+    agency: ["#agency", "North"],
+    role: ["#role", "QA"],
+    ready: ["h1", "Tickets"],
+    identity: ["#id", "Draft 99"],
+    state: ["#state", "Active"],
+    prepare: {
+      designation: "user",
+      record: "rec-own",
+      effects: ["delete"],
+      button: "Delete",
+      after: "Deleted",
+      cleanup: "none",
+    },
+  };
+  await expect(
+    report(
+      [
+        "run-own",
+        "--record",
+        JSON.stringify([
+          {
+            kind: "decision",
+            case: "C1",
+            attempt: 1,
+            rule: "Preparation",
+            note: "Attempt deleting unowned record",
+            expected: "Deleted",
+            source: "User this run",
+            authorized: true,
+            verified: true,
+            live: deletePrep,
+          },
+          {
+            kind: "batch",
+            case: "C1",
+            attempt: 1,
+            revision: "rev-1",
+            record: "rec-own",
+            snapshot_id: "s1",
+            row: "s1:e2",
+          },
+        ]),
+      ],
+      "",
+      root,
+    ),
+  ).rejects.toThrow(/Personal approval required/);
+
+  recordCreated(db, {
+    run_id: "run-own",
+    record_id: "rec-own",
+    endpoint: "/tickets",
+    version: "v1",
+    operation: "create",
+    created_ms: 100,
+  });
+  const ownedBatch = await report(
+    [
+      "run-own",
+      "--record",
+      JSON.stringify([
+        {
+          kind: "decision",
+          case: "C1",
+          attempt: 1,
+          rule: "Preparation",
+          note: "Delete owned record",
+          expected: "Deleted",
+          source: "User this run",
+          authorized: true,
+          verified: true,
+          live: deletePrep,
+        },
+        {
+          kind: "batch",
+          case: "C1",
+          attempt: 1,
+          revision: "rev-1",
+          record: "rec-own",
+          snapshot_id: "s1",
+          row: "s1:e2",
+        },
+      ]),
+    ],
+    "",
+    root,
+  );
+  expect(ownedBatch).toMatch(/^b\.[a-f0-9]{12}\.run-own$/);
+
+  // State 1 (before dispatch): refusal without claim lets the run issue a fresh attempt.
+  const b1 = record(
+    db,
+    "run-own",
+    [
+      {
+        kind: "decision",
+        case: "C1",
+        attempt: 2,
+        rule: "Current",
+        note: "Preflight failed before dispatch",
+        expected: "Saved",
+        source: "User this run",
+        authorized: true,
+        verified: true,
+      },
+      { kind: "batch", case: "C1", attempt: 2, revision: "rev-1", record: "rec-retry" },
+    ],
+    { workspace: root },
+  ).batch;
+  prepareBatch(db, root, b1).refusal(
+    {
+      ok: false,
+      steps_completed: 0,
+      current_url: `${base}/tickets`,
+      matched_route: "/tickets",
+      query_keys: [],
+      evidence: {},
+      errors_observed: [],
+      screenshot_path: null,
+      eval_results: [],
+      healed_locators: [],
+      cache: [],
+      auth_expired: false,
+      error: "preflight blocked",
+    },
+    "preflight",
+    ["click"],
+  );
+  // State 3 (claimed, server committed, client crashed before observe): record is locked against replay,
+  // and readbackCheck reconciles actual server state safely without replaying the write.
+  const b2 = record(
+    db,
+    "run-own",
+    [
+      {
+        kind: "decision",
+        case: "C1",
+        attempt: 3,
+        rule: "Current",
+        note: "Dispatch write that disconnects after server commit",
+        expected: "Saved",
+        source: "User this run",
+        authorized: true,
+        verified: true,
+      },
+      { kind: "batch", case: "C1", attempt: 3, revision: "rev-1", record: "rec-retry" },
+    ],
+    { workspace: root },
+  ).batch;
+  expect(prepareBatch(db, root, b2).claim(["click"])).toBe(true);
+  savedOnServer = true;
+  expect(() =>
+    record(
+      db,
+      "run-own",
+      [
+        {
+          kind: "decision",
+          case: "C1",
+          attempt: 4,
+          rule: "Current",
+          note: "Unsafe blind replay",
+          expected: "Saved",
+          source: "User this run",
+          authorized: true,
+          verified: true,
+        },
+        { kind: "batch", case: "C1", attempt: 4, revision: "rev-1", record: "rec-retry" },
+      ],
+      { workspace: root },
+    ),
+  ).toThrow(/Record locked by an uncertain action\. Never replay\./);
+  const reconciled = await readbackCheck(`${base}/api/rec-own`, loadConfig(cfgPath).app, {
+    expectedContext: '"saved":true',
+  });
+  expect(reconciled.ok).toBe(true);
 });

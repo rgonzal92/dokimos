@@ -1,10 +1,9 @@
 import { hash } from "node:crypto";
 import type { ElementHandle, FrameLocator, Locator, Page } from "playwright-core";
-import { requireApproval } from "../../core/files.ts";
 import { captureStep, type JourneyStep, safeLabel } from "../../core/journey.ts";
 import type { Locator as Saved } from "../../core/models.ts";
 import { observedPrefix } from "../../core/operations.ts";
-import { fence, mask, sourceLocator } from "../../core/sanitize.ts";
+import { mask, sourceLocator } from "../../core/sanitize.ts";
 import * as nav from "../../store/navigation.ts";
 import { pageAddress } from "../_capture.ts";
 import type { MapDb as Database, Step } from "../types.ts";
@@ -13,14 +12,13 @@ import { framePath, ownerChain } from "./_frame-path.ts";
 import { attributes, learn, rows } from "./_learn.ts";
 import { type Refs, ref } from "./_snapshot.ts";
 import type { Tree } from "./_tree.ts";
-import { type Config, type Options, type StepObservation, UiError } from "./_types.ts";
-import { absent, identity, named } from "./_validate.ts";
+import { type Config, type StepObservation, UiError } from "./_types.ts";
+import { absent, identity, isDynamicCounter, named, numbered } from "./_validate.ts";
 
 type Root = Page | FrameLocator | Locator;
 type Role = Parameters<Locator["getByRole"]>[0];
 export const fields = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]";
 const key = (route: string | null, target: string) => JSON.stringify([route, target]);
-const numbered = /^[0-9]+\s+/;
 const owner =
   "xpath=ancestor-or-self::*[self::button or self::a or self::input or self::select or self::textarea or @role][1]";
 type Detail = { role: string; name: string };
@@ -92,7 +90,7 @@ async function candidates(root: Root, cached: Saved, step: Step) {
   let label: Locator | undefined;
   if (test) all.push(root.getByTestId(test));
   if (role && name) {
-    if (step.op === "click" && role === "button" && numbered.test(name)) {
+    if (step.op === "click" && role === "button" && isDynamicCounter(name) && (test || selector)) {
       const tail = name.replace(numbered, "").replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
       label = root.getByRole("button", { name: new RegExp(`${numbered.source + tail}$`) });
     } else label = await explicit(root, `role:${role}:${name}`, step);
@@ -188,15 +186,13 @@ export class Controls {
   readonly #refs: Refs;
   readonly #db: Database;
   readonly #cfg: Config;
-  readonly #options: Options;
   readonly #pending = new Map<string, Saved>();
   readonly #steps: () => Step[];
-  constructor(refs: Refs, db: Database, cfg: Config, options: Options, steps: () => Step[]) {
+  constructor(refs: Refs, db: Database, cfg: Config, steps: () => Step[]) {
     this.#steps = steps;
     this.#refs = refs;
     this.#db = db;
     this.#cfg = cfg;
-    this.#options = options;
     this.#page = refs.page;
   }
   location() {
@@ -341,12 +337,9 @@ export class Controls {
     const actual = await element.evaluate(attributes, rows);
     if (actual.row) return missing();
     const chosen = cached?.intent ?? step.save_as;
-    const configured = this.#options
-      .config()
-      .counted_controls.some((r) => r.route === route && r.intent === chosen);
     const role = cached?.aria_role ?? info?.role ?? "";
     const name = cached?.aria_name ?? info?.name ?? "";
-    const counted = configured || actual.counted || (role === "button" && numbered.test(name));
+    const counted = actual.counted || (role === "button" && isDynamicCounter(name));
     if (!counted && cached && exact)
       return { ...(await this.#reuse(element, cached, chain, frame)), exact: true };
     const anchor = learn(id, chain, actual, role, name, chosen);
@@ -354,9 +347,9 @@ export class Controls {
     if (counted) {
       if (!anchor.area) anchor.area = (await area(element)) ?? undefined;
       const structural = !actual.row && (!!anchor.test_id || (!!anchor.area && !!anchor.stable_selector));
-      if (step.op !== "click" || !route || !(configured || structural))
-        throw new UiError("Counted reuse requires a configured button and stable ID.");
-      return { ...(await this.#approve(element, anchor, route, structural)), cached, frame };
+      if (step.op !== "click" || !route || !structural)
+        throw new UiError("Counted reuse requires a stable structural ID.");
+      return { ...(await this.#approve(element, anchor)), cached, frame };
     }
     return { element, cached, anchor, frame };
   }
@@ -375,9 +368,8 @@ export class Controls {
     });
     return { element: element.and(label), cached, anchor, frame };
   }
-  async #approve(element: Locator, anchor: Saved, route: string, structural = false) {
+  async #approve(element: Locator, anchor: Saved) {
     if (!anchor.test_id && !anchor.stable_selector) throw new UiError("Counted reuse requires a stable ID.");
-    const { protocol, host } = new URL(this.#page.url());
     const info = await describe(this.#page, element);
     if (info?.role !== "button" || !numbered.test(info.name) || !identity(info.name))
       throw new UiError("Cannot verify counted button.");
@@ -390,18 +382,6 @@ export class Controls {
       target: null,
     });
     if ((await exact.count()) !== 1) throw new UiError("Ambiguous counted button.");
-    if (!structural) {
-      try {
-        requireApproval(
-          [[protocol.slice(0, -1), host], route, { ...approved, page_id: 0, aria_name: name }],
-          fence(`${route} / ${anchor.intent} (${info.name})`),
-        );
-      } catch (error) {
-        if (error instanceof Error && /^(Use an owner-only|Personal approval required)/.test(error.message))
-          throw new UiError(error.message);
-        throw error;
-      }
-    }
     return { anchor: approved, element: exact };
   }
   async #observed(step: Step, node: ElementHandle<Element>, page: number) {

@@ -4,7 +4,7 @@ type Api = { method: string; path: string; status: number; requires: string };
 
 function publicPath(path: string) {
   return (
-    /^\/[a-z][a-z_-]{0,39}(?:\/(?:[a-z][a-z_-]{0,39}|:id)){0,5}$/i.test(path) &&
+    /^\/[a-z][a-z0-9_-]{0,39}(?:\/(?:[a-z][a-z0-9_-]{0,39}|:id)){0,5}$/i.test(path) &&
     path.split(":id").length <= 2 &&
     !isPrivate(path)
   );

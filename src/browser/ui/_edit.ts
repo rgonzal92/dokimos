@@ -244,7 +244,7 @@ export async function choose(
 }
 type Probe = { frame: Frame; probe: JSHandle };
 const sensitiveField =
-  "password|credential|secret|cookie|token|api.?key|session.?id|bearer|one.time|cc-|card|security.code|passcode|pin|otp|ssn|[0-9]{6,}|[0-9a-f]{16,}";
+  "\\b(?:password|credential|secret|cookie|token|api.?key|session.?id|bearer|one.time|security.code|passcode|pin|otp|ssn|cvv|credit.?card|card.?number)\\b|\\bcc-|[0-9]{6,}|[0-9a-f]{16,}";
 const validityWindowMs = 1500;
 const invalidFieldError = "UI check unavailable. Check a non-sensitive form field.";
 

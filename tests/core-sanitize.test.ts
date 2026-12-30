@@ -102,6 +102,10 @@ test("withhold unsafe IDs, route patterns and source controls", () => {
     stable_selector: null,
   });
   expect(sourceLocator("", "button", "Add item", "")).toMatchObject({ intent: "button_add_item" });
+  expect(sourceLocator("days-7", "button", "7 Days", "")).toMatchObject({
+    intent: "days_7",
+    aria_name: "7 Days",
+  });
   expect(sourceLocator("", "button", "3 Pending", "")).toBeNull();
   expect(sourceLocator("token", "button", "View", "")).toBeNull();
 });

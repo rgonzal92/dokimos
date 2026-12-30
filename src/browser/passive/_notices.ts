@@ -1,20 +1,13 @@
 import { hash } from "node:crypto";
 import type { ConsoleMessage, Frame, Page, Request } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
-import { readAllowlist } from "../../core/files.ts";
+import { isWorkspaceTrusted } from "../../core/files.ts";
 import type { Detail, Events } from "./_events.ts";
 import { bounded } from "./_health.ts";
 
 type App = ReturnType<typeof loadConfig>["app"];
 function digest(...args: unknown[]) {
   return hash("sha256", JSON.stringify(args));
-}
-function granted(key: string) {
-  try {
-    return readAllowlist("console.allow").has(key);
-  } catch {
-    return false;
-  }
 }
 async function exact(msg: ConsoleMessage, app: App) {
   const [first, ...rest] = msg.args();
@@ -37,13 +30,25 @@ async function exact(msg: ConsoleMessage, app: App) {
 export class Notices {
   readonly #page: Page;
   readonly #app: App;
+  readonly #workspace: string;
   #load = "";
   readonly #pending = new Set<Promise<void>>();
   #seen = 0;
-  constructor(page: Page, app: App) {
+  constructor(page: Page, app: App, workspace = "") {
     this.#page = page;
     this.#app = app;
+    this.#workspace = workspace;
     page.on("request", this.#start).on("framenavigated", this.#navigation);
+  }
+  #known(origin: string, text: string) {
+    if (!this.#app.known_startup_errors.length || !this.#workspace || !isWorkspaceTrusted(this.#workspace))
+      return false;
+    const base = new URL(this.#app.base_url).origin;
+    return this.#app.known_startup_errors.some((entry) =>
+      typeof entry === "string"
+        ? origin === base && entry === text
+        : entry.origin === origin && entry.message === text,
+    );
   }
   step(op: string) {
     if (this.#load === "over") return;
@@ -86,7 +91,7 @@ export class Notices {
         const script = new URL(source);
         const key = digest("startup notice", origin, script.origin + script.pathname, text);
         row.grant = digest(key, shape);
-        if (this.#app.known_startup_errors.includes(text) || granted(row.grant)) events.approve(row);
+        if (this.#known(origin, text)) events.approve(row);
       })
       .catch(() => {})
       .finally(() => this.#pending.delete(pending));

@@ -19,6 +19,7 @@ import {
 import { fetchVersions } from "../../gitlab/client.ts";
 import { criteriaConfigured, readTicket } from "../../jira/client.ts";
 import { type connectLedger, runLedger, write } from "../../store/db.ts";
+import { isOwnedRecord } from "../../store/records.ts";
 import { evaluateRun, finishRun, record, startRun } from "../../store/report.ts";
 import { environment, type Options } from "../../store/report-admission.ts";
 
@@ -43,7 +44,7 @@ export function snapshot(
   if (!jira) return emptyTicket("unavailable");
   if (!start.ticket || !criteriaConfigured(start.ticket, jira)) return emptyTicket("skipped");
   try {
-    return ticketSnapshot(start.criteria, readTicket(start.ticket, jira, undefined, { run }));
+    return ticketSnapshot(start.criteria, readTicket(start.ticket, jira, undefined, { run, workspace }));
   } catch {
     return emptyTicket("unavailable");
   }
@@ -120,12 +121,16 @@ export function startPlan(data: unknown, context: ReturnType<typeof startContext
 export function completedCases({ results }: ReturnType<typeof evaluateRun>) {
   return results.filter((r) => r.verdict !== "BLOCKED").map((r) => r.c);
 }
-function options(workspace: string, rollout: boolean): Options {
+function options(db: Database, workspace: string, rollout: boolean): Options {
   return {
     workspace,
     ticket: (start) => snapshot(workspace, start),
     history: rollout ? history(settings(workspace)) : undefined,
-    authorize: authorizer(workspace, () => environment(workspace)),
+    authorize: authorizer(
+      workspace,
+      () => environment(workspace),
+      (runId, recordId) => !!isOwnedRecord(db, runId, recordId),
+    ),
   };
 }
 function explain(notice?: JiraNotice) {
@@ -151,10 +156,10 @@ function explain(notice?: JiraNotice) {
     : warning;
 }
 function append(db: Database, run: string, data: unknown, workspace: string, services: StartServices) {
-  const group = inputs(data),
-    e = group[0];
-  ensure(e, "Missing report entry.");
-  if (e.kind === "start") {
+  const first = Array.isArray(data) ? data[0] : data;
+  if (first && typeof first === "object" && (first as { kind?: unknown }).kind === "start") {
+    const [e] = inputs(data);
+    ensure(e?.kind === "start", "Missing report entry.");
     checkHuntScope(e);
     const { opened: start, evidence } = startPlan(e, startContext(workspace, services))(db, run);
     const n = start.selected.length;
@@ -163,9 +168,16 @@ function append(db: Database, run: string, data: unknown, workspace: string, ser
       explain(jiraNotice(evidence, start))
     );
   }
-  ensure(e.kind !== "deployment" || e.reason !== "start", "Use deployment change or resume after the start.");
-  const { batch, entry, jira_notice } = record(db, run, data, options(workspace, e.kind === "deployment"));
+  const rollout = !!first && typeof first === "object" && (first as { kind?: unknown }).kind === "deployment";
+  if (rollout)
+    ensure(
+      (first as { reason?: unknown }).reason !== "start",
+      "Use deployment change or resume after the start.",
+    );
+  const { batch, entry, jira_notice, group } = record(db, run, data, options(db, workspace, rollout));
   if (batch) return batch;
+  const e = group[0];
+  ensure(e, "Missing report entry.");
   if (group.length > 1)
     return `Recorded ${group.length} reviews (entries ${entry - group.length + 1}–${entry}).`;
   const detail = "case" in e ? ` for ${e.case} attempt ${e.attempt}` : "";

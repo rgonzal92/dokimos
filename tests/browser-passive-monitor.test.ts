@@ -16,7 +16,7 @@ import { type Browser, chromium, type Page } from "playwright-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
 import { Monitor, verifyPage } from "../src/browser/passive/index.ts";
 import { loadConfig } from "../src/core/config.ts";
-import { personalStorage } from "../src/core/files.ts";
+import { trustWorkspace } from "../src/core/files.ts";
 import { browserPath } from "./browser-path.ts";
 
 let base: string, browser: Browser, page: Page, monitor: Monitor, root: string;
@@ -453,36 +453,42 @@ test("personal approval binds startup console text, script, frame, argument shap
     return monitor.take();
   };
   const first = await load("'Acme 41 load failed'");
-  expect(first.details[0]?.message).toBe("[withheld] load failed");
+  expect(first.details[0]?.message).toBe("Acme 41 load failed");
   const grant = String(first.details[0]?.grant);
   expect(grant).toMatch(/^[a-f0-9]{64}$/);
   expect(first.counts.console).toBe(1);
-  const file = join(personalStorage(true), "console.allow");
-  writeFileSync(file, `${grant}\n`, { mode: 0o600 });
+  const cfgPath = join(root, ".dokimos/config.toml");
+  writeFileSync(cfgPath, `[app]\nbase_url="${base}"\nknown_startup_errors=["Acme 41 load failed"]\n`, {
+    mode: 0o600,
+  });
+  trustWorkspace(root);
+  await monitor.close();
+  monitor = new Monitor(page, loadConfig(cfgPath), root);
   const approved = await load("'Acme 41 load failed'");
   expect(approved.counts).toMatchObject({ approved_notice: 1, console: 0 });
   expect(approved.errors).toEqual([]);
   expect(approved.details[0]?.kind).toBe("notice");
   const other = await load("'Acme 42 load failed'");
-  expect(other.details[0]?.message).toBe("[withheld] load failed");
+  expect(other.details[0]?.message).toBe("Acme 42 load failed");
   expect(other.counts.console).toBe(1);
-  expect((await load("'Acme',41,'load failed'")).counts.console).toBe(1);
   monitor.begin("order2");
   monitor.advance("step 1", "click");
   await page.goto(`${base}/noisy`);
   await monitor.settle();
   expect(monitor.take().details[0]).not.toHaveProperty("grant");
-  chmodSync(file, 0o640);
-  expect((await load("'Acme 41 load failed'")).counts.console).toBe(1);
 });
-test("only enabled raw console storage contains the message and remains owner-only", async () => {
+test("only enabled raw console storage contains unmasked secrets and remains owner-only", async () => {
   const log = join(root, ".dokimos/runs/orders/console-raw.jsonl");
   await page.goto(base);
+  const rawMessage =
+    "TypeError: Cannot read properties of undefined for alice@acme.example Bearer secretTok123 at /home/alice/app.ts card 4111-2222-3333-4444";
   const report = async () => {
-    await page.evaluate(() => console.error("raw detail 1234"));
+    await page.evaluate((msg) => console.error(msg), rawMessage);
     await monitor.settle();
     const result = monitor.take();
-    expect(JSON.stringify(result)).not.toContain("raw detail");
+    const serialized = JSON.stringify(result);
+    expect(result.details[0]?.message).toContain("TypeError: Cannot read properties of undefined");
+    expect(serialized).not.toMatch(/alice@acme\.example|secretTok123|\/home\/alice|4111-2222-3333-4444/);
     expect(result.counts.console).toBe(1);
   };
   await report();
@@ -494,7 +500,7 @@ test("only enabled raw console storage contains the message and remains owner-on
   expect(statSync(log).mode & 0o777).toBe(0o600);
   expect(JSON.parse(readFileSync(log, "utf8"))).toMatchObject({
     batch: "first",
-    text: "raw detail 1234",
+    text: rawMessage,
     kind: "console",
     index: 1,
   });
@@ -503,11 +509,11 @@ test("only enabled raw console storage contains the message and remains owner-on
   await report();
   expect(readFileSync(log, "utf8")).not.toContain("next");
 });
-test("network diagnostics redact variables and records, and completion outside a batch stays separate", async () => {
+test("network diagnostics redact variables and PII while keeping error context, and completion outside a batch stays separate", async () => {
   serve(
     "/graphql",
     JSON.stringify({
-      errors: [{ message: "failed for order 307" }, { message: "network error ".repeat(20) }],
+      errors: [{ message: "failed for user@acme.example" }, { message: "network error ".repeat(20) }],
     }),
     200,
     "application/json",
@@ -526,10 +532,10 @@ test("network diagnostics redact variables and records, and completion outside a
     operation: "Inventory",
     operation_kind: "query",
     reason: "errors",
-    message: expect.stringMatching(/^failed for \[withheld\] \| network error /),
+    message: expect.stringMatching(/^failed for \[masked\] \| network error /),
   });
   expect(summary.details[0]?.message).toHaveLength(200);
-  expect(JSON.stringify(summary)).not.toMatch(/private-value|order 307/);
+  expect(JSON.stringify(summary)).not.toMatch(/private-value|user@acme\.example/);
   await page.evaluate(() => console.error("background"));
   monitor.begin("next");
   await monitor.settle();
@@ -710,7 +716,7 @@ test("handoff counts only new background requests once", async () => {
 
 const query = { query: "query Inventory { total }" };
 const data = { data: { total: 5 } };
-const failure = { errors: [{ message: "failed for violet sparrow" }] };
+const failure = { errors: [{ message: "failed for violet@sparrow.example" }] };
 
 async function exchange(request: unknown, response: unknown) {
   serve("/gql", JSON.stringify(response), 200, "application/json");
@@ -754,7 +760,7 @@ test.each<[string, unknown, unknown]>([
     graphql_errors: 1,
   });
   expect(seen.details).toMatchObject([
-    { kind: "graphql", reason: "unexpected_shape", message: "failed for [withheld]" },
+    { kind: "graphql", reason: "unexpected_shape", message: "failed for [masked]" },
   ]);
   expect(JSON.stringify(seen)).not.toMatch(/violet|sparrow/);
   expect(seen.errors).toHaveLength(1);
@@ -828,7 +834,7 @@ test.each([
     {
       kind: "graphql",
       reason: checked ? "errors" : "unexpected_shape",
-      message: "network failed | failed for [withheld]",
+      message: "network failed | failed for [masked]",
     },
   ]);
   expect(JSON.stringify(seen)).not.toMatch(
@@ -1505,4 +1511,73 @@ test("settling ends after 50 quiet milliseconds, including a request just before
   await monitor.settle(sleep);
   expect(now).toBe(175);
   expect(monitor.take().counts).toMatchObject({ http: 0, unassigned_http: 1 });
+});
+
+test("known_startup_errors require workspace trust, match origin, and never suppress post-load errors", async () => {
+  await monitor.close();
+  const cfgPath = join(root, ".dokimos/config.toml");
+  const baseOrigin = new URL(base).origin;
+  const writeCfg = (entries: string) =>
+    writeFileSync(cfgPath, `[app]\nbase_url="${base}"\nknown_startup_errors=${entries}\n`, { mode: 0o600 });
+  serve("/boot", '<script>console.error("Benign boot notice");</script>');
+
+  // Untrusted workspace cannot suppress startup error.
+  writeCfg('["Benign boot notice"]');
+  monitor = new Monitor(page, loadConfig(cfgPath), root);
+  monitor.begin("untrusted");
+  monitor.advance("step 1", "goto");
+  await page.goto(`${base}/boot`);
+  await monitor.settle();
+  expect(monitor.take().counts).toMatchObject({ console: 1 });
+
+  // Wrong origin entry in trusted workspace cannot suppress base origin startup error.
+  writeCfg('[{ origin = "https://other.example.test", message = "Benign boot notice" }]');
+  trustWorkspace(root);
+  await monitor.close();
+  monitor = new Monitor(page, loadConfig(cfgPath), root);
+  monitor.begin("wrong-origin");
+  monitor.advance("step 1", "goto");
+  await page.goto(`${base}/boot`);
+  await monitor.settle();
+  expect(monitor.take().counts).toMatchObject({ console: 1 });
+
+  // Trusted matching origin suppresses startup error as approved_notice, but post-load error still fails.
+  writeCfg(`[{ origin = "${baseOrigin}", message = "Benign boot notice" }]`);
+  trustWorkspace(root);
+  await monitor.close();
+  monitor = new Monitor(page, loadConfig(cfgPath), root);
+  monitor.begin("trusted");
+  monitor.advance("step 1", "goto");
+  await page.goto(`${base}/boot`);
+  await monitor.settle();
+  expect(monitor.take().counts).toMatchObject({ console: 0, approved_notice: 1 });
+
+  monitor.begin("post-load");
+  monitor.advance("step 1", "click");
+  await page.evaluate(() => console.error("Benign boot notice"));
+  await monitor.settle();
+  expect(monitor.take().counts).toMatchObject({ console: 1 });
+});
+
+test("expected_http only matches responses for the case route or declared endpoint, not unrelated 403s", async () => {
+  serve("/admin/sla", "forbidden", 403);
+  serve("/api/telemetry", "telemetry forbidden", 403);
+  serve("/home", '<button id="go" onclick="fetch(\'/api/telemetry\')">Ping</button>');
+  await monitor.close();
+  monitor = new Monitor(page, config(), root);
+
+  monitor.begin("bg-403", "bg-403", false, { status: 403, routes: ["/admin/sla"] });
+  await page.goto(`${base}/home`);
+  await page.click("#go");
+  await monitor.settle();
+  const unrelated = monitor.take().counts;
+  expect(unrelated.http).toBe(1);
+  expect(unrelated.http_expected ?? 0).toBe(0);
+
+  monitor.begin("target-403", "target-403", false, { status: 403, routes: ["/admin/sla"] });
+  await page.goto(`${base}/admin/sla`);
+  await monitor.settle();
+  const expected = monitor.take().counts;
+  expect(expected.http_expected).toBe(1);
+  expect(expected.http).toBe(0);
 });

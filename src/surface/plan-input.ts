@@ -48,7 +48,9 @@ export async function gather(
   plain = false,
   { cfg, key } = prepare(o),
 ) {
-  const ticket = key ? readTicket(key, cfg.jira, o.paste, { run: jira }) : undefined;
+  const ticket = key
+    ? readTicket(key, cfg.jira, o.paste, { run: jira, workspace: process.cwd() })
+    : undefined;
   const scope = targets(o, cfg, ticket);
   const synced = !o["no-sync"] && cfg.repos.length ? await refresh() : undefined;
   if (synced?.lines) scope.gaps.push(...synced.lines.slice(1));
@@ -215,14 +217,9 @@ export function intent(
   }
   const basis = `Inferred from Jira ${ticket.issuetype || "unknown type"} (${ticket.status || "unknown status"})`;
   if (!/^(bug|defect)$/i.test(ticket.issuetype)) return ["CHECK BEHAVIOR", basis];
-  const status = ticket.status.toLowerCase();
-  const resolved =
-    ticket.resolution ||
-    /^(?:(?:ready for |in )?(?:qa|test|testing|staging|review)|code review|resolved|done)$/.test(status);
   const tracked = cfg.gitlab.components.length > 0;
-  if (!resolved && !(tracked && fetchVersions(cfg).components.some((c) => c.links.includes(key)))) {
-    const open = /^(open|reopened|new|to do|backlog|in progress|in development)$/.test(status);
-    return [open ? "REPRODUCE" : "CHECK BEHAVIOR", basis];
-  }
-  return [tracked || cfg.app.revision ? "VERIFY FIX" : "CHECK BEHAVIOR", basis];
+  const deployed = tracked && fetchVersions(cfg).components.some((c) => c.links.includes(key));
+  if (ticket.resolution || deployed)
+    return [tracked || cfg.app.revision ? "VERIFY FIX" : "CHECK BEHAVIOR", basis];
+  return ["CHECK BEHAVIOR", basis];
 }

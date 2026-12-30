@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { syncMap } from "../src/codemap/sync.ts";
 import { loadConfig } from "../src/core/config.ts";
-import { personalStorage } from "../src/core/files.ts";
+import { trustWorkspace } from "../src/core/files.ts";
 import { declarations, publishDeclarations } from "../src/store/codemap/lookup-grants.ts";
 import { connectLedger } from "../src/store/db.ts";
 
@@ -57,7 +57,7 @@ revision=1`,
   const config = loadConfig(path);
   const item = declarations(workspace, config).entries[0];
   if (!item) throw new Error("Invalid QA fixture.");
-  writeFileSync(join(personalStorage(true), "knowledge.allow"), item.grant, { mode: 0o600 });
+  trustWorkspace(workspace);
   const db = connectLedger(join(dir, "ledger.db"));
   try {
     publishDeclarations(db, [item.row]);

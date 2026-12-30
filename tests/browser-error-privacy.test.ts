@@ -5,9 +5,9 @@ import { evaluateRun, readRun } from "../src/store/report.ts";
 import { recordedRun } from "./run-client.ts";
 
 const html = `<!doctype html><link rel=icon href="data:,">
-<script>console.error('failed for violet sparrow')</script>
-<script>throw new TypeError('failed for violet sparrow 5379 "load" network, retry')</script>
-<script>throw Object.assign(new Error('connection denied for orchid oak'), {name:'OrchidOak'})</script>
+<script>console.error('failed for violet@sparrow.example.test')</script>
+<script>throw new TypeError('failed for violet@sparrow.example.test Bearer secret5379 retry')</script>
+<script>throw Object.assign(new Error('connection denied at /home/orchid/app.ts'), {name:'OrchidOak'})</script>
 <script>fetch('/graphql', { method: 'POST', body: JSON.stringify([
   {query: 'query Items { count }'}, {query: 'query Stock { available }'}
 ]) })</script>`;
@@ -15,12 +15,15 @@ const html = `<!doctype html><link rel=icon href="data:,">
 const response = [
   {
     data: { count: null },
-    errors: [{ message: "failed for violet sparrow" }, { message: 'denied "error" for marigold' }],
+    errors: [
+      { message: "failed for violet@sparrow.example.test" },
+      { message: "denied for 4111-2222-3333-4444" },
+    ],
   },
   {
     errors: [
-      { message: "warning: network 5379" },
-      { message: "timeout at marigold" },
+      { message: "warning: network Bearer secret5379" },
+      { message: "timeout at /home/marigold/api.ts" },
       { message: "startup" },
     ],
   },
@@ -77,26 +80,28 @@ test.each([false, true])(
       counts,
       raw_console: raw,
       diagnostics: [
-        { kind: "console", message: "failed for [withheld]" },
-        { kind: "page", name: "TypeError", message: "failed for [withheld] retry" },
-        { kind: "page", name: "[withheld]", message: "connection denied for [withheld]" },
+        { kind: "console", message: "failed for [masked]" },
+        { kind: "page", name: "TypeError", message: "failed for [masked] [masked] retry" },
+        { kind: "page", name: "[withheld]", message: "connection denied at ~/app.ts" },
         {
           kind: "graphql",
           status: 200,
           reason: "errors",
           message:
-            "failed for [withheld] | denied [withheld] for [withheld] | [withheld] network [withheld] | timeout at [withheld]",
+            "failed for [masked] | denied for [masked] | warning: network [masked] | timeout at ~/api.ts",
         },
       ],
     });
-    expect(JSON.stringify([result, saved])).not.toMatch(/violet|sparrow|orchid|marigold|\b5379\b/i);
+    expect(JSON.stringify([result, saved])).not.toMatch(
+      /violet@sparrow|secret5379|\/home\/orchid|\/home\/marigold|4111-2222-3333-4444|OrchidOak/i,
+    );
     const log = join(workspace, ".dokimos/runs/trial/console-raw.jsonl");
     expect(existsSync(log)).toBe(raw);
     if (raw) {
       expect(statSync(log).mode & 0o777).toBe(0o600);
       expect(JSON.parse(readFileSync(log, "utf8"))).toMatchObject({
         kind: "console",
-        text: "failed for violet sparrow",
+        text: "failed for violet@sparrow.example.test",
       });
     }
   },

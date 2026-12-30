@@ -56,6 +56,14 @@ function packet({ pages, general, gaps }: Dossier) {
   const missing =
     pages.reduce((s, p) => s + p.details.omitted + p.details.findings.length, 0) - findings.length;
   if (missing) findings.unshift(`Gap: ${missing} active Findings omitted. Check Findings for these Pages.`);
+  const cachedFacts = pages.flatMap((p) =>
+    p.details.appFacts.map((f) => {
+      const meta = [f.role && `role=${f.role}`, f.build && `build=${f.build}`, f.source]
+        .filter(Boolean)
+        .join(", ");
+      return `${p.route} [cached observation] ${f.summary}${meta ? ` (${meta})` : ""}`;
+    }),
+  );
   const parts = [
     section("Touched Files", files, 400),
     section("Impacted Pages & Iframes (with sample URLs)", pages.flatMap(evidence), 3200),
@@ -63,6 +71,9 @@ function packet({ pages, general, gaps }: Dossier) {
     section("Candidate Rules by Page (Constraints, Conditions & Edge-Case Seeds)", rules, 5900),
     section("Rules and Prerequisites", [...access, ...general.map(factText)], 5900),
     section("Cached Locators (effects unknown)", controls, 1300),
+    ...(cachedFacts.length
+      ? [section("Cached Application Facts (observations only)", cachedFacts, 1600)]
+      : []),
     section("Known Open Findings", findings, 1400),
     section("Gaps", gaps, 2500),
   ];

@@ -133,7 +133,7 @@ import {
   sessionActivity,
   validateSaved,
 } from "../core/report/index.ts";
-import { type Options, supply, verifyClaim } from "./report-admission.ts";
+import { autoCarry, type Options, supply, verifyClaim } from "./report-admission.ts";
 
 type Result = NonNullable<v.InferOutput<typeof outcome>["result"]>;
 type Act = v.InferOutput<typeof act>;
@@ -181,9 +181,9 @@ export function importRun(db: Database, run: string, items: unknown[], link?: st
   });
 }
 export function record(db: Database, run: string, data: unknown, o: Options) {
-  const group = inputs(data);
   return write(db, () => {
     const events = saved(db, run);
+    const group = inputs(autoCarry(data, events, run));
     const options = { ...o, read: proofReader(o.workspace, run) };
     let batch = "";
     let jira_notice: JiraNotice | undefined;
@@ -202,7 +202,7 @@ export function record(db: Database, run: string, data: unknown, o: Options) {
       if (e.kind === "batch") batch = e.batch;
     }
     persist(db, run, events.slice(-group.length));
-    return { batch, entry: events.length, jira_notice };
+    return { batch, entry: events.length, jira_notice, group };
   });
 }
 function halt({ halted, steps_completed }: Result, ops: string[]) {
@@ -272,7 +272,7 @@ function reservation(
   const b = last;
   const { decision, proof: prior } = exact(s, b);
   const c = selected(s.start, b.case);
-  const { api, accessibility, pages, transition, expected_http } = c;
+  const { api, accessibility, pages, transition, expected_http, expected_http_path } = c;
   let began: Began | undefined;
   function check(ops: string[], cmd?: Act, address?: string) {
     verifyClaim(s, b, workspace, cmd);
@@ -348,6 +348,7 @@ function reservation(
     pages,
     transition,
     expected_http,
+    expected_http_path,
     initial: prior.length === 0,
     batch: b,
     decision,
