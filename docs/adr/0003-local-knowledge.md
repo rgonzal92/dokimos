@@ -1,5 +1,7 @@
 # 3. Keep code evidence in the source map
 
+> Current discovery uses the Source Map and scoped app facts. Reviewed Evidence Declarations were retired. Cached observations are contextual and can be invalidated by source changes.
+
 Status: Accepted
 
 ## Decision

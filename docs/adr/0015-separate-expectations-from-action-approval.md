@@ -1,5 +1,7 @@
 # 15. Separate expected results from permission to act
 
+> New runs use verified Jira criteria or explicit user expectations. Evidence Declarations and Ticket + Code no longer establish new expectations. Historical reports remain readable.
+
 Status: Accepted
 
 A ticket can say that saving an order sends a receipt. That describes the

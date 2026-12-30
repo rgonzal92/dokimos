@@ -1,5 +1,7 @@
 # 6. Keep approvals and private state outside the project folder
 
+> The current owner-only receipts are workspace trust and the effects receipt. Older knowledge, counted-control and console grant files below are historical.
+
 Status: Accepted
 
 The agent runs as the user and edits the project folder freely, so nothing that

@@ -1,5 +1,7 @@
 # 22. Keep independent API reads disabled
 
+> Independent browser API readback remains disabled. Verify status from passive evidence and use supported readback for independently confirmed saved values.
+
 Status: Accepted
 
 ## Decision

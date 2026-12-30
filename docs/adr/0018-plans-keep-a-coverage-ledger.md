@@ -1,5 +1,7 @@
 # 18. Saved plans keep a Coverage Ledger
 
+> Saved plans and run links remain in the private ledger. The fixed default batch caps and automatic Ticket + Code inference have been retired.
+
 Status: Accepted
 
 A Test Plan used to be Markdown that an agent wrote by hand. The agent copied

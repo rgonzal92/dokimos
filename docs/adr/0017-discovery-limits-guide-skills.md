@@ -1,5 +1,7 @@
 # 17. Discovery limits are workspace settings that guide the skills
 
+> Current guides use evidence needs and returned limits or cursors. Earlier per-guide excerpt budgets are historical guidance.
+
 Status: Accepted
 
 Planning skills look for users of shared code within a fixed budget. A

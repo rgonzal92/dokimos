@@ -1,5 +1,7 @@
 # 1. Keep browser state in the plugin connection
 
+> The connection still owns browser state. Run receipts bind actions to append-only journal entries. Static source lookup is separate from browser control.
+
 Status: Accepted
 
 ## Context

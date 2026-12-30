@@ -1,5 +1,7 @@
 # 8. Enforce read-only Jira and safe shell use with a hook, not prompts
 
+> Ticket reads are stateless. Longer documents and comment lists use the returned snapshot and page controls. Older discussion of session files and manual expiry is historical.
+
 Status: Accepted
 
 Skills say never to write to Jira, but a prompt rule alone can be ignored or
