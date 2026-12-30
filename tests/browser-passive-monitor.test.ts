@@ -533,16 +533,24 @@ test("network diagnostics redact variables and PII while keeping error context, 
   expect(monitor.take().counts).toMatchObject({ console: 0, unassigned_console: 1 });
 });
 const api = { method: "PATCH", path: "/api/orders/:id", status: 200 } as const;
-test("observes an API request for an opaque Page identifier", async () => {
+test.each([true, false])("binds an opaque API path after admission traffic, same record=%s", async (same) => {
   const path = "/v1.2/api/orders/ord_17";
+  const incidental = same ? path : "/v1.2/api/orders/ord_99";
   serve("/orders/ord_17", `<button onclick="fetch('${path}',{method:'PATCH'})">Save</button>`);
   serve(path, "saved");
+  serve(incidental, "available");
   await page.goto(`${base}/orders/ord_17`);
-  expect(
-    await monitor.observeApi({ ...api, path: "/v1.2/api/orders/:id" }, "/orders/:id", async () => {
+  const result = await monitor.observeApi(
+    { ...api, path: "/v1.2/api/orders/:id" },
+    async () => {
+      await page.evaluate(async (url) => (await fetch(url)).text(), incidental);
+      return "/orders/:id";
+    },
+    async () => {
       await page.getByRole("button", { name: "Save" }).click();
-    }),
-  ).toEqual({ status: 200 });
+    },
+  );
+  expect(result).toEqual(same ? { gap: "ambiguous" } : { status: 200 });
 });
 
 test.each([

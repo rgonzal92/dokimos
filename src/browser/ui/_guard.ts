@@ -9,6 +9,7 @@ import type { Control, Controls } from "./_control.ts";
 import {
   choose,
   Edits,
+  fill,
   fillSegments,
   observe,
   type Recipient,
@@ -444,15 +445,7 @@ export class Guard {
         (ch) => this.#refs.page.keyboard.type(ch),
         () => this.send(),
       );
-    else
-      await target.deliver(
-        true,
-        async () => {
-          this.send();
-          await target.node.fill(kind === "direct" ? value.trim() : value, { timeout: dispatchWindow });
-        },
-        kind === "text",
-      );
+    else await fill(target, value, kind === "direct", () => this.send());
     confirm?.(value);
     if (this.#recipient === target) await this.edits.remember(target.node, value);
   }

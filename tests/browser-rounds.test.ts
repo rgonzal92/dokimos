@@ -219,14 +219,11 @@ test("a refused call keeps activity that happened before it for the next batch",
   expect(shown.dialogs?.[0]).toContain("between calls alert dismissed: late");
 }, 30000);
 
-test("a refusal after a harmless 401 or inside a scope gives usable advice and keeps the snapshot_id", async () => {
+test("an incidental 401 keeps the Snapshot usable and a scoped refusal leaves the prior action intact", async () => {
   const { next } = await open();
   const clicked = await send(next, [{ op: "click", target: "role:button:Ping" }]);
   await pause(600);
   const id = idOf(clicked.snapshot);
-  const refused = await send(id, add);
-  expect(refused.error).toMatch(/HTTP 401.*Nothing was sent or saved/);
-  expect(refused.error).not.toContain("Never replay");
   const saved = await send(id, add);
   expect(saved.ok, saved.error ?? "").toBe(true);
   const scope = saved.snapshot?.match(/(e\d+) region|(e\d+) generic/)?.[0].split(" ")[0];

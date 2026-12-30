@@ -167,6 +167,27 @@ async function hasShadow(node: ElementHandle) {
   }
 }
 export type Recipient = Awaited<ReturnType<typeof observe>>;
+export async function fill(target: Recipient, value: string, direct: boolean, send: () => void) {
+  const requested = direct ? value.trim() : value;
+  await target.deliver(
+    true,
+    async () => {
+      send();
+      await target.node.fill(requested, { timeout: dispatchWindow });
+    },
+    !direct,
+  );
+  const accepted = await target.node.evaluate(
+    (el, expected) => {
+      if (!el.isConnected) return false;
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value === expected;
+      // biome-ignore lint/performance/useDomNodeTextContent: preserve the editable field's rendered line breaks
+      return el instanceof HTMLElement && el.isContentEditable && el.innerText === expected;
+    },
+    requested.replace(/\r\n?/g, "\n"),
+  );
+  if (!accepted) throw new UiError(reject);
+}
 export async function typeSegmented(
   target: Recipient,
   value: string,
@@ -248,6 +269,11 @@ async function selectOption(
     if (!select || timeout <= 0) throw new UiError(moved);
     send();
     await select.selectOption(option, { timeout });
+    const accepted = await select.evaluate(
+      (el, index) => el instanceof HTMLSelectElement && el.isConnected && el.selectedIndex === index,
+      option.index,
+    );
+    if (!accepted) throw new UiError("The field did not accept the selection. Check it before continuing.");
   } finally {
     await handle.dispose();
   }

@@ -148,11 +148,11 @@ export function restriction(check: ApiCheck) {
   )
     return "Unsupported API check.";
 }
-function target(cfg: Config, url: string, path: string, selected: string) {
+function target(cfg: Config, url: string, path: string, selected?: string) {
   if (!allowed(cfg.app, url, true) || signInUrl(cfg.app, url)) return;
-  if (!matchesRoute(pageRoute(selected), new URL(url).pathname)) return;
+  if (selected !== undefined && !matchesRoute(pageRoute(selected), new URL(url).pathname)) return;
   if (!passiveApiPath(path) || signInUrl(cfg.app, new URL(path, url).href)) return;
-  if (path.includes(":id")) {
+  if (selected !== undefined && path.includes(":id")) {
     const id = recordId(pageRoute(selected), new URL(url).pathname);
     if (!id) return;
     path = path.replace(":id", id);
@@ -195,7 +195,8 @@ export class LiveRequests {
 
 class ApiTraffic {
   readonly #live: LiveRequests;
-  readonly #url: URL;
+  #url: URL;
+  #seen?: Set<string>;
   #request?: Request;
   #ambiguous = false;
   #dispatched = false;
@@ -204,13 +205,24 @@ class ApiTraffic {
   #status = 0;
   constructor(url: URL, live: LiveRequests) {
     this.#url = url;
+    if (url.pathname.includes("/:")) this.#seen = new Set();
     this.#live = live;
     this.#ambiguous = live.conflicts((req) => this.#matches(req));
+  }
+  bind(url: URL) {
+    if (this.#seen?.has(url.pathname)) this.#ambiguous = true;
+    this.#url = url;
+    this.#seen = undefined;
   }
   #matches(req: Request) {
     if (!["fetch", "xhr"].includes(req.resourceType())) return false;
     const url = new URL(req.url());
-    return this.#url.pathname === url.pathname && this.#url.origin === url.origin;
+    if (this.#url.origin !== url.origin) return false;
+    if (!this.#seen) return this.#url.pathname === url.pathname;
+    if (!matchesRoute(this.#url.pathname, url.pathname)) return false;
+    if (this.#seen.size >= 500) return true;
+    this.#seen.add(url.pathname);
+    return false;
   }
   #start = (req: Request) => {
     if (!this.#dispatched && this.#live.incomplete) this.#ambiguous = true;
@@ -284,11 +296,20 @@ export async function api(
   },
 ): Promise<ApiResult> {
   const initial = page.url();
-  const selected = typeof route === "string" ? route : await route();
-  const url = target(cfg, initial, check.path, selected);
-  if (!url) return { gap: "Unsupported API path. Open the selected Page on the application origin." };
-  const traffic = new ApiTraffic(url, active);
+  const probe = target(cfg, initial, check.path, typeof route === "string" ? route : undefined);
+  const unsupported = { gap: "Unsupported API path. Open the selected Page on the application origin." };
+  if (!probe) {
+    if (typeof route === "function") await route();
+    return unsupported;
+  }
+  const traffic = new ApiTraffic(probe, active);
   return traffic.watch(page, async () => {
+    if (typeof route === "function") {
+      const selected = await route();
+      const url = target(cfg, initial, check.path, selected);
+      if (!url) return unsupported;
+      traffic.bind(url);
+    }
     await action.verify();
     if (traffic.ambiguous || initial !== page.url()) return { gap: "ambiguous" };
     const act = async (ready: boolean) => {
