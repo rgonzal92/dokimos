@@ -293,7 +293,7 @@ export function imageDigest(o: Observation) {
 export function validImage(o: Observation, read?: ReadImage) {
   if (o.image_gap || o.visual_gap || o.dimension_mismatch) return false;
   const digest = imageDigest(o);
-  return !o.screenshot || (!!digest && (!read || read(o.screenshot, digest)));
+  return !o.screenshot || ((!!digest || !!o.last_clean) && (!read || read(o.screenshot, digest)));
 }
 export function images(proof: Observation[], readImage: ReadImage) {
   const before = proof[0]?.screenshot;
