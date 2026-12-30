@@ -120,15 +120,14 @@ const move = `async (el, value, current, start, valid) => {
     if (!document.execCommand('insertText', false, value)) return "rejected";
     return el.isContentEditable || !el.isConnected || el.value === value || "rejected";
 }`;
+const eligibleField = `(el, pattern, selector) => el.isConnected && el.matches(selector) &&
+    !el.closest('[data-private],[data-sensitive]') &&
+    !new RegExp(pattern, 'i').test([el.id, el.name, el.placeholder, el.getAttribute('aria-label'),
+        el.getAttribute('data-testid'), ...Array.from(el.labels || [], label => label.textContent)]
+        .join(' ')) &&
+    ['', 'off'].includes(el.autocomplete)`;
 export const fillProbe = `(el, [value, pattern]) => {
-    const sensitive = new RegExp(pattern, 'i');
-    const eligible = () => el.isConnected &&
-        el.matches('textarea,input:is([type=text],[type=search],[type=number],:not([type]))') &&
-        !el.closest('[data-private],[data-sensitive]') &&
-        !sensitive.test([el.id, el.name, el.placeholder, el.getAttribute('aria-label'),
-            el.getAttribute('data-testid'), ...Array.from(el.labels || [], label => label.textContent)]
-            .join(' ')) &&
-        ['', 'off'].includes(el.autocomplete);
+    const eligible = () => (${eligibleField})(el, pattern, 'textarea,input:is([type=text],[type=search],[type=number],:not([type]))');
     if (!eligible()) return null;
     return (target, check) => {
         if (target !== el || !eligible()) return null;
@@ -137,6 +136,22 @@ export const fillProbe = `(el, [value, pattern]) => {
         const failed = (invalid && invalid !== 'false') || !el.validity.valid;
         return failed === (check === 'invalid');
     };
+}`;
+export const validityProbe = `(el, [pattern, wanted]) => {
+    if (!(${eligibleField})(el, pattern, 'select,textarea,input:not([type=password]):not([type=hidden])'))
+        return null;
+    const rendered = node => Boolean(node) && node.checkVisibility({visibilityProperty:true, opacityProperty:true})
+        && node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0;
+    const ids = (el.getAttribute('aria-errormessage') || '').trim().split(/\\s+/).filter(Boolean);
+    const root = el.getRootNode();
+    const hasError = ids.some(id => {
+        const slot = root.getElementById?.(id);
+        return rendered(slot) && Boolean(slot.innerText?.trim());
+    });
+    const attr = el.getAttribute('aria-invalid')?.toLowerCase();
+    const nativeInvalid = typeof el.validity?.valid === 'boolean' && !el.validity.valid;
+    const isInvalid = Boolean((attr && attr !== 'false') || nativeInvalid || hasError);
+    return isInvalid === (wanted === 'invalid');
 }`;
 export const askProbes = `(el, [probes, key]) => probes.reduce((result, probe) => {
     try { return result ?? probe(el, key); }

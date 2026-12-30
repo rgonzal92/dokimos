@@ -36,15 +36,22 @@ function prefix(text: string, bytes: number, lines = Infinity, limit = Infinity)
   }
   return text.slice(0, end);
 }
-export function ticketPage(ticket: Ticket, page: number) {
-  let rest = text(ticket, false);
+export function ticketPage(ticket: Ticket, page: number, snapshot?: string) {
+  const full = text(ticket, false);
+  const digest = hash("sha256", full).slice(0, 16);
+  if (snapshot !== undefined && snapshot !== digest)
+    throw new Error("Ticket changed between page reads. Restart from --page 1.");
+  let rest = full;
   let chunk = "";
   for (let i = 0; i < page; i++) {
     if (i && !rest) throw new Error("No such ticket page. Start at --page 1.");
     chunk = prefix(rest, Infinity, 55, 6000);
     rest = rest.slice(chunk.length);
   }
-  return fence(chunk) + (rest ? `\nContinue with the same command and --page ${page + 1}` : "");
+  return (
+    fence(chunk) +
+    (rest ? `\nContinue with the same command and --page ${page + 1} --snapshot ${digest}` : "")
+  );
 }
 
 type Request = { key: string; question: string; page: number; after?: string; done?: boolean };
