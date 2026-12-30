@@ -29,13 +29,6 @@ console error text for personal inspection, set `keep_raw_console = true` in
 `[browser]`. Dokimos saves it privately in `.dokimos/runs/<run>/console-raw.jsonl`
 (mode 0600, human-only).
 
-## Counted Controls
-
-Buttons with changing counts (such as `"3 Pending"`) reuse cached locators only
-when backed by a stable structural ID (`data-testid` or `#id` with an area)
-outside list rows. No allowlist or config entry is needed; otherwise click from
-a fresh Snapshot Ref without `save_as`.
-
 ## Private data in screenshots
 
 Dokimos covers password and card fields and any element marked `data-pii`. Ask the user which other

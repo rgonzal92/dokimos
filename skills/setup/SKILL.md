@@ -35,6 +35,7 @@ On storage or import errors stop and preserve originals. For each sealed run in
 
 Use the local facts and diagnostics per `skills/setup/workspace.md`. Skip questions for
 unchanged valid settings. Apply confirmed changes in one Edit to `.dokimos/config.toml`.
+Use `skills/setup/options.md` for optional diagnostics, screenshot masks and Start Checks.
 Require the Guard diff to confirm any write policy and verified Jira criteria per
 `skills/setup/jira.md`. Stop on missing or declined review. After edits rerun preflight,
 discarding earlier profile evidence even for a browser path or URL change. Include
