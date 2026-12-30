@@ -3,9 +3,19 @@ import { MAX_RUN } from "../files.ts";
 import { fence, fenceJson } from "../sanitize.ts";
 import { exceeded } from "../stability.ts";
 import { huntPage } from "./_hunt.ts";
+import {
+  advisoryEntries,
+  applicationRevision,
+  blockerReason,
+  computeCounts,
+  formatCounts,
+  type ReportCounts,
+  type ReportSummary,
+  renderJiraComment,
+} from "./_jira-comment.ts";
 import type { Evaluation } from "./_outcomes.ts";
 import { activity, sessionActivity } from "./_state.ts";
-import type { Batch, Entry, Observation, Session } from "./_types.ts";
+import type { Entry, Observation, Session } from "./_types.ts";
 
 function coverage({ results, s: { start } }: Evaluation) {
   const page = start.command === "bug-hunt" ? huntPage : pageRoute;
@@ -27,21 +37,15 @@ function coverage({ results, s: { start } }: Evaluation) {
   }
   return { criteria: links("criteria"), pages: links("pages"), missing };
 }
-function status({ results, s: { start }, review }: Evaluation, uncovered: number) {
-  const covered = results.filter((r) => r.verdict !== "BLOCKED");
-  const gaps = review.pending.size + review.unresolved.length;
-  const causes = gaps ? [`${gaps} open gap(s)`] : [];
+function status({ s: { start } }: Evaluation, counts: ReportCounts): ReportSummary {
+  const causes = counts.open_gaps ? [`${counts.open_gaps} open gap(s)`] : [];
   if (start.command === "test") {
-    if (uncovered) causes.push(`${uncovered} uncovered`);
+    if (counts.uncovered) causes.push(`${counts.uncovered} uncovered`);
     if (!start.criteria.length) causes.push("no criteria");
   }
-  const verdict = results.some((r) => r.verdict === "FAIL")
-    ? "FAIL"
-    : covered.length < results.length || causes.length
-      ? "BLOCKED"
-      : "PASS";
+  const verdict = counts.failed ? "FAIL" : counts.blocked || causes.length ? "BLOCKED" : "PASS";
   const detail = verdict === "BLOCKED" && causes.length ? ` · ${causes.join(", ")}` : "";
-  return { command: start.command, verdict, label: label(start, verdict, detail) };
+  return { command: start.command, verdict, label: label(start, verdict, detail), counts };
 }
 function label(start: Evaluation["s"]["start"], verdict: "PASS" | "FAIL" | "BLOCKED", detail: string) {
   if (start.command === "bug-hunt") {
@@ -59,23 +63,6 @@ function label(start: Evaluation["s"]["start"], verdict: "PASS" | "FAIL" | "BLOC
     verdict +
     detail +
     (verdict === "PASS" && count ? ` · ${count} outside-browser checks remaining` : "")
-  );
-}
-function application(b: Batch) {
-  if (b.revision_source === "unknown") return "Application revision unrecorded";
-  const label = {
-    config: "from config",
-    user: "user-confirmed",
-    declared: "declared, unverified",
-    history: "history",
-    observed: "observed",
-  };
-  return (
-    "Application " +
-    b.revision +
-    " (" +
-    (b.revision_source ? label[b.revision_source] : "source unrecorded") +
-    ")"
   );
 }
 function describeStability(o: Observation) {
@@ -110,7 +97,7 @@ function observed(o: Observation) {
   const b = o.began.binding;
   const rows = [
     fence(
-      `Batch ${b.batch} · ${application(b)} · ${o.completed}/${o.began.ops.length} · ${o.duration_ms} ms`,
+      `Batch ${b.batch} · ${applicationRevision(b)} · ${o.completed}/${o.began.ops.length} · ${o.duration_ms} ms`,
     ),
   ];
   if (b.stability) rows.push(...describeStability(o));
@@ -188,7 +175,8 @@ function event(e: Entry) {
       return fence(JSON.stringify(e), { maxChars: 65536 });
   }
 }
-function caseLines({ c, attempts, verdict, confirmed, missingImage }: Evaluation["results"][number]) {
+function caseLines(item: Evaluation["results"][number]) {
+  const { c, attempts, verdict, confirmed } = item;
   const rows = [
     `## ${c.id} · ${verdict}`,
     fenceJson({ intent: c.intent, criteria: c.criteria, pages: c.pages, prerequisites: c.prerequisites }),
@@ -211,19 +199,7 @@ function caseLines({ c, attempts, verdict, confirmed, missingImage }: Evaluation
       }),
     );
   }
-  if (!a) rows.push("No attempt recorded.");
-  else if (verdict === "BLOCKED") {
-    const claim = a.claims.at(-1);
-    if (claim && claim.binding.batch !== a.proof.at(-1)?.began.binding.batch)
-      rows.push("Interrupted record. Never replay.");
-    else if (missingImage) rows.push("Gap. A recorded screenshot is unavailable or changed.");
-    else if (c.transition && a.assessment?.conclusion === "match" && !a.proof.at(-1)?.diff_path)
-      rows.push("Gap. No saved pixel comparison for this transition. Keep the original evidence.");
-    else
-      rows.push(
-        "Verify the Page, screenshot, assessment, activity, Start Check and deployment before grading.",
-      );
-  }
+  if (!a || verdict === "BLOCKED") rows.push(blockerReason(item));
   if (a?.decision.intermittent)
     rows.push(`${a.proof.length}/${a.decision.intermittent.threshold} independent observations`);
   return rows.join("\n");
@@ -232,20 +208,20 @@ export function render(run: string, report: Evaluation) {
   const { s, review, results } = report,
     { start } = s;
   const scope = coverage(report);
-  const summary = status(report, scope.missing.length);
+  const counts = computeCounts(report, scope.missing.length);
+  const summary = status(report, counts);
   const advisories = Object.fromEntries(
-    Object.entries(start.advisories).map(([key, kind]) => [
-      `${key} ${kind}`,
-      start.gaps[Number(key.slice(1)) - 1],
-    ]),
+    advisoryEntries(start).map(([key, kind, gap]) => [`${key} ${kind}`, gap || undefined]),
   );
   const lines = [
     `# Run Report ${run}`,
     summary.label,
+    formatCounts(counts),
     ...results.map(caseLines),
     "## Scope",
     fenceJson({
       ticket: start.ticket,
+      totals: counts,
       criteria: scope.criteria,
       pages: scope.pages,
       Uncovered: scope.missing,
@@ -262,5 +238,9 @@ export function render(run: string, report: Evaluation) {
     "## Journal",
     ...s.events.map((e, i) => `### ${run}:${i + 1} · ${e.kind}\n${event(e)}`),
   ];
-  return { text: `${lines.join("\n\n").slice(0, MAX_RUN * 3)}\n`, summary };
+  return {
+    text: `${lines.join("\n\n").slice(0, MAX_RUN * 3)}\n`,
+    summary,
+    jiraComment: renderJiraComment(run, report, summary, scope.missing),
+  };
 }

@@ -48,7 +48,7 @@ function generated(bytes: Buffer) {
   const match = /<!-- dokimos-node sha256=([a-f0-9]{64}) -->\n$/.exec(content);
   return !!match && hash("sha256", content.slice(0, match.index)) === match[1];
 }
-export function publishText(path: string, text: string) {
+export function publishText(path: string, text: string, stamp = true) {
   const fd = privateDirectory(dirname(path), false);
   const name = basename(path),
     root = `/proc/self/fd/${fd}/`,
@@ -56,12 +56,12 @@ export function publishText(path: string, text: string) {
   let kept = "";
   try {
     flock(fd, { nonblocking: true });
+    const bytes = Buffer.from(stamp ? `${text}<!-- dokimos-node sha256=${hash("sha256", text)} -->\n` : text);
     const old = prior(fd, name);
-    if (old && !generated(old)) {
+    if (old && (stamp ? !generated(old) : !old.equals(bytes))) {
       kept = `${name}.${randomUUID()}.preserved`;
       write(fd, kept, old);
     }
-    const bytes = Buffer.from(`${text}<!-- dokimos-node sha256=${hash("sha256", text)} -->\n`);
     write(fd, draft, bytes);
     try {
       const current = prior(fd, name);

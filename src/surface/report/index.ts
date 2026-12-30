@@ -174,18 +174,34 @@ function append(db: Database, run: string, data: unknown, workspace: string, ser
 function show(db: Database, run: string, workspace: string, finish: boolean, concise: boolean) {
   if (finish) write(db, () => finishRun(db, run));
   const result = evaluateRun(db, run, workspace);
-  const { text, summary } = render(run, result);
+  const { text, summary, jiraComment } = render(run, result);
   const path = `.dokimos/runs/${run}/report.md`;
+  const jiraPath = `.dokimos/runs/${run}/jira-comment.md`;
+  const closed = result.s.last?.kind === "finish" && !result.s.last.active;
+  let target = path;
   try {
     privateFolder(join(workspace, ".dokimos/runs", run), true);
     const backup = publishText(join(workspace, path), text);
-    if (concise) return JSON.stringify({ ...summary, path, published: true, backup: backup || undefined });
-    return text + (backup ? `Previous report preserved in ${backup}.\n` : "");
+    target = jiraPath;
+    const jiraBackup = closed ? publishText(join(workspace, jiraPath), jiraComment, false) : "";
+    if (concise)
+      return JSON.stringify({
+        ...summary,
+        path,
+        jira_comment_path: jiraPath,
+        published: true,
+        backup: backup || undefined,
+        jira_backup: jiraBackup || undefined,
+      });
+    return (
+      text +
+      (backup ? `Previous report preserved in ${backup}.\n` : "") +
+      (jiraBackup ? `Previous Jira draft preserved in ${jiraBackup}.\n` : "")
+    );
   } catch (error) {
-    const last = result.s.last;
-    if (last?.kind !== "finish" || last.active) throw error;
+    if (!closed) throw error;
     throw new Error(
-      `Run ${run} is already closed. Could not publish ${path}. Run report ${run} to regenerate it. Do not repeat browser steps.`,
+      `Run ${run} is already closed. Could not publish ${target}. Run report ${run} to regenerate it. Do not repeat browser steps.`,
     );
   }
 }

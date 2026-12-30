@@ -335,11 +335,12 @@ For changes across states, unchanged values across intervals or field retention,
    Never finish to bypass a refusal or during recovery. After all reviews and
    required browser cleanup, use the same launcher with `report RUN --finish`
    directly. This closes the run, grades the evidence and publishes the full
-   Markdown report. Report its totals and verdicts unchanged. Only test grades
+   Markdown report alongside a local ready-to-paste draft in `jira-comment.md`
+   (never submitted to Jira). Report its totals and verdicts unchanged. Only test grades
    a ticket. State observed limits for hunts. Read legacy Markdown directly
    without regrading. When only the outcome and file location are needed,
    `report RUN --finish --summary-only` returns JSON with the command, verdict,
-   display label, report path and publication status. Use the label for scope.
+   display label, counts, report path, Jira draft path and publication status. Use the label for scope.
    If publication failed and the run is already closed, correct the storage
    problem and regenerate with `report RUN` alone. Never repeat browser steps
    or update Findings to regenerate a report.
