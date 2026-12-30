@@ -266,7 +266,7 @@ test("a named label still fills its own field", async () => {
 });
 
 test.each(['onbeforeinput="cancel(event)"', 'onfocus="this.onbeforeinput=cancel"'])(
-  "a native first edit honors the validator (%s) and does not claim retention",
+  "a native first edit stops at the validator (%s) before the retention check",
   async (handler) => {
     const { send, hits } = await site(
       paired(handler) +
@@ -275,7 +275,12 @@ test.each(['onbeforeinput="cancel(event)"', 'onfocus="this.onbeforeinput=cancel"
     );
     const result = await send([fill, { op: "check", target: town, value: "retained" }]);
     expect(hits).toEqual(["/items", "/cancelled"]);
-    expect(result).toMatchObject({ ok: false, steps_completed: 1, check_failed: true });
+    expect(result).toMatchObject({
+      ok: false,
+      steps_completed: 0,
+      error: expect.stringMatching(/did not accept/),
+    });
+    expect(result.check_failed).toBeFalsy();
   },
 );
 
