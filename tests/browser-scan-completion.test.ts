@@ -177,9 +177,11 @@ for (const shared of [false, true]) {
   );
 
   test.each(["text=Ready", "text=Closed"])(
-    `a detected state change cannot prove a UI match or contradiction for %s (shared=${shared})`,
+    `a replaced scan root cannot prove a UI match or contradiction for %s (shared=${shared})`,
     async (value) => {
-      const page = named + onRead('document.getElementById("panel").setAttribute("data-phase", "late")');
+      const page =
+        named +
+        onRead('const panel = document.getElementById("panel"); panel.replaceWith(panel.cloneNode(true));');
       const checked = await scan(shared, page, { required: false, value });
       expect(checked).toMatchObject({
         result: { ok: false },
@@ -189,6 +191,16 @@ for (const shared of [false, true]) {
     },
     30000,
   );
+
+  test(`an unrelated attribute change preserves the functional and scan evidence (shared=${shared})`, async () => {
+    const page = named + onRead('document.getElementById("panel").setAttribute("data-phase", "late")');
+    const checked = await scan(shared, page, { required: false, value: "text=Ready" });
+    expect(checked).toMatchObject({
+      result: { ok: true },
+      row: { live_checked: true, error: null, scan: { gap: "" } },
+      verdict: "PASS",
+    });
+  }, 30000);
 
   test.each([
     [true, true, named],
