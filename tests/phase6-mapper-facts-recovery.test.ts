@@ -173,6 +173,21 @@ test("app_facts stores scoped masked facts and auto-invalidates when source file
   expect(queryFacts(db, { route_scope: "/other" }).facts).toEqual([]);
 });
 
+test("invalidates app facts beyond the first 5000 rows", () => {
+  const root = mkdtempSync(join(tmpdir(), "facts-scan-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const db = connectLedger(join(root, "ledger.db"));
+  try {
+    db.exec(`WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < 5001)
+      INSERT INTO app_facts (fact_id, route_scope, role, build, environment, source_ref, file_hash, summary, verified_ms)
+      SELECT CAST(n AS TEXT), '/tickets', '', '', '', 'web:Select.tsx', 'old', 'Observed menu', 1 FROM ids`);
+    expect(invalidateFactsByFiles(db, new Map([["web:Select.tsx", "updated"]]))).toBe(5001);
+    expect(queryFacts(db).facts).toEqual([]);
+  } finally {
+    db.close();
+  }
+});
+
 test("recovering on attempt 2 preserves attempt 1 failure evidence in both report.md and jira-comment.md", () => {
   const root = mkdtempSync(join(tmpdir(), "phase6-recov-"));
   const data = join(root, ".dokimos");

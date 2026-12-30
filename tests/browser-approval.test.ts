@@ -43,7 +43,7 @@ function settings(shared = false, prod = false, trust = true) {
   const path = join(dir, "config.toml");
   writeFileSync(
     path,
-    `[app]\nbase_url="https://${prod ? "prod" : "stage"}.example.test"\n[browser]\nshared=${shared}\n[standing_approval]\nagency="North"\nrole="Manager"\nallow=["save"]`,
+    `[app]\nbase_url="https://${prod ? "prod" : "stage"}.example.test"\n[browser]\nshared=${shared}\n[policy]\nscope="North"\nrole="Manager"\nallow_writes=["save"]`,
     { mode: 0o600 },
   );
   if (trust) trustWorkspace(workspace);

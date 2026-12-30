@@ -17,7 +17,7 @@
    `unknown` and report **Application revision unrecorded**. Keep its Deployment
    Gap visible. For manual component versions, record a deployment with the
    missing parts, their revision IDs in the format below, and the user's
-   confirmation. Keep General QA build pinning and all action approvals in force.
+   confirmation. Keep all action approvals in force.
 
 ## Workspace-maintained application revision
 
@@ -37,7 +37,7 @@
    With neither GitLab targets nor `[app].revision`, use a visible revision
    when available. Otherwise follow the ordinary check rule in
    `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`. Report **Application revision
-   unrecorded**. Keep General QA build pinning and action approvals in force.
+   unrecorded**. Keep action approvals in force.
    A FAIL without a revision cannot prove a later fix. Establish a fresh
    failure on a known revision before verifying a correction.
 

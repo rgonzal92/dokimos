@@ -63,16 +63,6 @@ At the end of each run compare elapsed time and calls per risk for like
 workloads. Divide by distinct risks resolved. Count repeated attempts once.
 Report unknown if evidence is incomplete or none are resolved.
 
-Select General QA Requirements once per investigation from the Context
-Packet. For a saved plan check current Trace by criterion ID or Page when
-needed. Reuse each review digest and checkpoint across dependent cases and
-carry them into the Run Report. Intersect the supported Pages with the
-requested scope. Never add cases to a saved selection or infer its goal from a grant.
-Business rules need their own authority. For example, a ready form can
-render correctly while displaying the wrong price. Check the price only
-against a separate applicable rule. Revalidate changed inputs as in
-`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`.
-
 ## Generator research and layout
 
 For a generator, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/authoring.md` before research or writing a plan. It contains Generator research, Layout and Before saving.

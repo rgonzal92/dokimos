@@ -42,5 +42,4 @@ After the user reviews `.dokimos/config.toml`, ask them to confirm running
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" trust`
 so workspace policy, `[jira].trusted_criteria`, and `[app].known_startup_errors` take effect.
 
-Offer the four optional General QA Requirements separately per `skills/setup/options.md`.
 Also consult that guide for slow staging or origin-scoped `[app].known_startup_errors`.

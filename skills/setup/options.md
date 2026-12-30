@@ -1,15 +1,5 @@
 # Optional settings and personal approvals
 
-## General QA Requirements
-
-In the approval turn offer four optional General QA Requirements separately. Keep each off
-pending personal review. Offer `Render` for usable content when ready, `Interact` for ordinary
-actions without crashes, `Persist` for a confirmed save surviving reopening and `Withhold` for
-no raw exceptions on user-facing screens. For each requested proposal follow General QA
-Requirements and Personal review in `${CLAUDE_PLUGIN_ROOT}/docs/knowledge.md`. Show
-application, included and excluded Pages, role, build, Prerequisites and checkpoint before
-review. Workspace trust enables reviewed requirements; no rule permits a Live Effect.
-
 ## Slow staging
 
 Omit `settle_timeout_seconds` and `wait_timeout_seconds` in `[browser]` unless staging is slow.
@@ -38,13 +28,6 @@ For recurring page-load console errors, list exact startup messages under
 console error text for personal inspection, set `keep_raw_console = true` in
 `[browser]`. Dokimos saves it privately in `.dokimos/runs/<run>/console-raw.jsonl`
 (mode 0600, human-only).
-
-## Counted Controls
-
-Buttons with changing counts (such as `"3 Pending"`) reuse cached locators only
-when backed by a stable structural ID (`data-testid` or `#id` with an area)
-outside list rows. No allowlist or config entry is needed; otherwise click from
-a fresh Snapshot Ref without `save_as`.
 
 ## Private data in screenshots
 

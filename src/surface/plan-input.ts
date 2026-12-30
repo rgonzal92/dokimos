@@ -151,7 +151,7 @@ export function savedTicket(cfg: Config, ticket: Ticket, run?: Runner) {
   try {
     const input = { cfg, key: ticket.key, ticket, ...targets(o, cfg, ticket) };
     const found = lookup(input, serial(inventoryJobs(input), run), run);
-    if (currentGeneration(paths().map, cfg.repos, found.data.generation)) return found;
+    if (currentGeneration(cfg.repos, found.data.generation)) return found;
   } catch {
     return;
   }

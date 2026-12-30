@@ -194,25 +194,6 @@ function reconcile(db: Database, graph: Graph, now: number, cited: string[] | un
   return seeded;
 }
 
-export function citations(path: string) {
-  const ledger = join(dirname(path), "ledger.db");
-  const paths = new Map<string, Set<string>>();
-  if (!existsSync(ledger)) return paths;
-  const result = snapshot(
-    ledger,
-    "SELECT DISTINCT repo_id,rel_path FROM evidence_declarations WHERE rel_path LIKE '%.md' LIMIT 257",
-  );
-  if (!result.rows || result.rows.length > 256)
-    throw new Error("Could not verify the cited source files. Retry map sync.");
-  for (const { repo_id, rel_path } of result.rows) {
-    if (typeof repo_id !== "string" || typeof rel_path !== "string")
-      throw new Error("Invalid source citation");
-    const selected = paths.get(repo_id) ?? new Set();
-    selected.add(rel_path);
-    paths.set(repo_id, selected);
-  }
-  return paths;
-}
 function citedPages(path: string, required: boolean) {
   const ledger = join(dirname(path), "ledger.db");
   if (!required && !existsSync(ledger)) return [];

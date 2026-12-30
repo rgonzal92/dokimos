@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,6 @@ import { connectLedger } from "../src/store/db.ts";
 import { evaluateRun, finishRun, prepareBatch, readRun, record, startRun } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
 import { profileId } from "./browser-profile.ts";
-import { reviewGeneral } from "./general-qa.ts";
 
 const html = `<!doctype html><link rel=icon href="data:,">
 <style>
@@ -96,13 +95,11 @@ async function assertUnchanged(client: Browser) {
   expect(outcome.result?.ok, JSON.stringify(outcome)).toBe(true);
   expect(outcome.result?.eval_results[0]).toContain("[]");
 }
-function journal(workspace: string, proof: ReturnType<typeof reviewGeneral>, expected: string) {
+function journal(workspace: string, expected: string) {
   const db = connectLedger(join(workspace, ".dokimos/ledger.db"));
   const criteria = [expected],
     pages = ["/items"];
-  const cases = [
-    { id: "C1", intent: "CHECK BEHAVIOR", criteria, pages, prerequisites: proof.general.prerequisites },
-  ];
+  const cases = [{ id: "C1", intent: "CHECK BEHAVIOR", criteria, pages, prerequisites: [] }];
   startRun(
     db,
     "trial",
@@ -115,7 +112,7 @@ function journal(workspace: string, proof: ReturnType<typeof reviewGeneral>, exp
     "trial",
     {
       ...key,
-      ...proof,
+      source: "User this run",
       kind: "decision",
       expected,
       rule: "Current",
@@ -140,7 +137,6 @@ function journal(workspace: string, proof: ReturnType<typeof reviewGeneral>, exp
         ...key,
         kind: "assessment",
         batch,
-        general: proof.general,
         actual: "Ready",
         conclusion: "match",
         decisive: true,
@@ -189,10 +185,12 @@ async function trial(
     server.close();
     rmSync(workspace, { recursive: true, force: true });
   });
-  const proof = reviewGeneral(workspace, expected, {
-    app,
-    browser: `headless=false\nshared=${shared}\nexecutable_path="${browserPath}"`,
-  });
+  mkdirSync(join(workspace, ".dokimos"), { mode: 0o700 });
+  writeFileSync(
+    join(workspace, ".dokimos/config.toml"),
+    `[app]\nbase_url="${app}"\nrevision="abc"\n[browser]\nheadless=false\nshared=${shared}\nexecutable_path="${browserPath}"\n`,
+    { mode: 0o600 },
+  );
   const config = loadConfig(join(workspace, ".dokimos/config.toml"));
   mkdirSync(join(personalStorage(true), "profiles", profileId(config, workspace)), {
     recursive: true,
@@ -200,7 +198,7 @@ async function trial(
   });
   await prepare(client);
   if (expected === "Render") await assertUnchanged(client);
-  const run = journal(workspace, proof, expected);
+  const run = journal(workspace, expected);
   onTestFinished(() => {
     run.db.close();
   });

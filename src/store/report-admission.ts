@@ -31,7 +31,6 @@ import {
   validateResume,
   verifyChecks,
 } from "../core/report/index.ts";
-import { readMap } from "./codemap/lookup.ts";
 
 export type Options = {
   read?: ReadImage;
@@ -47,36 +46,11 @@ type Command = v.InferOutput<typeof act>;
 export function environment(workspace: string) {
   return loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
 }
-function generalAuthority(c: Case, d: Decision, workspace: string) {
-  const g = d.general;
-  if (!g) return false;
-  const path = join(workspace, ".dokimos");
-  try {
-    return (
-      readMap(join(path, "map.db"), 200, join(path, "ledger.db"), (m) =>
-        m.claims.some(
-          (row) =>
-            row.required &&
-            row.grant === d.source &&
-            row.general &&
-            row.target === d.expected &&
-            row.build === g.build &&
-            row.role === g.role &&
-            row.general.application === g.application &&
-            row.general.include.includes(c.pages[0] ?? "") &&
-            row.general.prerequisites.every((item) => g.prerequisites.includes(item)),
-        ),
-      ) === true
-    );
-  } catch {
-    return false;
-  }
-}
-function source(s: State, e: Entry, workspace: string) {
+function source(s: State, e: Entry) {
   if (e.kind !== "decision" && e.kind !== "batch" && e.kind !== "assessment") return;
   const d = e.kind === "decision" ? e : s.attempts.get(e.case)?.at(-1)?.decision;
   const c = selected(s.start, e.case);
-  if (!d || checkAuthority(s, c, d, generalAuthority(c, d, workspace))) return;
+  if (!d || checkAuthority(s, c, d, false)) return;
   const gap = "Expectation unavailable. Verify the current source and scope.";
   if (e.kind === "batch") requireAdmission(false, gap);
   if (e.kind === "decision") {
@@ -252,11 +226,11 @@ export function supply(run: string, s: State, e: Entry, o: Options, continuing =
   if (e.kind === "assessment" && e.confirmation) e.confirmation.build = (o.build ?? buildHash)();
   if (e.kind === "deployment") stamp(s, e, o);
   if (e.kind === "decision") basis(s, e, o.workspace);
-  source(s, e, o.workspace);
+  source(s, e);
   if (e.kind === "review")
     review(run, s, e, {
       read: o.read ?? (() => false),
-      rule: (d) => !d.general || generalAuthority(selected(s.start, d.case), d, o.workspace),
+      rule: (d) => !d.general,
     });
   if (e.kind === "batch") dependent(s, exact(s, e).decision);
   admit(s, e, o.read);
@@ -279,7 +253,7 @@ export function verifyClaim(s: State, b: Batch, workspace: string, cmd?: Command
     environment(workspace).app.base_url === b.environment && b.build === buildHash(),
     "Browser build or settings changed. Do not replay.",
   );
-  source(s, b, workspace);
+  source(s, b);
   const d = exact(s, b).decision;
   checkDecision(s.start, selected(s.start, b.case), d, b);
   checkBoundRevision(d, b);

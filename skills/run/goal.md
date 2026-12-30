@@ -15,9 +15,7 @@ form from earlier in the run to still be open.
 
 It lasts until this run ends. Never carry it into a later run. It ends sooner
 when **Browser safety and evidence** in
-`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` discards approvals. A Shared
-Browser never has a Standing Approval, but an Approved Goal works there for
-this run.
+`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` discards approvals. An Approved Goal works for this run in the Shared Browser.
 
 ## Covered
 

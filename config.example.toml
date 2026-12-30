@@ -76,27 +76,12 @@ auth_timeout_seconds = 5
 # role = "frontend"  # frontend, backend or tests
 # openapi_files = ["contracts/orders.yaml"]  # Extra paths relative to this repository
 
-# Optional exact requirement declaration relative to this repository. Read docs/knowledge.md before adding.
-# [[knowledge]]
-# id = "R1"
-# repo = "web"
-# file = "criteria/R1.json"
-# purpose = "requirement"
-# revision = 1
-
-# Optional. Confirm the exact text in the Guard's edit diff along with your other settings.
-# A Shared Browser ignores this approval.
-# Allows these Live Effects without asking in one non-production scope, for changes the Test Plan names.
-# Only save, create and edit are accepted. Deletes, messages and external commands always ask.
-# [standing_approval]
-# scope = "Sandbox"  # Alias: agency
-# role = "Reviewer"  # Optional test role
-# allow = ["save", "create", "edit"]
-
 # Optional workspace write policy (requires personal workspace trust receipt and non-production base_url).
 # Non-owned deletes, shared settings, external commands and sends always require live approval.
 # [policy]
 # allow_writes = ["create", "edit", "save", "cleanup_owned"]
+# scope = "Sandbox"
+# role = "Reviewer"
 
 # Optional. Verify visible context at the start of every run.
 # Each selector must match one visible element with exactly this text.

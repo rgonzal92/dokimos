@@ -55,7 +55,6 @@ test("load the shipped template, apply defaults, and reject stale or linked sett
   expect(loadConfig(file)).toMatchObject({
     target_scope: "Acme East",
     map: { frame_routes: [{ origin: "https://module.example.test" }] },
-    knowledge: [{ id: "R1", purpose: "requirement" }],
     policy: { allow_writes: ["create", "edit", "save", "cleanup_owned"] },
   });
   const saved = load(repo);
@@ -210,35 +209,6 @@ test.each([
   expect(() => load(`[jira]\n${bad}`)).toThrow(/Check settings in jira/);
 });
 
-test("limit Standing Approval to the configured Agency and permitted routine changes", () => {
-  const rule = (agency: string, allow: string) =>
-    load(`[standing_approval]\nagency="${agency}"\nallow=${allow}\n`);
-  expect(load("").standing_approval).toBeNull();
-  expect(rule("Staging North", '["create"]').standing_approval).toEqual({
-    agency: "Staging North",
-    allow: ["create"],
-    role: "",
-  });
-  expect(load('[standing_approval]\nscope="Clinic East"\nallow=["edit"]\n').standing_approval).toEqual({
-    agency: "Clinic East",
-    allow: ["edit"],
-    role: "",
-  });
-  expect(() => load('[standing_approval]\nagency="North"\nscope="South"\nallow=["edit"]\n')).toThrow(
-    /standing_approval/,
-  );
-  for (const bad of [
-    '["delete"]',
-    '["save","send"]',
-    "[]",
-    '["save","save"]',
-    '["save"]\nrole=" "',
-    '["save"]\nexpires="never"',
-  ])
-    expect(() => rule("Staging", bad)).toThrow(/standing_approval in \.dokimos/);
-  expect(() => rule("  ", '["save"]')).toThrow(/standing_approval/);
-});
-
 test("accept generic target_scope and start_check.context_markers aliases while preserving uniqueness", () => {
   writeFileSync(file, `target_scope="Clinic East"\n${app}`, { mode: 0o600 });
   expect(loadConfig(file).target_scope).toBe("Clinic East");
@@ -277,7 +247,7 @@ test("isProductionUrl and publicApi handle non-prod production-domain names and 
   expect(publicApi({ method: "POST", path: "/orders/12345", status: 200, requires: "status" })).toBe(false);
 });
 
-test("unified [policy] supports scope and role constraints and normalizes legacy [standing_approval]", () => {
+test("[policy] supports explicit scope and role constraints", () => {
   const direct = load(
     '[policy]\nallow_writes=["create","save","cleanup_owned"]\nscope="Clinic East"\nrole="Nurse"\n',
   );
@@ -286,12 +256,7 @@ test("unified [policy] supports scope and role constraints and normalizes legacy
     scope: "Clinic East",
     role: "Nurse",
   });
-  const legacy = load('[standing_approval]\nagency="North"\nrole="Manager"\nallow=["save"]\n');
-  expect(legacy.policy).toEqual({
-    allow_writes: ["save"],
-    scope: "North",
-    role: "Manager",
-  });
+  expect(() => load('[standing_approval]\nagency="North"\nallow=["save"]\n')).toThrow(/Check settings/);
 });
 
 test("declarative map.frame_routes validates allowed origins, paths, and producers", () => {
@@ -354,14 +319,6 @@ test("accept one GitLab environment or release prefix for each unique component"
     expect(() => load(bad)).toThrow(/Check settings in gitlab/);
 });
 
-test("knowledge declarations refer to configured repositories and ordinary files only", () => {
-  const item = '[[knowledge]]\nid="K1"\nrepo="web"\nfile="rules.json"\npurpose="requirement"\nrevision=1\n';
-  expect(load(repo + item).knowledge[0]?.purpose).toBe("requirement");
-  for (const path of ["SECRET.json", "Tokens.json", "app/Auth.json", "PRIVATE.json", "../rules.json"])
-    expect(() => load(repo + item.replace("rules.json", path))).toThrow(/knowledge/);
-  expect(() => load(item)).toThrow(/knowledge/);
-  expect(() => load(repo + item + item)).toThrow(/knowledge/);
-});
 test("a citation must match a current verified frontend line", () => {
   const repos = load(repo.replace('root="."', `root="${workspace}"`)).repos;
   const line = { file: "web:page.tsx", line: 2, text: "<p>Total</p>" };

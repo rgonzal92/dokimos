@@ -8,6 +8,7 @@ import { loadConfig } from "../src/core/config.ts";
 import { canonicalPageRoute, matchesCasePage } from "../src/core/endpoints.ts";
 import { confirm, seed, select, update } from "../src/core/plan/index.ts";
 import { connectLedger } from "../src/store/db.ts";
+import { saveFact } from "../src/store/facts.ts";
 import { readPlan } from "../src/store/plans.ts";
 import { discoveryCommand } from "./discovery-command.ts";
 
@@ -48,6 +49,32 @@ beforeEach(() => {
 });
 
 const run = (args: string[]) => discoveryCommand(cwd, args, {});
+
+test("request discovery labels cached facts without adding obligations", () => {
+  const args = ["context", "--no-sync", "--request", "Check order sorting", "--seed"];
+  const baseline = run([...args, "baseline-plan", "--page", "/orders"]);
+  expect(baseline.status, baseline.stderr).toBe(0);
+  const db = connectLedger(join(cwd, ".dokimos/ledger.db"));
+  try {
+    saveFact(db, {
+      route_scope: "/orders",
+      role: "",
+      build: "",
+      environment: "https://staging.example.test",
+      source_ref: "ui:Orders.tsx:1",
+      file_hash: "a".repeat(64),
+      summary: "Orders once displayed a draft count",
+      verified_ms: 1000,
+    });
+    const result = run([...args, "facts-plan", "--page", "/orders"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("[cached observation] Orders once displayed a draft count");
+    const obligations = (id: string) => readPlan(db, id).obligations.map(({ text }) => text);
+    expect(obligations("facts-plan")).toEqual(obligations("baseline-plan"));
+  } finally {
+    db.close();
+  }
+});
 
 test.each([
   [undefined, ["CHECK BEHAVIOR", "user request, no ticket"]],

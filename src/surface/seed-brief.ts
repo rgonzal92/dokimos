@@ -4,6 +4,8 @@ import type * as v from "valibot";
 import { changedLimits } from "../core/config.ts";
 import type { existingTests, Plan } from "../core/plan/index.ts";
 import { evidenceText, fenceJson } from "../core/sanitize.ts";
+import { runLedger } from "../store/db.ts";
+import { queryFacts } from "../store/facts.ts";
 import { VERSION } from "../version.ts";
 import { requireOption as check } from "./map-cli.ts";
 import { generationLabel } from "./map-lookup.ts";
@@ -139,11 +141,36 @@ function evidence(plan: Plan, ticket: Context["ticket"]) {
   return { body, missing, extras };
 }
 
+function cachedObservations(plan: Plan, { cfg }: Context) {
+  try {
+    const { db, close } = runLedger(process.cwd());
+    try {
+      return plan.pages.slice(0, 20).flatMap(({ route }) =>
+        queryFacts(db, {
+          route_scope: route,
+          role: cfg.start_check?.role?.[1],
+          build: cfg.app.revision,
+          environment: cfg.app.base_url,
+          limit: 5,
+        }).facts.map(({ summary, role, build }) => {
+          const scope = [role, build].filter(Boolean).join(", ");
+          return `${route} [cached observation] ${summary}${scope ? ` (${scope})` : ""}`;
+        }),
+      );
+    } finally {
+      close();
+    }
+  } catch {
+    return ["Gap: Cached observations unavailable."];
+  }
+}
+
 export function seedBrief(plan: Plan, found: Context, path: string) {
   const header = `Seeded ${plan.plan_id} · ${path}\n${plan.obligations.length} Obligations`;
   const root = found.cfg.repos.length === 1 && found.cfg.repos[0]?.root === "." ? " repo-root=." : "";
   const footer = `Discovery version=${VERSION} build=${plan.dokimos_build}${changedLimits(found.cfg.map)}${root} generation=${generationLabel(plan.generation)}`;
   const { body, missing, extras } = evidence(plan, found.ticket);
+  put(body, missing, "cached observations", cachedObservations(plan, found), 1500);
   const note = (keys: string[]) =>
     keys.length ? `Gap: Evidence omitted or shortened — ${keys.join(", ")}.\n` : "";
   const reserve = note([...missing, ...extras.filter(([, value]) => value?.length).map(([key]) => key)]);

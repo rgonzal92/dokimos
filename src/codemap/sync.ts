@@ -1,6 +1,6 @@
 import { extname } from "node:path";
 import type { FrameRoute } from "../core/config.ts";
-import { citations, previous, publish } from "../store/codemap/publish.ts";
+import { previous, publish } from "../store/codemap/publish.ts";
 import type { Indexed, Repo, Scan, Summary } from "../store/codemap/types.ts";
 import { capture, digest, type Git } from "./_files.ts";
 import { link } from "./_graph.ts";
@@ -113,11 +113,8 @@ export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Opti
   if (!repos.length || new Set(repos.map((r) => r.id)).size !== repos.length)
     throw new Error("Configure distinct source repositories.");
   const cache = previous(mapDbPath, !!options.full);
-  const cited = citations(mapDbPath);
   const { inputs, scans, graph } = indexing(options, () => {
-    const inputs = repos.map((repo) =>
-      capture(repo, cache.tracked.has(repo.id), options.git, cited.get(repo.id)),
-    );
+    const inputs = repos.map((repo) => capture(repo, cache.tracked.has(repo.id), options.git));
     const scans = inputs.map((input) => scan(input, cache, options.frameRoutes ?? []));
     return { inputs, scans, graph: link(scans) };
   });

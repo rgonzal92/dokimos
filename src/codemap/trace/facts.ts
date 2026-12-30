@@ -1,4 +1,4 @@
-import { type Effect, settingKey } from "../../core/models.ts";
+import type { Effect } from "../../core/models.ts";
 import { accessCheck, describeEffect, describeRule } from "../../core/rules.ts";
 import { isPrivate, shown, shownPattern } from "../../core/sanitize.ts";
 import type { Lookup, Node } from "../../store/codemap/lookup.ts";
@@ -78,16 +78,6 @@ export function facts(n: Node): Fact[] {
   return found;
 }
 
-function settings(nodes: Node[]) {
-  const names = new Set<string>();
-  for (const n of nodes) {
-    for (const [kind, name] of n.item.refs)
-      if (["flag", "storage_key", "query_param"].includes(kind)) names.add(name);
-    for (const e of n.item.effects) if (settingKey(e)) names.add(settingKey(e));
-  }
-  return names;
-}
-
 export function concerns(map: Lookup, nodes: Node[]) {
   for (const n of nodes) {
     if (n.item.ambiguous) map.gaps.add(`Ambiguous declaration at ${site(n)}`);
@@ -107,30 +97,4 @@ export function chain(n: Node) {
 
 export function lines(nodes: Node[]) {
   return nodes.flatMap((n) => facts(n).map((f) => `${f.text} (${f.source})`));
-}
-
-export function declarations(map: Lookup, nodes: Node[], route: string): Fact[] {
-  const locations = new Map<string, Node>();
-  for (const n of nodes) {
-    locations.set(`${n.repo}:${n.path}#${n.name}`, n);
-    for (const name of settings([n])) locations.set(name, n);
-    if (n.kind === "route") locations.set(label(n), n);
-  }
-  const selected: Fact[] = [];
-  for (const d of map.claims) {
-    const scope = d.general;
-    if (scope && (!scope.include.includes(route) || scope.exclude.includes(route))) continue;
-    const owner = locations.get(scope ? route : d.subject);
-    if (owner && d.repo !== owner.repo) continue;
-    if (owner)
-      selected.push({
-        kind: "declaration",
-        owner,
-        text: d.text,
-        source: d.source,
-        subject: d.id,
-        required: d.required,
-      });
-  }
-  return selected;
 }

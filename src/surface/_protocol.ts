@@ -75,7 +75,7 @@ const tools = [
   tool("browser_reset", "reload_auth"),
   tool(
     "map_query",
-    "mode target focus gaps setting criterion cite page top source files details reason after timeout max_nodes plan_id",
+    "mode target focus gaps setting cite page top source files details reason after timeout max_nodes plan_id",
     "mode",
   ),
 ];

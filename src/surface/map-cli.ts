@@ -1,9 +1,7 @@
 import { extname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../core/config.ts";
-import { fence, isPrivate, shown } from "../core/sanitize.ts";
-import { readMap } from "../store/codemap/lookup.ts";
-import { declarations, publishDeclarations } from "../store/codemap/lookup-grants.ts";
+import { isPrivate, shown } from "../core/sanitize.ts";
 import { RefreshConflict, verifiedGeneration } from "../store/codemap/publish.ts";
 import { connectLedger } from "../store/db.ts";
 import { invalidateFactsByFiles } from "../store/facts.ts";
@@ -12,18 +10,6 @@ import { lookupMap } from "./map-lookup.ts";
 export const paths = () => ({ map: resolve(".dokimos/map.db"), ledger: resolve(".dokimos/ledger.db") });
 export function requireOption(x: unknown, msg = "Check the command arguments."): asserts x {
   if (!x) throw new Error(msg);
-}
-function proposal(file: string) {
-  const { map, ledger } = paths();
-  const { entries } = declarations(process.cwd(), loadConfig(undefined, { safe: true }), file);
-  const item = entries[0];
-  requireOption(item);
-  const { row, grant } = item;
-  requireOption(
-    readMap(map, 200, ledger, (m) => !!m.generation),
-    "Refresh the map first.",
-  );
-  return `${fence(row.declaration)}\nUnreviewed proposal. Review personally before granting this digest: ${grant}`;
 }
 type Sync = ReturnType<typeof import("../codemap/sync.ts").syncMap>;
 function sourceReport(result: Sync, detailed: boolean) {
@@ -72,16 +58,7 @@ function warningReport({ sources, warnings }: Sync) {
 export async function refresh({ full = false, detailed = false, json = false } = {}) {
   const { map, ledger } = paths();
   const cfg = loadConfig(undefined, { safe: true });
-  const { entries, gaps } = declarations(process.cwd(), cfg);
-  const db = connectLedger(ledger);
-  try {
-    publishDeclarations(
-      db,
-      entries.map((e) => e.row),
-    );
-  } finally {
-    db.close();
-  }
+  connectLedger(ledger).close();
   const { syncMap, IndexFailure } = await import("../codemap/sync.ts");
   let result: Sync;
   try {
@@ -103,7 +80,6 @@ export async function refresh({ full = false, detailed = false, json = false } =
   const lines = [
     `map synced pages=${pages} parsed=${parsed} reused=${reused} warnings=${warnings.length}`,
     ...sourceReport(result, detailed),
-    ...gaps,
   ];
   return { status: "synced", generation: result.generation, lines };
 }
@@ -123,7 +99,6 @@ function query(mode: "unresolved" | "trace" | "find" | "impact", args: string[])
       page: str,
       focus: str,
       gaps: str,
-      criterion: str,
       setting: str,
       cite: str,
       timeout: str,
@@ -146,11 +121,6 @@ function query(mode: "unresolved" | "trace" | "find" | "impact", args: string[])
   };
 }
 export async function mapping(cmd: string, args: string[]) {
-  if (cmd === "knowledge") {
-    const file = args[1];
-    requireOption(args[0] === "record" && args.length === 2 && file);
-    return proposal(file);
-  }
   if (cmd === "map" && args[0] === "sync") {
     const json = args.length === 2 && args[1] === "--json";
     requireOption(json || args.length === 1 || (args.length === 2 && args[1] === "--full"));
