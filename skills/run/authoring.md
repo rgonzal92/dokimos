@@ -79,7 +79,7 @@ but only the Submit rule. The ticket also mentions Cancel.
 
 A plan grants no approval. It proves nothing about the live site. `/dokimos:run`
 rechecks every case.
-A Standing Approval covers only the save, create and edit it allows when listed
+A write policy covers only the save, create and edit it allows when listed
 under Steps & Data. The run
 asks once at the end about every other Live Effect and each remaining UNCONFIRMED case,
 and needs a screenshot and passive error counts for each PASS or FAIL.

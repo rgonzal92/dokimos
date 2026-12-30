@@ -130,23 +130,24 @@ export function checkAuthority(
       approvedClaim(ticket, s.start.ticket, c.criteria, d.expected, d.source)
     );
   }
+  return !d.general || (general && historicalAuthority(c, d, d.general));
+}
+function historicalAuthority(c: Case, d: Decision, context: NonNullable<Decision["general"]>) {
   return (
-    !d.general ||
-    (general &&
-      d.rule === "Current" &&
-      (c.intent !== "UNCONFIRMED" || !!d.confirmed_intent) &&
-      c.criteria.length === 1 &&
-      c.criteria[0] === d.expected &&
-      c.pages.length === 1 &&
-      c.pages.every(
-        (page) => shown(page) === page && !page.includes("#") && declaredPageRoute(page) === page,
-      ) &&
-      /^[a-f0-9]{64}$/.test(d.source) &&
-      !!applicationBase(d.general.application) &&
-      !!d.general.role.trim() &&
-      !!d.general.build.trim() &&
-      d.general.prerequisites.some((item) => item.trim()) &&
-      ["Render", "Interact", "Persist", "Withhold"].includes(d.expected) &&
-      (d.expected !== "Persist" || c.transition))
+    d.rule === "Current" &&
+    (c.intent !== "UNCONFIRMED" || !!d.confirmed_intent) &&
+    c.criteria.length === 1 &&
+    c.criteria[0] === d.expected &&
+    c.pages.length === 1 &&
+    c.pages.every(
+      (page) => shown(page) === page && !page.includes("#") && declaredPageRoute(page) === page,
+    ) &&
+    /^[a-f0-9]{64}$/.test(d.source) &&
+    !!applicationBase(context.application) &&
+    !!context.role.trim() &&
+    !!context.build.trim() &&
+    context.prerequisites.some((item) => item.trim()) &&
+    ["Render", "Interact", "Persist", "Withhold"].includes(d.expected) &&
+    (d.expected !== "Persist" || c.transition)
   );
 }
