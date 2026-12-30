@@ -249,7 +249,7 @@ export function capture(input: Repo, known: boolean, run: Git = git) {
     });
   const skipped = skippedPaths(data.stamps, repo.id, warnings);
   const generation = digest(
-    JSON.stringify([repo, root, listed.tracked, stats.head, [...data.hashes], skipped, [...stats.churn]]),
+    JSON.stringify([repo, root, listed.tracked, stats.head, [...data.hashes], skipped]),
   );
   function validate() {
     if (identity(repo.root) !== root) throw new Error("Repository changed during scan.");

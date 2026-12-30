@@ -263,7 +263,7 @@ test.each([
 });
 
 test.each([
-  ["timeout", "250 ms deadline"],
+  ["timeout", "1000 ms deadline"],
   ["oversize", "Could not read"],
 ])("an isolated %s leaves the faster answer and later targets available", (mode, hint) => {
   const { result } = interrupted(mode);

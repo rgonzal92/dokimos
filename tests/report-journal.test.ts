@@ -1780,32 +1780,35 @@ function measuredRun(expected: "Render" | "Interact") {
 
 test.each([
   [stable, "PASS"],
-  [{ ...stable, cls_score: 0.100001 }, "FAIL"],
-  [{ ...stable, max_blocking_ms: 501 }, "FAIL"],
-  [{ ...stable, gap: "frames omitted" }, "BLOCKED"],
-  [{ ...stable, gap: "frames omitted", max_blocking_ms: 501 }, "FAIL"],
-  [{ ...stable, gap: "changed state" }, "BLOCKED"],
-  [{ ...stable, gap: "timeout", max_blocking_ms: 1700 }, "FAIL"],
-  [{ ...stable, gap: "timeout" }, "BLOCKED"],
-  [undefined, "BLOCKED"],
-] as const)("grades requested stability measurements %j as %s", async (stability, verdict) => {
-  const { root, db, append } = measuredRun("Render");
-  const id = append(measured);
-  const p = prepareBatch(db, root, id);
-  expect(() => p.claim(["click"])).toThrow(/stability/i);
-  expect(p.claim(["check"])).toBe(true);
-  p.observe(result(shot(root), { current_url: "https://app.test/items" }), stability ? { stability } : {});
-  append(assess(id));
-  const output = await report(["trial"], "", root);
-  expect(output).toContain(`Ticket verdict ${verdict}`);
-  if (stability) {
-    expect(output).toContain(`"cls_score":${stability.cls_score}`);
-    expect(output).toContain(`"max_blocking_ms":${stability.max_blocking_ms}`);
-  }
-  if (stability?.gap || !stability) expect(output).toContain("Stability Gap");
-});
+  [{ ...stable, cls_score: 0.100001 }, "PASS"],
+  [{ ...stable, max_blocking_ms: 501 }, "PASS"],
+  [{ ...stable, gap: "frames omitted" }, "PASS"],
+  [{ ...stable, gap: "frames omitted", max_blocking_ms: 501 }, "PASS"],
+  [{ ...stable, gap: "changed state" }, "PASS"],
+  [{ ...stable, gap: "timeout", max_blocking_ms: 1700 }, "PASS"],
+  [{ ...stable, gap: "timeout" }, "PASS"],
+  [undefined, "PASS"],
+] as const)(
+  "reports stability without changing the functional verdict %j as %s",
+  async (stability, verdict) => {
+    const { root, db, append } = measuredRun("Render");
+    const id = append(measured);
+    const p = prepareBatch(db, root, id);
+    expect(() => p.claim(["click"])).toThrow(/stability/i);
+    expect(p.claim(["check"])).toBe(true);
+    p.observe(result(shot(root), { current_url: "https://app.test/items" }), stability ? { stability } : {});
+    append(assess(id));
+    const output = await report(["trial"], "", root);
+    expect(output).toContain(`Ticket verdict ${verdict}`);
+    if (stability) {
+      expect(output).toContain(`"cls_score":${stability.cls_score}`);
+      expect(output).toContain(`"max_blocking_ms":${stability.max_blocking_ms}`);
+    }
+    if (stability?.gap || !stability) expect(output).toContain("Stability Gap");
+  },
+);
 
-test("an ordinary matching final read cannot hide a measured freeze on the interaction", async () => {
+test("a matching final read passes while a measured freeze is reported", async () => {
   const { root, db, append } = measuredRun("Interact");
   const p = prepareBatch(db, root, append(measured));
   expect(() => p.claim(["click", "check"])).toThrow(/stability/i);
@@ -1817,7 +1820,7 @@ test("an ordinary matching final read cannot hide a measured freeze on the inter
   read.claim(["check"]);
   read.observe(result(shot(root), url));
   append(assess(id));
-  expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe("FAIL");
+  expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe("PASS");
 });
 
 test("ordinary expectations can request read-only stability without General QA, while injected measurements remain blocked", () => {

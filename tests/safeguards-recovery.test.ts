@@ -190,7 +190,6 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
   const cfgText = [
     "[app]",
     'base_url = "https://staging.example.test"',
-    'known_startup_errors = ["Benign telemetry offline"]',
     "[jira]",
     'project_key = "QA"',
     'trusted_criteria_site = "https://jira.example.test"',
@@ -201,7 +200,6 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
   ].join("\n");
   const { root, cfgPath, db, configText } = setupWorkspace(cfgText);
   const cfg = () => loadConfig(cfgPath);
-  expect(cfg().app.known_startup_errors).toEqual(["Benign telemetry offline"]);
   expect(cfg().jira.allow_attachment_metadata).toBe(true);
 
   const untrusted = new Approvals(

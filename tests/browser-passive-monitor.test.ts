@@ -16,7 +16,6 @@ import { type Browser, chromium, type Page } from "playwright-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
 import { Monitor, verifyPage } from "../src/browser/passive/index.ts";
 import { loadConfig } from "../src/core/config.ts";
-import { trustWorkspace } from "../src/core/files.ts";
 import { browserPath } from "./browser-path.ts";
 
 let base: string, browser: Browser, page: Page, monitor: Monitor, root: string;
@@ -268,7 +267,7 @@ test("an unexpected subresource 401 is recorded without interrupting the applica
 
 test("a sign-in redirect back into the app expires the action without a second request", async () => {
   routes.set("/login", (res) => res.writeHead(302, { location: "/home" }).end());
-  monitor.advance("step 1", "goto");
+  monitor.advance("step 1");
   await page.goto(`${base}/login`);
   await expect(monitor.check()).rejects.toThrow(/login.*step 1/);
   expect(monitor.expired).toBe(true);
@@ -433,40 +432,20 @@ test("a tab that moves to another site while it is pictured keeps no picture and
   expect(counts).not.toHaveProperty("tab_closed");
   expect(tabs[0]).toMatch(/^blocked tab http:\/\/localhost:\d+\/away 200$/m);
 });
-test("personal approval binds startup console text, script, frame, argument shape and load phase", async () => {
-  const load = async (code: string) => {
-    serve("/noisy", "<script src='/app.js?v=2'></script>");
-    serve("/app.js", `console.error(${code})`, 200, "application/javascript");
-    monitor.begin("orders");
-    monitor.advance("step 1", "goto");
-    await page.goto(`${base}/noisy`);
-    await monitor.settle();
-    return monitor.take();
-  };
-  const first = await load("'Acme 41 load failed'");
-  expect(first.details[0]?.message).toBe("Acme 41 load failed");
-  const grant = String(first.details[0]?.grant);
-  expect(grant).toMatch(/^[a-f0-9]{64}$/);
-  expect(first.counts.console).toBe(1);
-  const cfgPath = join(root, ".dokimos/config.toml");
-  writeFileSync(cfgPath, `[app]\nbase_url="${base}"\nknown_startup_errors=["Acme 41 load failed"]\n`, {
-    mode: 0o600,
-  });
-  trustWorkspace(root);
-  await monitor.close();
-  monitor = new Monitor(page, loadConfig(cfgPath), root);
-  const approved = await load("'Acme 41 load failed'");
-  expect(approved.counts).toMatchObject({ approved_notice: 1, console: 0 });
-  expect(approved.errors).toEqual([]);
-  expect(approved.details[0]?.kind).toBe("notice");
-  const other = await load("'Acme 42 load failed'");
-  expect(other.details[0]?.message).toBe("Acme 42 load failed");
-  expect(other.counts.console).toBe(1);
-  monitor.begin("order2");
-  monitor.advance("step 1", "click");
+test("startup console errors remain redacted diagnostics", async () => {
+  serve("/noisy", "<script src='/chunk-1.js?v=2'></script>");
+  serve("/chunk-1.js", "console.error('Boot failed for alice@example.test')", 200, "application/javascript");
+  monitor.begin("orders");
+  monitor.advance("step 1");
   await page.goto(`${base}/noisy`);
   await monitor.settle();
-  expect(monitor.take().details[0]).not.toHaveProperty("grant");
+  const result = monitor.take();
+  expect(result.counts.console).toBe(1);
+  expect(result.details[0]).toMatchObject({
+    file: "chunk-1.js",
+    message: expect.stringContaining("Boot failed"),
+  });
+  expect(JSON.stringify(result.details)).not.toContain("alice@example.test");
 });
 test("only enabled raw console storage contains unmasked secrets and remains owner-only", async () => {
   const log = join(root, ".dokimos/runs/orders/console-raw.jsonl");
@@ -499,6 +478,21 @@ test("only enabled raw console storage contains unmasked secrets and remains own
   monitor.begin("orders", "next");
   await report();
   expect(readFileSync(log, "utf8")).not.toContain("next");
+});
+test("raw console excludes a frame outside the approved application", async () => {
+  const log = join(root, ".dokimos/runs/frames/console-raw.jsonl");
+  await monitor.close();
+  monitor = new Monitor(page, config("keep_raw_console=true"), root);
+  serve("/shell", `<iframe src="${local()}/child"></iframe>`);
+  serve("/child", "<h1>Outside application</h1>");
+  await page.goto(`${base}/shell`);
+  const child = page.frames().find((frame) => frame.url() === `${local()}/child`);
+  expect(child).toBeDefined();
+  monitor.begin("frames", "first");
+  await child?.evaluate(() => console.error("frame-private@example.test"));
+  await monitor.settle();
+  expect(JSON.stringify(monitor.take())).not.toContain("frame-private@example.test");
+  expect(existsSync(log)).toBe(false);
 });
 test("network diagnostics redact variables and PII while keeping error context, and completion outside a batch stays separate", async () => {
   serve(
@@ -1464,7 +1458,7 @@ test("an embedded sign-in error cannot supply a startup approval or raw text", a
   await monitor.close();
   monitor = new Monitor(page, config("keep_raw_console=true"), root);
   monitor.begin("orders", "login");
-  monitor.advance("step 1", "goto");
+  monitor.advance("step 1");
   serve("/embedded", '<iframe src="/login"></iframe>');
   serve("/login", '<script>console.error("private login text")</script>');
   await page.goto(`${base}/embedded`);
@@ -1522,52 +1516,6 @@ test("settling ends after 50 quiet milliseconds, including a request just before
   await monitor.settle(sleep);
   expect(now).toBe(175);
   expect(monitor.take().counts).toMatchObject({ http: 0, unassigned_http: 1 });
-});
-
-test("known_startup_errors require workspace trust, match origin, and never suppress post-load errors", async () => {
-  await monitor.close();
-  const cfgPath = join(root, ".dokimos/config.toml");
-  const baseOrigin = new URL(base).origin;
-  const writeCfg = (entries: string) =>
-    writeFileSync(cfgPath, `[app]\nbase_url="${base}"\nknown_startup_errors=${entries}\n`, { mode: 0o600 });
-  serve("/boot", '<script>console.error("Benign boot notice");</script>');
-
-  // Untrusted workspace cannot suppress startup error.
-  writeCfg('["Benign boot notice"]');
-  monitor = new Monitor(page, loadConfig(cfgPath), root);
-  monitor.begin("untrusted");
-  monitor.advance("step 1", "goto");
-  await page.goto(`${base}/boot`);
-  await monitor.settle();
-  expect(monitor.take().counts).toMatchObject({ console: 1 });
-
-  // Wrong origin entry in trusted workspace cannot suppress base origin startup error.
-  writeCfg('[{ origin = "https://other.example.test", message = "Benign boot notice" }]');
-  trustWorkspace(root);
-  await monitor.close();
-  monitor = new Monitor(page, loadConfig(cfgPath), root);
-  monitor.begin("wrong-origin");
-  monitor.advance("step 1", "goto");
-  await page.goto(`${base}/boot`);
-  await monitor.settle();
-  expect(monitor.take().counts).toMatchObject({ console: 1 });
-
-  // Trusted matching origin suppresses startup error as approved_notice, but post-load error still fails.
-  writeCfg(`[{ origin = "${baseOrigin}", message = "Benign boot notice" }]`);
-  trustWorkspace(root);
-  await monitor.close();
-  monitor = new Monitor(page, loadConfig(cfgPath), root);
-  monitor.begin("trusted");
-  monitor.advance("step 1", "goto");
-  await page.goto(`${base}/boot`);
-  await monitor.settle();
-  expect(monitor.take().counts).toMatchObject({ console: 0, approved_notice: 1 });
-
-  monitor.begin("post-load");
-  monitor.advance("step 1", "click");
-  await page.evaluate(() => console.error("Benign boot notice"));
-  await monitor.settle();
-  expect(monitor.take().counts).toMatchObject({ console: 1 });
 });
 
 test.each([401, 403, 422])("expected HTTP %s matches a scoped endpoint and method", async (status) => {

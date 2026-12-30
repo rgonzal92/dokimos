@@ -1,6 +1,7 @@
 import { hash } from "node:crypto";
 import type { ConsoleMessage, Request } from "playwright-core";
-import { fence, isPrivate, sanitizeDiagnostic } from "../../core/sanitize.ts";
+import { fence, mask, sanitizeDiagnostic, shown } from "../../core/sanitize.ts";
+import { bounded } from "../_timeout.ts";
 import type { Traffic } from "./_background.ts";
 import { graphName, type Operations, object } from "./_operations.ts";
 
@@ -29,9 +30,8 @@ function preview(text: string) {
   return sanitizeDiagnostic(text.replace(/\s+/g, " ").trim(), 240);
 }
 function label(value: string) {
-  return /^[A-Za-z-]{1,32}$/.test(value) && !isPrivate(value) && !/^[A-Z]{7,}$/.test(value)
-    ? value
-    : withheld;
+  const safe = mask(value);
+  return safe === value ? shown(safe) : withheld;
 }
 function filename(url: string) {
   const match = /([^/]+)\.(tsx?|jsx?|mjs)$/.exec(url.split(/[?#]/)[0] ?? "");
@@ -48,7 +48,7 @@ export function segments(url: string) {
   return new URL(url).pathname
     .split("/")
     .slice(0, 10)
-    .map((v) => (v ? label(v) : ""))
+    .map((v) => (/^\d+$/.test(v) ? withheld : v ? label(v) : ""))
     .join("/");
 }
 export class Events {
@@ -63,6 +63,7 @@ export class Events {
   readonly errors: string[] = [];
   readonly details: Detail[] = [];
   readonly #raw: [Detail, Detail][] = [];
+  readonly #pendingRaw = new Set<Promise<void>>();
   #bytes = 0;
   dropped = 0;
   readonly #since: number;
@@ -75,19 +76,10 @@ export class Events {
     if (this.errors.length === 30) this.errors.shift();
     this.errors.push(fence(text, { maxLines: 3, maxChars: 300 }));
   }
-  approve(row: Detail) {
-    row.kind = "notice";
-    this.add("console", "", -1);
-    this.add("approved_notice");
-    const signal = fence("console.error"),
-      index = this.errors.indexOf(signal);
-    if (index !== -1) this.errors.splice(index, 1);
-    if (this.counts.console && !this.errors.includes(signal)) this.errors.push(signal);
-  }
   #keep(kind: string, at_ms: number, phase: string, other: Detail) {
     const row: Detail = { kind, at_ms, phase, ...other };
     if (kind.startsWith("unassigned_")) row.window_start_ms = this.#since;
-    const size = Buffer.byteLength(JSON.stringify(row)) + 1 + (kind === "console" ? 80 : 0);
+    const size = Buffer.byteLength(JSON.stringify(row)) + 1;
     if (this.details.length < 24 && this.#bytes + size <= 16382) {
       this.#bytes += size;
       this.details.push(row);
@@ -99,7 +91,7 @@ export class Events {
   }
   #replace(row: Detail, bytes: number) {
     for (const [i, old] of this.details.entries()) {
-      if (old.kind !== "console" && old.kind !== "notice") continue;
+      if (old.kind !== "console") continue;
       const size = this.#bytes + bytes - Buffer.byteLength(JSON.stringify(old)) - 1;
       if (size <= 16382) {
         this.details[i] = row;
@@ -120,7 +112,23 @@ export class Events {
       text = msg.text();
     return this.#keep(kind, at, phase, { type, message: preview(text), file: filename(loc.url) });
   }
-  retain(row: Detail, msg: ConsoleMessage) {
+  retain(row: Detail, msg: ConsoleMessage, allowed: (url: string) => boolean) {
+    const value = msg.args()[0];
+    if (!value || this.#raw.length + this.#pendingRaw.size >= 24) return;
+    const job = value
+      .evaluate(() => location.href)
+      .then((url) => {
+        if (allowed(url)) this.#retain(row, msg);
+      })
+      .catch(() => {})
+      .finally(() => this.#pendingRaw.delete(job));
+    this.#pendingRaw.add(job);
+  }
+  async settleRaw(ms: number) {
+    if (this.#pendingRaw.size)
+      await bounded(Promise.all(this.#pendingRaw), Math.min(200, Math.max(1, ms))).catch(() => {});
+  }
+  #retain(row: Detail, msg: ConsoleMessage) {
     const loc = msg.location(),
       text = msg.text();
     if (this.#raw.length < 24)

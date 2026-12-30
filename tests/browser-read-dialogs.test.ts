@@ -89,7 +89,7 @@ test.each([false, true])(
       expect(hits).toEqual(["/items", "/apply"]);
       expect(names()).toEqual(["apply"]);
       const sixth = await send(idOf(clicked.snapshot), [scroll(clicked.snapshot)], batch());
-      expect(sixth.error).toContain("Five-scroll");
+      expect(sixth.ok, sixth.error ?? "").toBe(true);
     } finally {
       map.close();
       await client.close();

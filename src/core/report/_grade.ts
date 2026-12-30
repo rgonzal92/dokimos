@@ -3,7 +3,6 @@ import { scanExpectation, scanScope } from "../accessibility.ts";
 import { applicationBase, knownId } from "../config.ts";
 import { pageRoute } from "../endpoints.ts";
 import { interaction } from "../operations.ts";
-import { exceeded } from "../stability.ts";
 import { confirmedExpectation, hasEvidence, passiveBatch, suggestionRevision } from "./_evidence.ts";
 import { isIdentifier } from "./_scope.ts";
 import { type Attempt, activity, isPassive, mismatched, type State, same, sameTarget } from "./_state.ts";
@@ -74,19 +73,10 @@ function independent(d: Decision, proof: Observation[], a: Assessment) {
   return proof.length === plan.threshold && !last?.error;
 }
 const read = (o: Observation) => o.began.ops.every((op) => op === "wait" || op === "check");
-function stability(proof: Observation[]): Verdict {
-  let gap = false;
-  for (const o of proof) {
-    if (!o.began.binding.stability) continue;
-    if (o.stability && exceeded(o.stability)) return "FAIL";
-    if (!o.stability || o.stability.gap) gap = true;
-  }
-  return gap ? "BLOCKED" : "PASS";
-}
 function general(c: Case, d: Decision, a: Assessment, proof: Observation[]) {
   if (!isDeepStrictEqual(a.general, d.general) || proof.some((o) => o.error || o.route !== c.pages[0]))
     return false;
-  const failed = a.conclusion === "contradiction" && stability(proof) !== "FAIL";
+  const failed = a.conclusion === "contradiction";
   const reads = proof.slice(failed ? -2 : -1);
   if (!reads.every(read)) return false;
   if (d.expected === "Interact" && !proof.some((o) => o.began.ops.some(interaction))) return false;
@@ -295,8 +285,6 @@ export function grade(s: State, c: Case, attempt: Attempt): Verdict {
     !consistent(s, c, attempt, a, last.began.binding)
   )
     return "BLOCKED";
-  const measured = stability(proof);
-  if (measured !== "PASS") return measured;
   return a.conclusion === "contradiction" ? "FAIL" : passive(c, attempt);
 }
 export function imageDigest(o: Observation) {

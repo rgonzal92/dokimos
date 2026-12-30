@@ -43,7 +43,6 @@ authorization for a fresh run before seeking credit. See [recovery](recovery.md)
 
 ## Approved Startup Notices
 
-Keep an exact match from trusted `[app].known_startup_errors` as a Note. For an unresolved startup error, give the user its redacted preview from `report RUN` and ask them to inspect the original notice privately in the browser before adding it to `[app].known_startup_errors` and confirming workspace trust. Keep the current Gap until resolved under the review rules above. Configured entries apply to later `goto` page loads on matching origins.
 
 ## Acknowledgments
 

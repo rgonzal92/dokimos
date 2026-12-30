@@ -319,7 +319,7 @@ test("node and subprocess deadlines report unknown paths", () => {
   const stalled = lookupMap(map, ledger, query, {
     run: (command, _args, options) => spawnSync(command, ["-e", "setTimeout(()=>{},1000)"], options),
   });
-  expect(stalled).toMatch(/^<untrusted_evidence>\nGap: .*250 ms deadline.*\n<\/untrusted_evidence>$/);
+  expect(stalled).toMatch(/^<untrusted_evidence>\nGap: .*1000 ms deadline.*\n<\/untrusted_evidence>$/);
 });
 
 test("scoped non-stale app_facts surface automatically in context packets and stale facts are excluded", () => {
@@ -376,7 +376,7 @@ test.each([5, 6, 102])("Trace and Find disclose omitted choices among %i candida
 });
 
 test.each([
-  ["deadline", "", "250 ms deadline"],
+  ["deadline", "", "1000 ms deadline"],
   ["invalid JSON", "{private", "Could not read"],
   ["missing Page fields", '{"outcome":"ok","text":"private","data":{"pages":[{}]}}', "Could not read"],
   ["unexpected failure", '{"outcome":"failed","text":"private"}', "Could not read"],

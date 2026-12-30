@@ -9,7 +9,6 @@ auth_hosts = []  # Separate sign-in hosts. Keep these out of allowed_hosts and b
 ignore_noise = []  # Paths to leave out, e.g. ["/health/*", "telemetry.example.test/**"]
 graphql_paths = []  # Additional exact paths, e.g. ["/query"]
 background_operations = []  # GraphQL polls and telemetry that never block a case, e.g. ["PollAlerts", "Track*"]
-# known_startup_errors = []  # Exact startup console.error messages during initial goto load (visible as Notes).
 
 # Optional static hints. These never verify access or grant permission.
 # [map]

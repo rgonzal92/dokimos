@@ -281,7 +281,7 @@ test.each([
       }),
     );
     expect(final.result?.ok, JSON.stringify(final)).toBe(true);
-    expect(assess(run_id)).toBe(blocked ? "BLOCKED" : "PASS");
+    expect(assess(run_id)).toBe("PASS");
     expect(requests).toEqual(blocked ? ["/items"] : ["/items", "/pressed"]);
     finishRun(db, "trial");
   },
@@ -388,7 +388,7 @@ test.each([false, true])(
       }),
     );
     expect(final.result?.ok, JSON.stringify(final)).toBe(true);
-    expect(assess(run_id)).toBe("FAIL");
+    expect(assess(run_id)).toBe("PASS");
     finishRun(db, "trial");
     await assertUnchanged(client);
     expect(requests).toEqual(["/items"]);

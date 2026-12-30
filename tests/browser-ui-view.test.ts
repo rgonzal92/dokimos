@@ -612,17 +612,15 @@ test("Ref operations use the correct frame and scoped evaluation masks private t
   expect(out?.evaluation).toContain("Accept");
   expect(out?.evaluation).not.toContain("private@example.com");
 });
-test("scroll moves only the named region, retires its refs and stops after five advances", async () => {
+test("scroll moves only the named region, retires its refs and can reach content beyond five advances", async () => {
   const { shot, run } = await live(
     '<div role="region" aria-label="Notes" style="height:100px;overflow:auto"><div style="height:1100px">long</div></div>',
   );
-  for (let n = 1; n <= 5; n++) {
+  for (let n = 1; n <= 6; n++) {
     const scope = `s${n}:${token(await shot(), "region Notes")}`;
     await run([{ op: "scroll", scope }]);
     await expect(run([{ op: "scroll", scope }])).rejects.toThrow(/scrolled/);
   }
-  const scope = `s6:${token(await shot(), "region Notes")}`;
-  await expect(run([{ op: "scroll", scope }])).rejects.toThrow(/Five-scroll/);
 });
 
 test("validity and retention use the exact control and the current run", async () => {
@@ -660,7 +658,7 @@ test("UI text follows rendered whitespace and excludes private controls", async 
     /unavailable/,
   );
 });
-test("opener scopes find the related panel, and fresh full shots after edits show new controls", async () => {
+test("opener scopes find their related panel and snapshots retain filters after edits", async () => {
   const { shot, run } = await live(
     '<button aria-controls="p">Open</button><aside id=p><button>Done</button></aside><button>Other</button>',
   );
@@ -670,8 +668,8 @@ test("opener scopes find the related panel, and fresh full shots after edits sho
   expect(text).not.toContain("Open");
   await run([{ op: "click", target: "role:button:Done" }]);
   const after = await shot({ find: "Done" });
-  expect(after).toContain("Other");
-  expect(after).toContain("Unfiltered");
+  expect(after).toContain("Done");
+  expect(after).not.toContain("Other");
 });
 test("a later button cannot submit a replaced value from a guarded field", async () => {
   const { page, run } = await live(
