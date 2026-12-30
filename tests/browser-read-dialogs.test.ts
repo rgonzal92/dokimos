@@ -74,6 +74,7 @@ test.each([false, true])(
       );
       expect(checked).toMatchObject({ ok: true, screenshot_path: null });
       expect(JSON.stringify(checked)).not.toContain("8231");
+      view = checked.snapshot;
       for (let n = 0; n < 5; n++) {
         const step = n === 0 ? scroll(view) : { ...scroll(view), dialog: null };
         const moved = await send(idOf(view), [step], batch(), { snapshot: false });

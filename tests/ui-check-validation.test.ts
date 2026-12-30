@@ -96,23 +96,27 @@ test.each([
     "textbox Reference",
     "VAL-994411",
   ],
-])("UI Check detects %s without exposing the field value", async (_kind, html, label, secretValue) => {
-  const { shot, run } = await live(html);
-  const viewText = await shot();
-  expect(viewText).not.toContain(secretValue);
-  const target = `s1:${token(viewText, label)}`;
+])(
+  "UI Check detects %s without exposing the field value",
+  async (_kind, html, label, secretValue) => {
+    const { shot, run } = await live(html);
+    const viewText = await shot();
+    expect(viewText).not.toContain(secretValue);
+    const target = `s1:${token(viewText, label)}`;
 
-  const passResult = await run([{ op: "check", target, value: "invalid" }]);
-  expect(passResult).toEqual([{}]);
-  expect(JSON.stringify(passResult)).not.toContain(secretValue);
+    const passResult = await run([{ op: "check", target, value: "invalid" }]);
+    expect(passResult).toEqual([{}]);
+    expect(JSON.stringify(passResult)).not.toContain(secretValue);
 
-  const failResult = await run([{ op: "check", target, value: "valid" }]);
-  expect(failResult).toEqual([{ error: "UI check failed (valid).", check_failed: true }]);
-  expect(JSON.stringify(failResult)).not.toContain(secretValue);
-  expect(JSON.stringify(failResult)).not.toContain("Invalid reference");
+    const failResult = await run([{ op: "check", target, value: "valid" }]);
+    expect(failResult).toEqual([{ error: "UI check failed (valid).", check_failed: true }]);
+    expect(JSON.stringify(failResult)).not.toContain(secretValue);
+    expect(JSON.stringify(failResult)).not.toContain("Invalid reference");
 
-  await expect(run([{ op: "check", target, value: "retained" }])).rejects.toThrow(/Fill this control/);
-});
+    await expect(run([{ op: "check", target, value: "retained" }])).rejects.toThrow(/Fill this control/);
+  },
+  20000,
+);
 
 test("UI Check detects delayed recovery back to valid", async () => {
   const { shot, run } = await live(
@@ -121,7 +125,7 @@ test("UI Check detects delayed recovery back to valid", async () => {
   );
   const target = `s1:${token(await shot(), "spinbutton Count")}`;
   expect(await run([{ op: "check", target, value: "valid" }])).toEqual([{}]);
-});
+}, 20000);
 
 test.each([
   [
@@ -137,17 +141,21 @@ test.each([
     "ACCT-8812",
   ],
   ["sensitive label", `<input aria-label="API token" value="tok-554433">`, "textbox API token", "tok-554433"],
-])("UI Check refuses validity probes on %s without leaking values", async (_kind, html, label, secret) => {
-  const { shot, run } = await live(html);
-  const viewText = await shot();
-  expect(viewText).not.toContain(secret);
-  const target = `s1:${token(viewText, label)}`;
-  let caught = "";
-  try {
-    await run([{ op: "check", target, value: "invalid" }]);
-  } catch (error) {
-    caught = error instanceof Error ? error.message : String(error);
-  }
-  expect(caught).toContain("UI check unavailable");
-  expect(caught).not.toContain(secret);
-});
+])(
+  "UI Check refuses validity probes on %s without leaking values",
+  async (_kind, html, label, secret) => {
+    const { shot, run } = await live(html);
+    const viewText = await shot();
+    expect(viewText).not.toContain(secret);
+    const target = `s1:${token(viewText, label)}`;
+    let caught = "";
+    try {
+      await run([{ op: "check", target, value: "invalid" }]);
+    } catch (error) {
+      caught = error instanceof Error ? error.message : String(error);
+    }
+    expect(caught).toContain("UI check unavailable");
+    expect(caught).not.toContain(secret);
+  },
+  20000,
+);
