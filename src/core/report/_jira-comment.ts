@@ -62,6 +62,17 @@ export function computeCounts(
   };
 }
 
+export function isInconclusive({ results }: Evaluation, counts: ReportCounts) {
+  if (counts.failed || !counts.blocked) return false;
+  const unique = uniqueResults(results);
+  if (unique.some((r) => !r.attempts.length)) return false;
+  return unique.some(
+    (r) =>
+      r.verdict === "BLOCKED" &&
+      r.attempts.some((a) => a.assessment?.conclusion === "uncertain" || a.assessment?.decisive === false),
+  );
+}
+
 export function formatCounts(c: ReportCounts) {
   const tries = `${c.attempts} attempt${c.attempts === 1 ? "" : "s"}`;
   return `Cases: ${c.total} total (${c.passed} PASS, ${c.failed} FAIL, ${c.blocked} BLOCKED; ${tries})`;
@@ -129,7 +140,7 @@ function contextLine(start: Start) {
   return parts.join(", ");
 }
 
-function caseEvidence(a: CaseResult["attempts"][number] | undefined) {
+function caseEvidence(item: CaseResult, a: CaseResult["attempts"][number] | undefined) {
   if (!a) return [];
   const parts: string[] = [];
   const expected = safe(a.decision.expected, 200);
@@ -137,9 +148,14 @@ function caseEvidence(a: CaseResult["attempts"][number] | undefined) {
   const explanation = safe(a.assessment?.explanation ?? "", 180);
   const shot = safe(a.proof.at(-1)?.screenshot ?? "", 160);
   const diff = safe(a.proof.at(-1)?.diff_path ?? "", 160);
+  const expectedHttp = a.proof.reduce((sum, o) => sum + (o.counts?.http_expected ?? 0), 0);
   if (expected) parts.push(`Expected: ${expected}`);
   if (actual) parts.push(`Actual: ${actual}`);
   if (explanation) parts.push(`Note: ${explanation}`);
+  if (expectedHttp > 0)
+    parts.push(
+      `Expected HTTP ${item.c.expected_http ?? "denial"} (${expectedHttp} observed separately from errors)`,
+    );
   if (shot) parts.push(`Evidence: \`${shot}\`${diff ? ` (diff \`${diff}\`)` : ""}`);
   return parts;
 }
@@ -154,7 +170,7 @@ function caseBullet(item: CaseResult) {
     parts.push(`Prerequisites: ${c.prerequisites.map((p) => safe(p, 100)).join(", ")}`);
   const finding = safe(confirmed?.assessment?.finding ?? "", 80);
   if (finding) parts.push(`Finding: \`${finding}\``);
-  parts.push(...caseEvidence(a));
+  parts.push(...caseEvidence(item, a));
   if (verdict === "BLOCKED") parts.push(`Reason: ${blockerReason(item)}`);
   const detail = parts.length ? ` — ${parts.join(" · ")}` : "";
   return `- **${safe(c.id, 64)}** (\`${c.intent}\`${tries})${detail}`;

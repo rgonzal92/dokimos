@@ -201,7 +201,7 @@ export function preparations(s: State, b: Batch, d: Decision) {
   return { history, preparation: preparation(b, d) };
 }
 const informative =
-  /^(?:graphql_checked|graphql_during_load|background_\w+|(?:unassigned_)?(?:tab_closed|popup_blob_seen)|dialog_expected)$/;
+  /^(?:graphql_checked|graphql_during_load|background_\w+|(?:unassigned_)?(?:tab_closed|popup_blob_seen)|dialog_expected|http_expected)$/;
 function notable(counts: Record<string, number>, opening: boolean) {
   const kinds = new Set(Object.keys(counts).filter((k) => counts[k] && !informative.test(k)));
   if (opening) kinds.delete("approved_notice");

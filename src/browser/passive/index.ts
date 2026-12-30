@@ -107,6 +107,7 @@ export class Monitor {
   readonly #polls: Background;
   readonly #overdue = new WeakSet<Request>();
   #required = false;
+  #expectedHttp = 0;
   readonly #live = new LiveRequests();
   readonly #active = new Map<Request, State>();
   readonly #reading = new Map<Request, State>();
@@ -215,13 +216,15 @@ export class Monitor {
       .off("dialog", this.#dialogs.handle);
     this.#dialogs.take();
   }
-  begin(runId: string, batch = runId, required = false) {
+  begin(runId: string, batch = runId, required = false, expectedHttp = 0) {
     this.#required = required;
+    this.#expectedHttp = expectedHttp;
     this.#run = runId;
     this.#batch = batch;
     this.#health.phase = "batch before actions";
   }
   take(allowRaw = true) {
+    this.#expectedHttp = 0;
     if (this.#frames.size || this.#documents.size) this.#events.add("frame_load_incomplete");
     this.#frames.clear();
     this.#documents.clear();
@@ -363,8 +366,12 @@ export class Monitor {
       return;
     }
     if (state.status >= 500 || (state.status >= 400 && allowed(this.#cfg.app, response.url()))) {
-      this.#events.add(owned ? "http" : "unassigned_http", `HTTP ${state.status} ${endpoint(request)}`);
-      if (!state.graph) this.#network(request, state, "HTTP failure");
+      if (owned && this.#expectedHttp && state.status === this.#expectedHttp) {
+        this.#events.add("http_expected", `HTTP ${state.status} ${endpoint(request)} (expected)`);
+      } else {
+        this.#events.add(owned ? "http" : "unassigned_http", `HTTP ${state.status} ${endpoint(request)}`);
+        if (!state.graph) this.#network(request, state, "HTTP failure");
+      }
     }
     const mime = response.headers()["content-type"]?.split(";")[0]?.trim() ?? "";
     if (mime === "text/event-stream") this.#settled(request);

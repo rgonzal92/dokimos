@@ -272,7 +272,7 @@ function reservation(
   const b = last;
   const { decision, proof: prior } = exact(s, b);
   const c = selected(s.start, b.case);
-  const { api, accessibility, pages, transition } = c;
+  const { api, accessibility, pages, transition, expected_http } = c;
   let began: Began | undefined;
   function check(ops: string[], cmd?: Act, address?: string) {
     verifyClaim(s, b, workspace, cmd);
@@ -347,6 +347,7 @@ function reservation(
   return {
     pages,
     transition,
+    expected_http,
     initial: prior.length === 0,
     batch: b,
     decision,

@@ -104,7 +104,10 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   `deferred` or `blocked`, its untouched suggestions get the same decision
   and reason. Case links and individual decisions from this or earlier saves
   take precedence. Reopened values must match directly. This cannot decide
-  ticket claims or AI risks or grant coverage.
+  ticket claims or AI risks or grant coverage. On `final: true`, any untouched
+  mapped candidate rows left without a `rest` sweep default to `uncovered`
+  (`Unreviewed map candidate`) so only explicit ticket claims, AI risks,
+  reopened obligations and cited Exclusions require explicit dispositions.
 - **gaps** need an `advisory` kind only under the advisory rules in
   `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`.
 

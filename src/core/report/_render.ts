@@ -9,6 +9,7 @@ import {
   blockerReason,
   computeCounts,
   formatCounts,
+  isInconclusive,
   type ReportCounts,
   type ReportSummary,
   renderJiraComment,
@@ -37,7 +38,8 @@ function coverage({ results, s: { start } }: Evaluation) {
   }
   return { criteria: links("criteria"), pages: links("pages"), missing };
 }
-function status({ s: { start } }: Evaluation, counts: ReportCounts): ReportSummary {
+function status(report: Evaluation, counts: ReportCounts): ReportSummary {
+  const { start } = report.s;
   const causes = counts.open_gaps ? [`${counts.open_gaps} open gap(s)`] : [];
   if (start.command === "test") {
     if (counts.uncovered) causes.push(`${counts.uncovered} uncovered`);
@@ -45,9 +47,15 @@ function status({ s: { start } }: Evaluation, counts: ReportCounts): ReportSumma
   }
   const verdict = counts.failed ? "FAIL" : counts.blocked || causes.length ? "BLOCKED" : "PASS";
   const detail = verdict === "BLOCKED" && causes.length ? ` · ${causes.join(", ")}` : "";
-  return { command: start.command, verdict, label: label(start, verdict, detail), counts };
+  const inconclusive = verdict === "BLOCKED" && isInconclusive(report, counts);
+  return { command: start.command, verdict, label: label(start, verdict, detail, inconclusive), counts };
 }
-function label(start: Evaluation["s"]["start"], verdict: "PASS" | "FAIL" | "BLOCKED", detail: string) {
+function label(
+  start: Evaluation["s"]["start"],
+  verdict: "PASS" | "FAIL" | "BLOCKED",
+  detail: string,
+  inconclusive = false,
+) {
   if (start.command === "bug-hunt") {
     const labels = {
       PASS: "No confirmed defects found",
@@ -58,9 +66,10 @@ function label(start: Evaluation["s"]["start"], verdict: "PASS" | "FAIL" | "BLOC
   }
   if (start.command === "run") return `Execution Scope ${verdict} · Ticket Not reassessed${detail}`;
   const count = start.outside_browser.length;
+  const displayed = inconclusive ? "INCONCLUSIVE (stored: BLOCKED)" : verdict;
   return (
     "Ticket verdict " +
-    verdict +
+    displayed +
     detail +
     (verdict === "PASS" && count ? ` · ${count} outside-browser checks remaining` : "")
   );

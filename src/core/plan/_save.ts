@@ -186,6 +186,14 @@ function applyRest(rows: Item[], rest: Edits["rest"], links: Map<string, Planned
   }
 }
 
+function defaultCandidates(rows: Item[], prior?: Set<string>) {
+  for (const row of rows) {
+    if (row.disposition !== "unknown" || row.origin !== "map" || prior?.has(row.id)) continue;
+    row.disposition = "uncovered";
+    row.reason = "Unreviewed map candidate";
+  }
+}
+
 function settle(plan: Plan, changes: Edits, proof?: Proof, prior?: Set<string>) {
   const decisions = new Map<string, Edits["dispositions"][number]>();
   for (const d of changes.dispositions)
@@ -204,6 +212,7 @@ function settle(plan: Plan, changes: Edits, proof?: Proof, prior?: Set<string>) 
     decisions.delete(row.id);
   }
   applyRest(plan.obligations, changes.rest, links, prior);
+  if (plan.final) defaultCandidates(plan.obligations, prior);
   insist(!decisions.size);
   const open = plan.obligations.filter((o) => o.disposition === "unknown");
   insist(

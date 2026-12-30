@@ -36,6 +36,8 @@ const testCase = v.strictObject({
   intent_basis: blank,
   plan_digest: blank,
   blocked: flag,
+  persistence: v.optional(v.boolean()),
+  expected_http: v.optional(v.picklist([401, 403])),
   visual: v.optional(v.boolean()),
   api: v.nullish(api),
   accessibility: v.nullish(accessibility),

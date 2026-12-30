@@ -43,6 +43,7 @@ function binding(
     pages,
     claim,
     change,
+    expected_http: p.expected_http,
     checks: {
       batch: b,
       decision,

@@ -212,6 +212,18 @@ function examined(c: Case, d: Decision, proof: Observation[], a: Assessment) {
   );
   return needed.every((o) => (a.viewed && o.covered !== "proof") || (!c.visual && !series && checked(o)));
 }
+function persisted(c: Case, proof: Observation[], a: Assessment) {
+  if (!c.persistence || a.conclusion !== "match") return true;
+  if (c.api && proof.some((o) => o.began.binding.verify_api && o.api?.status === c.api?.status)) return true;
+  const changed = proof.findIndex((o) => o.began.ops.some(interaction));
+  const last = proof.at(-1);
+  if (changed < 0 || !last || !read(last)) return false;
+  return proof.slice(changed + 1).some((o) => o.began.ops.some((op) => op === "goto" || op === "reload"));
+}
+function expectedHttpVerified(c: Case, proof: Observation[], a: Assessment) {
+  if (!c.expected_http || a.conclusion !== "match") return true;
+  return proof.some((o) => (o.counts?.http_expected ?? 0) > 0);
+}
 function decisive(c: Case, d: Decision, proof: Observation[], a: Assessment) {
   const first = proof[0],
     last = proof.at(-1);
@@ -254,6 +266,8 @@ export function grade(s: State, c: Case, attempt: Attempt): Verdict {
     !last?.screenshot ||
     a.batch !== last.began.binding.batch ||
     !decisive(c, d, proof, a) ||
+    !persisted(c, proof, a) ||
+    !expectedHttpVerified(c, proof, a) ||
     !supported(c, d, a, proof) ||
     !independent(d, proof, a) ||
     !consistent(s, c, attempt, a, last.began.binding)
