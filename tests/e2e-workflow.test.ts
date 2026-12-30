@@ -167,6 +167,24 @@ test("debrief reads only the shipped source and cannot run commands", () => {
   expect(skill).not.toMatch(/!`|\.dokimos\/runs\/\*\.md/);
   expect(skill).not.toContain(launcher);
   expect(read("README.md")).toContain("/dokimos:debrief");
+
+  const tracing = body("debrief/tracing");
+  for (const phrase of [
+    "Unknown",
+    "multiple contributing",
+    "Make no change",
+    "Keep local",
+    "Relax restriction",
+    "Fix Dokimos defect",
+    "Propose reusable capability",
+    "unfamiliar application",
+  ]) {
+    expect(tracing, phrase).toContain(phrase);
+  }
+  expect(skill).toContain("Make no change");
+  expect(skill).toContain("unfamiliar application");
+  expect(tracing).toMatch(/incomplete incident/i);
+  expect(tracing).toMatch(/single serious defect/i);
 });
 
 test("plans keep glossary names, all coverage fields and the shared discovery limits", () => {

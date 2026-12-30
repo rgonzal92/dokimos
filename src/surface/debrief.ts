@@ -9,7 +9,7 @@ function words(names: string) {
 }
 const names = words(`.dokimos/config.toml counted.allow effects.allow jira.allow knowledge.allow console.allow
 console-raw.jsonl report.jsonl GLOSSARY.md tsconfig.json jsconfig.json map.db ledger.db
-Component-to-Backend parameter-compatible fault.independent_evidence independent_evidence
+Component-to-Backend parameter-compatible application-specific Application-specific fault.independent_evidence independent_evidence
 review.item review.source review.reference review.evidence review.acknowledged review.resolved
 start.cases[].criteria start.cases[].id plan.cases[].id start.pages start.selected start.cases
 decision.expected decision.source decision.checkpoint decision.note decision.attempt
