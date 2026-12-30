@@ -66,6 +66,9 @@ export class View {
   get sent() {
     return this.#guard.sent;
   }
+  get dispatched() {
+    return this.#guard.dispatched;
+  }
   async begin(cmd: Act) {
     this.#at = 0;
     this.#steps = cmd.steps;
@@ -129,6 +132,7 @@ export class View {
   }
   async step(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
     this.#guard.sent = false;
+    this.#guard.dispatched = false;
     if (!isPassive([step.op])) await this.#checkpoint.clear();
     let picture = true;
     try {

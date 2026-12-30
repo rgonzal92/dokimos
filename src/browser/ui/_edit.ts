@@ -23,7 +23,10 @@ type Preparation = { focus: boolean; edit?: string };
 type Entry = { value: string; end: number };
 type Watch = JSHandle<{
   inspect: boolean;
-  listen: (options: { text: boolean; end: number }) => boolean;
+  listen: (options: { edit: boolean; select: boolean; end: number }) => boolean;
+  selected: () => boolean;
+  segmented: () => boolean;
+  skipSeparator: (ch: string) => boolean;
   finish: () => boolean;
   matches: (value: string) => boolean;
   current: (edit: boolean, selection: boolean) => boolean | null;
@@ -36,13 +39,13 @@ type Watch = JSHandle<{
 async function deliver(
   node: ElementHandle,
   seen: Watch,
-  text: boolean,
+  mode: { edit: boolean; select: boolean },
   act: () => Promise<void>,
   deadline: () => number,
   address: PinnedAddress,
 ) {
   const frame = await node.ownerFrame();
-  if (!frame || !(await seen.evaluate((w, p) => w.listen(p), { text, end: deadline() })))
+  if (!frame || !(await seen.evaluate((w, p) => w.listen(p), { ...mode, end: deadline() })))
     throw new UiError(moved);
   let navigated = false,
     intact = false;
@@ -85,7 +88,11 @@ export async function observe(
         1000,
         seen.evaluate((w, v) => w.matches(v), value),
       ).catch(() => false),
-    deliver: (text: boolean, act: () => Promise<void>) => deliver(node, seen, text, act, end, address),
+    deliver: (edit: boolean, act: () => Promise<void>, select = edit) =>
+      deliver(node, seen, { edit, select }, act, end, address),
+    selected: () => seen.evaluate((w) => w.selected()),
+    segmented: () => seen.evaluate((w) => w.segmented()),
+    skipSeparator: (ch: string) => seen.evaluate((w, c) => w.skipSeparator(c), ch),
     active: (edit = false, selection = false) => active(node, seen, edit, selection, address, !!cross),
     async position(options: Preparation) {
       if (!(await seen.evaluate((w, p) => w.position(p), { ...options, end: end() })))
@@ -189,6 +196,60 @@ async function blocked(node: ElementHandle, reason: "validator" | "shadow") {
     await cdp.detach();
   }
 }
+export type Recipient = Awaited<ReturnType<typeof observe>>;
+export async function typeSegmented(
+  target: Recipient,
+  value: string,
+  type: (ch: string) => Promise<void>,
+  send: () => void,
+) {
+  await target.deliver(
+    true,
+    async () => {
+      send();
+      for (const ch of value) {
+        if (await target.skipSeparator(ch)) continue;
+        await type(ch);
+      }
+    },
+    false,
+  );
+}
+type SegmentCallbacks = {
+  focus: (target: Recipient) => Promise<((value: string) => void) | undefined>;
+  type: (ch: string) => Promise<void>;
+  send: () => void;
+  time?: typeof clock;
+};
+export async function fillSegments(
+  node: ElementHandle<Element>,
+  value: string,
+  address: PinnedAddress,
+  { focus, type, send, time = clock }: SegmentCallbacks,
+) {
+  const handles = await node.$$("[role=spinbutton]");
+  const parts = value
+    .trim()
+    .split(/[^0-9A-Za-z]+/)
+    .filter(Boolean);
+  const values = parts.length === handles.length ? parts : [value.replace(/[^0-9A-Za-z]/g, "") || value];
+  try {
+    for (let i = 0; i < values.length; i++) {
+      const seg = handles[i];
+      if (!seg) throw new UiError(moved);
+      const target = await observe(seg, address, true, time);
+      try {
+        const confirm = await focus(target);
+        await typeSegmented(target, values[i] ?? "", type, send);
+        confirm?.(value);
+      } finally {
+        target.stop();
+      }
+    }
+  } finally {
+    await Promise.all(handles.map((h) => h.dispose().catch(() => {})));
+  }
+}
 export async function checkInput(node: ElementHandle, value: string) {
   if (await bounded(2000, blocked(node, "validator")))
     throw new UiError("This field checks input. Take a fresh Snapshot before filling it.");
@@ -196,7 +257,8 @@ export async function checkInput(node: ElementHandle, value: string) {
 }
 export async function validateInput(node: ElementHandle, value: string) {
   const kind = await read(node, inputKind, value);
-  if (kind !== "direct" && kind !== "text") throw new UiError(reject);
+  if (kind !== "direct" && kind !== "text" && kind !== "segment" && kind !== "segments")
+    throw new UiError(reject);
   return kind;
 }
 export async function retained(node: ElementHandle, probe: string, value?: unknown) {

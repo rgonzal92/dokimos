@@ -91,7 +91,12 @@ export const visible = `async (el, text) => {
             for (let node; (node = walk.nextNode());) {
                 if (!remaining--) return false;
                 if (node.shadowRoot) roots.push(node.shadowRoot);
-                if (!['absolute', 'fixed'].includes(getComputedStyle(node).position)) continue;
+                const panelStyle = getComputedStyle(node);
+                if (!['absolute', 'fixed'].includes(panelStyle.position)) continue;
+                const painted = panelStyle.backgroundColor !== 'rgba(0, 0, 0, 0)' ||
+                    panelStyle.backgroundImage !== 'none' || panelStyle.backdropFilter !== 'none' ||
+                    Boolean(node.textContent?.trim());
+                if (!painted) continue;
                 const panel = node.getBoundingClientRect();
                 if (panel.left <= box.left && panel.top <= box.top && panel.right >= box.right &&
                     panel.bottom >= box.bottom &&
@@ -136,24 +141,27 @@ export const visible = `async (el, text) => {
     if (entry.intersectionRatio !== 1 || !box.width || !box.height || !clearOfPanels(box) ||
         (text && !textFits(el))) return false;
     if (entry.isVisible) return true;
-    const frame = window.frameElement;
     const offset = Math.max(Math.abs(box.x - clip.x), Math.abs(box.y - clip.y));
     const target = el.popoverTargetElement;
     const popover = window === top && target?.matches(':popover-open') ? target : null;
-    if (!popover && (!frame || !offset || offset > 0.5)) return false;
+    if (!popover && (window === top || offset > 0.5)) return false;
     if (!document.contains(el) || !el.checkVisibility({opacityProperty:true, visibilityProperty:true}))
         return false;
-    const elements = clearInDocument(box, popover);
-    if (!elements) return false;
     if (popover) {
+        const elements = clearInDocument(box, popover);
+        if (!elements) return false;
         const mask = getComputedStyle(popover, '::backdrop');
         if (mask.backgroundColor !== 'rgba(0, 0, 0, 0)' || mask.content !== 'normal' ||
             [mask.backgroundImage, mask.backdropFilter, mask.filter, mask.boxShadow, mask.borderStyle,
              mask.borderImageSource, mask.outlineStyle].some(value => value !== 'none')) return false;
         return {elements};
     }
-    const owner = await observe(frame);
-    return owner.isVisible && owner.intersectionRatio === 1 && 'fractional';
+    for (let a = el; a; a = a.parentElement || a.getRootNode().host) {
+        const style = getComputedStyle(a);
+        if (style.opacity !== '1' || style.clipPath !== 'none' || style.clip !== 'auto' ||
+            style.maskImage !== 'none') return false;
+    }
+    return 'fractional';
 }`;
 export function reachable(el: Node, point: Point | null): Partial<Point> | null {
   if (!(el instanceof Element)) return null;

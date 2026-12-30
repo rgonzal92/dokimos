@@ -157,9 +157,11 @@ export function exact(s: State, key: Key) {
   const matches = a && same(a.decision, key);
   if (!matches && s.attempts.get(key.case)?.some((prior) => same(prior.decision, key) && prior.claims.length))
     throw new AdmissionStop("This Attempt already has recorded steps. Check report RUN. Never replay.");
-  requireAdmission(matches, "Match the active case and attempt.");
-  ensure(a.epoch === s.deployments.length, "Deployment changed. Record a fresh decision first.");
-  ensure(!a.assessment && !a.fault, "The attempt already ended. Do not replay.");
+  const open =
+    a && !a.assessment && !a.fault ? `${a.decision.case} attempt ${a.decision.attempt} is still open. ` : "";
+  requireAdmission(matches, `${open}Match the active case and attempt.`);
+  requireAdmission(a.epoch === s.deployments.length, "Deployment changed. Record a fresh decision first.");
+  requireAdmission(!a.assessment && !a.fault, "The attempt already ended. Do not replay.");
   return a;
 }
 function preparation(b: Batch, d: Decision) {

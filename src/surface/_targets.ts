@@ -1,6 +1,6 @@
 import { changedFiles } from "../codemap/changes.ts";
 import { allowed, type loadConfig } from "../core/config.ts";
-import { urlPath } from "../core/endpoints.ts";
+import { moduleRoutesForShell, urlPath } from "../core/endpoints.ts";
 import { sourceExtension } from "../core/models.ts";
 import { shown } from "../core/sanitize.ts";
 import type { Ticket } from "../jira/client.ts";
@@ -53,7 +53,11 @@ function ticketTargets(ticket: Ticket, cfg: Config) {
   for (const [target, field] of guesses) sources.set(target, field);
   return sources;
 }
-export function targets(o: { target: string; base?: string }, cfg: Config, ticket?: Ticket): Selection {
+export function targets(
+  o: { target: string; base?: string; request?: string; pages?: string[] },
+  cfg: Config,
+  ticket?: Ticket,
+): Selection {
   const gaps: string[] = [];
   let sources = new Map<string, string>();
   if (o.base) {
@@ -61,6 +65,11 @@ export function targets(o: { target: string; base?: string }, cfg: Config, ticke
       const files = changedFiles(repo.root, o.base);
       if (!files) gaps.push(`Gap: could not read branch changes for ${repo.id}`);
       else for (const path of files) sources.set(`${repo.id}:${path}`, "diff");
+    }
+  } else if (o.request) {
+    for (const p of o.pages ?? []) {
+      sources.set(p, "request");
+      for (const mod of moduleRoutesForShell(p, cfg.map.frame_routes)) sources.set(mod, "request");
     }
   } else if (ticket) {
     sources = ticketTargets(ticket, cfg);

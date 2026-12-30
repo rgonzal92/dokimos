@@ -20,6 +20,8 @@ background_operations = []  # GraphQL polls and telemetry that never block a cas
 # [[map.frame_routes]]
 # origin = "https://module.example.test"
 # paths = ["/orders", "/orders/:id"]
+# [map.frame_routes.routes]
+# "/area/orders" = "/orders"
 # [map.frame_routes.producers]
 # quota = "src/settings.ts#readQuota"
 

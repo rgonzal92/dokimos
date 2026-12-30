@@ -16,7 +16,7 @@ export {
   type Plan,
   publicInventory,
 } from "./_model.ts";
-export { checked, confirm, type Merges, update } from "./_save.ts";
+export { checked, confirm, type Merges, type PageDiff, update } from "./_save.ts";
 
 type Choice = {
   mode?: "smoke" | "regression" | "comprehensive";
@@ -38,7 +38,7 @@ function caseDigest(plan: Plan, c: Planned) {
 function forRun(plan: Plan, c: Planned) {
   const { id, intent } = c;
   const claims = plan.obligations
-    .filter((o) => o.origin === "jira" && c.obligation_ids.includes(o.id))
+    .filter((o) => (o.origin === "jira" || o.origin === "user") && c.obligation_ids.includes(o.id))
     .map((o) => o.text);
   const criteria = claims.length ? claims : c.status === "PLANNED" ? [c.expected] : [];
   return {
@@ -120,7 +120,9 @@ function choose(plan: Plan, { mode = "regression", size = 0, named, done, comman
   return all.slice(0, limit).map((c) => c.id);
 }
 function ticketClaim(o: Item) {
-  return o.origin === "jira" && !["excluded", "outside_browser"].includes(o.disposition);
+  return (
+    (o.origin === "jira" || o.origin === "user") && !["excluded", "outside_browser"].includes(o.disposition)
+  );
 }
 function ticketLinks(plan: Plan) {
   const claims = new Set(plan.obligations.filter(ticketClaim).map((o) => o.id));
@@ -162,6 +164,7 @@ export function prepareSelection(plan: Plan, opts: Choice) {
     kind: "start",
     command: opts.command ?? "run",
     ticket: plan.ticket,
+    ...(plan.request ? { request: plan.request } : {}),
     selected,
     cases,
     plan_link: opts.link ?? "",
@@ -174,7 +177,7 @@ export function render(plan: Plan) {
   const out = [
     `# Test Plan · ${plan.plan_id}`,
     "",
-    `${plan.target} · ${plan.final ? "Final" : "Draft"}`,
+    `${plan.request ? `Request: ${plan.request}` : plan.target} · ${plan.final ? "Final" : "Draft"}`,
     "",
     "## Affected Views",
   ];
@@ -224,9 +227,12 @@ export function describe(plan: Plan) {
 }
 
 function scope(plan: Plan, named?: string[], done?: Set<string>) {
-  insist(!named && !done && plan.ticket, "Use the full ticket scope.");
+  insist(!named && !done && (plan.ticket || plan.request), "Use the full ticket scope.");
   const linked = ticketLinks(plan);
-  insist(plan.cases.some(linked), "Include at least one ticket claim.");
+  insist(
+    plan.cases.some(linked),
+    plan.request ? "Include at least one request claim." : "Include at least one ticket claim.",
+  );
   return plan.cases
     .filter((c) => c.status !== "UNCONFIRMED" || c.required || c.requested || c.rule_confirmed || linked(c))
     .map((c) => c.id);

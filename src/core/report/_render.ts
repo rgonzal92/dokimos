@@ -68,8 +68,9 @@ function label(
   if (start.command === "run") return `Execution Scope ${verdict} · Ticket Not reassessed${detail}`;
   const count = start.outside_browser.length;
   const displayed = inconclusive ? "INCONCLUSIVE (stored: BLOCKED)" : verdict;
+  const heading = !start.ticket && start.request ? "Request verdict " : "Ticket verdict ";
   return (
-    "Ticket verdict " +
+    heading +
     displayed +
     detail +
     (verdict === "PASS" && count ? ` · ${count} outside-browser checks remaining` : "")
@@ -216,37 +217,44 @@ function caseLines(item: Evaluation["results"][number]) {
     rows.push(`${a.proof.length}/${a.decision.intermittent.threshold} independent observations`);
   return rows.join("\n");
 }
-export function render(run: string, report: Evaluation) {
-  const { s, review, results } = report,
-    { start } = s;
-  const scope = coverage(report);
-  const counts = computeCounts(report, scope.missing.length);
-  const summary = status(report, counts);
+function scopeBlock(report: Evaluation, scope: ReturnType<typeof coverage>, counts: ReportCounts) {
+  const {
+    s: { start },
+    review,
+  } = report;
   const advisories = Object.fromEntries(
     advisoryEntries(start).map(([key, kind, gap]) => [`${key} ${kind}`, gap || undefined]),
   );
+  return fenceJson({
+    ticket: start.ticket || (start.request ? "Request (no ticket)" : ""),
+    ...(start.request ? { request: start.request } : {}),
+    totals: counts,
+    criteria: scope.criteria,
+    pages: scope.pages,
+    Uncovered: scope.missing,
+    selected: start.selected,
+    Exclusions: start.exclusions,
+    "Outside-Browser Checks": start.outside_browser,
+    Advisories: advisories,
+    "Questions and Gaps": Object.fromEntries(review.unresolved),
+    "Unresolved activity": [...review.pending],
+    "Incidental activity": [...review.incidental],
+    "Deployment Gaps": start.unrecorded,
+    "Next actions": start.actions,
+  });
+}
+export function render(run: string, report: Evaluation) {
+  const { s, results } = report;
+  const scope = coverage(report);
+  const counts = computeCounts(report, scope.missing.length);
+  const summary = status(report, counts);
   const lines = [
     `# Run Report ${run}`,
     summary.label,
     formatCounts(counts),
     ...results.map(caseLines),
     "## Scope",
-    fenceJson({
-      ticket: start.ticket,
-      totals: counts,
-      criteria: scope.criteria,
-      pages: scope.pages,
-      Uncovered: scope.missing,
-      selected: start.selected,
-      Exclusions: start.exclusions,
-      "Outside-Browser Checks": start.outside_browser,
-      Advisories: advisories,
-      "Questions and Gaps": Object.fromEntries(review.unresolved),
-      "Unresolved activity": [...review.pending],
-      "Incidental activity": [...review.incidental],
-      "Deployment Gaps": start.unrecorded,
-      "Next actions": start.actions,
-    }),
+    scopeBlock(report, scope, counts),
     "## Journal",
     ...s.events.map((e, i) => `### ${run}:${i + 1} · ${e.kind}\n${event(e)}`),
   ];

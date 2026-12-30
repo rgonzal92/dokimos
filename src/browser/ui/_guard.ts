@@ -54,7 +54,6 @@ async function uncovered(node: ElementHandle) {
 type Plan = { name: string; raw: string; step: Step; node?: ElementHandle };
 const deferred = (step: Step) => ["click", "hover"].includes(step.op) && !!named(step.target ?? "");
 type Verify = (action?: Step, name?: string) => Promise<ReturnType<Refs["edit"]>>;
-type Recipient = Awaited<ReturnType<typeof observe>>;
 type Held = Recipient & { verify: Verify };
 type Progress = { entered: boolean; held?: Plan; before?: Plan };
 function focused(step: Step, now: Plan, at: Progress, resolved: boolean) {
@@ -98,7 +97,17 @@ function advance(step: Step, found: string, at: Progress, records?: Records) {
 }
 
 import type { ElementHandle, JSHandle, Locator } from "playwright-core";
-import { checkInput, choose, Edits, observe, retained, validateInput } from "./_edit.ts";
+import {
+  checkInput,
+  choose,
+  Edits,
+  fillSegments,
+  observe,
+  type Recipient,
+  retained,
+  typeSegmented,
+  validateInput,
+} from "./_edit.ts";
 import { pressed, reachable } from "./_probes.ts";
 import { moved } from "./_records.ts";
 import type { Config, Options } from "./_types.ts";
@@ -124,8 +133,10 @@ export class Guard {
   recheck?: (step: Step, destination?: string) => Promise<unknown>;
   allowPointer?: PointerGate;
   sent = false;
+  dispatched = false;
   send(state: "waiting" | "start" = "start") {
     this.sent = true;
+    if (state === "start") this.dispatched = true;
     this.#options.gesture?.(state);
   }
   #checkPointer(phase: "hover" | "click") {
@@ -161,6 +172,7 @@ export class Guard {
   }
   #withdraw() {
     this.sent = false;
+    this.dispatched = false;
     this.#options.gesture?.("withdrawn");
   }
   async #ready(node: ElementHandle, click: boolean, end: number) {
@@ -274,12 +286,15 @@ export class Guard {
   async #focus(target: Recipient, verify: Verify, edit?: string) {
     const confirm = await verify();
     const active = await target.active(!!edit);
-    if (active && edit !== "text") return confirm;
+    if (active && edit !== "text") return { confirm, segmented: false };
     this.send("waiting");
     await target.position({ focus: !active, edit });
     const checked = await verify();
-    if (await target.active(!!edit, edit === "text")) return checked;
-    throw new UiError("Focus changed. Inspect the current state. Take a fresh Snapshot.");
+    if (!(await target.active(!!edit, false)))
+      throw new UiError("Focus changed. Inspect the current state. Take a fresh Snapshot.");
+    if (edit !== "text" || (await target.selected())) return { confirm: checked, segmented: false };
+    if (await target.segmented()) return { confirm: checked, segmented: true };
+    throw new UiError("Control unavailable. Take a fresh Snapshot.");
   }
   async #ensureHeld(step: Step, plan: Plan) {
     if (this.#held) {
@@ -375,7 +390,9 @@ export class Guard {
       const value = step.value ?? "";
       if (step.op === "fill" && !guarded) {
         await node.waitForElementState("visible", { timeout: this.#limit });
-        await node.waitForElementState("editable", { timeout: this.#limit });
+        const kind = await validateInput(node, value);
+        if (kind === "direct" || kind === "text")
+          await node.waitForElementState("editable", { timeout: this.#limit });
       }
       if (step.op === "click" || step.op === "hover") await this.#pointer(node, step.op === "click", verify);
       else if (step.op === "select")
@@ -408,12 +425,19 @@ export class Guard {
         return this.press(step, confirm);
       }
     }
+    if (step.op === "fill" && !guarded && (await validateInput(node, step.value ?? "")) === "segments")
+      return fillSegments(node, step.value ?? "", address, {
+        focus: async (t) => (await this.#focus(t, verify, "segment")).confirm,
+        type: (ch) => this.#refs.page.keyboard.type(ch),
+        send: () => this.send(),
+        time: this.#clock,
+      });
     const native = step.op === "press" || !guarded;
     const target = await observe(node, address, native, this.#clock);
     this.#recipient = target;
     try {
       if (step.op === "press") {
-        const confirm = await this.#focus(target, verify);
+        const { confirm } = await this.#focus(target, verify);
         await this.#native(step, target);
         confirm?.(target.matches);
       } else await this.#fill(step, target, verify, !!guarded);
@@ -434,11 +458,18 @@ export class Guard {
       confirm?.(value);
     } else {
       const kind = await validateInput(target.node, value);
-      const confirm = await this.#focus(target, verify, kind);
+      const { confirm, segmented } = await this.#focus(target, verify, kind);
       if (kind === "direct") {
         this.send();
         await target.assign(value);
-      } else await this.#native(step, target);
+      } else if (kind === "segment" || segmented)
+        await typeSegmented(
+          target,
+          value,
+          (ch) => this.#refs.page.keyboard.type(ch),
+          () => this.send(),
+        );
+      else await this.#native(step, target);
       confirm?.(value);
     }
     if (this.#recipient === target) await this.edits.remember(target.node, value);

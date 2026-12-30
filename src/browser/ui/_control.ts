@@ -71,7 +71,8 @@ async function explicit(root: Root, target: string, step: Step) {
   const allowed = role
     ? ",:is(input:not([type=submit],[type=button],[type=reset]),textarea,select,[aria-label])"
     : "";
-  const safe = `:is(:not(${qualified}):not(:has(${qualified}))${allowed}):not(${qualified} *)`;
+  const own = `:is(:not(${qualified}):not(:has(${qualified}))${allowed})`;
+  const safe = `${own}:not(${qualified} *)`;
   if (absent(step)) {
     const excluded = role
       ? root.getByRole(role.role).and(root.locator(`:not(${safe})`))
@@ -81,7 +82,7 @@ async function explicit(root: Root, target: string, step: Step) {
     if (await excluded.count())
       throw new UiError("Use a test ID or simple CSS to check absence around private fields.");
   }
-  return el.and(root.locator(safe));
+  return el.locator(`:scope${own}`).and(root.locator(`:not(${qualified} *)`));
 }
 
 async function candidates(root: Root, cached: Saved, step: Step) {

@@ -1,7 +1,7 @@
 import type * as v from "valibot";
 import { publicScanScope } from "../accessibility.ts";
 import { passiveApiPath, publicApi, supportedApi } from "../api.ts";
-import { pageRoute } from "../endpoints.ts";
+import { canonicalPageRoute, pageRoute, type RouteMapping } from "../endpoints.ts";
 import {
   answers,
   clean,
@@ -64,15 +64,58 @@ function confirmed(item: Edits["cases"][number], known?: Planned) {
     (item.status === "UNCONFIRMED" && sameRule && known.rule_confirmed && item.intent === "UNCONFIRMED")
   );
 }
-function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
+function checkCaseLinks(item: Edits["cases"][number], rows: Map<string, Item>) {
+  insist(
+    item.obligation_ids.every((id) => rows.has(id)),
+    "Unknown obligation ID in cases.obligation_ids.",
+  );
+  insist(
+    item.fix_components.every((id) => item.dependencies.includes(id)),
+    "Each cases.fix_components entry must be listed in dependencies.",
+  );
+  insist(item.status !== "BLOCKED" || item.reason.trim(), "Give the reason this case is blocked.");
+}
+export type PageDiff = { id: string; before: string[]; after: string[] };
+export type SaveOptions = {
+  frameRoutes?: readonly RouteMapping[];
+  warnings?: string[];
+  pageDiffs?: PageDiff[];
+};
+function normalizePages(pages: string[], frameRoutes: readonly RouteMapping[], warnings?: string[]) {
+  const out: string[] = [];
+  for (const raw of pages) {
+    const { route, mapped, unmappedModule } = canonicalPageRoute(raw, frameRoutes);
+    const chosen = mapped ? route : raw;
+    if (unmappedModule && warnings) {
+      const note = `Warning: Page ${raw} is a module route in map.frame_routes with no shell route mapping.`;
+      if (!warnings.includes(note)) warnings.push(note);
+    }
+    if (chosen && !out.includes(chosen)) out.push(chosen);
+  }
+  return out;
+}
+function rebindObligationPages(rows: Map<string, Item>, c: Planned, before: string[], after: string[]) {
+  const oldSet = new Set(before.map(pageRoute));
+  const newSet = new Set(after.map(pageRoute));
+  for (const key of c.obligation_ids) {
+    const row = rows.get(key);
+    if (!row?.page) continue;
+    if (oldSet.has(pageRoute(row.page)) && !newSet.has(pageRoute(row.page))) row.page = after[0] ?? row.page;
+    row.also = row.also
+      .map((p) => (oldSet.has(pageRoute(p)) && !newSet.has(pageRoute(p)) ? (after[0] ?? p) : p))
+      .filter((p, i, arr) => p && pageRoute(p) !== pageRoute(row.page) && arr.indexOf(p) === i);
+  }
+}
+function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>, opts?: SaveOptions) {
+  const frameRoutes = opts?.frameRoutes ?? [];
   const cases = new Map(plan.cases.map((c) => [c.id, c]));
-  insist(new Set(changes.cases.map((c) => c.id)).size === changes.cases.length);
+  insist(
+    new Set(changes.cases.map((c) => c.id)).size === changes.cases.length,
+    "Duplicate case ID in cases.",
+  );
   for (const item of changes.cases) {
-    insist(
-      item.obligation_ids.every((id) => rows.has(id)) &&
-        item.fix_components.every((id) => item.dependencies.includes(id)),
-    );
-    insist(item.status !== "BLOCKED" || item.reason.trim(), "Give the reason this case is blocked.");
+    checkCaseLinks(item, rows);
+    const pages = normalizePages(item.pages, frameRoutes, opts?.warnings);
     const known = cases.get(item.id);
     if (known && item.intent === known.intent && !item.intent_basis) item.intent_basis = known.intent_basis;
     if (plan.default_goal && !item.intent_basis) {
@@ -84,6 +127,7 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
     }
     const c = {
       ...item,
+      pages,
       required: (item.required ?? known?.required) || undefined,
       rule_confirmed: confirmed(item, known),
       requested:
@@ -93,7 +137,7 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
     };
     if (known && digest({ ...c, after_runs: known.after_runs, edited: known.edited }) === digest(known))
       continue;
-    if (c.status === "PLANNED") checkPages(c, rows);
+    if (c.status === "PLANNED") checkPages(c, rows, frameRoutes);
     if (c.status === "PLANNED")
       insist(!blocked(c) && c.intent !== "UNCONFIRMED", blocked(c) || "Confirm the case intent.");
     cases.set(c.id, c);
@@ -121,18 +165,24 @@ const pageWarning = "Some Pages remain unchecked.";
 function decide(row: Item, r: Edits["dispositions"][number], cases: Planned[]) {
   const { ids, ...fields } = r;
   const { disposition: d, citation } = fields;
+  insist(d !== "unknown", "Invalid field dispositions.disposition: cannot set unknown.");
   insist(
-    d !== "unknown" && (d === "covered" || d === "automated" || r.reason.trim()),
-    "Name the disposition and its reason.",
+    d === "covered" || d === "automated" || r.reason.trim(),
+    `Missing dispositions.reason for ${d} disposition.`,
   );
   if (d !== "automated") {
-    insist(!citation);
+    insist(!citation, "Invalid field dispositions.citation: only valid with automated disposition.");
     insist(
       d === "partial" ? cases.length : d === "covered" ? row.disposition === "covered" : !cases.length,
       "A linked case decides coverage.",
     );
   }
-  insist((d === "outside_browser") === !!r.outside);
+  insist(
+    (d === "outside_browser") === !!r.outside,
+    r.outside
+      ? "Invalid field dispositions.outside: only valid with outside_browser."
+      : "Missing dispositions.outside for outside_browser.",
+  );
   Object.assign(row, fields, { citation });
   row.manual_partial = d === "partial" && r.reason === pageWarning ? true : undefined;
 }
@@ -197,7 +247,7 @@ function settle(plan: Plan, changes: Edits, proof?: Proof, prior?: Set<string>) 
   const decisions = new Map<string, Edits["dispositions"][number]>();
   for (const d of changes.dispositions)
     for (const id of d.ids) {
-      insist(!decisions.has(id));
+      insist(!decisions.has(id), "Duplicate obligation ID in dispositions.ids.");
       decisions.set(id, d);
     }
   const links = casesByObligation(plan.cases);
@@ -212,7 +262,7 @@ function settle(plan: Plan, changes: Edits, proof?: Proof, prior?: Set<string>) 
   }
   applyRest(plan.obligations, changes.rest, links, prior);
   if (plan.final) defaultCandidates(plan.obligations);
-  insist(!decisions.size);
+  insist(!decisions.size, "Unknown obligation ID in dispositions.ids.");
   const open = plan.obligations.filter((o) => o.disposition === "unknown");
   insist(
     !plan.final || !open.length,
@@ -222,21 +272,32 @@ function settle(plan: Plan, changes: Edits, proof?: Proof, prior?: Set<string>) 
       .join(", ")}`,
   );
 }
-export function update(original: Plan, input: unknown, proof: Proof = () => false, merges?: Merges) {
+export function update(
+  original: Plan,
+  input: unknown,
+  proof: Proof = () => false,
+  merges?: Merges,
+  opts?: SaveOptions,
+) {
   const changes = clean(edit, input),
-    plan = structuredClone(original);
+    plan = structuredClone(original),
+    frameRoutes = opts?.frameRoutes ?? [];
   const rows = new Map(plan.obligations.map((o) => [o.id, o]));
   for (const item of changes.obligations) {
+    const mapped = item.page ? canonicalPageRoute(item.page, frameRoutes) : undefined;
+    const page = mapped?.mapped ? mapped.route : item.page;
+    const normalized = { ...item, page };
     const prior = rows.get(item.id);
     insist(
-      !prior || (prior.origin === item.origin && prior.text === item.text && prior.page === item.page),
+      !prior || (prior.origin === item.origin && prior.text === item.text),
       "Use a new ID for a different obligation.",
     );
-    if (!prior)
+    if (prior) prior.page = page;
+    else
       rows.set(item.id, {
-        ...item,
+        ...normalized,
         disposition: "unknown",
-        digest: digest(item),
+        digest: digest(normalized),
         also: [],
         parent: "",
         reason: "",
@@ -245,24 +306,47 @@ export function update(original: Plan, input: unknown, proof: Proof = () => fals
       });
   }
   plan.obligations = [...rows.values()];
-  plan.cases = merge(linkCases(plan, changes, rows), merges);
+  plan.cases = merge(linkCases(plan, changes, rows, opts), merges);
   plan.gaps.push(...changes.gaps);
   plan.notes = [...new Set([...plan.notes, ...changes.notes])];
   plan.final = changes.final;
   settle(plan, changes, proof, new Set(original.cases.flatMap((c) => c.obligation_ids)));
   return checked(plan);
 }
-export function confirm(original: Plan, input: unknown, merges?: Merges, proof: Proof = () => false) {
+function applyPageEdit(plan: Plan, rows: Map<string, Item>, c: Planned, pages: string[], opts?: SaveOptions) {
+  const frameRoutes = opts?.frameRoutes ?? [];
+  const before = [...c.pages];
+  const after = normalizePages(pages, frameRoutes, opts?.warnings);
+  c.pages = after;
+  rebindObligationPages(rows, c, before, after);
+  c.after_runs = plan.run_ids.length;
+  c.edited = true;
+  opts?.pageDiffs?.push({ id: c.id, before, after });
+}
+export function confirm(
+  original: Plan,
+  input: unknown,
+  merges?: Merges,
+  proof: Proof = () => false,
+  opts?: SaveOptions,
+) {
   const edits = clean(answers, input),
-    plan = structuredClone(original);
+    plan = structuredClone(original),
+    frameRoutes = opts?.frameRoutes ?? [];
   const rows = new Map(plan.obligations.map((o) => [o.id, o]));
   for (const answer of edits) {
     const c = plan.cases.find((c) => c.id === answer.id);
+    if (plan.final && c?.status === "PLANNED" && answer.pages && !answer.intent && !answer.expected.trim()) {
+      applyPageEdit(plan, rows, c, answer.pages, opts);
+      checkPages(c, rows, frameRoutes);
+      continue;
+    }
     insist(c?.status === "UNCONFIRMED", "Confirm an unconfirmed case once.");
     insist(
-      answer.intent !== "UNCONFIRMED" && (answer.intent || answer.expected.trim()),
-      "Supply an intent or an expected result.",
+      answer.intent !== "UNCONFIRMED" && (answer.intent || answer.expected.trim() || answer.pages),
+      "Supply an intent, expected result or pages.",
     );
+    if (answer.pages) applyPageEdit(plan, rows, c, answer.pages, opts);
     if (answer.intent) {
       c.intent = answer.intent;
       c.intent_basis = answer.source;
@@ -277,7 +361,7 @@ export function confirm(original: Plan, input: unknown, merges?: Merges, proof: 
     c.infer = false;
     if (c.intent === "UNCONFIRMED" || !c.rule_confirmed) continue;
     insist(!blocked(c), blocked(c));
-    checkPages(c, rows);
+    checkPages(c, rows, frameRoutes);
     c.status = "PLANNED";
     c.requested = false;
   }
@@ -315,12 +399,15 @@ function coverage(row: Item, linked: Planned[], release: boolean, wasLinked?: bo
   }
 }
 
-function checkPages(c: Planned, rows: Map<string, Item>) {
+function checkPages(c: Planned, rows: Map<string, Item>, frameRoutes: readonly RouteMapping[] = []) {
+  const listed = c.pages.map((p) => canonicalPageRoute(p, frameRoutes).route);
   for (const key of c.obligation_ids) {
     const row = rows.get(key);
     if (row?.page)
       insist(
-        [row.page, ...row.also].some((route) => c.pages.map(pageRoute).includes(pageRoute(route))),
+        [row.page, ...row.also].some((route) =>
+          listed.includes(canonicalPageRoute(route, frameRoutes).route),
+        ),
         "Use a Page linked to this obligation.",
       );
   }

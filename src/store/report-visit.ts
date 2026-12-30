@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type * as v from "valibot";
 import { safeMarkerSelector } from "../core/config.ts";
 import type { act } from "../core/models.ts";
-import { type Batch, ensure, exact, type State, selected } from "../core/report/index.ts";
+import { type Batch, exact, requireAdmission, type State, selected } from "../core/report/index.ts";
 import { openDatabase } from "./_open.ts";
 import { mappedRoute, pageId } from "./navigation.ts";
 
@@ -42,7 +42,7 @@ export function knownPage(workspace: string, path: string, route: string) {
 }
 function check(v: Visit, path: string, cmd: v.InferOutput<typeof act>) {
   const [go, wait, read] = cmd.steps;
-  ensure(
+  requireAdmission(
     cmd.screenshot &&
       !cmd.burst &&
       cmd.steps.length === 3 &&
@@ -65,7 +65,7 @@ export function visit(s: State, b: Batch, workspace: string, cmd?: v.InferOutput
   const { live, number } = v,
     { route, prepare: change } = live;
   const path = route.replace(param, String(number));
-  ensure(
+  requireAdmission(
     c.intent === "CHECK BEHAVIOR" &&
       c.pages.length === 1 &&
       c.pages[0] === route &&
@@ -78,7 +78,7 @@ export function visit(s: State, b: Batch, workspace: string, cmd?: v.InferOutput
       !b.frame,
     "Review one explicitly authorized visit.",
   );
-  ensure(
+  requireAdmission(
     /^([/][\w-]+)*\/:[a-zA-Z_][\w-]*([/][\w-]+)*$/.test(route) &&
       (typeof number === "string" || number <= 999999999) &&
       (typeof v.example === "string" || v.example <= 999999999) &&
@@ -100,7 +100,7 @@ function current(workspace: string, v: Visit, path: string) {
   } catch {
     generation = undefined;
   }
-  ensure(
+  requireAdmission(
     generation && (!v.generation || generation === v.generation),
     "Use a current Playwright visit example.",
   );

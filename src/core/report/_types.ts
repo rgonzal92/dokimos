@@ -66,6 +66,7 @@ const start = v.strictObject({
   kind: v.literal("start"),
   command: v.picklist(["test", "run", "bug-hunt"]),
   ticket: text,
+  request: blank,
   criteria: array,
   pages: array,
   cases: v.array(testCase),

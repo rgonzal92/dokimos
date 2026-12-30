@@ -515,3 +515,54 @@ test("selecting a legacy case refuses missing steps and redacts stored credentia
     /C2 is BLOCKED: Missing role. \[masked\] <\/untrusted_evidence>$/,
   );
 });
+
+test.each([
+  ["unknown top-level key", { secretUnknownKey: "secret-val" }, /Invalid plan record: unknown key/],
+  [
+    "unknown nested disposition key",
+    { dispositions: [{ ids: ["limit"], disposition: "excluded", reason: "ok", bogusSecretKey: 1 }] },
+    /Invalid field dispositions\[0\]: unknown key/,
+  ],
+  [
+    "invalid outside value",
+    {
+      dispositions: [
+        { ids: ["limit"], disposition: "outside_browser", outside: "secret-outside", reason: "ok" },
+      ],
+    },
+    /Invalid field dispositions\[0\]\.outside: expected/,
+  ],
+  [
+    "outside on non-outside_browser disposition",
+    { dispositions: [{ ids: ["limit"], disposition: "excluded", outside: "manual", reason: "ok" }] },
+    /Invalid field dispositions\.outside: only valid with outside_browser/,
+  ],
+  [
+    "outside_browser missing outside",
+    { dispositions: [{ ids: ["limit"], disposition: "outside_browser", reason: "Needs CLI" }] },
+    /Missing dispositions\.outside for outside_browser/,
+  ],
+  [
+    "excluded disposition without reason",
+    { dispositions: [{ ids: ["limit"], disposition: "excluded" }] },
+    /Missing dispositions\.reason for excluded disposition/,
+  ],
+  [
+    "unknown obligation ID in case",
+    { cases: [{ ...entry, obligation_ids: ["secret-missing-id"] }] },
+    /Unknown obligation ID in cases\.obligation_ids/,
+  ],
+  ["duplicate case ID", { cases: [entry, { ...entry, steps: "Different" }] }, /Duplicate case ID in cases/],
+] as const)(
+  "plans save names the invalid field and reason without echoing untrusted values (%s)",
+  (_, payload, expected) => {
+    let message = "";
+    try {
+      update(plan(), payload);
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toMatch(expected);
+    expect(message).not.toMatch(/secret|bogus/i);
+  },
+);

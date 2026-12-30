@@ -118,11 +118,17 @@ export class LivePage {
         this.#expiry = reason;
       },
     });
-    this.#guard = new DispatchGuard(page, this.#view, this.#monitor, (value = page.url()) => {
-      const url = pageAddress(cfg, value);
-      const route = url ? mappedRoute(map, url) : null;
-      return route && route + routeHash(new URL(value).hash);
-    });
+    this.#guard = new DispatchGuard(
+      page,
+      this.#view,
+      this.#monitor,
+      (value = page.url()) => {
+        const url = pageAddress(cfg, value);
+        const route = url ? mappedRoute(map, url) : null;
+        return route && route + routeHash(new URL(value).hash);
+      },
+      cfg.map.frame_routes,
+    );
   }
   #target(page: Page, run: string) {
     return {
@@ -417,7 +423,15 @@ export class LivePage {
         }
       } catch (e) {
         if (this.undrained || e instanceof HealthError) throw e;
-        halt(result, step, this.#view.sent, e);
+        const sent =
+          this.#view.dispatched ||
+          (this.#view.sent &&
+            (result.steps_completed > 0 ||
+              this.#monitor.sentRequest ||
+              step.op === "hover" ||
+              step.op === "click" ||
+              !!this.#monitor.dialogError));
+        halt(result, step, sent, e);
       }
       if (result.error) break;
     }

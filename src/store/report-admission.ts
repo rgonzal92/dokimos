@@ -79,7 +79,7 @@ function source(s: State, e: Entry, workspace: string) {
   const c = selected(s.start, e.case);
   if (!d || checkAuthority(s, c, d, generalAuthority(c, d, workspace))) return;
   const gap = "Expectation unavailable. Verify the current source and scope.";
-  if (e.kind === "batch") throw new Error(gap);
+  if (e.kind === "batch") requireAdmission(false, gap);
   if (e.kind === "decision") {
     e.note += ` ${gap}`;
     e.rule = "Gap";
@@ -219,7 +219,7 @@ function bind(s: State, b: Batch, o: Options) {
   requireAdmission(!d.general || d.general.build === b.revision, "Verify the declared application build.");
   const p = preparations(s, b, d);
   if (d.rule === "Preparation") {
-    ensure(p.preparation && o.authorize, "Separate approval required before preparation.");
+    requireAdmission(p.preparation && o.authorize, "Separate approval required before preparation.");
     b.grants = o.authorize(p);
   }
   if (d.rule === "Prerequisite") return;
@@ -277,7 +277,7 @@ export function supply(run: string, s: State, e: Entry, o: Options, continuing =
     if (!continuing || s.start.command === "bug-hunt") group(s, d, e, !continuing);
     bind(s, e, o);
     checkBoundRevision(d, e);
-    ensure(
+    requireAdmission(
       settings(s, selected(s.start, e.case), d, e),
       "Verify the required shared setting before dependent actions.",
     );
@@ -286,7 +286,7 @@ export function supply(run: string, s: State, e: Entry, o: Options, continuing =
   return decode(e);
 }
 export function verifyClaim(s: State, b: Batch, workspace: string, cmd?: Command) {
-  ensure(
+  requireAdmission(
     environment(workspace).app.base_url === b.environment && b.build === buildHash(),
     "Browser build or settings changed. Do not replay.",
   );
@@ -305,9 +305,9 @@ export function verifyClaim(s: State, b: Batch, workspace: string, cmd?: Command
       "Use the exact independent check.",
     );
   }
-  if (b.stability) ensure(!cmd?.burst, "Use one stability action without burst.");
+  if (b.stability) requireAdmission(!cmd?.burst, "Use one stability action without burst.");
   if (b.visit) {
-    ensure(cmd, "Use the verified visit.");
+    requireAdmission(cmd, "Use the verified visit.");
     visit(s, b, workspace, cmd);
   }
   verifyNavigation(workspace, b, cmd);
@@ -316,7 +316,7 @@ function verifyNavigation(workspace: string, b: Batch, cmd?: Command) {
   const nav = b.navigation;
   if (!nav) return;
   const step = cmd?.steps[0];
-  ensure(
+  requireAdmission(
     step &&
       !cmd?.burst &&
       cmd?.steps.length === 1 &&
@@ -327,7 +327,7 @@ function verifyNavigation(workspace: string, b: Batch, cmd?: Command) {
     "Use the reviewed navigation step alone.",
   );
   if (nav.op === "press")
-    ensure(
+    requireAdmission(
       ["ArrowLeft", "ArrowRight", "Escape"].includes(step.value ?? ""),
       "Use a non-submitting navigation key.",
     );
@@ -341,7 +341,7 @@ function verifyNavigation(workspace: string, b: Batch, cmd?: Command) {
   };
   const writes =
     /\b(?:save|submit|edit|create|update|delete|remove|send|command|publish|dispatch|apply|confirm|approve|pay|start|stop|reset|unlock|invite|upload|fetch|axios|xmlhttprequest|mutation|post|put|patch)\b/i;
-  ensure(
+  requireAdmission(
     nav.path.startsWith("/") &&
       roles[nav.op].includes(role) &&
       !writes.test(nav.target) &&
