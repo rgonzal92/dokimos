@@ -40,7 +40,8 @@ const testCase = v.strictObject({
   persistence: v.optional(v.boolean()),
   persistence_target: v.optional(v.pipe(text, v.maxLength(200))),
   persistence_value: v.optional(v.pipe(text, v.maxLength(200))),
-  expected_http: v.optional(v.picklist([401, 403])),
+  expected_http: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(400), v.maxValue(599))),
+  expected_http_method: v.optional(v.pipe(text, v.regex(/^[A-Z]{1,16}$/))),
   expected_http_path: v.optional(v.pipe(text, v.regex(/^\/[^?#\s]*$/))),
   visual: v.optional(v.boolean()),
   api: v.nullish(api),
@@ -274,7 +275,7 @@ const nav = v.strictObject({
   path: text,
   op: v.picklist(["click", "fill", "select", "press"]),
   target: text,
-  code: v.strictObject({ file: text, line: positive, text }),
+  code: v.optional(v.strictObject({ file: text, line: positive, text })),
 });
 const boundCheck = v.strictObject({ ...key, expected: text, digest: text });
 const batch = v.strictObject({

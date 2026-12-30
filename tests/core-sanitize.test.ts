@@ -106,7 +106,7 @@ test("withhold unsafe IDs, route patterns and source controls", () => {
     intent: "days_7",
     aria_name: "7 Days",
   });
-  expect(sourceLocator("", "button", "3 Pending", "")).toBeNull();
+  expect(sourceLocator("", "button", "3 Pending", "")).toMatchObject({ intent: "button_3_pending" });
   expect(sourceLocator("token", "button", "View", "")).toMatchObject({ test_id: "token" });
   expect(sourceLocator("", "button", "token=secret-example", "")).toBeNull();
 });

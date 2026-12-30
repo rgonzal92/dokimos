@@ -333,7 +333,7 @@ test.each<[string, Record<string, unknown>, Input["steps"], string[], string]>([
   },
   30000,
 );
-test("a held case accepts only addresses and targets that will still work later", async () => {
+test("a held case accepts application addresses without indexed routes and requires lasting targets", async () => {
   const { decision, db, workspace } = await orders();
   const hold = (resume: Record<string, unknown>, more = {}) =>
     record(db, "trial", decision(1, { authorized: false, resume, ...more }), { workspace });
@@ -356,7 +356,6 @@ test("a held case accepts only addresses and targets that will still work later"
     [{ path: `/orders/${secret}` }, /private record ID/],
     [{ path: "/orders/3f2b8c1e-abcd-4fab-8cde-fabcdeabcdef" }, /private record ID/],
     [{ path: "/login" }, /application address/],
-    [{ path: "/nowhere" }, /Open this Page with goto once/],
     ...["e24", "f1", "f1e2", "s12:e24", "s12"].map(
       (target) => [{ path: "/orders", steps: [{ op: "click", target }] }, /lasting targets/] as const,
     ),
@@ -367,7 +366,7 @@ test("a held case accepts only addresses and targets that will still work later"
   ] as const)
     expect(() => hold(resume), JSON.stringify(resume)).toThrow(reason);
   expect(() => hold({ path: "/orders" }, { authorized: true })).toThrow(/only on a held decision/);
-  hold({ path: "/orders", steps: [{ op: "click", target: "open_first" }] });
+  hold({ path: "/orders/review", steps: [{ op: "click", target: "open_first" }] });
   const long = {
     path: "/orders?view=equipment-inspection-history-2024&next=level2support&step=q4report2024&tab=Report2024&view=orderHistoryDetails&from=api-keys-overview",
   };

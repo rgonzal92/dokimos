@@ -5,7 +5,7 @@ import type { Step } from "../types.ts";
 import { type Config, type Options, UiError } from "./_types.ts";
 
 function check(response: Response | null, cfg: Config, options: Options) {
-  let reason = response?.status() === 401 ? "HTTP 401" : "";
+  let reason = response?.status() === 401 && !options.expectedHttp?.(response) ? "HTTP 401" : "";
   for (let request = response?.request() ?? null; request; request = request.redirectedFrom()) {
     if (!allowed(cfg.app, request.url()) || signInUrl(cfg.app, request.url())) reason = "login redirect";
   }

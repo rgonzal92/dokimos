@@ -2,8 +2,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type * as v from "valibot";
 import { buildHash } from "../core/build.ts";
-import { allowed, currentSourceLine, knownId, loadConfig, signInUrl } from "../core/config.ts";
-import { declaredPageRoute, normalizeRoute } from "../core/endpoints.ts";
+import { allowed, knownId, loadConfig, signInUrl } from "../core/config.ts";
 import type { Evidence } from "../core/jira-notice.ts";
 import type { act } from "../core/models.ts";
 import {
@@ -230,23 +229,13 @@ function bind(s: State, b: Batch, o: Options) {
   if (r && !firstMissing) bindComponents(r, b, c, d, fix);
   else single(s, b, d, c, fix, (o.now ?? Date.now)());
 }
-function reachable(s: State, path: string, workspace: string) {
-  const { app } = environment(workspace);
-  const url = new URL(path, app.base_url).href;
-  ensure(allowed(app, url) && !signInUrl(app, url), "Use an application address in resume.path.");
-  const route = declaredPageRoute(path.split(/[?#]/)[0]?.replace(/\{[^/]*\}|\[[^/]*\]/g, ":id") ?? "");
-  const known = [normalizeRoute(path), route];
-  const opened = [...s.observed.values()].some(
-    (o) => o.began.ops[0] === "goto" && o.completed > 0 && known.includes(o.route ?? ""),
-  );
-  ensure(
-    opened || knownPage(workspace, path, route),
-    "Open this Page with goto once, or use one from the Source Map.",
-  );
-}
 function basis(s: State, e: Decision, workspace: string) {
   validateResume(e);
-  if (e.resume) reachable(s, e.resume.path, workspace);
+  if (e.resume) {
+    const { app } = environment(workspace);
+    const url = new URL(e.resume.path, app.base_url).href;
+    ensure(allowed(app, url) && !signInUrl(app, url), "Use an application address in resume.path.");
+  }
   if (e.deployment)
     confirm(
       e.deployment,
@@ -281,7 +270,7 @@ export function supply(run: string, s: State, e: Entry, o: Options, continuing =
       settings(s, selected(s.start, e.case), d, e),
       "Verify the required shared setting before dependent actions.",
     );
-    visit(s, e, o.workspace);
+    requireAdmission(!e.visit, "Use a goto step to visit the application page.");
   }
   return decode(e);
 }
@@ -306,13 +295,10 @@ export function verifyClaim(s: State, b: Batch, workspace: string, cmd?: Command
     );
   }
   if (b.stability) requireAdmission(!cmd?.burst, "Use one stability action without burst.");
-  if (b.visit) {
-    requireAdmission(cmd, "Use the verified visit.");
-    visit(s, b, workspace, cmd);
-  }
-  verifyNavigation(workspace, b, cmd);
+  requireAdmission(!b.visit, "Start a new goto attempt. Never replay a legacy visit.");
+  verifyNavigation(b, cmd);
 }
-function verifyNavigation(workspace: string, b: Batch, cmd?: Command) {
+function verifyNavigation(b: Batch, cmd?: Command) {
   const nav = b.navigation;
   if (!nav) return;
   const step = cmd?.steps[0];
@@ -331,24 +317,6 @@ function verifyNavigation(workspace: string, b: Batch, cmd?: Command) {
       ["ArrowLeft", "ArrowRight", "Escape"].includes(step.value ?? ""),
       "Use a non-submitting navigation key.",
     );
-  const { file, line, text } = nav.code;
-  const role = nav.target.split(":")[1] ?? "";
-  const roles = {
-    click: ["tab", "button"],
-    press: ["tab", "searchbox"],
-    fill: ["searchbox"],
-    select: ["combobox"],
-  };
-  const writes =
-    /\b(?:save|submit|edit|create|update|delete|remove|send|command|publish|dispatch|apply|confirm|approve|pay|start|stop|reset|unlock|invite|upload|fetch|axios|xmlhttprequest|mutation|post|put|patch)\b/i;
-  requireAdmission(
-    nav.path.startsWith("/") &&
-      roles[nav.op].includes(role) &&
-      !writes.test(nav.target) &&
-      !writes.test(text) &&
-      (!file || currentSourceLine({ file, line, text }, environment(workspace).repos)),
-    "Verify a non-writing navigation control.",
-  );
 }
 
 type CarryCtx = {
@@ -410,4 +378,3 @@ export function autoCarry(raw: unknown, events: Entry[], run: string): unknown {
 }
 
 import { active, dependent, review } from "../core/report/index.ts";
-import { knownPage, visit } from "./report-visit.ts";

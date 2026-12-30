@@ -4,9 +4,9 @@ import { stability } from "./_stability.ts";
 
 export type { AccessibilityCheck, ScanResult } from "./_accessibility.ts";
 
-import { type ApiCheck, type ApiResult, api, LiveRequests, restriction } from "./_api.ts";
+import { type ApiCheck, type ApiResult, api, LiveRequests, restriction } from "./_background.ts";
 
-export type { ApiCheck, ApiResult } from "./_api.ts";
+export type { ApiCheck, ApiResult } from "./_background.ts";
 
 import type { ConsoleMessage, Frame, Page, Request, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
@@ -33,9 +33,6 @@ export class Monitor {
   readonly #health: Health;
   get stopped() {
     return this.#health.stopped;
-  }
-  get unverified() {
-    return this.#health.unverified;
   }
   get expired() {
     return this.#health.expired;
@@ -109,6 +106,10 @@ export class Monitor {
   readonly #overdue = new WeakSet<Request>();
   #required = false;
   #expectedHttp?: ExpectedHttp;
+  readonly #expectedResponses = new WeakSet<Response>();
+  isExpectedHttp(response: Response) {
+    return this.#expectedResponses.has(response);
+  }
   readonly #live = new LiveRequests();
   readonly #active = new Map<Request, State>();
   readonly #reading = new Map<Request, State>();
@@ -238,7 +239,6 @@ export class Monitor {
       !this.undrained &&
       !this.stopped &&
       !this.expired &&
-      !this.unverified &&
       this.#collect(this.#page.url()) &&
       saveRaw(this.#workspace, this.#run, this.#batch, this.#events.raw());
     const dialogs = this.#dialogs.take();
@@ -354,18 +354,25 @@ export class Monitor {
     }
   }
   #response = (response: Response) => {
-    this.#health.response(response);
     const request = response.request(),
       state = this.#active.get(request);
+    const status = response.status();
+    const expected =
+      !!state?.assigned &&
+      !state.traffic.quiet &&
+      allowed(this.#cfg.app, response.url()) &&
+      matchesExpectedHttp(this.#expectedHttp, status, response.url(), request.method());
+    this.#health.response(response, expected);
     if (!state) return;
-    state.status = response.status();
+    state.status = status;
     const owned = state.assigned;
     if (state.traffic.quiet) {
       if (state.status >= 400) this.#events.background("failed");
       return;
     }
     if (state.status >= 500 || (state.status >= 400 && allowed(this.#cfg.app, response.url()))) {
-      if (owned && matchesExpectedHttp(this.#expectedHttp, state.status, response.url())) {
+      if (expected) {
+        this.#expectedResponses.add(response);
         this.#events.add("http_expected", `HTTP ${state.status} ${endpoint(request)} (expected)`);
       } else {
         this.#events.add(owned ? "http" : "unassigned_http", `HTTP ${state.status} ${endpoint(request)}`);

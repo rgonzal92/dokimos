@@ -102,7 +102,8 @@ const fields = {
   persistence: v.optional(v.boolean()),
   persistence_target: v.optional(v.pipe(text, v.maxLength(200))),
   persistence_value: v.optional(v.pipe(text, v.maxLength(200))),
-  expected_http: v.optional(v.picklist([401, 403])),
+  expected_http: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(400), v.maxValue(599))),
+  expected_http_method: v.optional(v.pipe(text, v.regex(/^[A-Z]{1,16}$/))),
   expected_http_path: v.optional(v.pipe(text, v.regex(/^\/[^?#\s]*$/))),
   required: v.optional(v.boolean()),
 };

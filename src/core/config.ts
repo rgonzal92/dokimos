@@ -302,7 +302,7 @@ const settings = v.pipe(
   ),
   v.transform(({ target_agency, target_scope, standing_approval, policy: pol, ...rest }) => ({
     ...rest,
-    target_agency: target_agency ?? target_scope,
+    target_scope: target_scope ?? target_agency,
     standing_approval,
     policy: mergePolicy(pol, standing_approval),
   })),

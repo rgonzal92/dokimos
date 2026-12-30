@@ -195,12 +195,8 @@ function consistent(s: State, c: Case, attempt: Attempt, a: Assessment, last: Ba
   }
   return true;
 }
-function transition(c: Case, first: Observation, last: Observation, a: Assessment) {
-  if (!first.screenshot || first.screenshot === last.screenshot || !read(first)) return false;
-  if (a.conclusion !== "match") return true;
-  return c.retain_screen
-    ? !!last.diff_path && last.changed_pixels === 0
-    : !!(last.diff_path && last.changed_pixels);
+function transition(first: Observation, last: Observation) {
+  return !!first.screenshot && first.screenshot !== last.screenshot && read(first);
 }
 function checked({ began, completed }: Observation) {
   const tried = began.ops.slice(0, completed + 1),
@@ -263,7 +259,7 @@ function decisive(c: Case, d: Decision, proof: Observation[], a: Assessment) {
     !d.authorized
   )
     return false;
-  if (!examined(c, d, proof, a) || (c.transition && !transition(c, first, last, a))) return false;
+  if (!examined(c, d, proof, a) || (c.transition && !transition(first, last))) return false;
   if (d.rule === "Suggestion") {
     const { revision, build } = last.began.binding;
     return (

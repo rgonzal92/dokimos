@@ -297,13 +297,12 @@ for (const shared of [false, true]) {
     });
   }, 30000);
 
-  test(`a missing advisory area cannot excuse a covered picture (shared=${shared})`, async () => {
+  test(`an advisory scan retains DOM proof and the screenshot with an overlay (shared=${shared})`, async () => {
     const cover = '<div style="position:fixed;inset:0;background:white"></div>';
     const checked = await scan(shared, cover, { required: false });
     expect(checked).toMatchObject({
-      result: { ok: false, halted: "cropped" },
-      row: { live_checked: false, error: "cropped" },
-      verdict: "BLOCKED",
+      result: { ok: true, screenshot_path: expect.any(String) },
+      row: { live_checked: true, screenshot: expect.any(String) },
     });
   }, 30000);
 

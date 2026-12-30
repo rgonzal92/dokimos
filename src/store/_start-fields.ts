@@ -12,7 +12,7 @@ export function startFields({ start_check }: Config, wanted: Wanted = {}) {
       marker || !label,
       `Configure ${name} in [start_check] through /dokimos:setup before naming it in start.`,
     );
-    ensure(!label || pageLabel(label), "Name the role or Agency in start_check as plain visible text.");
+    ensure(!label || pageLabel(label), "Use plain visible text for start_check labels.");
     return marker ? [{ name, marker: [marker[0], label ?? marker[1]] as [string, string] }] : [];
   });
   const configured = start_check?.context_markers ?? {};

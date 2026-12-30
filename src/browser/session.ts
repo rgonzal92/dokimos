@@ -114,6 +114,7 @@ export class LivePage {
       check: () => this.#ready(),
       gesture: (state) => this.#monitor.gesture(state),
       config: () => loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true }),
+      expectedHttp: (reply) => this.#monitor.isExpectedHttp(reply),
       expire: (reason) => {
         this.#expiry = reason;
       },
@@ -151,9 +152,6 @@ export class LivePage {
   }
   get stopped() {
     return this.#monitor.stopped;
-  }
-  get unverified() {
-    return this.#monitor.unverified;
   }
   boot() {
     return this.#view.boot();
@@ -327,7 +325,7 @@ export class LivePage {
     }
   }
   get #unsafe() {
-    return this.expired || this.unverified || this.stopped;
+    return this.expired || this.stopped;
   }
   async #interrupted(e: unknown, prior: StepResult, cmd: Act, binding?: Binding) {
     if (this.undrained) throw e;

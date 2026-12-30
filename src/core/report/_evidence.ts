@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import { supportedApi } from "../api.ts";
 import { applicationBase, knownId } from "../config.ts";
+import { supportedApi } from "../endpoints.ts";
 import { checkpoints, generalPage } from "../general.ts";
 import { uniqueClaim } from "../jira-claims.ts";
 import { snapshotId } from "../operations.ts";

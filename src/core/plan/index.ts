@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { scanExpectation, scanScope } from "../accessibility.ts";
-import { apiExpectation, supportedApi } from "../api.ts";
+import { apiExpectation, supportedApi } from "../endpoints.ts";
 import { type Case, openingMatches, type Start } from "../report/index.ts";
 import { fence, mask, shown, specText } from "../sanitize.ts";
 import { digest, type Item, insist, type Plan, type Planned } from "./_model.ts";
@@ -59,6 +59,7 @@ function forRun(plan: Plan, c: Planned) {
     ...(c.persistence_target ? { persistence_target: c.persistence_target } : {}),
     ...(c.persistence_value ? { persistence_value: c.persistence_value } : {}),
     ...(c.expected_http !== undefined ? { expected_http: c.expected_http } : {}),
+    ...(c.expected_http_method ? { expected_http_method: c.expected_http_method } : {}),
     ...(c.expected_http_path ? { expected_http_path: c.expected_http_path } : {}),
     ...publicProof(c),
     plan_digest: caseDigest(plan, c),

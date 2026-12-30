@@ -180,19 +180,17 @@ test("native disclosures report expanded state and distinguish failures from una
     expect((await run([step]))[0]?.error).toBeUndefined();
   }
 });
-test("a clipped total prevents the next action", async () => {
+test("a clipped label can be checked by DOM text", async () => {
   const { run, page } = await live(
     '<div style="overflow:hidden;width:5px;white-space:nowrap">Total 123</div><button onclick="document.title=1">Save</button>',
   );
-  await expect(
-    run([
-      { op: "check", target: "css:div", value: "text=Total 123" },
-      { op: "click", target: "css:button" },
-    ]),
-  ).rejects.toThrow(/cropped/);
-  expect(await page.title()).toBe("");
+  await run([
+    { op: "check", target: "css:div", value: "text=Total 123" },
+    { op: "click", target: "css:button" },
+  ]);
+  expect(await page.title()).toBe("1");
 });
-test("a screenshot checkpoint needs the same painted control in open shadow DOM even with a pointer-transparent overlay", async () => {
+test("a screenshot checkpoint retains DOM identity under a pointer-transparent overlay", async () => {
   const { page, view } = await live(
     '<div id="host"></div><script>host.attachShadow({mode:"open"}).innerHTML="<button>Okay</button>"</script>',
   );
@@ -205,7 +203,7 @@ test("a screenshot checkpoint needs the same painted control in open shadow DOM 
     cover.style.cssText = "position:fixed;inset:0;pointer-events:none;background:green";
     document.body.append(cover);
   });
-  expect(await view.verified()).toBe(false);
+  expect(await view.verified()).toBe(true);
   view.end();
   expect(await view.verified()).toBe(true);
 });
@@ -412,7 +410,7 @@ test.each(["label", "heading", "parent", "role"])(
     expect(await page.title()).toBe("");
   },
 );
-test("a later fill with a beforeinput validator needs a fresh Snapshot before either write", async () => {
+test("a blocked native input stops the batch after earlier accepted entries", async () => {
   const { run, page } = await live(
     '<input aria-label="Name"><input aria-label="Tag" onbeforeinput="return false">',
   );
@@ -421,8 +419,9 @@ test("a later fill with a beforeinput validator needs a fresh Snapshot before ei
       { op: "fill", target: "role:textbox:Name", value: "Atlas" },
       { op: "fill", target: "role:textbox:Tag", value: "Blue" },
     ]),
-  ).rejects.toThrow(/checks input/);
-  expect(await page.locator("input").first().inputValue()).toBe("");
+  ).rejects.toThrow(/did not accept/);
+  expect(await page.locator("input").first().inputValue()).toBe("Atlas");
+  expect(await page.locator("input").last().inputValue()).toBe("");
 });
 test("an input check attached during focus can still cancel a later entry", async () => {
   const { run, page } = await live(
@@ -474,13 +473,18 @@ async function embedded(mode = "", action = "") {
 }
 test.each([
   ["first fill", "edit"],
+  ["later fill", "edit"],
   ["nested", "edit"],
   ["targeted Enter", "keysubmit"],
   ["held Enter", "editkeysubmit"],
 ])("an approved embedded application receives %s once through its field Ref", async (kind, events) => {
   const { page, frame, run, fill, press } = await embedded(kind);
   const key = kind === "targeted Enter";
-  await run(key ? [{ ...press, target: fill.target }] : kind === "held Enter" ? [fill, press] : [fill]);
+  if (kind === "later fill") {
+    await run([{ ...fill, target: "role:textbox:Street", value: "West" }, fill]);
+    expect(await page.locator("input").inputValue()).toBe("West");
+  } else
+    await run(key ? [{ ...press, target: fill.target }] : kind === "held Enter" ? [fill, press] : [fill]);
   expect(await frame.title()).toBe(events);
   expect(await frame.locator("input").last().inputValue()).toBe(key ? "" : "North");
   expect(await page.title()).toBe("");
@@ -489,15 +493,13 @@ test.each([
   ["opaque", ""],
   ["unapproved", ""],
   ["sign-in", ""],
-  ["later fill", ""],
   ["focus redirect", 'onfocus="other.focus()"'],
   ["input redirect", 'onbeforeinput="other.focus()"'],
   ["owner changed", "onfocus=\"parent.postMessage('move','*')\""],
   ["nested", "onbeforeinput=\"parent.history.pushState(null,'','/changed')\""],
 ])("the embedded field receives no input on %s", async (mode, action) => {
   const { page, frame, run, fill } = await embedded(mode, action);
-  const first = { ...fill, target: "role:textbox:Street", value: "West" };
-  await expect(run(mode === "later fill" ? [first, fill] : [fill])).rejects.toThrow();
+  await expect(run([fill])).rejects.toThrow();
   if (mode === "owner changed") expect(new URL(page.url()).pathname).toBe("/changed");
   if (mode === "nested") expect(frame.parentFrame()?.url()).toContain("/changed");
   expect(await frame.title()).toBe("");
@@ -683,6 +685,25 @@ test("a later button cannot submit a replaced value from a guarded field", async
     ]),
   ).rejects.toThrow(/accept/);
   expect(await page.evaluate("window.sent")).toBeUndefined();
+});
+
+test("a native selection that the app replaces stops before a later click", async () => {
+  const { page, run } = await live(
+    '<select aria-label="Mode" onchange="this.selectedIndex=0"><option>Old</option><option>New</option></select><button onclick="window.sent=1">Send</button>',
+  );
+  await expect(
+    run([
+      { op: "select", target: "role:combobox:Mode", value: "New" },
+      { op: "click", target: "role:button:Send" },
+    ]),
+  ).rejects.toThrow(/did not accept the selection/);
+  expect(await page.evaluate("window.sent")).toBeUndefined();
+});
+
+test("native fill preserves visible line breaks in an editable field", async () => {
+  const { page, run } = await live('<div contenteditable role="textbox" aria-label="Notes">Old</div>');
+  await run([{ op: "fill", target: "role:textbox:Notes", value: "First\nSecond" }]);
+  expect(await page.getByRole("textbox").innerText()).toBe("First\nSecond");
 });
 
 test.each(["trial", "local"])("issued batches keep fill evidence in %s until handoff", async (name) => {

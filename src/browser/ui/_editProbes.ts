@@ -13,15 +13,6 @@ export const locate = `path => {
     }
     return el;
 }`;
-export const listens = `path => {
-    let el = (${locate})(path);
-    if (!el) return true;
-    for (let n=0; el && n<=128; n++) {
-        if (getEventListeners(el).beforeinput) return true;
-        el = el.parentNode || el.host || el.defaultView;
-    }
-    return false;
-}`;
 const editable = `el => (${usable})(el) && !el.matches('[readonly]') &&
     !el.closest('[aria-readonly=true i]') &&
     (el.matches('input,textarea,[role=spinbutton]') || el.isContentEditable)`;
@@ -45,13 +36,6 @@ export const inputKind = `(el, value) => {
         if (probe.value !== value.trim()) return "rejected";
     }
     return direct ? 'direct' : 'text';
-}`;
-const assign = `(el, value) => {
-    el.value = value.trim();
-    if (el.value !== value.trim()) return "rejected";
-    el.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
-    el.dispatchEvent(new Event('change', {bubbles:true}));
-    return true;
 }`;
 const selectAll = `el => {
     if (el.isContentEditable) el.ownerDocument.getSelection().selectAllChildren(el);
@@ -105,33 +89,6 @@ const identity = String.raw`(el, boundary) => {
     const signature = () => JSON.stringify(ancestors.map(describe));
     const before = signature();
     return () => checks.every(test => test()) && signature() === before;
-}`;
-const move = `async (el, value, current, start, valid) => {
-    const same = selection => current(true, selection) && valid();
-    const kind = (${inputKind})(el, value);
-    if (kind === "rejected") return kind;
-    const active = current(true);
-    if (active === null || !valid()) return false;
-    if (!active) el.focus();
-    await Promise.resolve();
-    if (!same()) return false;
-    if (kind === 'text') (${selectAll})(el);
-    if (!same(kind === 'text')) return false;
-    start(true);
-    // Playwright awaits the signal, then Chromium reports it before the input dialog (browser-input.test.ts).
-    await Promise.resolve();
-    await Promise.resolve();
-    if (!same(kind === 'text')) return false;
-    if (kind === 'direct') return (${assign})(el, value);
-    const allowed = el.dispatchEvent(new InputEvent("beforeinput", {
-        bubbles:true, composed:true, cancelable:true, data:value || null,
-        inputType:value ? 'insertText' : 'deleteContentForward'
-    }));
-    if (!allowed) return "rejected";
-    await Promise.resolve();
-    if (!same(true)) return false;
-    if (!document.execCommand('insertText', false, value)) return "rejected";
-    return el.isContentEditable || !el.isConnected || el.value === value || "rejected";
 }`;
 const eligibleField = `(el, excluded) => {
     if (!el.isConnected || !el.matches('select,textarea,input:not([type=hidden])')) return false;
@@ -235,8 +192,6 @@ const delivery = `(el, current, edit, select, valid) => {
 export const watch = `(el, boundary) => {
     const form = el.form, root = el.getRootNode(), type = el.type, intact = (${identity})(el, boundary);
     const before = end => performance.timeOrigin + performance.now() < end;
-    let start;
-    const started = new Promise(resolve => { start = resolve; });
     let lost = false, sending;
     const blur = () => { lost = true; sending?.cancel(); };
     el.addEventListener('blur', blur, {once:true, capture:true});
@@ -247,7 +202,7 @@ export const watch = `(el, boundary) => {
         return (${focused})(el);
     };
     return {
-        current, started,
+        current,
         listen: ({edit, select, end}) => {
             if (!current(edit, select) || !before(end)) return false;
             sending = (${delivery})(el, current, edit, select, () => before(end));
@@ -261,10 +216,6 @@ export const watch = `(el, boundary) => {
         finish: () => sending.finish(),
         matches: value => sending?.matches(value),
         inspect: !el.shadowRoot && !el.matches('input,textarea,button,select,a,[role=spinbutton]'),
-        guarded: async ({value, end}) => {
-            try { return !boundary && await (${move})(el, value, current, start, () => before(end)); }
-            finally { start(false); }
-        },
         position: async ({focus, edit, end}) => {
             const active = current(edit);
             if (active === null || !before(end)) return false;
@@ -274,9 +225,7 @@ export const watch = `(el, boundary) => {
             if (edit === 'text') (${selectAll})(el);
             return before(end);
         },
-        assign: ({value,end}) => current(true) && (${inputKind})(el, value) === 'direct' &&
-            before(end) && (${assign})(el, value),
-        stop: () => { start(false); sending?.finish(); el.removeEventListener('blur', blur, true); }
+        stop: () => { sending?.finish(); el.removeEventListener('blur', blur, true); }
     };
 }`;
 export const select = String.raw`(el, wanted) => {
@@ -297,10 +246,6 @@ export const select = String.raw`(el, wanted) => {
         if (!option) return 'missing';
         if (option.matches(':disabled')) return 'waiting';
         if (look) return 'ready';
-        const chosen = option.label;
-        select.selectedIndex = option.index;
-        select.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
-        select.dispatchEvent(new Event('change', {bubbles:true}));
-        return [chosen];
+        return [option.label, option.index, option.value];
     };
 }`;

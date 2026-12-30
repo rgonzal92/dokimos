@@ -10,7 +10,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { publicApi } from "../src/core/api.ts";
 import {
   allowed,
   changedLimits,
@@ -20,6 +19,7 @@ import {
   loadConfig,
   signInUrl,
 } from "../src/core/config.ts";
+import { publicApi } from "../src/core/endpoints.ts";
 
 let workspace: string;
 let file: string;
@@ -53,7 +53,7 @@ test("load the shipped template, apply defaults, and reject stale or linked sett
     .replace("allowed_hosts = []", 'allowed_hosts = ["module.example.test"]');
   writeFileSync(file, uncommented, { mode: 0o600 });
   expect(loadConfig(file)).toMatchObject({
-    target_agency: "Acme East",
+    target_scope: "Acme East",
     map: { frame_routes: [{ origin: "https://module.example.test" }] },
     knowledge: [{ id: "R1", purpose: "requirement" }],
     policy: { allow_writes: ["create", "edit", "save", "cleanup_owned"] },
@@ -241,7 +241,7 @@ test("limit Standing Approval to the configured Agency and permitted routine cha
 
 test("accept generic target_scope and start_check.context_markers aliases while preserving uniqueness", () => {
   writeFileSync(file, `target_scope="Clinic East"\n${app}`, { mode: 0o600 });
-  expect(loadConfig(file).target_agency).toBe("Clinic East");
+  expect(loadConfig(file).target_scope).toBe("Clinic East");
   writeFileSync(file, `target_agency="North"\ntarget_scope="South"\n${app}`, { mode: 0o600 });
   expect(() => loadConfig(file)).toThrow(/Check settings/);
   const cfg = load(

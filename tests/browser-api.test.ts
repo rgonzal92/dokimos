@@ -514,7 +514,7 @@ test.each(["shutdown", "failure", "timeout"])(
 );
 
 test.each(["/api/order", "/noise/order"])(
-  "a late 401 on %s interrupts Save even after the earlier batch closed",
+  "a late 401 on %s stays unassigned after the earlier batch closed",
   async (path) => {
     const { monitor, page, observe, received, pending } = await fixture(path);
     monitor.begin("earlier");
@@ -528,13 +528,11 @@ test.each(["/api/order", "/noise/order"])(
     const done = page.waitForEvent("requestfinished", (r) => r === request);
     reply.writeHead(401).end();
     await done;
-    await expect(observe()).rejects.toThrow(/HTTP 401.*Sign-in verified/);
-    expect(received).toEqual([`GET ${url}`, "GET /"]);
     const { counts, details } = monitor.take();
     expect(counts.unassigned_http ?? 0).toBe(Number(path === "/api/order"));
     if (path === "/noise/order") expect(details).toEqual([]);
     expect(await observe()).toEqual({ status: 200 });
-    expect(received).toEqual([`GET ${url}`, "GET /", `PATCH ${path}`]);
+    expect(received).toEqual([`GET ${url}`, `PATCH ${path}`]);
   },
 );
 

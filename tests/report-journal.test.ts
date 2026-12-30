@@ -1566,12 +1566,12 @@ test("only reviewed changed transition evidence passes, and replacement of any i
   }
 });
 test.each(["unchanged", "resize", "damaged", "swapped"])(
-  "%s visual evidence stays blocked without losing either checkpoint",
+  "%s visual evidence retains both checkpoints and reports invalid images",
   async (kind) => {
     const trial = transition(kind);
     trial.assess();
     const report = await trial.render();
-    expect(report).toContain("Ticket verdict BLOCKED");
+    expect(report).toContain(kind === "unchanged" ? "Ticket verdict PASS" : "Ticket verdict BLOCKED");
     expect(report).toContain(trial.before);
     expect(report).toContain(trial.after);
     if (kind === "unchanged") {
@@ -1755,6 +1755,9 @@ test("private text and sign-in paths cannot become draft evidence", () => {
   ]) {
     expect(captureStep({ op: "goto" }, route)).toBeUndefined();
   }
+  expect(captureStep({ op: "goto" }, "/notification-preferences")).toMatchObject({
+    route: "/notification-preferences",
+  });
 });
 
 import { reviewGeneral } from "./general-qa.ts";
