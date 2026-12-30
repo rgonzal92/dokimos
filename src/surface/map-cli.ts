@@ -6,6 +6,7 @@ import { readMap } from "../store/codemap/lookup.ts";
 import { declarations, publishDeclarations } from "../store/codemap/lookup-grants.ts";
 import { RefreshConflict, verifiedGeneration } from "../store/codemap/publish.ts";
 import { connectLedger } from "../store/db.ts";
+import { invalidateFactsByFiles } from "../store/facts.ts";
 import { lookupMap } from "./map-lookup.ts";
 
 export const paths = () => ({ map: resolve(".dokimos/map.db"), ledger: resolve(".dokimos/ledger.db") });
@@ -96,6 +97,12 @@ export async function refresh({ full = false, detailed = false, json = false } =
     const generation = verifiedGeneration(map, ledger);
     if (conflict && !generation) throw error;
     return { status: conflict ? "conflict" : "historical", generation, lines: undefined };
+  }
+  const db2 = connectLedger(ledger);
+  try {
+    invalidateFactsByFiles(db2, result.fileHashes);
+  } finally {
+    db2.close();
   }
   const { pages, parsed, reused, warnings } = result;
   const lines = [

@@ -121,6 +121,13 @@ export function impact(map: Lookup, target: string) {
     }
   }
   const shared = roots.length === 1 && roots[0]?.kind === "route" ? siblings(map, hits, forward) : [];
+  hits.sort(
+    (a, b) =>
+      Number(!!a.shared) - Number(!!b.shared) ||
+      a.path.length - b.path.length ||
+      b.churn - a.churn ||
+      a.route.localeCompare(b.route),
+  );
   return { roots, hits, forward, reverse, linked: subgraph([forward, reverse, ...shared]) };
 }
 
@@ -173,8 +180,11 @@ function siblings(map: Lookup, hits: Hit[], forward: Reach) {
   for (const candidate of candidates) {
     const first = candidate.path[0];
     if (!first || names.has(candidate.id)) continue;
-    if ((byNode.get(first)?.length ?? 0) + 1 >= 5) {
-      map.gaps.add("shared dependency with at least 5 consumers. Some Pages omitted. Count unknown.");
+    const omitted = byNode.get(first)?.length ?? 0;
+    if (omitted + 1 >= 5) {
+      map.gaps.add(
+        `shared dependency with at least 5 consumers (${label(first)}: ${omitted} Pages omitted; run Impact on ${label(first)}).`,
+      );
       continue;
     }
     const depth = forward.paths.get(first.id)?.length ?? 0;

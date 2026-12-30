@@ -160,6 +160,19 @@ function caseEvidence(item: CaseResult, a: CaseResult["attempts"][number] | unde
   return parts;
 }
 
+export function priorFailures(attempts: CaseResult["attempts"]) {
+  const notes: string[] = [];
+  for (const a of attempts.slice(0, -1)) {
+    const err = a.proof.find((o) => o.error)?.error ?? a.fault?.cause ?? "";
+    const badAssess = a.assessment && a.assessment.conclusion !== "match" ? a.assessment.conclusion : "";
+    if (!err && !badAssess) continue;
+    const shot = a.proof.at(-1)?.screenshot ?? "";
+    const reason = safe(err || badAssess, 80);
+    notes.push(`Attempt ${a.decision.attempt} (${reason}${shot ? `, evidence \`${safe(shot, 140)}\`` : ""})`);
+  }
+  return notes;
+}
+
 function caseBullet(item: CaseResult) {
   const { c, attempts, verdict, confirmed } = item;
   const a = confirmed ?? attempts.at(-1);
@@ -171,6 +184,8 @@ function caseBullet(item: CaseResult) {
   const finding = safe(confirmed?.assessment?.finding ?? "", 80);
   if (finding) parts.push(`Finding: \`${finding}\``);
   parts.push(...caseEvidence(item, a));
+  const prior = priorFailures(attempts);
+  if (prior.length) parts.push(`Prior failure evidence preserved: ${prior.join("; ")}`);
   if (verdict === "BLOCKED") parts.push(`Reason: ${blockerReason(item)}`);
   const detail = parts.length ? ` — ${parts.join(" · ")}` : "";
   return `- **${safe(c.id, 64)}** (\`${c.intent}\`${tries})${detail}`;

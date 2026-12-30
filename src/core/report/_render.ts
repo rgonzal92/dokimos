@@ -10,6 +10,7 @@ import {
   computeCounts,
   formatCounts,
   isInconclusive,
+  priorFailures,
   type ReportCounts,
   type ReportSummary,
   renderJiraComment,
@@ -209,6 +210,8 @@ function caseLines(item: Evaluation["results"][number]) {
     );
   }
   if (!a || verdict === "BLOCKED") rows.push(blockerReason(item));
+  const prior = priorFailures(attempts);
+  if (prior.length) rows.push(`Prior failure evidence preserved: ${prior.join("; ")}`);
   if (a?.decision.intermittent)
     rows.push(`${a.proof.length}/${a.decision.intermittent.threshold} independent observations`);
   return rows.join("\n");

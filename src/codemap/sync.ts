@@ -130,6 +130,8 @@ export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Opti
   );
   const totals = new Map<string, number>();
   for (const { repo } of graph.nodes) totals.set(repo, (totals.get(repo) ?? 0) + 1);
+  const fileHashes = new Map<string, string>();
+  for (const s of scans) for (const f of s.files) fileHashes.set(`${s.repo.id}:${f.path}`, f.hash);
   return {
     sources: scans.map(({ repo, missing, files }) => ({
       id: repo.id,
@@ -143,5 +145,6 @@ export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Opti
     warnings: [...graph.warnings, ...changed],
     parsed: scans.reduce((n, s) => n + s.parsed, 0),
     reused: scans.reduce((n, s) => n + s.reused, 0),
+    fileHashes,
   };
 }

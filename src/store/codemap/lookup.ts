@@ -80,6 +80,8 @@ class SavedMap {
     const visiting = existingTests(this.#db, page.id, 10_000);
     const known = new Set(visiting.map((test) => test.id));
     const partial = this.#componentTests(nodes).filter((test) => !known.has(test.id));
+    const directIds = new Set([...known, ...partial.map((t) => t.id)]);
+    const shared = this.#sharedTests(nodes).filter((test) => !directIds.has(test.id));
     const tests = [...visiting, ...partial]
       .slice(0, pageLimits.tests)
       .map(({ id, repo, path, title, line, checks }) => ({
@@ -90,8 +92,44 @@ class SavedMap {
         checks: checks.map(([, text]) => text),
         ...(known.has(id) ? {} : { link: "component only, page unknown" }),
       }));
+    const candidateTests = shared.slice(0, pageLimits.tests).map(({ repo, path, title, line, checks }) => ({
+      file: shown(`${repo}:${path}`),
+      title,
+      line,
+      revision: this.digest(repo, path) ?? "",
+      checks: checks.map(([, text]) => text),
+      link: "shared selector candidate",
+    }));
     const testCount = visiting.length + partial.length;
-    return { samples, controls, regressed, tests, testCount, ...findings(this.#ledger, route) };
+    return {
+      samples,
+      controls,
+      regressed,
+      tests,
+      candidateTests,
+      testCount,
+      ...findings(this.#ledger, route),
+    };
+  }
+
+  #sharedTests(nodes: Node[]) {
+    const ids = nodes.filter((n) => n.kind === "component").map((n) => n.id);
+    if (!ids.length) return [];
+    const found = this.#db
+      .prepare<[string], number>(`SELECT DISTINCT u.src_node_id FROM unresolved_refs u
+      JOIN locator_cache l ON l.intent = u.target_symbol
+      WHERE u.reason = 'ambiguous test selector' AND l.owner_node_id IN (SELECT value FROM json_each(?))
+      ORDER BY u.src_node_id LIMIT 100`)
+      .pluck()
+      .all(JSON.stringify(ids));
+    return this.load(new Set(found)).map(({ id, repo, path, name, line, item }) => ({
+      id,
+      repo,
+      path,
+      title: name,
+      line,
+      checks: item.checks,
+    }));
   }
 
   #componentTests(nodes: Node[]) {
