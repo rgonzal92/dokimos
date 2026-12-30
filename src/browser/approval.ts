@@ -58,7 +58,9 @@ type Prior = {
   observedVersion?: string;
 };
 function liveScope(live: Pick<Preparation["live"], "agency" | "context">) {
-  return live.agency?.[1] ?? Object.values(live.context ?? {})[0]?.[1] ?? "";
+  if (live.context?.scope) return live.context.scope[1];
+  const markers = Object.values(live.context ?? {});
+  return live.agency?.[1] ?? (markers.length === 1 ? markers[0]?.[1] : "") ?? "";
 }
 function reverse(prior: Preparation, current: Preparation, observedVersion?: string) {
   const { prepare: a, ...before } = prior.live;
@@ -217,7 +219,8 @@ export class Approvals {
       const { identity, prepare: before } = target.live;
       if (
         target.record !== p.record &&
-        (identity[1] !== p.live.identity[1] || liveScope(target.live) !== liveScope(p.live))
+        (identity[1] !== p.live.identity[1] ||
+          !isDeepStrictEqual([target.live.agency, target.live.context], [p.live.agency, p.live.context]))
       )
         continue;
       if (!verified) throw new ApprovalError("Uncertain preparation. Never replay.");

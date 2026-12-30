@@ -210,7 +210,6 @@ export class Tabs {
       !this.gone &&
       !this.live.expired &&
       !this.live.stopped &&
-      !this.live.unverified &&
       this.context.pages().length === 1
     );
   }

@@ -16,7 +16,7 @@ export type JourneyStep = v.InferOutput<typeof journeyStep>;
 const privateField =
   /(?:^|[^a-z])(?:pin|otp|ssn|cvv|passcode|one.time|security.code|credit.card|authorization|access.code)(?:[^a-z]|$)|[*•●]{3}/i;
 const privateRoute =
-  /\/(?:auth|login|sign-?in|magic-?link|confirmation|reset|verify|invit(?:e|ation)|oauth2?|activate|recover(?:y)?)\/|[\w-]{24}|#|\/\.(\/|$)/i;
+  /\/(?:auth|login|sign-?in|magic-?link|confirmation|reset|verify|invit(?:e|ation)|oauth2?|activate|recover(?:y)?)\/|#|\/\.(\/|$)/i;
 type Action = { op: string; value?: string | null };
 function echo(steps: Action[], parts: (string | null)[]) {
   return steps.some(({ op, value }) => {

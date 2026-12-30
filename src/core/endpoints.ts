@@ -69,7 +69,22 @@ export function matchesCasePage(
 ) {
   const listed = canonicalPageRoute(casePage, frameRoutes).route;
   const actual = canonicalPageRoute(actualRoute, frameRoutes).route;
-  return Boolean(listed && actual && (actual === listed || (allowChild && routeMatch(actual, listed))));
+  if (!listed || !actual) return false;
+  return (
+    matchesRoute(listed, actual) ||
+    (allowChild &&
+      listed !== "/" &&
+      matchesRoute(listed, actual.split("/").slice(0, listed.split("/").length).join("/")))
+  );
+}
+
+export function matchesRoute(route: string, path: string) {
+  const pattern = route.split("/");
+  const parts = path.split("/");
+  return (
+    pattern.length === parts.length &&
+    pattern.every((part, i) => part === parts[i] || (part.startsWith(":") && !!parts[i]))
+  );
 }
 
 export function urlPath(value: string) {

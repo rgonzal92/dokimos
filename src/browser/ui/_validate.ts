@@ -13,10 +13,6 @@ export function named(value: string) {
   const [, role, name] = /^role:([^:]+):(.+)$/s.exec(value) ?? [];
   if (role && roles.includes(role) && name?.trim()) return { role: role as Role, name };
 }
-export const numbered = /^[0-9]+\s+/;
-const staticQuantity =
-  /^[0-9]+\s+(?:days?|hours?|minutes?|mins?|seconds?|secs?|weeks?|months?|years?|rows?|items?|per\s+page)\b/i;
-export const isDynamicCounter = (name: string) => numbered.test(name) && !staticQuantity.test(name);
 export const absent = (step: Step) => step.op === "check" && /^(hidden|count=0+)$/.test(step.value ?? "");
 export function identity(value: string) {
   return value.length <= 300 && value === mask(value);

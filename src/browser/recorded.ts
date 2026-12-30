@@ -47,6 +47,7 @@ function binding(
     claim,
     change,
     expected_http: p.expected_http,
+    expected_http_method: p.expected_http_method,
     expected_http_path: p.expected_http_path,
     checks: {
       batch: b,
@@ -134,7 +135,7 @@ async function perform(db: Ledger, live: LivePage, request: Request, workspace: 
   const out = await live.executeRecorded(single, bound);
   const r = out.result;
   if (!r) throw new Error();
-  const safety = r.auth_expired || live.stopped || live.unverified || bound.sessionMismatch;
+  const safety = r.auth_expired || live.stopped || bound.sessionMismatch;
   if (!bound.claimed) {
     const reason = safety ? "safety" : bound.interrupted ? "execution" : "preflight";
     return {

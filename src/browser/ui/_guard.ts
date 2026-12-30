@@ -7,7 +7,6 @@ import type { PointerGate, Step } from "../types.ts";
 import { area } from "./_area.ts";
 import type { Control, Controls } from "./_control.ts";
 import {
-  checkInput,
   choose,
   Edits,
   fillSegments,
@@ -167,11 +166,7 @@ export class Guard {
       await press.dispose().catch(() => {});
     }
   }
-  #withdraw() {
-    this.sent = false;
-    this.dispatched = false;
-    this.#options.gesture?.("withdrawn");
-  }
+
   async #ready(node: ElementHandle, click: boolean, end: number) {
     await node.waitForElementState(click ? "enabled" : "visible", { timeout: this.#remaining(end) });
     await node.waitForElementState("stable", { timeout: this.#remaining(end) });
@@ -263,7 +258,7 @@ export class Guard {
       const following = entered && step.op === "fill";
       if (!plan.node && raw && (following || !ref.test(step.target ?? ""))) {
         plan.node = await this.#refs.page.getByRef(raw).elementHandle({ timeout: 1000 });
-        if (following) await checkInput(plan.node, step.value ?? "");
+        if (following) await validateInput(plan.node, step.value ?? "");
       }
       entered ||= enters(step);
     }
@@ -394,14 +389,7 @@ export class Guard {
       }
       if (step.op === "click" || step.op === "hover") await this.#pointer(node, step.op === "click", verify);
       else if (step.op === "select")
-        await choose(
-          node,
-          value,
-          this.#limit,
-          verify,
-          (active) => (active ? this.send() : this.#withdraw()),
-          this.#clock,
-        );
+        await choose(node, value, this.#limit, verify, () => this.send(), this.#clock);
       else await this.#enter(step, node, verify, address, guarded);
     } finally {
       if (node !== this.#held?.node) await node.dispose().catch(() => {});
@@ -430,15 +418,14 @@ export class Guard {
         send: () => this.send(),
         time: this.#clock,
       });
-    const native = step.op === "press" || !guarded;
-    const target = await observe(node, address, native, this.#clock);
+    const target = await observe(node, address, true, this.#clock);
     this.#recipient = target;
     try {
       if (step.op === "press") {
         const { confirm } = await this.#focus(target, verify);
         await this.#native(step, target);
         confirm?.(target.matches);
-      } else await this.#fill(step, target, verify, !!guarded);
+      } else await this.#fill(step, target, verify);
       if (this.#recipient !== target) throw new UiError(moved);
       this.#hold(tabs(step) ? undefined : { ...target, verify });
     } finally {
@@ -446,30 +433,27 @@ export class Guard {
       this.#recipient = undefined;
     }
   }
-  async #fill(step: Step, target: Recipient, verify: Verify, guarded: boolean) {
+  async #fill(step: Step, target: Recipient, verify: Verify) {
     const value = step.value ?? "";
-    if (guarded) {
-      const confirm = await verify();
-      await target.active(true);
-      this.send("waiting");
-      await target.guarded(value, this.#limit, step.dialog ? () => this.send() : undefined);
-      confirm?.(value);
-    } else {
-      const kind = await validateInput(target.node, value);
-      const { confirm, segmented } = await this.#focus(target, verify, kind);
-      if (kind === "direct") {
-        this.send();
-        await target.assign(value);
-      } else if (kind === "segment" || segmented)
-        await typeSegmented(
-          target,
-          value,
-          (ch) => this.#refs.page.keyboard.type(ch),
-          () => this.send(),
-        );
-      else await this.#native(step, target);
-      confirm?.(value);
-    }
+    const kind = await validateInput(target.node, value);
+    const { confirm, segmented } = await this.#focus(target, verify, kind);
+    if (kind === "segment" || segmented)
+      await typeSegmented(
+        target,
+        value,
+        (ch) => this.#refs.page.keyboard.type(ch),
+        () => this.send(),
+      );
+    else
+      await target.deliver(
+        true,
+        async () => {
+          this.send();
+          await target.node.fill(kind === "direct" ? value.trim() : value, { timeout: dispatchWindow });
+        },
+        kind === "text",
+      );
+    confirm?.(value);
     if (this.#recipient === target) await this.edits.remember(target.node, value);
   }
   async #checkIdentity(node: ElementHandle, name: string) {

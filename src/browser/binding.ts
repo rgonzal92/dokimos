@@ -37,7 +37,8 @@ export type Observed =
 export type Binding = Observed & {
   id: string;
   pages: string[];
-  expected_http?: 401 | 403;
+  expected_http?: number;
+  expected_http_method?: string;
   expected_http_path?: string;
   change?: Change;
   checks?: { transitionRead: boolean; batch: Batch; decision: Decision; verified?: boolean };
@@ -121,20 +122,6 @@ async function inFrame(frame: Locator, row: Locator) {
     await handle.dispose();
   }
 }
-async function needed(frame: Locator, p: Preparation) {
-  const { state, prepare: c } = p.live;
-  if (c.restore || c.shared) return;
-  const found = await frame.evaluate(
-    (el, { selector, label }) =>
-      Array.from(el.querySelectorAll(selector)).some(
-        // biome-ignore lint/performance/useDomNodeTextContent: hidden descendants cannot confirm an approval
-        (node) => node instanceof HTMLElement && node.innerText.trim().replace(/\s+/g, " ") === label,
-      ),
-    { selector: state[0], label: c.after },
-    { timeout: 500 },
-  );
-  ensure(!found, "A suitable record already exists. Verify it before preparing another.");
-}
 function sameGrants(change: Change) {
   const grants = change.authority.authorize(change.target);
   ensure(
@@ -159,26 +146,7 @@ async function readSharedVersion(
   );
   return observed;
 }
-async function verifyButton(
-  root: Locator,
-  view: View,
-  step: Step,
-  row: string,
-  c: Preparation["live"]["prepare"],
-) {
-  ensure(
-    ["row", "listitem"].includes(
-      (await view.inspect({ ...step, op: "wait", scope: null, target: row })).role,
-    ),
-  );
-  const control = await view.inspect(step);
-  ensure(control.role === "button" && control.name === c.button);
-  const button = root.getByRole("button", { name: c.button, exact: true });
-  ensure(
-    (await button.count()) === 1 && (await button.isVisible()) && (await button.isEnabled({ timeout: 500 })),
-  );
-  ensure(!(!c.shared && /\b(?:On|Off)\s+v\d+\b/i.test(await button.innerText({ timeout: 500 }))));
-}
+
 export class DispatchGuard {
   readonly #page: Page;
   readonly #view: View;
@@ -223,8 +191,7 @@ export class DispatchGuard {
     if (after && c.shared) change.observedVersion = await readSharedVersion(root, c.shared);
     await verify(root, authority.markers(p, after, change.observedVersion), { row: true });
     if (!after) {
-      await needed(frame, p);
-      await verifyButton(root, this.#view, step, row, c);
+      ensure((await this.#view.inspect(step)).name === c.button);
       sameGrants(change);
     }
   }
@@ -251,22 +218,12 @@ export class DispatchGuard {
     const checks = binding.checks;
     ensure(checks);
     const { batch: b, decision: d } = checks;
-    const v = b.visit,
-      live = d.live ?? v?.live;
+    const live = d.live;
     ensure(live && live.route === this.#route());
     const body = this.#page.locator("body");
     await verify(body, [live.account, live.role, ...liveContext(live)], { session: binding });
-    if (v)
-      ensure(
-        this.#page.url() ===
-          new URL(live.route.replace(/:[a-zA-Z_][\w-]*/, String(v.number)), b.environment).href,
-      );
-    else ensure(cmd.steps.every((s) => !s.save_as && (s.scope ?? "") === (b.row || b.frame)));
-    const frame = v?.frame
-      ? this.#page.frameLocator(v.frame).locator("body")
-      : b.frame
-        ? await this.#view.frame(b.frame)
-        : body;
+    ensure(cmd.steps.every((s) => !s.save_as && (s.scope ?? "") === (b.row || b.frame)));
+    const frame = b.frame ? await this.#view.frame(b.frame) : body;
     await verifyOrigin(frame, live.frame_origin);
     await verifyComponent(frame, live, d, phase === "admit");
     if (b.row) {
@@ -318,7 +275,12 @@ export class DispatchGuard {
       cmd.run_id,
       binding.checks?.batch.graphql_required,
       binding.expected_http
-        ? { status: binding.expected_http, routes: binding.pages, path: binding.expected_http_path }
+        ? {
+            status: binding.expected_http,
+            routes: binding.pages,
+            path: binding.expected_http_path,
+            method: binding.expected_http_method,
+          }
         : undefined,
     );
     this.#view.spend(cmd.steps);
@@ -362,8 +324,7 @@ export class DispatchGuard {
     else await action();
     if (halted()) return scan;
     if (binding.change) await this.#record(cmd, binding.change, true);
-    else if (binding.checks?.decision.live || binding.checks?.batch.visit)
-      await this.#bound(cmd, binding, "after");
+    else if (binding.checks?.decision.live) await this.#bound(cmd, binding, "after");
     if (scan) {
       const step = cmd.steps[0];
       ensure(step?.target);

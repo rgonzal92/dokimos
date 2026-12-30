@@ -254,27 +254,18 @@ test("unsettled requests and frames block one batch and a late HTTP failure rema
   await monitor.settle();
   expect(monitor.take().counts).toMatchObject({ http: 0, unassigned_http: 1, graphql_checked: 0 });
 }, 8000);
-test.each([
-  [200, "Sign-in verified", false, false],
-  [500, "inconclusive", false, true],
-  [401, "Saved sign-in unverified", true, false],
-] as const)(
-  "a background 401 uses one managed verification tab with status %s",
-  async (status, message, expired, unverified) => {
-    await page.goto(`${base}/orders`);
-    serve("/", "verification", status);
-    serve("/account", "", 401);
-    await page.evaluate(() => fetch("/account").then((r) => r.status));
-    await expect(monitor.check()).rejects.toThrow(message);
-    expect(monitor.expired).toBe(expired);
-    expect(monitor.unverified).toBe(unverified);
-    expect(monitor.stopped).toBe(false);
-    expect(page.context().pages()).toEqual([page]);
-    expect(received.filter((path) => path === "/")).toHaveLength(1);
-    if (status === 200) await monitor.check();
-    else await expect(monitor.check()).rejects.toThrow(message);
-  },
-);
+test("an unexpected subresource 401 is recorded without interrupting the application session", async () => {
+  await page.goto(`${base}/orders`);
+  serve("/account", "", 401);
+  monitor.begin("access");
+  await page.evaluate(() => fetch("/account").then((r) => r.status));
+  await monitor.check();
+  expect(monitor.take().counts).toMatchObject({ http: 1 });
+  expect(monitor.expired).toBe(false);
+  expect(page.context().pages()).toEqual([page]);
+  expect(received).not.toContain("/");
+});
+
 test("a sign-in redirect back into the app expires the action without a second request", async () => {
   routes.set("/login", (res) => res.writeHead(302, { location: "/home" }).end());
   monitor.advance("step 1", "goto");
@@ -1386,7 +1377,7 @@ test.each(["close", "crash"])(
   15000,
 );
 
-test("a late 401 stops the next Test Case without assigning the old request to it", async () => {
+test("a late subresource 401 remains unassigned to the next Test Case", async () => {
   serve("/", "expired", 401);
   const reply = Promise.withResolvers<ServerResponse>();
   routes.set("/account", reply.resolve);
@@ -1397,7 +1388,7 @@ test("a late 401 stops the next Test Case without assigning the old request to i
   (await reply.promise).writeHead(401).end();
   await late;
   monitor.begin("next");
-  await expect(monitor.check()).rejects.toThrow(/HTTP 401 during idle/);
+  await monitor.check();
   expect(monitor.take().counts).toMatchObject({ http: 0, unassigned_http: 1 });
 });
 
@@ -1557,6 +1548,24 @@ test("known_startup_errors require workspace trust, match origin, and never supp
   await page.evaluate(() => console.error("Benign boot notice"));
   await monitor.settle();
   expect(monitor.take().counts).toMatchObject({ console: 1 });
+});
+
+test.each([401, 403, 422])("expected HTTP %s matches a scoped endpoint and method", async (status) => {
+  const route = "/v1/orgs/north/orders/ord_123";
+  serve(route, "denied", status);
+  await page.goto(`${base}/home`);
+  monitor.begin("access", "access", false, {
+    status,
+    routes: ["/home"],
+    path: "/v1/orgs/:org/orders/:id",
+    method: "POST",
+  });
+  await page.evaluate(async (route) => {
+    await fetch(route, { method: "POST" });
+    await fetch(route);
+  }, route);
+  await monitor.check();
+  expect(monitor.take().counts).toMatchObject({ http: 1, http_expected: 1 });
 });
 
 test("expected_http only matches responses for the case route or declared endpoint, not unrelated 403s", async () => {

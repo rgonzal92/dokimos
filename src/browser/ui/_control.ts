@@ -13,7 +13,7 @@ import { attributes, learn, rows } from "./_learn.ts";
 import { type Refs, ref } from "./_snapshot.ts";
 import type { Tree } from "./_tree.ts";
 import { type Config, type StepObservation, UiError } from "./_types.ts";
-import { absent, identity, isDynamicCounter, named, numbered } from "./_validate.ts";
+import { absent, identity, named } from "./_validate.ts";
 
 type Root = Page | FrameLocator | Locator;
 type Role = Parameters<Locator["getByRole"]>[0];
@@ -81,10 +81,7 @@ async function candidates(root: Root, cached: Saved, step: Step) {
   let label: Locator | undefined;
   if (test) all.push(root.getByTestId(test));
   if (role && name) {
-    if (step.op === "click" && role === "button" && isDynamicCounter(name) && (test || selector)) {
-      const tail = name.replace(numbered, "").replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
-      label = root.getByRole("button", { name: new RegExp(`${numbered.source + tail}$`) });
-    } else label = await explicit(root, `role:${role}:${name}`, step);
+    label = await explicit(root, `role:${role}:${name}`, step);
     all.push(label);
   } else if (role) all.push(root.getByRole(role as Role));
   else if (name) all.push(root.getByLabel(name, { exact: true }));
@@ -330,18 +327,9 @@ export class Controls {
     const chosen = cached?.intent ?? step.save_as;
     const role = cached?.aria_role ?? info?.role ?? "";
     const name = cached?.aria_name ?? info?.name ?? "";
-    const counted = actual.counted || (role === "button" && isDynamicCounter(name));
-    if (!counted && cached && exact)
-      return { ...(await this.#reuse(element, cached, chain, frame)), exact: true };
+    if (cached && exact) return { ...(await this.#reuse(element, cached, chain, frame)), exact: true };
     const anchor = learn(id, chain, actual, role, name, chosen);
-    if (!anchor || (counted && !chosen)) return missing();
-    if (counted) {
-      if (!anchor.area) anchor.area = (await area(element)) ?? undefined;
-      const structural = !actual.row && (!!anchor.test_id || (!!anchor.area && !!anchor.stable_selector));
-      if (step.op !== "click" || !route || !structural)
-        throw new UiError("Counted reuse requires a stable structural ID.");
-      return { ...(await this.#approve(element, anchor)), cached, frame };
-    }
+    if (!anchor) return missing();
     return { element, cached, anchor, frame };
   }
   async #reuse(element: Locator, cached: Saved, chain: string, frame?: [number, string]): Promise<Control> {
@@ -359,25 +347,9 @@ export class Controls {
     });
     return { element: element.and(label), cached, anchor, frame };
   }
-  async #approve(element: Locator, anchor: Saved) {
-    if (!anchor.test_id && !anchor.stable_selector) throw new UiError("Counted reuse requires a stable ID.");
-    const info = await describe(this.#page, element);
-    if (info?.role !== "button" || !numbered.test(info.name) || !identity(info.name))
-      throw new UiError("Cannot verify counted button.");
-    const name = info.name.replace(numbered, "");
-    if (anchor.aria_name && anchor.aria_name.replace(numbered, "") !== name)
-      throw new UiError("Cannot verify button name.");
-    const approved = { ...anchor, aria_role: "button", aria_name: info.name };
-    const { exact } = await candidates(inFrame(this.#page, anchor.frame_chain), approved, {
-      op: "wait",
-      target: null,
-    });
-    if ((await exact.count()) !== 1) throw new UiError("Ambiguous counted button.");
-    return { anchor: approved, element: exact };
-  }
   async #observed(step: Step, node: ElementHandle<Element>, page: number) {
-    const { row, counted, testid, selector } = await node.evaluate(attributes, rows);
-    if (row || counted) return;
+    const { row, testid, selector } = await node.evaluate(attributes, rows);
+    if (row) return;
     const chain = await framePath(node);
     if (chain == null) return;
     const target = step.target ?? "";

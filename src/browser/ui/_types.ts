@@ -1,3 +1,4 @@
+import type { Response } from "playwright-core";
 import type { loadConfig } from "../../core/config.ts";
 import type { clock } from "../_timeout.ts";
 export class UiError extends Error {}
@@ -10,6 +11,7 @@ export type Options = {
   check: () => Promise<void>;
   gesture?: (state: Gesture) => void;
   config: () => Config;
+  expectedHttp?: (response: Response) => boolean;
   expire?: (reason: string) => void;
 };
 export type StepObservation = {

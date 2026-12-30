@@ -58,7 +58,7 @@ function settings(live: boolean) {
       jira: live ? authStatus(true, cfg.jira) : undefined,
       sources: cfg.repos.length,
       mode: cfg.browser.shared ? "shared" : "default",
-      target_agency: cfg.target_agency && mask(cfg.target_agency),
+      target_scope: cfg.target_scope && mask(cfg.target_scope),
       ...browsers(cfg),
     };
   } catch (error) {

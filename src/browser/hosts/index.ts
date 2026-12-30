@@ -160,7 +160,7 @@ export class Browser {
     }
     this.#blocked = "";
     return ok(
-      `${head} ${mode}. Verify sign-in and Agency selection before protected actions.${this.#tabs ? ` ${this.#tabs.first}` : ""}${this.#activity.take(true)}`,
+      `${head} ${mode}. Verify sign-in and configured context before protected actions.${this.#tabs ? ` ${this.#tabs.first}` : ""}${this.#activity.take(true)}`,
     );
   }
   async #refuse(cmd: Act | Snapshot) {

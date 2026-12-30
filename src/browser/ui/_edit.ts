@@ -7,7 +7,6 @@ import {
   fillProbe,
   focused,
   inputKind,
-  listens,
   locate,
   select,
   validityProbe,
@@ -21,7 +20,6 @@ import { UiError } from "./_types.ts";
 
 const reject = "The field did not accept the edit. Check the value before continuing.";
 type Preparation = { focus: boolean; edit?: string };
-type Entry = { value: string; end: number };
 type Watch = JSHandle<{
   inspect: boolean;
   listen: (options: { edit: boolean; select: boolean; end: number }) => boolean;
@@ -32,9 +30,6 @@ type Watch = JSHandle<{
   matches: (value: string) => boolean;
   current: (edit: boolean, selection: boolean) => boolean | null;
   position: (options: Preparation & { end: number }) => Promise<boolean>;
-  assign: (entry: Entry) => boolean;
-  started: Promise<boolean>;
-  guarded: (entry: Entry) => Promise<boolean | "rejected">;
   stop: () => void;
 }>;
 async function deliver(
@@ -99,27 +94,6 @@ export async function observe(
       if (!(await seen.evaluate((w, p) => w.position(p), { ...options, end: end() })))
         throw new UiError(moved);
     },
-    async guarded(value: string, limit: number, arm?: () => void) {
-      let listening = true;
-      try {
-        const signal =
-          arm &&
-          seen
-            .evaluate((w) => w.started)
-            .then((started) => {
-              if (listening && started) arm();
-            });
-        const edit = seen.evaluate((w, p) => w.guarded(p), { value, end: end() });
-        const [result] = await bounded(limit, Promise.all([edit, signal]));
-        if (result !== true) throw new UiError(result === "rejected" ? reject : moved);
-      } finally {
-        listening = false;
-      }
-    },
-    async assign(value: string) {
-      if ((await seen.evaluate((w, p) => w.assign(p), { value, end: end() })) !== true)
-        throw new UiError(reject);
-    },
     stop() {
       void seen
         .evaluate((w) => w.stop())
@@ -162,7 +136,7 @@ async function active(
     });
   let current = await check(true);
   if (current === "inspect") {
-    if (await bounded(2000, blocked(node, "shadow")))
+    if (await bounded(2000, hasShadow(node)))
       throw new UiError("Cannot verify focus inside this control. Use the field itself.");
     current = await check(false);
   }
@@ -170,7 +144,7 @@ async function active(
   if (current == null) throw new UiError("Control unavailable. Take a fresh Snapshot.");
   return held && current === true;
 }
-async function blocked(node: ElementHandle, reason: "validator" | "shadow") {
+async function hasShadow(node: ElementHandle) {
   const path = await read<number[]>(node, pathOf);
   let frame = await node.ownerFrame();
   if (!Array.isArray(path) || path.length > 128 || !path.every(Number.isInteger)) throw new UiError(moved);
@@ -178,14 +152,9 @@ async function blocked(node: ElementHandle, reason: "validator" | "shadow") {
   if (!frame) throw new UiError(moved);
   const cdp = await frame.page().context().newCDPSession(frame);
   try {
-    const validator = reason === "validator";
-    const expression = `(${validator ? listens : locate})(${JSON.stringify(path)})`;
     const { result } = await cdp.send("Runtime.evaluate", {
-      expression,
-      returnByValue: validator,
-      includeCommandLineAPI: validator,
+      expression: `(${locate})(${JSON.stringify(path)})`,
     });
-    if (validator) return result.value !== false;
     if (!result.objectId) return true;
     const { node: host } = await cdp.send("DOM.describeNode", {
       objectId: result.objectId,
@@ -251,11 +220,6 @@ export async function fillSegments(
     await Promise.all(handles.map((h) => h.dispose().catch(() => {})));
   }
 }
-export async function checkInput(node: ElementHandle, value: string) {
-  if (await bounded(2000, blocked(node, "validator")))
-    throw new UiError("This field checks input. Take a fresh Snapshot before filling it.");
-  await validateInput(node, value);
-}
 export async function validateInput(node: ElementHandle, value: string) {
   const kind = await read(node, inputKind, value);
   if (kind !== "direct" && kind !== "text" && kind !== "segment" && kind !== "segments")
@@ -270,12 +234,30 @@ export async function retained(node: ElementHandle, probe: string, value?: unkno
     await fn.dispose();
   }
 }
+async function selectOption(
+  node: ElementHandle,
+  option: { index: number; label: string; value: string },
+  timeout: number,
+  send: () => void,
+) {
+  const handle = await node.evaluateHandle((el) =>
+    el instanceof Element ? (el.matches("select") ? el : el.closest("label")?.control) : null,
+  );
+  try {
+    const select = handle.asElement();
+    if (!select || timeout <= 0) throw new UiError(moved);
+    send();
+    await select.selectOption(option, { timeout });
+  } finally {
+    await handle.dispose();
+  }
+}
 export async function choose(
   node: ElementHandle,
   value: string,
   limit: number,
   verify: () => Promise<((value: string) => void) | undefined>,
-  attempt: (active: boolean) => void,
+  send: () => void,
   time = clock,
 ) {
   const apply = await retained(node, select.replace("INTERACTIVE", interactive), value);
@@ -288,10 +270,13 @@ export async function choose(
       if (result === "ready") {
         const confirm = await verify();
         if (time.now() >= deadline) break;
-        attempt(true);
         result = await run(false);
-        if (Array.isArray(result) && typeof result[0] === "string") return confirm?.(result[0]);
-        attempt(false);
+        if (Array.isArray(result)) {
+          const [label, index, value] = result;
+          if (typeof label !== "string" || typeof index !== "number" || typeof value !== "string") break;
+          await selectOption(node, { index, label, value }, deadline - time.now(), send);
+          return confirm?.(label);
+        }
       }
       if (result === "ambiguous")
         throw new UiError("This choice matches multiple options. Use a unique label or value.");

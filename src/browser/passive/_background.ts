@@ -2,19 +2,19 @@ import { hash } from "node:crypto";
 import { matchesGlob } from "node:path";
 import type { Request } from "playwright-core";
 import type { loadConfig } from "../../core/config.ts";
-import { pageRoute } from "../../core/endpoints.ts";
+import { matchesRoute, pageRoute } from "../../core/endpoints.ts";
 import { type Operations, object } from "./_operations.ts";
 
-export type ExpectedHttp = { status: number; routes: string[]; path?: string };
-export function matchesExpectedHttp(exp: ExpectedHttp | undefined, status: number, url: string) {
-  if (!exp || status !== exp.status) return false;
+export type ExpectedHttp = { status: number; routes: string[]; path?: string; method?: string };
+export function matchesExpectedHttp(
+  exp: ExpectedHttp | undefined,
+  status: number,
+  url: string,
+  method: string,
+) {
+  if (!exp || status !== exp.status || (exp.method && method !== exp.method)) return false;
   const pathname = new URL(url).pathname;
-  const norm = pageRoute(pathname);
-  if (exp.path) return norm === pageRoute(exp.path);
-  return exp.routes.some((r) => {
-    const target = pageRoute(r);
-    return norm === target || norm === `/api${target}` || pathname === r || pathname === `/api${r}`;
-  });
+  return (exp.path ? [exp.path] : exp.routes).some((route) => matchesRoute(pageRoute(route), pathname));
 }
 
 type App = ReturnType<typeof loadConfig>["app"];

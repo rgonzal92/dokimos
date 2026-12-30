@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   declaredPageRoute,
   matches,
+  matchesCasePage,
   normalizeRoute,
   pageRoute,
   recordId,
@@ -40,6 +41,18 @@ test.each([
 ] as const)("match controller template %s against %s", (template, path, expected) => {
   expect(matches(template, path)).toBe(expected);
 });
+
+test.each(["ord_123", "blue-door", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "4fcd2d11-a9c1-4444-a75a-88407421fa0f"])(
+  "case routes match an opaque ID %s inside a multi-parameter path",
+  (id) => {
+    const route = "/shops/:shop/orders/:order";
+    const path = `/shops/north/orders/${id}`;
+    expect(matchesCasePage(route, path, false)).toBe(true);
+    expect(matchesCasePage(route, `${path}/details`, true)).toBe(true);
+    expect(matchesCasePage(route, `${path}/details`, false)).toBe(false);
+    expect(matchesCasePage(route, path.replace("/orders/", "/invoices/"), true)).toBe(false);
+  },
+);
 
 test("extract a concrete URL path without query, fragment or host", () => {
   expect(urlPath("https://example.test/orders/42?actor=1#info")).toBe("/orders/42");

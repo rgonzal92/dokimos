@@ -6,9 +6,6 @@ import { noise } from "./_background.ts";
 import { type ChildOptions, Children } from "./_children.ts";
 
 type Config = ReturnType<typeof loadConfig>;
-const local401 = "HTTP 401 interrupted the action. Sign-in verified.";
-const unknown401 =
-  "Sign-in verification inconclusive. Check sign-in and reset before continuing. Never replay.";
 const tabStop =
   "A tab is open that Dokimos may not close. Browser actions stopped. An approved reset closes all managed tabs. Never replay.";
 export class HealthError extends Error {
@@ -164,10 +161,8 @@ export class Health {
   readonly #ready: Promise<CDPSession | undefined>;
   readonly children: Children;
   #login = "";
-  #pending = "";
   #tabs?: Page[];
   phase = "idle, no action started";
-  unverified = false;
   #stopped: boolean;
   constructor(page: Page, cfg: Config, now: () => number, options: ChildOptions) {
     this.#page = page;
@@ -219,25 +214,15 @@ export class Health {
     if (frame === this.#page.mainFrame() && signInUrl(this.#cfg.app, frame.url()))
       this.#login ||= this.#signal("login navigation");
   };
-  response(reply: Response) {
+  response(reply: Response, expected: boolean) {
     const { app } = this.#cfg;
     if (
       top(this.#page, reply) &&
       (signInUrl(app, reply.url()) || unsafe(this.#page, this.#cfg, reply, false))
     )
       this.#login ||= this.#signal("login redirect");
-    if (allowed(app, reply.url()) && reply.status() === 401) {
-      if (top(this.#page, reply)) this.#login ||= this.#signal("HTTP 401");
-      else this.#pending ||= this.#signal("HTTP 401");
-    }
-  }
-  async #verify() {
-    const tab = await this.withManagedTab(() => this.#page.context().newPage());
-    try {
-      return await verifyPage(tab, this.#cfg);
-    } finally {
-      await tab.close();
-    }
+    if (!expected && top(this.#page, reply) && allowed(app, reply.url()) && reply.status() === 401)
+      this.#login ||= this.#signal("HTTP 401");
   }
   #require() {
     const page = this.#page;
@@ -246,7 +231,6 @@ export class Health {
       throw new HealthError(
         `Saved sign-in unverified. Check auth status --live. First signal: ${this.#login}. Never replay.`,
       );
-    if (this.unverified) throw new HealthError(unknown401);
     if (this.stopped) throw new HealthError(tabStop);
     if (page.isClosed()) throw new HealthError("Window closed. Call browser_reset.");
     if (page.url() !== "about:blank" && !allowed(this.#cfg.app, page.url()))
@@ -258,13 +242,6 @@ export class Health {
     if (!(await bounded(this.#ready, 2000).catch(() => undefined)))
       throw new HealthError("Cannot verify the active window. Call browser_reset.");
     this.#require();
-    if (!this.#pending) return;
-    const status = await bounded(this.#verify(), 35000).catch(() => undefined);
-    if (status === "EXPIRED") this.#login ||= this.#pending;
-    this.unverified = !status;
-    this.#pending = "";
-    this.#require();
-    throw new HealthError(`${local401} Never replay.`, local401);
   }
   async close() {
     this.#page.context().off("page", this.#extra);

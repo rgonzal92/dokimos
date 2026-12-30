@@ -11,9 +11,6 @@ export function attributes(el: Element, selector: string) {
     row: !!el.closest(selector),
     testid: el.getAttribute("data-testid") ?? "",
     selector: /^[a-zA-Z_][\w-]*$/.test(el.id) ? `#${el.id}` : "",
-    counted:
-      !!el.closest("button,[role=button]") &&
-      /^\d+\s+/.test((el.closest("button,[role=button]") as HTMLElement).textContent?.trim()),
   };
 }
 export async function verifyLearning(node: ElementHandle<Element>, anchor: Saved | null, frame?: string) {

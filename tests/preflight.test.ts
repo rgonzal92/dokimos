@@ -191,7 +191,7 @@ test("offline diagnostics report a missing profile and zero sources without crea
     sources: 0,
     profile: "missing",
     mode: "default",
-    target_agency: "North Depot",
+    target_scope: "North Depot",
     browsers: { configured: false },
   });
   expect(result).not.toHaveProperty("jira");
