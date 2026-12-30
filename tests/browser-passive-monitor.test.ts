@@ -433,8 +433,8 @@ test("a tab that moves to another site while it is pictured keeps no picture and
   expect(tabs[0]).toMatch(/^blocked tab http:\/\/localhost:\d+\/away 200$/m);
 });
 test("startup console errors remain redacted diagnostics", async () => {
-  serve("/noisy", "<script src='/app.js?v=2'></script>");
-  serve("/app.js", "console.error('Boot failed for alice@example.test')", 200, "application/javascript");
+  serve("/noisy", "<script src='/chunk-1.js?v=2'></script>");
+  serve("/chunk-1.js", "console.error('Boot failed for alice@example.test')", 200, "application/javascript");
   monitor.begin("orders");
   monitor.advance("step 1");
   await page.goto(`${base}/noisy`);
@@ -442,7 +442,7 @@ test("startup console errors remain redacted diagnostics", async () => {
   const result = monitor.take();
   expect(result.counts.console).toBe(1);
   expect(result.details[0]).toMatchObject({
-    file: "app.js",
+    file: "chunk-1.js",
     message: expect.stringContaining("Boot failed"),
   });
   expect(JSON.stringify(result.details)).not.toContain("alice@example.test");

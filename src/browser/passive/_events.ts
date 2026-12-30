@@ -1,6 +1,6 @@
 import { hash } from "node:crypto";
 import type { ConsoleMessage, Request } from "playwright-core";
-import { fence, isPrivate, sanitizeDiagnostic } from "../../core/sanitize.ts";
+import { fence, mask, sanitizeDiagnostic, shown } from "../../core/sanitize.ts";
 import type { Traffic } from "./_background.ts";
 import { graphName, type Operations, object } from "./_operations.ts";
 
@@ -29,9 +29,8 @@ function preview(text: string) {
   return sanitizeDiagnostic(text.replace(/\s+/g, " ").trim(), 240);
 }
 function label(value: string) {
-  return /^[A-Za-z-]{1,32}$/.test(value) && !isPrivate(value) && !/^[A-Z]{7,}$/.test(value)
-    ? value
-    : withheld;
+  const safe = mask(value);
+  return safe === value ? shown(safe) : withheld;
 }
 function filename(url: string) {
   const match = /([^/]+)\.(tsx?|jsx?|mjs)$/.exec(url.split(/[?#]/)[0] ?? "");
@@ -48,7 +47,7 @@ export function segments(url: string) {
   return new URL(url).pathname
     .split("/")
     .slice(0, 10)
-    .map((v) => (v ? label(v) : ""))
+    .map((v) => (/^\d+$/.test(v) ? withheld : v ? label(v) : ""))
     .join("/");
 }
 export class Events {

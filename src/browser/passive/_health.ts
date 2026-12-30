@@ -16,7 +16,6 @@ export class HealthError extends Error {
   }
 }
 
-
 function top(page: Page, response: Response) {
   try {
     return response.request().isNavigationRequest() && response.frame() === page.mainFrame();
