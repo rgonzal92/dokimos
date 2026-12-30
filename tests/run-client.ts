@@ -17,10 +17,16 @@ import { profileId } from "./browser-profile.ts";
 
 export type Input = v.InferInput<typeof act>;
 export const idOf = (text = "") => text.match(/snapshot=(s\d+)/)?.[1];
-type Setup = { pages: string[]; settings?: string; application?: string; start?: Record<string, unknown> };
+type Setup = {
+  pages: string[];
+  storedPages?: string[];
+  settings?: string;
+  application?: string;
+  start?: Record<string, unknown>;
+};
 export async function recordedRun(
   answer: RequestListener,
-  { pages, settings = "", application = "", start = {} }: Setup,
+  { pages, storedPages = pages, settings = "", application = "", start = {} }: Setup,
 ) {
   const hits: string[] = [];
   const app = createServer((req, res) => {
@@ -43,7 +49,7 @@ export async function recordedRun(
   mkdirSync(join(personalStorage(true), "profiles", profile), { recursive: true, mode: 0o700 });
   const map = connectMap(join(workspace, ".dokimos/map.db"));
   const writePage = pageWriter(map);
-  for (const page of pages) writePage(page);
+  for (const page of storedPages) writePage(page);
   map.close();
   const db = connectLedger(join(workspace, ".dokimos/ledger.db"));
   const item = { id: "C1", intent: "CHECK BEHAVIOR", criteria: ["Shown"], pages, prerequisites: [] };

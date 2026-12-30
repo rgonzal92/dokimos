@@ -91,6 +91,7 @@ test("an explicit request can start from a live route without an indexed source"
     "stockroom",
   ]);
   expect(request.status, request.stderr).toBe(0);
+  expect(request.stdout).not.toContain("No saved map");
   const db = connectLedger(join(cwd, ".dokimos/ledger.db"));
   try {
     expect(readPlan(db, "stockroom").obligations).toEqual([
