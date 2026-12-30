@@ -22,10 +22,7 @@ addresses propose `ignore_noise` with a path such as `/health/*` or a host such 
 
 ## Console errors
 
-For recurring page-load console errors, list exact startup messages under
-`known_startup_errors` in `[app]` and confirm workspace trust per
-`${CLAUDE_PLUGIN_ROOT}/skills/run/reviews.md`. Only if the user wants full
-console error text for personal inspection, set `keep_raw_console = true` in
+If the user wants full console error text for personal inspection, set `keep_raw_console = true` in
 `[browser]`. Dokimos saves it privately in `.dokimos/runs/<run>/console-raw.jsonl`
 (mode 0600, human-only).
 

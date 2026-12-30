@@ -82,7 +82,6 @@ export class Refs {
   #frames = new Map<string, string>();
   #cursors = new Map<string, number>();
   #cancelled = new Set<string>();
-  #scrolls = 0;
   #dirty = false;
   #full = false;
   #navigation = -1;
@@ -90,8 +89,7 @@ export class Refs {
   constructor(page: Page, next: () => number, forget: () => Promise<void>) {
     this.page = page;
     this.#nextId = next;
-    this.documents = new Documents(page, (frame) => {
-      if (frame === this.page.mainFrame()) this.#scrolls = 0;
+    this.documents = new Documents(page, () => {
       this.clear();
       void forget();
     });
@@ -164,9 +162,6 @@ export class Refs {
       throw new UiError("Iframe owner. Use the separate frame scope beside iframe.");
     return item.element;
   }
-  #requireScroll() {
-    if (this.#scrolls >= 5) throw new UiError("Five-scroll limit reached. Report remaining rows as unknown.");
-  }
   async frame(ref: string) {
     await this.validate([{ op: "wait", scope: ref, target: null }]);
     const root = this.root(ref);
@@ -183,7 +178,6 @@ export class Refs {
     }
   }
   async scroll(root: ElementHandle<Element>) {
-    this.#requireScroll();
     if (
       !(await root.evaluate((el) => {
         const frame = el === document.body;
@@ -195,17 +189,14 @@ export class Refs {
       }))
     )
       throw new UiError("No scroll movement. Check the region or end of content.");
-    this.#scrolls++;
     this.clear("scrolled");
   }
   async reveal(node: ElementHandle) {
-    this.#requireScroll();
     await node.evaluate(
       (el) =>
         el instanceof Element &&
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }),
     );
-    this.#scrolls++;
   }
   async search(scope: string, owner = false) {
     const el = this.root(scope, owner);
@@ -325,7 +316,6 @@ export class Refs {
     const scope = qualifyScope(cmd);
     if (scope) await this.validate([{ op: "eval", scope, target: null }]);
     const root = scope ? await this.search(scope, true) : this.page;
-    const broadened = !!(!scope && cmd.find && this.#dirty);
     await this.documents.watch();
     const navigation = this.documents.navigation;
     const paths = new Map(this.page.frames().map((frame) => [frame, address(frame)]));
@@ -336,21 +326,19 @@ export class Refs {
     this.#ids = identities(whole);
     this.#paths = paths;
     this.#generation = this.mint();
-    const query = broadened ? "" : (cmd.find?.trim().toLowerCase() ?? "");
+    const query = cmd.find?.trim().toLowerCase() ?? "";
     this.#rows = render(tree, query);
     if (!query) this.#addHints(intents());
-    if (broadened) this.#rows.unshift({ text: "Unfiltered after view change. Recheck the target." });
     this.#full = !query && !scope;
     if (this.#full) this.#dirty = false;
     await this.documents.check();
     if (!this.#generation) throw new UiError("Snapshot interrupted. Take a fresh snapshot.");
     reset(whole);
-    const delta = this.#compare(previous, navigation, broadened);
+    const delta = this.#compare(previous, navigation);
     return this.#slice(0, cmd.max_lines, delta);
   }
-  #compare(previous: Row[] | undefined, navigation: number, broadened: boolean) {
-    if (!this.#full || broadened || this.#paths.size !== 1 || navigation !== this.documents.navigation)
-      return;
+  #compare(previous: Row[] | undefined, navigation: number) {
+    if (!this.#full || this.#paths.size !== 1 || navigation !== this.documents.navigation) return;
     this.#navigation = navigation;
     if (previous) return changes(previous, this.#rows);
   }

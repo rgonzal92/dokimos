@@ -36,16 +36,6 @@ const helper = v.pipe(
   v.regex(/^[a-zA-Z_$][a-zA-Z0-9_$*]{0,63}$/),
   v.check((pattern) => pattern.split("*").length <= 2),
 );
-const startupError = v.union([
-  required,
-  v.strictObject({
-    origin: v.pipe(
-      text,
-      v.check((s) => /^https?:\/\/[^/?#]+$/.test(s) && !!target(s)),
-    ),
-    message: required,
-  }),
-]);
 const appSchema = v.strictObject({
   base_url: text,
   allowed_hosts: list,
@@ -53,7 +43,6 @@ const appSchema = v.strictObject({
   ignore_noise: list,
   graphql_paths: v.optional(v.array(route), () => []),
   background_operations: v.optional(v.pipe(v.array(helper), v.maxLength(100)), () => []),
-  known_startup_errors: v.optional(v.pipe(v.array(startupError), v.maxLength(32)), () => []),
   revision: v.optional(v.pipe(text, v.check(validRevision)), ""),
 });
 const repo = v.strictObject({

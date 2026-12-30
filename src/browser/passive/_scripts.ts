@@ -7,64 +7,24 @@ export const prepare = `
    const role = roleOf(el);
    return role ? role === 'dialog' : el.matches('dialog[open]');
  };
- const find = elements => {
-   if(document.readyState !== 'complete') return;
-   if(!selector) return document;
-   const candidates = selector === 'dialog' ? elements.filter(isDialog)
-     : elements.filter(el=>el.id===selector.slice(1));
-   const roots = candidates.filter(el=>el.checkVisibility({visibilityProperty:true,opacityProperty:true}));
-   if(roots.length === 1) return roots[0];
- };
- function* state(elements) {
-   const trees = [document];
-   for(const tree of trees) {
-     const walk = document.createTreeWalker(tree);
-     for(let node; (node = walk.nextNode());) {
-       yield* [node, node.parentNode, node.nodeValue];
-       if(node.nodeType !== Node.ELEMENT_NODE) continue;
-       elements.push(node);
-       if(node.shadowRoot) trees.push(node.shadowRoot);
-       for(const {name,value} of node.attributes) {
-         if(name !== 'style' || value) yield* [name,value];
-       }
-       const style = getComputedStyle(node), box = node.getBoundingClientRect();
-       yield* [node.checkVisibility({visibilityProperty:true,opacityProperty:true}),
-         box.width, box.height, box.width && box.left + scrollX, box.height && box.top + scrollY,
-         style.color, style.backgroundColor, style.opacity, style.clip, style.clipPath,
-         style.overflowX, style.overflowY, style.maskImage,
-         style.fontSize, style.fontWeight, getComputedStyle(node,'::before').content,
-         getComputedStyle(node,'::after').content];
-       if(node instanceof HTMLInputElement) yield* [node.checked, node.indeterminate, node.value];
-       if(node instanceof HTMLTextAreaElement) yield node.value;
-       if(node instanceof HTMLOptionElement) yield node.selected;
-     }
+ const elements = [];
+ const trees = [document];
+ for(const tree of trees) {
+   for(const node of tree.querySelectorAll('*')) {
+     elements.push(node);
+     if(node.shadowRoot) trees.push(node.shadowRoot);
    }
  }
- const snapshot = () => {
-   const parts = [], elements = [];
-   let remaining = 2000000;
-   for(const part of state(elements)) {
-     remaining -= typeof part === 'string' ? part.length : 0;
-     if(remaining < 0 || parts.length >= 300000) return null;
-     parts.push(part);
-   }
-   return {parts, elements, root:find(elements)};
- };
- const before = snapshot(), root = before?.root;
- const verify = () => {
-   if(!before) return 'truncated';
-   if(!root) return 'unavailable';
-   const now = snapshot();
-   if(!now) return 'truncated';
-   if(root !== now.root || now.parts.length !== before.parts.length
-      || now.parts.some((v,i)=>v!==before.parts[i]))
-     return 'changed state';
- };
+ const roots = selector ? elements.filter(el =>
+   (selector === 'dialog' ? isDialog(el) : el.id === selector.slice(1)) &&
+   el.checkVisibility({visibilityProperty:true,opacityProperty:true})) : [document];
+ const root = document.readyState === 'complete' && roots.length === 1 ? roots[0] : null;
+ const verify = () => !root ? 'unavailable' : !root.isConnected ? 'changed state' : undefined;
  const expire = setTimeout(()=>delete globalThis.takeScope, 30000);
  globalThis.takeScope = () => {
    delete globalThis.takeScope;
    clearTimeout(expire);
-   return {root, verify, elements:before?.elements};
+   return {root, verify, elements};
  };
  return root;
 })()

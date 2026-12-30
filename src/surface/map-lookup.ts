@@ -187,7 +187,7 @@ const failed = {
 function guarded(request: Request) {
   const input = JSON.stringify(request);
   if (Buffer.byteLength(input) > 1048576) return "Shorten this Map Lookup.";
-  const timeout = Math.round((request.q?.timeout ?? 0.25) * 1000);
+  const timeout = Math.round((request.q?.timeout ?? 1) * 1000);
   const decode = (row: Reply) => receive(row, timeout, !!request.q?.details && request.q.mode === "context");
   return {
     sync: (run: Runner = spawnSync) => decode(runReader(run, "map-report", input, timeout)),

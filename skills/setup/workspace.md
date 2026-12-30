@@ -40,6 +40,4 @@ and verified owned cleanup (`cleanup_owned`). Shared settings, non-owned deletes
 
 After the user reviews `.dokimos/config.toml`, ask them to confirm running
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" trust`
-so workspace policy, `[jira].trusted_criteria`, and `[app].known_startup_errors` take effect.
-
-Also consult that guide for slow staging or origin-scoped `[app].known_startup_errors`.
+so the workspace policy and `[jira].trusted_criteria` take effect.

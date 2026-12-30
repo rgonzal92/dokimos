@@ -168,7 +168,7 @@ export class LivePage {
   async start(cmd: Act, check: StartCheck, opening: boolean) {
     let missing = check.fields.map((field) => field.name);
     this.#monitor.begin(cmd.run_id, "start-check");
-    this.#monitor.advance("start check, no test step ran", opening ? "goto" : "check");
+    this.#monitor.advance("start check, no test step ran");
     const result = await this.#during(cmd, async (state) => {
       await this.#ready();
       if (opening) await this.#view.open(check.path);
@@ -385,7 +385,7 @@ export class LivePage {
   }
   async #step(step: Step, cmd: Act, result: StepResult, journey?: JourneyStep[]) {
     await this.#ready();
-    this.#monitor.advance(`step ${result.steps_completed + 1}, action may have run`, step.op);
+    this.#monitor.advance(`step ${result.steps_completed + 1}, action may have run`);
     this.#monitor.expectDialog(step.dialog);
     try {
       const obs = await this.#dispatch(step, cmd, journey);

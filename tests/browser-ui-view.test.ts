@@ -612,17 +612,15 @@ test("Ref operations use the correct frame and scoped evaluation masks private t
   expect(out?.evaluation).toContain("Accept");
   expect(out?.evaluation).not.toContain("private@example.com");
 });
-test("scroll moves only the named region, retires its refs and stops after five advances", async () => {
+test("scroll moves only the named region, retires its refs and can reach content beyond five advances", async () => {
   const { shot, run } = await live(
     '<div role="region" aria-label="Notes" style="height:100px;overflow:auto"><div style="height:1100px">long</div></div>',
   );
-  for (let n = 1; n <= 5; n++) {
+  for (let n = 1; n <= 6; n++) {
     const scope = `s${n}:${token(await shot(), "region Notes")}`;
     await run([{ op: "scroll", scope }]);
     await expect(run([{ op: "scroll", scope }])).rejects.toThrow(/scrolled/);
   }
-  const scope = `s6:${token(await shot(), "region Notes")}`;
-  await expect(run([{ op: "scroll", scope }])).rejects.toThrow(/Five-scroll/);
 });
 
 test("validity and retention use the exact control and the current run", async () => {

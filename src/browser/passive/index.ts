@@ -12,7 +12,6 @@ import type { ConsoleMessage, Frame, Page, Request, Response } from "playwright-
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
 import { Background, type ExpectedHttp, matchesExpectedHttp, noise } from "./_background.ts";
 import { Health, HealthError } from "./_health.ts";
-import { Notices } from "./_notices.ts";
 import { saveRaw } from "./_raw.ts";
 
 export { HealthError, verifyPage } from "./_health.ts";
@@ -54,9 +53,8 @@ export class Monitor {
     this.#dialogs.requireReady();
     if (this.blockedByDialog) throw new HealthError(this.dialogError);
   }
-  advance(phase: string, op?: string) {
+  advance(phase: string) {
     this.#health.phase = phase;
-    if (op) this.#notices.step(op);
   }
   #label() {
     return this.#run
@@ -76,7 +74,9 @@ export class Monitor {
     this.#events.add(kind, this.#run ? "console.error" : "");
     if (!this.#collect(this.#page.url())) return;
     const row = this.#events.console(kind, msg.timestamp(), this.#label(), msg);
-    if (this.#run) this.#notices.check(msg, this.#events, row, this.#cfg.browser.keep_raw_console);
+    const source = msg.location().url;
+    if (this.#run && this.#cfg.browser.keep_raw_console && (!source || this.#collect(source)))
+      this.#events.retain(row, msg);
   };
   #error = (error: Error) => {
     const kind = this.#run ? "page" : "unassigned_page";
@@ -94,7 +94,6 @@ export class Monitor {
   readonly #clock: typeof clock;
   #events: Events;
   readonly #workspace: string;
-  readonly #notices: Notices;
   #batch = "";
   #loading = false;
   #sentRequest = false;
@@ -180,7 +179,6 @@ export class Monitor {
       time,
     );
     this.#polls = new Background(cfg.app, now);
-    this.#notices = new Notices(page, cfg.app, workspace);
     page.on("console", this.#console).on("pageerror", this.#error).on("download", this.#download);
     this.#health = new Health(page, cfg, now, {
       count: (kind) => this.#events.add(this.#run ? kind : `unassigned_${kind}`),
@@ -199,7 +197,6 @@ export class Monitor {
     if (this.#closed) return;
     this.#closed = true;
     this.#live.close();
-    this.#notices.close();
     this.#page.off("console", this.#console).off("pageerror", this.#error).off("download", this.#download);
     await this.#health.close();
     this.#page
@@ -230,7 +227,6 @@ export class Monitor {
     for (const [request, state] of this.#pending()) this.#unfinished(request, state);
     for (const state of this.#active.values()) state.assigned = false;
     this.#reading.clear();
-    this.#notices.drain();
     this.#endStartup();
     const { counts, errors, details, dropped } = this.#events;
     const raw =
@@ -487,7 +483,6 @@ export class Monitor {
       const busy = this.#busy;
       if (!busy && quiet <= 0) {
         this.#endStartup();
-        await this.#notices.finish(deadline - this.#now());
         return;
       }
       await wait(Math.min(20, busy ? 20 : quiet, deadline - now));
