@@ -1,5 +1,5 @@
 # Keep this file in the local workspace. Never enter passwords or tokens here.
-# target_agency = "North Depot"  # Preferred visible Agency only. Grants no permissions.
+# target_scope = "North Depot"  # Preferred visible scope/Agency only (alias: target_agency). Grants no permissions.
 
 [app]
 base_url = "https://app.example.test"
@@ -90,17 +90,19 @@ auth_timeout_seconds = 5
 # Allows these Live Effects without asking in one staging Agency, for changes the Test Plan names.
 # Only save, create and edit are accepted. Deletes, messages and equipment commands always ask.
 # [standing_approval]
-# agency = "Staging"
+# scope = "Staging"  # Alias: agency
 # role = "Dispatcher"  # Optional test role
 # allow = ["save", "create", "edit"]
 
-# Optional. Verify who is signed in at the start of every run. Give one to three labels.
+# Optional. Verify visible context at the start of every run.
 # Each selector must match one visible element with exactly this text.
 # [start_check]
 # path = "/home"  # Page that shows them, base_url by default
 # account = ["#account", "Sandbox"]
 # role = ["#role", "Dispatcher"]
-# agency = ["#agency", "Staging"]
+# agency = ["#agency", "Staging"]  # Optional legacy tenant/Agency marker
+# [start_check.context_markers]
+# environment = ["#env", "Staging"]  # Any custom visible marker (up to 8)
 
 # Optional, one approved non-sensitive number input. See skills/test/verification.md.
 # Use exact data-testid values, one-based row position and a private 0600 settings file.

@@ -77,7 +77,13 @@ const start = v.strictObject({
   unrecorded: dict,
   configured_revision: blank,
   outside_browser: list,
-  start_check: v.optional(v.strictObject({ role: v.optional(text), agency: v.optional(text) })),
+  start_check: v.optional(
+    v.strictObject({
+      role: v.optional(text),
+      agency: v.optional(text),
+      context_markers: v.optional(v.record(text, text)),
+    }),
+  ),
   jira: v.nullish(jira),
   plan_link: blank,
 });

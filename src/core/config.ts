@@ -155,21 +155,26 @@ const gitlab = v.strictObject({
 function unique(values: readonly unknown[]) {
   return new Set(values).size === values.length;
 }
-const standing = v.strictObject({
-  agency: v.pipe(text, v.check(printable)),
-  allow: v.pipe(
-    v.array(v.picklist(["save", "create", "edit"])),
-    v.minLength(1),
-    v.check((items) => unique(items)),
-  ),
-  role: v.optional(
-    v.pipe(
-      text,
-      v.check((role) => !role || printable(role)),
+const standing = v.pipe(
+  v.strictObject({
+    agency: v.optional(v.pipe(text, v.check(printable))),
+    scope: v.optional(v.pipe(text, v.check(printable))),
+    allow: v.pipe(
+      v.array(v.picklist(["save", "create", "edit"])),
+      v.minLength(1),
+      v.check((items) => unique(items)),
     ),
-    "",
-  ),
-});
+    role: v.optional(
+      v.pipe(
+        text,
+        v.check((role) => !role || printable(role)),
+      ),
+      "",
+    ),
+  }),
+  v.check(({ agency, scope }) => !!(agency ?? scope) && (!agency || !scope || agency === scope)),
+  v.transform(({ agency, scope, allow, role }) => ({ agency: (agency ?? scope) as string, allow, role })),
+);
 const fieldId = v.pipe(text, v.regex(/^[\w.:-]{1,128}$/));
 const fieldRule = v.pipe(
   v.strictObject({
@@ -207,35 +212,65 @@ const knowledge = v.strictObject({
 export function pageLabel(value: string) {
   return /^[\w.:/-]+(?: [\w.:/-]+)*$/.test(value) && value.length <= 80 && !isPrivate(value);
 }
-const startMarker = v.optional(v.strictTuple([selector, v.pipe(text, v.check(pageLabel))]));
+const startMarkerTuple = v.strictTuple([selector, v.pipe(text, v.check(pageLabel))]);
+const startMarker = v.optional(startMarkerTuple);
+const reservedMarker = new Set(["path", "account", "role", "agency", "context_markers"]);
+const markerKey = v.pipe(
+  text,
+  v.regex(/^[a-z][a-z0-9_]{0,31}$/),
+  v.check((name) => !reservedMarker.has(name)),
+);
+const contextMarkers = v.optional(
+  v.pipe(
+    v.record(markerKey, startMarkerTuple),
+    v.check((items) => Object.keys(items).length <= 8),
+  ),
+);
 const startCheck = v.pipe(
-  v.strictObject({ path: v.optional(route), account: startMarker, role: startMarker, agency: startMarker }),
-  v.check(({ account, role, agency }) => {
-    const used = [account, role, agency].flatMap((marker) => (marker ? [marker[0]] : []));
+  v.strictObject({
+    path: v.optional(route),
+    account: startMarker,
+    role: startMarker,
+    agency: startMarker,
+    context_markers: contextMarkers,
+  }),
+  v.check(({ account, role, agency, context_markers }) => {
+    const extra = Object.values(context_markers ?? {});
+    const used = [account, role, agency, ...extra].flatMap((marker) => (marker ? [marker[0]] : []));
     return used.length > 0 && unique(used);
   }),
 );
-const settings = v.strictObject({
-  target_agency: v.optional(v.pipe(text, v.check(pageLabel))),
-  knowledge: v.optional(
-    v.pipe(
-      v.array(knowledge),
-      v.maxLength(200),
-      v.check((items) => uniqueIds(items)),
+const settings = v.pipe(
+  v.strictObject({
+    target_agency: v.optional(v.pipe(text, v.check(pageLabel))),
+    target_scope: v.optional(v.pipe(text, v.check(pageLabel))),
+    knowledge: v.optional(
+      v.pipe(
+        v.array(knowledge),
+        v.maxLength(200),
+        v.check((items) => uniqueIds(items)),
+      ),
+      () => [],
     ),
-    () => [],
+    app: appSchema,
+    browser: v.optional(browser, () => ({})),
+    jira: v.optional(jira, () => ({})),
+    gitlab: v.optional(gitlab, () => ({})),
+    repos: v.optional(v.array(repo), () => []),
+    standing_approval: v.nullish(standing, null),
+    field_state: v.nullish(fieldRule, null),
+    start_check: v.nullish(startCheck, null),
+    counted_controls: v.optional(controls, () => []),
+    map: v.optional(map, () => ({})),
+  }),
+  v.check(
+    ({ target_agency, target_scope }) => !target_agency || !target_scope || target_agency === target_scope,
   ),
-  app: appSchema,
-  browser: v.optional(browser, () => ({})),
-  jira: v.optional(jira, () => ({})),
-  gitlab: v.optional(gitlab, () => ({})),
-  repos: v.optional(v.array(repo), () => []),
-  standing_approval: v.nullish(standing, null),
-  field_state: v.nullish(fieldRule, null),
-  start_check: v.nullish(startCheck, null),
-  counted_controls: v.optional(controls, () => []),
-  map: v.optional(map, () => ({})),
-});
+  v.transform(({ target_agency, target_scope, ...rest }) => ({
+    ...rest,
+    target_agency: target_agency ?? target_scope,
+  })),
+);
 type WorkspaceConfig = v.InferOutput<typeof settings>;
 
 const location = "in .dokimos/config.toml.";
@@ -368,7 +403,8 @@ function startPage(app: App, path: string) {
 function hintFor(issue: v.BaseIssue<unknown>, diagnose: boolean) {
   const section = issue.path?.[0]?.key;
   const name = issue.path?.[1]?.key;
-  if (typeof section !== "string" || !Object.hasOwn(settings.entries, section)) {
+  const sections = settings.pipe[0].entries;
+  if (typeof section !== "string" || !Object.hasOwn(sections, section)) {
     return diagnose ? new SettingsError(`Check unknown sections or keys ${location}`) : problem();
   }
   if (section === "app" && name === "revision")

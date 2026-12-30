@@ -198,6 +198,14 @@ test("limit Standing Approval to the configured Agency and permitted routine cha
     allow: ["create"],
     role: "",
   });
+  expect(load('[standing_approval]\nscope="Clinic East"\nallow=["edit"]\n').standing_approval).toEqual({
+    agency: "Clinic East",
+    allow: ["edit"],
+    role: "",
+  });
+  expect(() => load('[standing_approval]\nagency="North"\nscope="South"\nallow=["edit"]\n')).toThrow(
+    /standing_approval/,
+  );
   for (const bad of [
     '["delete"]',
     '["save","send"]',
@@ -208,6 +216,31 @@ test("limit Standing Approval to the configured Agency and permitted routine cha
   ])
     expect(() => rule("Staging", bad)).toThrow(/standing_approval in \.dokimos/);
   expect(() => rule("  ", '["save"]')).toThrow(/standing_approval/);
+});
+
+test("accept generic target_scope and start_check.context_markers aliases while preserving uniqueness", () => {
+  writeFileSync(file, `target_scope="Clinic East"\n${app}`, { mode: 0o600 });
+  expect(loadConfig(file).target_agency).toBe("Clinic East");
+  writeFileSync(file, `target_agency="North"\ntarget_scope="South"\n${app}`, { mode: 0o600 });
+  expect(() => loadConfig(file)).toThrow(/Check settings/);
+  const cfg = load(
+    '[start_check]\npath="/home"\nrole=["#role","Nurse"]\n[start_check.context_markers]\nclinic=["#clinic","Clinic East"]\nregion=["#region","West"]\n',
+  );
+  expect(cfg.start_check).toEqual({
+    path: "/home",
+    role: ["#role", "Nurse"],
+    context_markers: { clinic: ["#clinic", "Clinic East"], region: ["#region", "West"] },
+  });
+  expect(
+    load('[start_check.context_markers]\nenvironment=["#env","Staging"]\n').start_check?.context_markers,
+  ).toEqual({ environment: ["#env", "Staging"] });
+  for (const bad of [
+    '[start_check]\nrole=["#same","Nurse"]\n[start_check.context_markers]\nclinic=["#same","East"]\n',
+    '[start_check.context_markers]\nrole=["#r","Nurse"]\n',
+    '[start_check.context_markers]\n"Bad-Key"=["#x","West"]\n',
+  ]) {
+    expect(() => load(bad), bad).toThrow(/Check settings/);
+  }
 });
 
 test.each([
