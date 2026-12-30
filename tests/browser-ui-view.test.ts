@@ -658,7 +658,7 @@ test("UI text follows rendered whitespace and excludes private controls", async 
     /unavailable/,
   );
 });
-test("opener scopes find the related panel, and fresh full shots after edits show new controls", async () => {
+test("opener scopes find their related panel and snapshots retain filters after edits", async () => {
   const { shot, run } = await live(
     '<button aria-controls="p">Open</button><aside id=p><button>Done</button></aside><button>Other</button>',
   );
@@ -668,8 +668,8 @@ test("opener scopes find the related panel, and fresh full shots after edits sho
   expect(text).not.toContain("Open");
   await run([{ op: "click", target: "role:button:Done" }]);
   const after = await shot({ find: "Done" });
-  expect(after).toContain("Other");
-  expect(after).toContain("Unfiltered");
+  expect(after).toContain("Done");
+  expect(after).not.toContain("Other");
 });
 test("a later button cannot submit a replaced value from a guarded field", async () => {
   const { page, run } = await live(

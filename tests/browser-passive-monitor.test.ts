@@ -479,6 +479,21 @@ test("only enabled raw console storage contains unmasked secrets and remains own
   await report();
   expect(readFileSync(log, "utf8")).not.toContain("next");
 });
+test("raw console excludes a frame outside the approved application", async () => {
+  const log = join(root, ".dokimos/runs/frames/console-raw.jsonl");
+  await monitor.close();
+  monitor = new Monitor(page, config("keep_raw_console=true"), root);
+  serve("/shell", `<iframe src="${local()}/child"></iframe>`);
+  serve("/child", "<h1>Outside application</h1>");
+  await page.goto(`${base}/shell`);
+  const child = page.frames().find((frame) => frame.url() === `${local()}/child`);
+  expect(child).toBeDefined();
+  monitor.begin("frames", "first");
+  await child?.evaluate(() => console.error("frame-private@example.test"));
+  await monitor.settle();
+  expect(JSON.stringify(monitor.take())).not.toContain("frame-private@example.test");
+  expect(existsSync(log)).toBe(false);
+});
 test("network diagnostics redact variables and PII while keeping error context, and completion outside a batch stays separate", async () => {
   serve(
     "/graphql",

@@ -76,7 +76,7 @@ export class Monitor {
     const row = this.#events.console(kind, msg.timestamp(), this.#label(), msg);
     const source = msg.location().url;
     if (this.#run && this.#cfg.browser.keep_raw_console && (!source || this.#collect(source)))
-      this.#events.retain(row, msg);
+      this.#events.retain(row, msg, (url) => this.#collect(url));
   };
   #error = (error: Error) => {
     const kind = this.#run ? "page" : "unassigned_page";
@@ -483,6 +483,7 @@ export class Monitor {
       const busy = this.#busy;
       if (!busy && quiet <= 0) {
         this.#endStartup();
+        await this.#events.settleRaw(deadline - now);
         return;
       }
       await wait(Math.min(20, busy ? 20 : quiet, deadline - now));

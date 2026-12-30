@@ -1,6 +1,7 @@
 import { hash } from "node:crypto";
 import type { ConsoleMessage, Request } from "playwright-core";
 import { fence, mask, sanitizeDiagnostic, shown } from "../../core/sanitize.ts";
+import { bounded } from "../_timeout.ts";
 import type { Traffic } from "./_background.ts";
 import { graphName, type Operations, object } from "./_operations.ts";
 
@@ -62,6 +63,7 @@ export class Events {
   readonly errors: string[] = [];
   readonly details: Detail[] = [];
   readonly #raw: [Detail, Detail][] = [];
+  readonly #pendingRaw = new Set<Promise<void>>();
   #bytes = 0;
   dropped = 0;
   readonly #since: number;
@@ -110,7 +112,23 @@ export class Events {
       text = msg.text();
     return this.#keep(kind, at, phase, { type, message: preview(text), file: filename(loc.url) });
   }
-  retain(row: Detail, msg: ConsoleMessage) {
+  retain(row: Detail, msg: ConsoleMessage, allowed: (url: string) => boolean) {
+    const value = msg.args()[0];
+    if (!value || this.#raw.length + this.#pendingRaw.size >= 24) return;
+    const job = value
+      .evaluate(() => location.href)
+      .then((url) => {
+        if (allowed(url)) this.#retain(row, msg);
+      })
+      .catch(() => {})
+      .finally(() => this.#pendingRaw.delete(job));
+    this.#pendingRaw.add(job);
+  }
+  async settleRaw(ms: number) {
+    if (this.#pendingRaw.size)
+      await bounded(Promise.all(this.#pendingRaw), Math.min(200, Math.max(1, ms))).catch(() => {});
+  }
+  #retain(row: Detail, msg: ConsoleMessage) {
     const loc = msg.location(),
       text = msg.text();
     if (this.#raw.length < 24)
