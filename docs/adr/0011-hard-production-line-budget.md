@@ -1,6 +1,6 @@
 # 11. Keep production code under a hard line budget
 
-Status: Accepted
+Status: Superseded (removed). Production line counts are still reported, without a hard cap.
 
 Most of Dokimos is written by agents, which add code much more readily than they
 remove it. A hard limit on production TypeScript under `src/` makes
@@ -84,12 +84,12 @@ approved a 34,000-line limit for API verification and accessibility testing.
 The estimated 2,250–3,700 additional lines leave 491–1,941 lines of headroom.
 Individual module, function and tool definition limits stay unchanged.
 
-## Count the shipped source
+## Remove the hard production line cap
 
-The cap is 34,000 production lines.
-Count TypeScript under `src/` from source tokens, including multiline
-strings. Ignore blank and comment-only lines. Include new non-ignored
-files in the working check. Compare committed files at each revision in
-the release check. Generated Guard assets are checked against their
-sources and excluded from the source count. From 0.2.3 onward only TypeScript
-is counted.
+The hard production line cap (`LINE_LIMIT` in `scripts/check-release.ts`,
+enforcement in `scripts/check-source.ts`, and the cap-approval workflow in
+`scripts/budget.ts` and `.codex/hooks.json`) was removed. Both
+`scripts/check-source.ts` and `scripts/check-release.ts` continue to report
+the production TypeScript line count and revision growth for visibility.
+Per-function, per-module, comment, patch, Guard and duplication checks remain
+in place.

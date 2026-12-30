@@ -9,18 +9,31 @@ const readers = [
   "tests/sync-knowledge.test.ts",
 ];
 const all = ["tests/**/*.{test,spec}.ts"];
-const windows = ["tests/browser-*.test.ts"];
+const windows = ["tests/browser-*.test.ts", "tests/ui-check-validation.test.ts"];
 const workflows = ["tests/e2e*.test.ts"];
 const mcp = ["tests/mcp*.test.ts", "tests/guard*.test.ts", "tests/runtime*.test.ts"];
+const essential = [
+  ...mcp,
+  ...workflows,
+  "tests/release.test.ts",
+  "tests/budgets.test.ts",
+  "tests/quality.test.ts",
+];
 const group = process.env.DOKIMOS_TEST_GROUP;
-if (group && !["browser", "mcp", "remaining", "extra"].includes(group)) throw Error("Unexpected test group");
+if (group && !["browser", "mcp", "remaining", "extra", "essential"].includes(group))
+  throw Error("Unexpected test group");
 const parallel = {
   extends: true,
   test: {
     name: "parallel",
-    include: group === "browser" ? workflows : group === "mcp" ? mcp : all,
+    include:
+      group === "essential" ? essential : group === "browser" ? workflows : group === "mcp" ? mcp : all,
     exclude:
-      group === "remaining" ? [...readers, ...windows, ...workflows, ...mcp] : [...readers, ...windows],
+      group === "essential"
+        ? []
+        : group === "remaining"
+          ? [...readers, ...windows, ...workflows, ...mcp]
+          : [...readers, ...windows],
   },
 };
 const visible = {

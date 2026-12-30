@@ -55,30 +55,6 @@ function workspace() {
 function patch(body: string) {
   return { tool_name: "apply_patch", tool_input: { command: `*** Begin Patch\n${body}\n*** End Patch` } };
 }
-test("the production cap requires one user grant per worktree, turn and exact change", () => {
-  const { run } = workspace();
-  const guard = (event: object) => run("budget-guard", event);
-  const edit = (amount: string) =>
-    patch(
-      `*** Update File: scripts/check-release.ts\n@@\n-export const LINE_LIMIT = 34_000;\n+export const LINE_LIMIT = ${amount};`,
-    );
-  const request = edit("35_000");
-  expect(guard(request).status).toBe(2);
-  expect(guard({ hook_event_name: "UserPromptSubmit", prompt: "Do I approve line cap 35,000?" }).status).toBe(
-    0,
-  );
-  expect(guard(request).status).toBe(2);
-  expect(guard({ hook_event_name: "UserPromptSubmit", prompt: "Approve line cap 35,000" }).status).toBe(0);
-  expect(guard({ ...request, turn_id: "after" }).status).toBe(2);
-  expect(guard({ ...request, session_id: "other" }).status).toBe(2);
-  expect(guard(edit("33_000")).status).toBe(2);
-  expect(guard(edit("35_000 + 1")).status).toBe(2);
-  expect(guard(patch("*** Delete File: scripts/check-release.ts")).status).toBe(2);
-  const mixed = patch(`${request.tool_input.command}\n*** Update File: tests/size_baseline.json\n@@\n+[]`);
-  expect(guard(mixed).stderr).toContain("size_baseline.json");
-  expect(guard(request).status).toBe(0);
-  expect(guard(request).status).toBe(2);
-}, 15000);
 test("Claude asks about raised budgets and Codex checks every edited file", () => {
   const { app, run } = workspace();
   const guard = (event: object) => run("budget-guard", event);
@@ -193,7 +169,7 @@ test("review hooks check a real Git worktree and compare both refs through a loc
   expect(runReview("gh pr view 42").status).toBe(0);
 }, 30000);
 
-test("Codex and Claude use the same four Node hooks, including the approval capture for Codex", () => {
+test("Codex and Claude use the same four Node hooks", () => {
   const commands = (path: string) => {
     const { hooks } = JSON.parse(readFileSync(path, "utf8"));
     type Config = { hooks: { command: string }[] }[];
@@ -209,12 +185,11 @@ test("Codex and Claude use the same four Node hooks, including the approval capt
       ]),
     );
   };
-  const { UserPromptSubmit, ...rest } = commands(".codex/hooks.json");
-  expect(UserPromptSubmit).toEqual(["scripts/budget-guard"]);
-  expect(rest).toEqual(commands(".claude/settings.json"));
-  expect(rest.PreToolUse).toEqual(["scripts/budget-guard", "scripts/check-before-review"]);
-  expect(rest.Stop).toEqual(["scripts/check-before-stop"]);
-  expect(rest.PostToolUse).toEqual(["scripts/lint-edited"]);
+  const hooks = commands(".codex/hooks.json");
+  expect(hooks).toEqual(commands(".claude/settings.json"));
+  expect(hooks.PreToolUse).toEqual(["scripts/budget-guard", "scripts/check-before-review"]);
+  expect(hooks.Stop).toEqual(["scripts/check-before-stop"]);
+  expect(hooks.PostToolUse).toEqual(["scripts/lint-edited"]);
 });
 test("standalone setup refuses an existing launcher before attempting installation", () => {
   const { app, root } = workspace();

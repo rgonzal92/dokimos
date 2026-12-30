@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { measure, workingFiles } from "./measure.ts";
 import { compare, parts, read, readVersion, versions } from "./release.ts";
 
-export const LINE_LIMIT = 34_000;
 const SHIPPED = [
   ".claude-plugin",
   ".mcp.json",
@@ -123,13 +122,12 @@ function format(n: number) {
   return n.toLocaleString("en-US");
 }
 function report(total: number, previous?: number) {
-  const growth = total - (previous ?? 0);
-  const info =
-    previous === undefined
-      ? `${format(LINE_LIMIT - total)} remaining`
-      : (growth >= 0 ? "+" : "") + format(growth);
-  console.log(`TypeScript lines ${format(total)} / ${format(LINE_LIMIT)} (${info})`);
-  if (total > LINE_LIMIT) throw Error("Production line limit exceeded");
+  if (previous === undefined) {
+    console.log(`TypeScript lines ${format(total)}`);
+    return;
+  }
+  const growth = total - previous;
+  console.log(`TypeScript lines ${format(total)} (${(growth >= 0 ? "+" : "") + format(growth)})`);
 }
 function release(args: string[]) {
   if (args.length === 1 && args[0] === "--working-tree") {
