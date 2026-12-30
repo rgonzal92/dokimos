@@ -125,7 +125,7 @@ export async function gather(
     return displayOnly(() => text);
   }
   if (plain && !o.inventory) return displayOnly(() => plainContext(input, run));
-  const jobs = inventoryJobs(input);
+  const jobs = req && !cfg.repos.length ? [] : inventoryJobs(input);
   const rows = jobs.length > 1 ? await readInventories(jobs, read) : serial(jobs, run);
   return { ...lookup(input, rows, run), request: req };
 }

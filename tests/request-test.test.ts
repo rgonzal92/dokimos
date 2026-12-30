@@ -76,6 +76,32 @@ test("request discovery labels cached facts without adding obligations", () => {
   }
 });
 
+test("an explicit request can start from a live route without an indexed source", () => {
+  rmSync(join(cwd, ".dokimos/map.db"));
+  writeFileSync(join(cwd, ".dokimos/config.toml"), '[app]\nbase_url="https://staging.example.test"\n', {
+    mode: 0o600,
+  });
+  const request = run([
+    "context",
+    "--request",
+    "Check the stock count",
+    "--page",
+    "/stock/ord_124",
+    "--seed",
+    "stockroom",
+  ]);
+  expect(request.status, request.stderr).toBe(0);
+  expect(request.stdout).not.toContain("No saved map");
+  const db = connectLedger(join(cwd, ".dokimos/ledger.db"));
+  try {
+    expect(readPlan(db, "stockroom").obligations).toEqual([
+      expect.objectContaining({ origin: "user", page: "/stock/ord_124", text: "Check the stock count" }),
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
 test.each([
   [undefined, ["CHECK BEHAVIOR", "user request, no ticket"]],
   ["auto", ["CHECK BEHAVIOR", "user request, no ticket"]],

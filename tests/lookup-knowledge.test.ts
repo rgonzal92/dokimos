@@ -23,10 +23,10 @@ function signals(count: number) {
     `
    import {SidePanel} from "./panel";
    function Signals(){
-     const enabled=readSetting("site.panels")
+     const enabled=localStorage.getItem("site.panels")
      return <main>{enabled && <SidePanel/>}</main>
    }
-   function Settings(){writeSetting("site.panels", allowed)}
+   function Settings(){localStorage.setItem("site.panels", allowed)}
    const main=<Route path="/signals" element={<Signals/>}/>
    const config=<Route path="/settings" element={<Settings/>}/>
  `,

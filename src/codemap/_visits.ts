@@ -181,7 +181,7 @@ function handle(state: Visit, call: ts.CallExpression, args: Values, depth: numb
   if (method === "goto" && owner) return visit(state, owner.tab, url, args.pageObject);
   if (method === "visit" || method === "start") return visit(state, "page", url);
   if (method === "click") linkClick(state, target, args, depth);
-  if (/^(?:goBack|goForward|goto|gotoDetails|navigate|open|next)$/.test(method)) {
+  if (/^(?:goBack|goForward|goto|navigate|open|next)$/.test(method)) {
     forget(state, owner?.tab);
   }
   if (owner) remember(state, call, method, args, owner);

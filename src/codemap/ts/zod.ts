@@ -2,7 +2,6 @@ import ts from "typescript";
 import { choice, readable } from "../../core/rules.ts";
 import { isPrivate, shown } from "../../core/sanitize.ts";
 import type { CodeSymbol } from "../../store/codemap/types.ts";
-import { parse } from "../_parser.ts";
 import { declaration, issue, properties, reference, type Scope, string, symbol, unwrap } from "./syntax.ts";
 
 function imported(node: ts.Node, scope: Scope) {
@@ -92,10 +91,7 @@ function enumValues(value: ts.Node, scope: Scope) {
     value = unwrap(target.initializer);
   if (value.end - value.pos > 8192) return;
   if (ts.isArrayLiteralExpression(value)) {
-    const tree = parse(value.getText(), "TypeScript");
-    const list = tree.find({ rule: { kind: "array" } });
-    if (!list || tree.find({ rule: { kind: "ERROR" } }) || list.find({ rule: { kind: "spread_element" } }))
-      return;
+    if (value.elements.some(ts.isSpreadElement)) return;
     return value.elements.map(literal);
   }
   if (ts.isObjectLiteralExpression(value))
