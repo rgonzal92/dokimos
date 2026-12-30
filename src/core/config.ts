@@ -80,7 +80,6 @@ const frameRoute = v.strictObject({
 });
 export type FrameRoute = v.InferOutput<typeof frameRoute>;
 const map = v.strictObject({
-  permission_helpers: v.optional(v.pipe(v.array(helper), v.maxLength(16)), () => []),
   discovery_lookups: bounded(mapLimits.discovery_lookups),
   discovery_excerpts: bounded(mapLimits.discovery_excerpts),
   discovery_excerpt_lines: bounded(mapLimits.discovery_excerpt_lines),

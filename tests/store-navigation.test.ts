@@ -114,8 +114,8 @@ test("a regression flag stays on the current identity across repairs", () => {
   nav.markRegressed(db, repaired);
   save(db, "/items", { ...repaired, test_id: "c" }, repaired);
   expect(nav.canRepair(db, repaired)).toBe(false);
-  expect(db.prepare("SELECT hit_count,heal_count,a11y_regressed FROM page_locators").all()).toEqual([
-    { hit_count: 2, heal_count: 2, a11y_regressed: 1 },
+  expect(db.prepare("SELECT hit_count,a11y_regressed FROM page_locators").all()).toEqual([
+    { hit_count: 2, a11y_regressed: 1 },
   ]);
 });
 

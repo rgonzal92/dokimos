@@ -33,7 +33,7 @@ test("a ticket criterion takes the only slot ahead of a same-priority suggestion
 test("omitting required on replacement retains the flag and prior run credit until explicitly cleared", () => {
   const one = entry("one");
   const legacy = update(plan, { obligations: [risk], cases: [one], final: true });
-  const digest = "c49487cb0210c0c090de95ebc5b4aaf0";
+  const digest = "dda8ba9eb8cb43faeaab6be382e5f983";
   expect(select(legacy).cases[0]?.plan_digest).toBe(digest);
   const optional = checked({ ...legacy, cases: legacy.cases.map((c) => ({ ...c, required: false })) });
   expect(select(optional).cases[0]?.plan_digest).toBe(digest);

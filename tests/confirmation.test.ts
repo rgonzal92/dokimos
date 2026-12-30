@@ -68,7 +68,11 @@ test.each([false, true])("old shared attributions need a rule answer, final=%s",
         { ...idea, id: "C", status: "BLOCKED", reason: "Unavailable" },
       ],
     };
-    db.prepare("INSERT INTO plans VALUES(?,?,?,?)").run("test", 1, "", JSON.stringify(old));
+    db.prepare("INSERT INTO plans(plan_id,seeded_ms,details) VALUES(?,?,?)").run(
+      "test",
+      1,
+      JSON.stringify(old),
+    );
     const before = readPlan(db, "test");
     const parallel = readPlan(other, "test");
     expect(before.cases[0]).toMatchObject({ requested: true });

@@ -21,7 +21,6 @@ export {
   addFinding,
   listFindings,
   openFindingsForPage,
-  refreshFindingRoutes,
   searchFindings,
 } from "./_records.ts";
 

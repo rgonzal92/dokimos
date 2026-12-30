@@ -109,8 +109,8 @@ export function saveLink(
   delivery: string,
   transition?: Status,
 ) {
-  db.prepare(`INSERT INTO finding_batches(batch,finding_id,route,trigger,dependency,digest,delivery,began_ms,
-   finished_ms,verified,transition) VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(
+  db.prepare(`INSERT INTO finding_batches(batch,finding_id,route,trigger,dependency,digest,delivery,
+   finished_ms,verified,transition) VALUES(?,?,?,?,?,?,?,?,?,?)`).run(
     proof.batch,
     key,
     pageRoute(proof.route),
@@ -118,7 +118,6 @@ export function saveLink(
     link.dependency,
     proof.digest,
     delivery,
-    proof.started_ms,
     proof.finished_ms,
     Number(proof.verdict === "PASS"),
     transition ?? null,

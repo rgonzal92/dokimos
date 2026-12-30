@@ -44,10 +44,10 @@ export function isSetup(d: Decision) {
   return d.rule === "Prerequisite" || d.rule === "Preparation";
 }
 export function isRead(ops: string[]) {
-  return ops.every((op) => ["goto", "check", "wait", "scroll", "field_state"].includes(op));
+  return ops.every((op) => ["goto", "check", "wait", "scroll"].includes(op));
 }
 export function isPassive(ops: string[]) {
-  return ops.every((op) => ["check", "wait", "field_state"].includes(op));
+  return ops.every((op) => ["check", "wait"].includes(op));
 }
 const uncertain = (o: Observation) =>
   o.error &&

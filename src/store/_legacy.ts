@@ -42,8 +42,8 @@ function hashFiles(path: string, draft?: string) {
 }
 type Row = Record<string, string | number | null>;
 function navigation(ledger: Database, old: Database) {
-  const items = old.prepare<[], Row>(`SELECT page_id,route_pattern,frame_chain,last_tested_ms FROM pages
- WHERE last_tested_ms IS NOT NULL OR frame_chain<>'' OR page_id IN(SELECT page_id FROM locator_cache)
+  const items = old.prepare<[], Row>(`SELECT page_id,route_pattern,frame_chain FROM pages
+ WHERE frame_chain<>'' OR page_id IN(SELECT page_id FROM locator_cache)
  OR route_pattern IN(SELECT route_pattern FROM route_samples WHERE source='browser')`);
   const controls = old.prepare<[number], Row>(`SELECT * FROM locator_cache l WHERE page_id=? AND
  NOT EXISTS (SELECT 1 FROM meta WHERE key='source:locator:'||l.page_id||':'||l.intent)`);
@@ -60,12 +60,11 @@ function navigation(ledger: Database, old: Database) {
       : page.frame_chain;
     const data = {
       frame,
-      last: page.last_tested_ms,
       controls: controls.all(id),
       samples: samples.all(route),
     };
     for (const control of data.controls) v.parse(locator, control);
-    if (!data.controls.length && !data.samples.length && !data.last && !frame) continue;
+    if (!data.controls.length && !data.samples.length && !frame) continue;
     requireValid(route.startsWith("/") && mask(route) === route);
     save.run(route, JSON.stringify(data));
     count++;
@@ -86,8 +85,8 @@ function history(ledger: Database, old: Database, id: string) {
   );
   const state = old.prepare<[string], string>("SELECT value FROM meta WHERE key=?").pluck();
   const save =
-    ledger.prepare(`INSERT INTO finding_batches(batch,finding_id,route,trigger,dependency,digest,delivery,began_ms,finished_ms,verified,transition)
- VALUES(?,?,?,?,?,?,?,?,?,?,?)`);
+    ledger.prepare(`INSERT INTO finding_batches(batch,finding_id,route,trigger,dependency,digest,delivery,finished_ms,verified,transition)
+ VALUES(?,?,?,?,?,?,?,?,?,?)`);
   for (const row of rows.iterate(`finding:history:${id}:*`)) {
     const item = v.parse(link, JSON.parse(row.value));
     const time = Number(row.key.split(":")[3]);
@@ -103,7 +102,6 @@ function history(ledger: Database, old: Database, id: string) {
       item.dependency,
       item.digest,
       saved?.slice(id.length + 1),
-      time,
       time,
       +item.verified,
       transition ?? null,
@@ -178,17 +176,15 @@ function importLocator(map: Database, control: Row & v.InferOutput<typeof locato
   if (linkedLocator(map, control)) return;
   const id = addLocator(map, control, null);
   map
-    .prepare(`INSERT INTO page_locators(page_id,intent,locator_id,frame_chain,heal_count,hit_count,a11y_regressed,updated_ms)
-    VALUES(@page_id,@intent,@id,@frame_chain,@heal_count,@hit_count,@a11y_regressed,@updated_ms)`)
+    .prepare(`INSERT INTO page_locators(page_id,intent,locator_id,frame_chain,hit_count,a11y_regressed,updated_ms)
+    VALUES(@page_id,@intent,@id,@frame_chain,@hit_count,@a11y_regressed,@updated_ms)`)
     .run({ ...control, id });
 }
 export function restoreNavigation(ledger: Database, map: Database) {
   if (map.prepare("SELECT 1 FROM meta WHERE key='imported_navigation'").get()) return;
   write(map, () => {
     const ensure = pageWriter(map);
-    const update = map.prepare(
-      "UPDATE pages SET frame_chain=?,last_tested_ms=? WHERE page_id=? AND frame_chain='' AND last_tested_ms IS NULL",
-    );
+    const update = map.prepare("UPDATE pages SET frame_chain=? WHERE page_id=? AND frame_chain=''");
     const sample = map.prepare(
       "INSERT OR IGNORE INTO route_samples VALUES(@page,@sample_path,@source,@updated_ms)",
     );
@@ -197,7 +193,7 @@ export function restoreNavigation(ledger: Database, map: Database) {
       .iterate()) {
       const item = JSON.parse(data);
       const page = ensure(route);
-      update.run(item.frame, item.last, page);
+      update.run(item.frame, page);
       for (const c of item.controls) importLocator(map, { ...c, page_id: page });
       for (const s of item.samples) sample.run({ ...s, page });
     }

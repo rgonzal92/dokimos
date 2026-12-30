@@ -52,34 +52,22 @@ export function savePlan(db: Database, plan: Plan, previous?: Plan) {
   write(db, () => {
     if (!previous) {
       const inserted = db
-        .prepare("INSERT INTO plans VALUES (?,?,?,?) ON CONFLICT(plan_id) DO NOTHING")
-        .run(id, plan.created_ms, plan.generation, raw);
+        .prepare(
+          "INSERT INTO plans(plan_id,seeded_ms,details) VALUES (?,?,?) ON CONFLICT(plan_id) DO NOTHING",
+        )
+        .run(id, plan.created_ms, raw);
       if (!inserted.changes) throw new DuplicatePlan("Duplicate plan ID.");
     } else {
       const count = db
         .prepare("UPDATE plans SET details=? WHERE plan_id=? AND details=?")
         .run(raw, id, storedDetails.get(previous) ?? JSON.stringify(previous));
       if (!count.changes) throw new Error("The plan changed. Read it again.");
-      db.prepare("DELETE FROM plan_obligations WHERE plan_id=?").run(id);
-      db.prepare("DELETE FROM plan_cases WHERE plan_id=?").run(id);
-      db.prepare("DELETE FROM plan_gaps WHERE plan_id=?").run(id);
     }
-    const obligation = db.prepare("INSERT INTO plan_obligations VALUES(?,?,?,?,?)");
-    const add = db.prepare("INSERT INTO plan_cases VALUES(?,?,?,?)");
-    const gap = db.prepare("INSERT INTO plan_gaps VALUES(?,?,?,?)");
-    for (const o of plan.obligations) obligation.run(id, o.id, o.disposition, o.digest, JSON.stringify(o));
-    for (const c of plan.cases) add.run(id, c.id, c.status, JSON.stringify(c));
-    for (const [i, g] of plan.gaps.entries()) gap.run(id, i, g.text, g.advisory);
   });
 }
-export function linkPlan(db: Database, plan: Plan, run: string, link: string, selection: string[]) {
+export function linkPlan(db: Database, plan: Plan, run: string, link: string) {
   if (!/^[0-9a-f]{32}$/.test(link)) throw new Error("Invalid run link.");
-  db.prepare("INSERT INTO plan_runs VALUES (?,?,?,?)").run(
-    link,
-    plan.plan_id,
-    run,
-    JSON.stringify(selection),
-  );
+  db.prepare("INSERT INTO plan_runs(link,plan_id,run_id) VALUES (?,?,?)").run(link, plan.plan_id, run);
 }
 
 function asserted(db: Database, c: Citation) {

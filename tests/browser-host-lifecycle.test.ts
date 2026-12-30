@@ -18,11 +18,12 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import * as v from "valibot";
 import { beforeEach, expect, test } from "vitest";
-import { Browser, control, profileId } from "../src/browser/hosts/index.ts";
+import { Browser, control } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { browserPath } from "./browser-path.ts";
+import { profileId } from "./browser-profile.ts";
 import { idOf } from "./run-client.ts";
 
 let workspace: string, settings: string;

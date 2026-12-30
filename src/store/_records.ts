@@ -135,17 +135,6 @@ export function linkPage(store: Store, route: string, key: string) {
     .run(route, key, grouping);
 }
 
-export function refreshFindingRoutes({ map, ledger }: Store) {
-  const groups = fixedGroups(map);
-  return write(ledger, () => {
-    ledger
-      .prepare(`UPDATE finding_pages SET grouping='uncertain' WHERE grouping='initial'
-    AND substr(route,1,instr(route||'#','#')-1) IN (SELECT value FROM json_each(?))`)
-      .run(JSON.stringify([...groups]));
-    return ledger.prepare<[], string>("SELECT DISTINCT route FROM finding_pages").pluck().all();
-  });
-}
-
 export function openFindingsForPage(store: Store, url: string, limit = 100, offset = 0) {
   pageBounds(limit, offset);
   const route = findingRoute(store.map, url);

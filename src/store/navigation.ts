@@ -199,23 +199,22 @@ export function isSource(db: Database, control: Locator) {
   );
 }
 
-function saveLocator(db: Database, control: Locator, time: number, hits = 0, healed = false) {
+function saveLocator(db: Database, control: Locator, time: number, hits = 0) {
   const same = isDeepStrictEqual(getLocator(db, control.page_id, control.intent), control);
   const { locator_id = 0, owner_node_id = null } = linkedLocator(db, control) ?? {};
   db.prepare(`INSERT INTO page_locators
-     (page_id,intent,locator_id,area,frame_chain,updated_ms,hit_count,heal_count,a11y_regressed)
-     VALUES (@page_id,@intent,@locator,@area,@frame_chain,@time,@hits,@healed,0)
+     (page_id,intent,locator_id,area,frame_chain,updated_ms,hit_count,a11y_regressed)
+     VALUES (@page_id,@intent,@locator,@area,@frame_chain,@time,@hits,0)
      ON CONFLICT(page_id,intent) DO UPDATE SET
        locator_id=excluded.locator_id,area=excluded.area,frame_chain=excluded.frame_chain,
        handler=CASE WHEN @same THEN handler END,updated_ms=excluded.updated_ms,
-       hit_count=hit_count+excluded.hit_count,heal_count=heal_count+excluded.heal_count`).run({
+       hit_count=hit_count+excluded.hit_count`).run({
     ...control,
     area: control.area ?? null,
     locator: same ? locator_id : addLocator(db, control, owner_node_id),
     time,
     hits,
     same: Number(same),
-    healed: Number(healed),
   });
   if (!same) discardUnused(db, locator_id);
 }
@@ -256,7 +255,7 @@ function commitLocator(
       if (!anchor) return [null, null] as const;
       const reused = cached && !isSource(db, cached);
       const healed = !!reused && !compatible(cached, anchor);
-      saveLocator(db, anchor, Date.now(), reused ? 1 : 0, healed);
+      saveLocator(db, anchor, Date.now(), reused ? 1 : 0);
       adopt(db, anchor);
       return [healed ? "healed" : reused ? "reused" : "stored", anchor.intent] as const;
     },

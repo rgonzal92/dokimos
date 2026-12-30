@@ -14,14 +14,10 @@ CREATE TABLE repos (
 CREATE TABLE pages (
     page_id INTEGER PRIMARY KEY,
     route_pattern TEXT NOT NULL UNIQUE,
-    host_route TEXT,
-    section_path TEXT,
-    title TEXT,
     frame_chain TEXT NOT NULL DEFAULT '',
     frame_from_source INTEGER NOT NULL DEFAULT 0,
     page_objects TEXT,
-    churn_30d INTEGER NOT NULL DEFAULT 0,
-    last_tested_ms INTEGER
+    churn_30d INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 CREATE TABLE route_samples (
@@ -75,7 +71,6 @@ CREATE TABLE unresolved_refs (
     rel_path TEXT NOT NULL,
     line INTEGER NOT NULL,
     target_symbol TEXT,
-    expected_kind TEXT,
     reason TEXT NOT NULL
 ) STRICT;
 
@@ -123,7 +118,6 @@ CREATE TABLE page_locators (
     frame_chain TEXT NOT NULL DEFAULT '',
     seeded INTEGER NOT NULL DEFAULT 0,
     handler TEXT,
-    heal_count INTEGER NOT NULL DEFAULT 0,
     hit_count INTEGER NOT NULL DEFAULT 0,
     a11y_regressed INTEGER NOT NULL DEFAULT 0,
     updated_ms INTEGER NOT NULL,
@@ -132,15 +126,6 @@ CREATE TABLE page_locators (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX idx_page_locators_locator ON page_locators(locator_id);
-
-CREATE TABLE schema_constraints (
-    id INTEGER PRIMARY KEY,
-    node_id INTEGER NOT NULL REFERENCES code_nodes(node_id) ON DELETE CASCADE,
-    field TEXT NOT NULL,
-    rule TEXT NOT NULL,
-    value TEXT NOT NULL DEFAULT '',
-    UNIQUE(node_id, field, rule, value)
-) STRICT;
 
 CREATE TABLE page_nodes (
     page_id INTEGER NOT NULL REFERENCES pages(page_id) ON DELETE CASCADE,
@@ -169,4 +154,4 @@ CREATE TRIGGER code_nodes_update AFTER UPDATE OF name, terms ON code_nodes BEGIN
     INSERT INTO code_fts(rowid, name, terms) VALUES (new.node_id, new.name, new.terms);
 END;
 
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;

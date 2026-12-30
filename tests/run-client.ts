@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as v from "valibot";
 import { onTestFinished } from "vitest";
-import { Browser, profileId } from "../src/browser/hosts/index.ts";
+import { Browser } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { act } from "../src/core/models.ts";
@@ -13,6 +13,7 @@ import { connectLedger, connectMap } from "../src/store/db.ts";
 import { pageWriter } from "../src/store/navigation.ts";
 import { readRun, startRun } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
+import { profileId } from "./browser-profile.ts";
 
 export type Input = v.InferInput<typeof act>;
 export const idOf = (text = "") => text.match(/snapshot=(s\d+)/)?.[1];

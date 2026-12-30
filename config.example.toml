@@ -13,7 +13,6 @@ background_operations = []  # GraphQL polls and telemetry that never block a cas
 
 # Optional static hints. These never verify access or grant permission.
 # [map]
-# permission_helpers = ["has*Permission"]
 # Limits the planning skills follow when looking for users of shared code. Dokimos does not enforce them.
 # discovery_lookups = 15  # 1 to 50
 # discovery_excerpts = 10  # 1 to 30, shared by application, test and helper reads

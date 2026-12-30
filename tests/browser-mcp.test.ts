@@ -8,13 +8,14 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import koffi from "koffi";
 import { expect, test } from "vitest";
-import { control, profileId } from "../src/browser/hosts/index.ts";
+import { control } from "../src/browser/hosts/index.ts";
 import { syncMap } from "../src/codemap/sync.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { connectMap } from "../src/store/db.ts";
 import { pageWriter } from "../src/store/navigation.ts";
 import { browserPath } from "./browser-path.ts";
+import { profileId } from "./browser-profile.ts";
 
 function project(shared: boolean, url: string) {
   const root = mkdtempSync(join(tmpdir(), "mcp-host-"));

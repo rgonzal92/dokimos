@@ -51,8 +51,7 @@ test("repeat reports keep the original ID and evidence, while changed symptoms r
   expect(findings.searchFindings(store, "timeout")).toEqual([]);
 });
 
-test("legacy numeric groupings stay uncertain after a fixed step appears and disappears", () => {
-  const old = findings.addFinding(store, first);
+test("mapped routes separate fixed segments from dynamic patterns and reject ambiguous matches", () => {
   const { map } = store;
   map.exec(`INSERT INTO repos(repo_id,root,role) VALUES('web','.','frontend');
     INSERT INTO indexed_files(repo_id,rel_path,blake3_hash,lang,last_synced_ms,module_json) VALUES('web','a.ts','hash','ts',1,NULL);
@@ -60,20 +59,17 @@ test("legacy numeric groupings stay uncertain after a fixed step appears and dis
   const writePage = pageWriter(map);
   for (const route of ["/items/1", "/items/:item", "/area/:zone/2", "/area/1/:record", "/items/:item?/*"])
     map.prepare("INSERT INTO page_nodes VALUES(?,1)").run(writePage(route));
-  expect(findings.refreshFindingRoutes(store)).toContain("/items/:id");
-  expect(findings.findingDetail(store, old, () => undefined)?.fields.route).toBe("Page unknown");
   const add = (route: string) => findings.addFinding(store, { ...first, route });
   const fixed = add("/items/1"),
     record = add("/items/3"),
     tab = add("/items/3#tab");
-  expect(new Set([fixed, record, old, tab, add("/items/:item?/*")]).size).toBe(5);
+  expect(new Set([fixed, record, tab, add("/items/:item?/*")]).size).toBe(4);
   expect(add("/items/alpha")).toBe(record);
   expect(findings.openFindingsForPage(store, "/items/abc#tab").map((item) => item.finding_id)).toEqual([tab]);
   const ambiguous = add("/area/1/2");
   expect(findings.findingDetail(store, ambiguous, () => undefined)?.fields.route).toBe("Page unknown");
   expect(add("/area/1/2")).not.toBe(ambiguous);
   map.exec("DELETE FROM pages WHERE route_pattern='/items/1'");
-  findings.refreshFindingRoutes(store);
   expect(add("/items/2")).toBe(record);
   expect(findings.openFindingsForPage(store, "/items/2").map((item) => item.finding_id)).toEqual([record]);
 });

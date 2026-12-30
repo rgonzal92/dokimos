@@ -4,11 +4,11 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
-import { profileId } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { Server } from "../src/surface/mcp.ts";
 import { VERSION } from "../src/version.ts";
+import { profileId } from "./browser-profile.ts";
 
 const read = (path: string) => readFileSync(path, "utf8");
 const guides = Object.fromEntries(

@@ -104,7 +104,6 @@ const planned = v.strictObject({
   ...fields,
   rule_confirmed: flag,
   requested: flag,
-  deferred: blank,
   after_runs: v.optional(num, 0),
   edited: flag,
 });

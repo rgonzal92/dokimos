@@ -165,14 +165,9 @@ test.each([
 
 test("diagnostics reveal approved section and limit names only", () => {
   expect(changedLimits(load("").map)).toBe("");
-  expect(
-    changedLimits(load('[map]\ndiscovery_lookups=21\npermission_helpers=["allows","may*Invoice"]').map),
-  ).toBe(" discovery_lookups=21");
+  expect(changedLimits(load("[map]\ndiscovery_lookups=21").map)).toBe(" discovery_lookups=21");
   const check = () =>
-    load(
-      '[browser]\nsecret_marker=1\n[jira]\nauth_timeout_seconds=97\n[map]\npermission_helpers=["a*b*c"]',
-      true,
-    );
+    load('[browser]\nsecret_marker=1\n[jira]\nauth_timeout_seconds=97\n[map]\nframe_routes=["bad"]', true);
   expect(check).toThrow(/browser[\s\S]*jira[\s\S]*map/);
   expect(check).not.toThrow(/97|secret_marker/);
   expect(() => load("[[private]]\nsecret_marker=1", true)).toThrow(/unknown sections or keys/);

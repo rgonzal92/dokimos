@@ -88,7 +88,6 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>) {
       rule_confirmed: confirmed(item, known),
       requested:
         item.status === "UNCONFIRMED" && !!known && (known.requested || known.status !== "UNCONFIRMED"),
-      deferred: "",
       after_runs: plan.run_ids.length,
       edited: plan.final || !!known?.edited,
     };

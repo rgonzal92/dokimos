@@ -40,11 +40,13 @@ function workspace(repos: Record<string, Files>, fixture = "") {
       .all(from, kind);
   const rules = (name: string) =>
     db
-      .prepare<[string], string>(
-        "SELECT field||' '||rule||' '||value FROM schema_constraints JOIN code_nodes USING(node_id) WHERE name=? ORDER BY 1",
-      )
+      .prepare<[string], string>("SELECT attrs FROM code_nodes WHERE name=?")
       .pluck()
-      .all(name);
+      .all(name)
+      .flatMap((attrs) =>
+        ((JSON.parse(attrs || "{}").rules ?? []) as [string, string, string][]).map((r) => r.join(" ")),
+      )
+      .sort();
   const gaps = (name: string) =>
     db
       .prepare<[string], string>(
