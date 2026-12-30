@@ -20,7 +20,7 @@ export function startFields({ start_check }: Config, wanted: Wanted = {}) {
   for (const [name, label] of Object.entries(overrides)) {
     ensure(
       Object.hasOwn(configured, name),
-      `Configure ${name} in [start_check.context_markers] through /dokimos:setup before naming it in start.`,
+      "Configure each context marker in [start_check.context_markers] through /dokimos:setup before naming it in start.",
     );
     ensure(pageLabel(label), "Name each context marker in start_check as plain visible text.");
   }

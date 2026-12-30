@@ -214,10 +214,9 @@ function examined(c: Case, d: Decision, proof: Observation[], a: Assessment) {
 }
 function persisted(c: Case, proof: Observation[], a: Assessment) {
   if (!c.persistence || a.conclusion !== "match") return true;
-  if (c.api && proof.some((o) => o.began.binding.verify_api && o.api?.status === c.api?.status)) return true;
   const changed = proof.findIndex((o) => o.began.ops.some(interaction));
   const last = proof.at(-1);
-  if (changed < 0 || !last || !read(last)) return false;
+  if (changed < 0 || !last || !read(last) || !checked(last)) return false;
   return proof.slice(changed + 1).some((o) => o.began.ops.some((op) => op === "goto" || op === "reload"));
 }
 function expectedHttpVerified(c: Case, proof: Observation[], a: Assessment) {

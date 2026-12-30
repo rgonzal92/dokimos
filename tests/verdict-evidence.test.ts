@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as v from "valibot";
@@ -8,6 +8,7 @@ import { seed, update } from "../src/core/plan/index.ts";
 import { render } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { evaluateRun, prepareBatch, record, startRun } from "../src/store/report.ts";
+import { report } from "../src/surface/report/index.ts";
 
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGJiYGAAAAAA///5C/FYAAAABklEQVQDAAAMAAMmccOwAAAAAElFTkSuQmCC",
@@ -199,16 +200,53 @@ test("persistence cases reject a standalone read-only UI check and pass only aft
   p2b.claim(["reload"]);
   p2b.observe(obs(shot(root, "persist-run", "reloaded"), "/tickets/1"));
 
-  const b2c = append({ kind: "batch", case: "C1", attempt: 2, revision: "r-300", record: "rec1" }).batch;
-  const p2c = prepareBatch(db, root, b2c);
-  p2c.claim(["check"]);
-  p2c.observe(obs(shot(root, "persist-run", "verified"), "/tickets/1"));
-
+  const b2w = append({ kind: "batch", case: "C1", attempt: 2, revision: "r-300", record: "rec1" }).batch;
+  const p2w = prepareBatch(db, root, b2w);
+  p2w.claim(["wait"]);
+  p2w.observe(obs(shot(root, "persist-run", "waited-only"), "/tickets/1"));
   append({
     kind: "assessment",
     case: "C1",
     attempt: 2,
-    batch: b2c,
+    batch: b2w,
+    actual: "Waited after reload without checking value",
+    conclusion: "match",
+    decisive: true,
+    viewed: true,
+  });
+  expect(evaluateRun(db, "persist-run", root).results[0]?.verdict).toBe("BLOCKED");
+
+  const b3a = append([
+    {
+      kind: "decision",
+      case: "C1",
+      attempt: 3,
+      rule: "Current",
+      note: "Save, reload, and explicitly check value",
+      expected: "Priority persists after reload",
+      source: "User this run",
+      authorized: true,
+      verified: true,
+    },
+    { kind: "batch", case: "C1", attempt: 3, revision: "r-300", record: "rec1" },
+  ]).batch;
+  const p3a = prepareBatch(db, root, b3a);
+  p3a.claim(["click"]);
+  p3a.observe(obs(shot(root, "persist-run", "saved3"), "/tickets/1"));
+  const b3b = append({ kind: "batch", case: "C1", attempt: 3, revision: "r-300", record: "rec1" }).batch;
+  const p3b = prepareBatch(db, root, b3b);
+  p3b.claim(["reload"]);
+  p3b.observe(obs(shot(root, "persist-run", "reloaded3"), "/tickets/1"));
+  const b3c = append({ kind: "batch", case: "C1", attempt: 3, revision: "r-300", record: "rec1" }).batch;
+  const p3c = prepareBatch(db, root, b3c);
+  p3c.claim(["check"]);
+  p3c.observe(obs(shot(root, "persist-run", "verified3"), "/tickets/1"));
+
+  append({
+    kind: "assessment",
+    case: "C1",
+    attempt: 3,
+    batch: b3c,
     actual: "Priority remained Critical after reload",
     conclusion: "match",
     decisive: true,
@@ -307,7 +345,7 @@ test("expected HTTP 403 is counted separately from unexplained errors and blocks
   expect(rendered.jiraComment).toContain("Expected HTTP 403 (1 observed separately from errors)");
 });
 
-test("uncertain evidence renders INCONCLUSIVE while keeping stored verdict BLOCKED for compatibility", () => {
+test("uncertain evidence renders INCONCLUSIVE while keeping stored verdict BLOCKED for compatibility", async () => {
   const { root, db } = setup();
   const c1 = {
     id: "C1",
@@ -366,4 +404,10 @@ test("uncertain evidence renders INCONCLUSIVE while keeping stored verdict BLOCK
   expect(rendered.summary.label).toContain("Ticket verdict INCONCLUSIVE (stored: BLOCKED)");
   expect(rendered.text).toContain("Ticket verdict INCONCLUSIVE (stored: BLOCKED)");
   expect(rendered.jiraComment).toContain("**Ticket verdict INCONCLUSIVE (stored: BLOCKED)");
+
+  await report(["inc-run"], "", root);
+  expect(existsSync(join(root, ".dokimos/runs/inc-run/jira-comment.md"))).toBe(false);
+  const finishedJson = JSON.parse(await report(["inc-run", "--finish", "--summary-only"], "", root));
+  expect(finishedJson.jira_comment_path).toBe(".dokimos/runs/inc-run/jira-comment.md");
+  expect(existsSync(join(root, ".dokimos/runs/inc-run/jira-comment.md"))).toBe(true);
 });

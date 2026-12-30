@@ -45,3 +45,14 @@ reads, searches or work in another tool. The skills retain the shared budget,
 including those operations, and must stop earlier if any limit is exhausted.
 Leave standalone unscoped lookups unchanged. Keep the four tools under the
 existing combined definition budget.
+
+## Amendment — non-withholding discovery budget notices (0.2.47)
+
+Scoped follow-up `map_query` calls no longer hard-block pre-query or withhold
+read-only search results when the configured lookup count, 30,000-byte budget,
+or 60-second budget is crossed. Instead, every reply remains bounded and
+paginatable, prints the cumulative cost meter, and appends a visible
+`Notice: Discovery budget reached` once the soft threshold is crossed so the
+agent can finish essential verification or stop cleanly. A generous runaway-loop
+safety cap (`max(limit * 4, 60)` calls, 240,000 bytes, or 240,000 ms) remains
+enforced in code.

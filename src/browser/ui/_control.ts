@@ -352,10 +352,11 @@ export class Controls {
     const anchor = learn(id, chain, actual, role, name, chosen);
     if (!anchor || (counted && !chosen)) return missing();
     if (counted) {
+      if (!anchor.area) anchor.area = (await area(element)) ?? undefined;
       const structural = !actual.row && (!!anchor.test_id || (!!anchor.area && !!anchor.stable_selector));
       if (step.op !== "click" || !route || !(configured || structural))
         throw new UiError("Counted reuse requires a configured button and stable ID.");
-      return { ...(await this.#approve(element, anchor, route, structural && !configured)), cached, frame };
+      return { ...(await this.#approve(element, anchor, route, structural)), cached, frame };
     }
     return { element, cached, anchor, frame };
   }

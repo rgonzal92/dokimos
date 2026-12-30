@@ -658,3 +658,25 @@ including optional `last_clean` evidence. Leave saved entries and Finding
 identity unchanged. Keep hashing the raw entries and original image digests
 in order under the existing 64 MiB total limit. Grading checks the diff
 file separately. These checks cannot detect a rewrite of the ledger itself.
+
+## Amendment on persistence proof, expected HTTP denials, INCONCLUSIVE labels, and Jira drafts (0.2.47)
+
+- **Persistence cases (`persistence: true`):** A standalone read-only check,
+  a passive HTTP status, or a reload followed only by `wait` cannot earn PASS.
+  Grading requires an interactive change, a subsequent `goto` or `reload`, and
+  a final read-only observation that executes an explicit `check` on the same
+  target and revision.
+- **Expected HTTP denials (`expected_http: 401 | 403`):** Observed matching
+  statuses are counted under `http_expected` separately from unexplained `http`
+  errors; a case expecting a denial cannot earn PASS unless at least one
+  matching `http_expected` response was recorded.
+- **Report presentation and local Jira draft:** When a finished ticket run has
+  zero failures, zero unattempted cases, and at least one blocked case whose
+  latest attempt assessment is `uncertain` or non-decisive, reports display
+  `Ticket verdict INCONCLUSIVE (stored: BLOCKED)` while keeping the stored
+  verdict enum (`PASS | FAIL | BLOCKED`) unchanged for historical compatibility.
+  Finished runs also publish a local, non-submitted `.dokimos/runs/<run>/jira-comment.md`
+  derived from the same code-computed totals (`_summary.ts`). Concise report JSON
+  omits `jira_comment_path` while a run remains open. Prior attempt failure reasons
+  and original screenshot paths stay visible in both `report.md` and `jira-comment.md`
+  after a later attempt recovers.

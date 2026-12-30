@@ -132,7 +132,7 @@ test("app_facts stores scoped masked facts and auto-invalidates when source file
     role: "SupportAgent",
     build: "2.14.0",
     environment: "https://staging.example.test",
-    source_ref: "web:Select.tsx",
+    source_ref: "web:Select.tsx:1",
     file_hash: selectHash,
     summary: `Priority dropdown renders Critical (${secret})`,
     verified_ms: 1000,
@@ -149,26 +149,28 @@ test("app_facts stores scoped masked facts and auto-invalidates when source file
   });
 
   const active = queryFacts(db, { route_scope: "/tickets/new", role: "SupportAgent" });
-  expect(active).toHaveLength(1);
-  expect(active[0]?.summary).toContain("[masked]");
-  expect(active[0]?.summary).not.toContain("hbGciOiJIUzI1NiJ9");
+  expect(active.truncated).toBe(false);
+  expect(active.facts).toHaveLength(1);
+  expect(active.facts[0]?.summary).toContain("[masked]");
+  expect(active.facts[0]?.summary).not.toContain("hbGciOiJIUzI1NiJ9");
 
   writeFileSync(
     join(web, "Select.tsx"),
     `export function Select(){return <select data-testid="prio"><option>Urgent</option></select>}`,
   );
+  expect(queryFacts(db, { route_scope: "/tickets/new" }).facts).toHaveLength(1);
   const next = sync();
   const invalidated = invalidateFactsByFiles(db, next.fileHashes);
   expect(invalidated).toBe(1);
-  expect(queryFacts(db, { route_scope: "/tickets/new" })).toEqual([]);
-  expect(queryFacts(db, { route_scope: "/tickets/new", includeStale: true })[0]).toMatchObject({
+  expect(queryFacts(db, { route_scope: "/tickets/new" }).facts).toEqual([]);
+  expect(queryFacts(db, { route_scope: "/tickets/new", includeStale: true }).facts[0]).toMatchObject({
     fact_id: f1,
     stale: 1,
   });
-  expect(queryFacts(db, { route_scope: "/other" })).toHaveLength(1);
+  expect(queryFacts(db, { route_scope: "/other" }).facts).toHaveLength(1);
 
   expect(invalidateFact(db, f2)).toBe(1);
-  expect(queryFacts(db, { route_scope: "/other" })).toEqual([]);
+  expect(queryFacts(db, { route_scope: "/other" }).facts).toEqual([]);
 });
 
 test("recovering on attempt 2 preserves attempt 1 failure evidence in both report.md and jira-comment.md", () => {

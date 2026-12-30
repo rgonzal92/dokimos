@@ -100,6 +100,8 @@ class SavedMap {
       checks: checks.map(([, text]) => text),
       link: "shared selector candidate",
     }));
+    if (shared.length > pageLimits.tests)
+      this.gaps.add("Additional shared selector test candidates omitted.");
     const testCount = visiting.length + partial.length;
     return {
       samples,
@@ -119,9 +121,13 @@ class SavedMap {
       .prepare<[string], number>(`SELECT DISTINCT u.src_node_id FROM unresolved_refs u
       JOIN locator_cache l ON l.intent = u.target_symbol
       WHERE u.reason = 'ambiguous test selector' AND l.owner_node_id IN (SELECT value FROM json_each(?))
-      ORDER BY u.src_node_id LIMIT 100`)
+      ORDER BY u.src_node_id LIMIT 101`)
       .pluck()
       .all(JSON.stringify(ids));
+    if (found.length > 100) {
+      this.gaps.add("Additional shared selector test candidates omitted.");
+      found.pop();
+    }
     return this.load(new Set(found)).map(({ id, repo, path, name, line, item }) => ({
       id,
       repo,

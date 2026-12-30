@@ -2,16 +2,14 @@ import { allowed, type loadConfig, signInUrl } from "./config.ts";
 import { evidenceText } from "./sanitize.ts";
 
 type App = ReturnType<typeof loadConfig>["app"];
-type FetchFn = typeof globalThis.fetch;
-
 export type ReadbackOptions = {
   method?: "GET" | "HEAD";
   headers?: Record<string, string>;
   timeoutMs?: number;
   maxBytes?: number;
-  fetch?: FetchFn;
+  expectedContext?: string;
+  fetch?: typeof globalThis.fetch;
 };
-
 export type ReadbackResult = {
   ok: boolean;
   status: number;
@@ -21,22 +19,21 @@ export type ReadbackResult = {
   error: string;
 };
 
-const MAX_READBACK_BYTES = 65_536;
+const MAX_BYTES = 65_536;
 
 async function readBoundedStream(response: Response, limit: number) {
   const reader = response.body?.getReader();
   if (!reader) return { bytes: Buffer.alloc(0), truncated: false };
   const chunks: Uint8Array[] = [];
-  let total = 0;
-  let truncated = false;
+  let total = 0,
+    truncated = false;
   try {
-    while (true) {
+    for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       if (!value?.byteLength) continue;
       if (total + value.byteLength > limit) {
-        const room = Math.max(0, limit - total);
-        if (room > 0) chunks.push(value.subarray(0, room));
+        if (limit > total) chunks.push(value.subarray(0, limit - total));
         truncated = true;
         await reader.cancel().catch(() => {});
         break;
@@ -50,9 +47,38 @@ async function readBoundedStream(response: Response, limit: number) {
   return { bytes: Buffer.concat(chunks), truncated };
 }
 
-function failReadback(url: string, error: string, status = 0): ReadbackResult {
-  return { ok: false, status, url, body: "", truncated: false, error };
+function finish(
+  req: { url: string; method: "GET" | "HEAD"; limit: number; expected?: string },
+  response: Response,
+  bytes: Buffer,
+  truncated: boolean,
+): ReadbackResult {
+  const body = evidenceText(new TextDecoder("utf-8", { fatal: false }).decode(bytes));
+  const marker = req.expected?.trim();
+  const contextOk = !marker || (req.method !== "HEAD" && body.includes(marker));
+  const error = truncated
+    ? `Readback aborted after ${req.limit} decoded bytes.`
+    : contextOk
+      ? ""
+      : "Readback response missing expected account or scope context.";
+  return {
+    ok: response.ok && !truncated && contextOk,
+    status: response.status,
+    url: req.url,
+    body,
+    truncated,
+    error,
+  };
 }
+
+const fail = (url: string, error: string): ReadbackResult => ({
+  ok: false,
+  status: 0,
+  url,
+  body: "",
+  truncated: false,
+  error,
+});
 
 export async function readbackCheck(
   url: string,
@@ -60,10 +86,10 @@ export async function readbackCheck(
   options: ReadbackOptions = {},
 ): Promise<ReadbackResult> {
   const method = options.method ?? "GET";
-  if (method !== "GET" && method !== "HEAD") return failReadback(url, "Readback allows GET or HEAD only.");
+  if (method !== "GET" && method !== "HEAD") return fail(url, "Readback allows GET or HEAD only.");
   if (!allowed(app, url) || signInUrl(app, url))
-    return failReadback(url, "Readback destination outside approved application hosts.");
-  const limit = Math.min(Math.max(1, options.maxBytes ?? MAX_READBACK_BYTES), MAX_READBACK_BYTES);
+    return fail(url, "Readback destination outside approved application hosts.");
+  const limit = Math.min(Math.max(1, options.maxBytes ?? MAX_BYTES), MAX_BYTES);
   const timeout = Math.min(Math.max(100, options.timeoutMs ?? 5000), 15000);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
@@ -79,18 +105,14 @@ export async function readbackCheck(
       method === "HEAD"
         ? { bytes: Buffer.alloc(0), truncated: false }
         : await readBoundedStream(response, limit);
-    const body = evidenceText(new TextDecoder("utf-8", { fatal: false }).decode(bytes));
-    return {
-      ok: response.ok && !truncated,
-      status: response.status,
-      url,
-      body,
-      truncated,
-      error: truncated ? `Readback aborted after ${limit} decoded bytes.` : "",
-    };
+    return finish({ url, method, limit, expected: options.expectedContext }, response, bytes, truncated);
   } catch (err) {
-    const aborted = err instanceof Error && err.name === "AbortError";
-    return failReadback(url, aborted ? "Readback timed out." : "Readback request failed or redirected.");
+    return fail(
+      url,
+      err instanceof Error && err.name === "AbortError"
+        ? "Readback timed out."
+        : "Readback request failed or redirected.",
+    );
   } finally {
     clearTimeout(timer);
   }

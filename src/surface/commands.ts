@@ -73,6 +73,8 @@ async function dispatch(argv: string[], services: Discovery) {
     if (!result.ok) process.exitCode = 1;
     return result.output;
   }
+  if (cmd === "trust" || cmd === "readback" || cmd === "records" || cmd === "fact")
+    return (await import("./ops.ts")).runOp(cmd, args, process.cwd());
   if (cmd === "pdf-check") return (await import("./pdf-check.ts")).pdfCheck(args);
   if (cmd === "debrief-check") {
     valid(!args.length);

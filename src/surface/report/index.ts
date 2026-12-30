@@ -188,7 +188,7 @@ function show(db: Database, run: string, workspace: string, finish: boolean, con
       return JSON.stringify({
         ...summary,
         path,
-        jira_comment_path: jiraPath,
+        jira_comment_path: closed ? jiraPath : undefined,
         published: true,
         backup: backup || undefined,
         jira_backup: jiraBackup || undefined,

@@ -25,12 +25,14 @@ export function recordCreated(
   });
 }
 
-export function ownedRecords(db: Database, runId: string): CreatedRecord[] {
-  return db
-    .prepare<[string], CreatedRecord>(
-      "SELECT * FROM created_records WHERE run_id = ? ORDER BY created_ms ASC, record_id ASC",
+export function ownedRecords(db: Database, runId: string, limit = 200) {
+  const cap = Math.min(Math.max(1, limit), 500);
+  const rows = db
+    .prepare<[string, number], CreatedRecord>(
+      "SELECT * FROM created_records WHERE run_id = ? ORDER BY created_ms ASC, record_id ASC LIMIT ?",
     )
-    .all(runId);
+    .all(runId, cap + 1);
+  return { records: rows.slice(0, cap), truncated: rows.length > cap };
 }
 
 export function isOwnedRecord(db: Database, runId: string, recordId: string): CreatedRecord | undefined {
@@ -55,8 +57,8 @@ export function markCleanedUp(
     if (!row) return { cleaned: false, conflict: true, reason: "Record ownership not established." };
     if (row.version && (!input.current_version || input.current_version !== row.version)) {
       const reason = input.current_version
-        ? `Concurrent modification detected (expected ${row.version}, observed ${input.current_version}); skipped automatic cleanup.`
-        : `Version unavailable (expected ${row.version}); skipped automatic cleanup.`;
+        ? "Concurrent modification detected (version mismatch); skipped automatic cleanup."
+        : "Version unavailable; skipped automatic cleanup.";
       db.prepare("UPDATE created_records SET conflict_note = ? WHERE run_id = ? AND record_id = ?").run(
         reason,
         input.run_id,

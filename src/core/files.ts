@@ -1,14 +1,15 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
   fstatSync,
   fsyncSync,
   openSync,
-  readFileSync,
   readSync,
   realpathSync,
+  renameSync,
   type Stats,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -153,16 +154,25 @@ function workspaceTrustDigest(workspace: string, configText: string) {
 
 export function isWorkspaceTrusted(workspace: string, configText?: string) {
   try {
-    const raw = configText ?? readFileSync(join(workspace, ".dokimos/config.toml"), "utf8");
+    const raw =
+      configText ??
+      readRegular(join(workspace, ".dokimos/config.toml"), { limit: 1_048_576, private: false }).toString(
+        "utf8",
+      );
     return readAllowlist("workspaces.trust").has(workspaceTrustDigest(workspace, raw));
   } catch {
     return false;
   }
 }
 
-export function trustWorkspace(workspace: string, configText: string) {
-  const digest = workspaceTrustDigest(workspace, configText);
-  const { fd } = storage(true);
+export function trustWorkspace(workspace: string, configText?: string) {
+  const raw =
+    configText ??
+    readRegular(join(workspace, ".dokimos/config.toml"), { limit: 1_048_576, private: false }).toString(
+      "utf8",
+    );
+  const digest = workspaceTrustDigest(workspace, raw);
+  const { path, fd } = storage(true);
   try {
     let existing = new Set<string>();
     try {
@@ -172,12 +182,21 @@ export function trustWorkspace(workspace: string, configText: string) {
     }
     if (existing.has(digest)) return digest;
     existing.add(digest);
-    const out = openAt(fd, "workspaces.trust", constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC);
+    const tmp = `.workspaces.trust.${randomBytes(8).toString("hex")}.tmp`;
+    const out = openAt(fd, tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
     try {
       writeFileSync(out, `${[...existing].join("\n")}\n`);
       fsyncSync(out);
     } finally {
       closeSync(out);
+    }
+    try {
+      renameSync(join(path, tmp), join(path, "workspaces.trust"));
+    } catch (error) {
+      try {
+        unlinkSync(join(path, tmp));
+      } catch {}
+      throw error;
     }
     return digest;
   } finally {

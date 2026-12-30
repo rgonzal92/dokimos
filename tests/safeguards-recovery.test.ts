@@ -8,11 +8,13 @@ import { gzipSync } from "node:zlib";
 import { expect, onTestFinished, test } from "vitest";
 import { Approvals, type Preparation } from "../src/browser/approval.ts";
 import { loadConfig } from "../src/core/config.ts";
-import { isWorkspaceTrusted, trustWorkspace } from "../src/core/files.ts";
+import { isWorkspaceTrusted } from "../src/core/files.ts";
 import { readbackCheck } from "../src/core/readback.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { isOwnedRecord, markCleanedUp, ownedRecords, recordCreated } from "../src/store/records.ts";
 import { prepareBatch, record, startRun } from "../src/store/report.ts";
+import { runOp } from "../src/surface/ops.ts";
+import { ticket } from "../src/surface/ticket.ts";
 
 function setupWorkspace(configText: string) {
   const root = mkdtempSync(join(tmpdir(), "phase4-safe-"));
@@ -102,11 +104,14 @@ test("readbackCheck enforces GET/HEAD, approved hosts, no redirects, gzip-bomb a
   expect(exploded).toMatchObject({ ok: false, truncated: true });
   expect(Buffer.byteLength(exploded.body)).toBeLessThanOrEqual(65_536);
 
-  const ok = await readbackCheck(`${base}/tickets/9919`, app);
+  const ok = await readbackCheck(`${base}/tickets/9919`, app, { expectedContext: "URGENT" });
   expect(ok).toMatchObject({ ok: true, status: 200, truncated: false });
   expect(ok.body).toContain('"priority":"URGENT"');
   expect(ok.body).toContain("[masked]");
   expect(ok.body).not.toContain("hbGciOiJIUzI1NiJ9");
+
+  const wrongCtx = await readbackCheck(`${base}/tickets/9919`, app, { expectedContext: "WrongTenant" });
+  expect(wrongCtx).toMatchObject({ ok: false, error: expect.stringMatching(/expected account or scope/) });
 });
 
 test("created_records tracks ownership and leaves a second user's concurrent modification intact on cleanup", () => {
@@ -119,7 +124,8 @@ test("created_records tracks ownership and leaves a second user's concurrent mod
     operation: "op-create",
     created_ms: 1000,
   });
-  expect(ownedRecords(db, "run1")).toHaveLength(1);
+  expect(ownedRecords(db, "run1")).toMatchObject({ truncated: false });
+  expect(ownedRecords(db, "run1").records).toHaveLength(1);
   expect(isOwnedRecord(db, "run1", "tickets/9919")?.version).toBe("v7");
 
   const unowned = markCleanedUp(db, { run_id: "run1", record_id: "tickets/1042", current_version: "v1" });
@@ -134,8 +140,9 @@ test("created_records tracks ownership and leaves a second user's concurrent mod
   expect(concurrent).toMatchObject({
     cleaned: false,
     conflict: true,
-    reason: expect.stringMatching(/Concurrent modification.*v7.*v8/),
+    reason: expect.stringMatching(/Concurrent modification.*version mismatch/),
   });
+  expect(concurrent.reason).not.toContain("v8");
   expect(isOwnedRecord(db, "run1", "tickets/9919")?.conflict_note).toContain("Concurrent modification");
 
   const missingVersion = markCleanedUp(db, { run_id: "run1", record_id: "tickets/9919", now: 2100 });
@@ -151,7 +158,7 @@ test("created_records tracks ownership and leaves a second user's concurrent mod
   expect(isOwnedRecord(db, "run1", "tickets/9919")).toBeUndefined();
 });
 
-test("workspace policy grants require a personal trust receipt, refuse non-owned deletes, and support generalized version-cas", () => {
+test("workspace policy grants require a personal trust receipt, refuse non-owned deletes, and support generalized version-cas", async () => {
   const fakeHome = mkdtempSync(join(tmpdir(), "phase4-home-"));
   const priorHome = process.env.HOME;
   process.env.HOME = fakeHome;
@@ -185,8 +192,39 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
   expect(isWorkspaceTrusted(root, configText)).toBe(false);
   expect(() => untrusted.authorize(makePrep())).toThrow(/Personal approval required/);
 
-  trustWorkspace(root, configText);
+  const untrustedAttach = await ticket(
+    ["QA-1", "--attachment", "42", "--site", "https://jira.example.test", "--question", "Check screenshot?"],
+    "",
+    { jira: cfg().jira, workspace: root },
+  );
+  expect(untrustedAttach).toContain("Attachment access disabled");
+
+  expect(await runOp("trust", [], root)).toContain("Trusted workspace");
   expect(isWorkspaceTrusted(root, configText)).toBe(true);
+
+  let calledJira = false;
+  await ticket(
+    ["QA-1", "--attachment", "42", "--site", "https://jira.example.test", "--question", "Check screenshot?"],
+    "",
+    {
+      jira: cfg().jira,
+      workspace: root,
+      run: () => {
+        calledJira = true;
+        return "{}";
+      },
+    },
+  );
+  expect(calledJira).toBe(true);
+
+  expect(
+    await runOp("records", ["run1", "--add", "rec-cli", "--endpoint", "/api/x", "--version", "v1"], root),
+  ).toContain("Recorded owned record");
+  expect(await runOp("records", ["run1"], root)).toContain("rec-cli");
+  expect(await runOp("fact", ["save", "--route", "/x", "--summary", "Verified"], root)).toContain(
+    "Saved fact",
+  );
+  expect(await runOp("fact", ["list", "--route", "/x"], root)).toContain("Verified");
   const trusted = new Approvals(
     root,
     cfg,

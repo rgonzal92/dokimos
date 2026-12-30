@@ -35,3 +35,19 @@ Setup may confirm a verified Jira site, project and criteria sources in
 the Guard-protected `.dokimos/config.toml` (ADR-0015). This grants no action
 authority. Personal approvals in `effects.allow`, `console.allow`,
 `counted.allow` and `knowledge.allow` remain outside the Workspace.
+
+## Amendment on personal workspace trust and structural safeguards (0.2.47)
+
+Personal storage (`~/.local/share/dokimos`, mode 0700) now also stores
+`workspaces.trust`, written atomically by the user-confirmed `dokimos trust`
+command. Each line binds the resolved workspace path and the SHA-256 digest of
+`.dokimos/config.toml`, read via a bounded regular-file check. Any edit to
+`.dokimos/config.toml` invalidates prior trust until re-trusted.
+
+Capabilities that rely on workspace configuration (`[policy].allow_writes` and
+`[jira].allow_attachment_metadata`) require an active `workspaces.trust` entry;
+cloned or modified settings never self-authorize. Structural counted controls
+outside rows with a verified `data-testid` or `area` + `stable_selector` no
+longer require per-control `counted.allow` digests, and exact-text
+`[app].known_startup_errors` apply strictly during initial `goto` page load.
+Existing `*.allow` files remain supported for backward compatibility.

@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { loadConfig } from "../core/config.ts";
+import { isProductionUrl, loadConfig } from "../core/config.ts";
 import { isWorkspaceTrusted } from "../core/files.ts";
+import { bubblewrap } from "../core/sandbox.ts";
 import { fence, sanitizeDiagnostic } from "../core/sanitize.ts";
 
 export type IsolationPolicy = {
@@ -15,57 +16,32 @@ export type IsolationPolicy = {
   allow_writes: boolean;
   allow_delete: boolean;
 };
+type ChildOutcome = { status: number | null; output: string; timedOut: boolean };
+type ChildRunner = (
+  cmd: string,
+  args: string[],
+  cwd: string,
+  env: Record<string, string>,
+  timeoutMs: number,
+) => Promise<ChildOutcome>;
+export type TestRunnerDeps = { run?: ChildRunner };
 
 const SAFE_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "NODE_ENV"] as const;
+const preloadScript = [
+  'import http from "node:http"; import https from "node:https";',
+  'const policy = JSON.parse(process.env.DOKIMOS_TEST_POLICY || "{}");',
+  'const readMethods = new Set(["GET", "HEAD", "OPTIONS"]);',
+  'const normPort = (u) => u.port || (u.protocol === "https:" ? "443" : "80");',
+  'const hostMatch = (u, rules) => (rules || []).some((raw) => { const rule = String(raw).toLowerCase(); const [rHost, rPort] = rule.includes(":") ? rule.split(":") : [rule, ""]; if (rPort && rPort !== normPort(u)) return false; const h = u.hostname.toLowerCase(); return rHost.startsWith("*.") ? h.endsWith(rHost.slice(1)) && h.length > rHost.length - 1 : h === rHost; });',
+  'function checkRequest(rawUrl, method) { let url; try { url = new URL(rawUrl, policy.base_origin); } catch { throw new Error("Blocked by Dokimos test isolation policy: invalid destination URL."); } if (hostMatch(url, policy.auth_hosts) || !(url.origin === policy.base_origin || hostMatch(url, policy.allowed_hosts))) throw new Error("Blocked by Dokimos test isolation policy: unauthorized destination " + url.origin); const m = String(method || "GET").toUpperCase(); if (!readMethods.has(m)) { if (!policy.allow_writes) throw new Error("Blocked by Dokimos test isolation policy: disallowed write method " + m); if (m === "DELETE" && !policy.allow_delete) throw new Error("Blocked by Dokimos test isolation policy: disallowed DELETE"); } }',
+  'const origFetch = globalThis.fetch; if (typeof origFetch === "function") { globalThis.fetch = async function(input, init) { const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url; checkRequest(raw, init?.method || (typeof input === "object" && input && "method" in input ? input.method : "GET")); return origFetch.call(this, input, init); }; }',
+  'for (const [mod, proto] of [[http, "http:"], [https, "https:"]]) for (const fn of ["request", "get"]) { const orig = mod[fn]; mod[fn] = function(a, b, c) { const isUrl = typeof a === "string" || a instanceof URL; const raw = isUrl ? String(a) : (a?.protocol || proto) + "//" + (a?.hostname || a?.host || "localhost") + (a?.port ? ":" + a.port : "") + (a?.path || "/"); checkRequest(raw, isUrl ? (b && typeof b === "object" && b.method ? b.method : "GET") : (a?.method || "GET")); return orig.call(this, a, b, c); }; }',
+].join("\n");
 
-const preloadScript = `import http from "node:http";
-import https from "node:https";
-const policy = JSON.parse(process.env.DOKIMOS_TEST_POLICY || "{}");
-const readMethods = new Set(["GET", "HEAD", "OPTIONS"]);
-const hostMatch = (host, rules) => (rules || []).some((r) => {
-  const h = host.toLowerCase(), rule = String(r).toLowerCase();
-  return rule.startsWith("*.") ? h.endsWith(rule.slice(1)) && h.length > rule.length - 1 : h === rule;
-});
-function checkRequest(rawUrl, method) {
-  let url;
-  try { url = new URL(rawUrl, policy.base_origin); }
-  catch { throw new Error("Blocked by Dokimos test isolation policy: invalid destination URL."); }
-  const host = url.port ? url.hostname + ":" + url.port : url.hostname;
-  const auth = hostMatch(host, policy.auth_hosts) || hostMatch(url.hostname, policy.auth_hosts);
-  const ok = url.origin === policy.base_origin || hostMatch(host, policy.allowed_hosts) || hostMatch(url.hostname, policy.allowed_hosts);
-  if (auth || !ok) throw new Error("Blocked by Dokimos test isolation policy: unauthorized destination " + url.origin);
-  const m = String(method || "GET").toUpperCase();
-  if (!readMethods.has(m)) {
-    if (!policy.allow_writes) throw new Error("Blocked by Dokimos test isolation policy: disallowed write method " + m);
-    if (m === "DELETE" && !policy.allow_delete) throw new Error("Blocked by Dokimos test isolation policy: disallowed DELETE");
-  }
-}
-const origFetch = globalThis.fetch;
-if (typeof origFetch === "function") {
-  globalThis.fetch = async function(input, init) {
-    const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url;
-    checkRequest(raw, init?.method || (typeof input === "object" && input && "method" in input ? input.method : "GET"));
-    return origFetch.call(this, input, init);
-  };
-}
-for (const [mod, proto] of [[http, "http:"], [https, "https:"]]) {
-  for (const fn of ["request", "get"]) {
-    const orig = mod[fn];
-    mod[fn] = function(a, b, c) {
-      const isUrl = typeof a === "string" || a instanceof URL;
-      const raw = isUrl ? String(a) : (a?.protocol || proto) + "//" + (a?.hostname || a?.host || "localhost") + (a?.port ? ":" + a.port : "") + (a?.path || "/");
-      const method = isUrl ? (b && typeof b === "object" && b.method ? b.method : "GET") : (a?.method || "GET");
-      checkRequest(raw, method);
-      return orig.call(this, a, b, c);
-    };
-  }
-}
-`;
-
-export function buildTestPolicy(workspace: string, allowWrites: boolean): IsolationPolicy {
+function buildPolicy(workspace: string, allowWrites: boolean): IsolationPolicy {
   const cfg = loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
   if (allowWrites) {
-    if (/prod(?:uction)?(?:[^a-z]|$)/i.test(cfg.app.base_url))
+    if (isProductionUrl(cfg.app.base_url))
       throw new Error("Mutating test runs are blocked on production URLs.");
     if (!cfg.policy.allow_writes.length || !isWorkspaceTrusted(workspace))
       throw new Error("Mutating test runs require a trusted workspace with [policy].allow_writes.");
@@ -85,7 +61,7 @@ function resolveSpec(workspace: string, spec: string) {
   const rel = relative(root, full);
   if (!rel || rel.startsWith("..") || rel.includes("\0") || !statSync(full).isFile())
     throw new Error("Test file must be a regular file inside the workspace.");
-  return full;
+  return { root, full };
 }
 
 function safeEnvironment(policy: IsolationPolicy, preloadUrl: string) {
@@ -95,6 +71,7 @@ function safeEnvironment(policy: IsolationPolicy, preloadUrl: string) {
   env.DOKIMOS_TEST_POLICY = JSON.stringify(policy);
   env.PLAYWRIGHT_TRACE = "off";
   env.PLAYWRIGHT_VIDEO = "off";
+  env.PW_TEST_HTML_REPORT_OPEN = "never";
   env.NODE_OPTIONS = `--import=${preloadUrl}`;
   return env;
 }
@@ -109,25 +86,81 @@ function parseRunnerArgs(args: string[]) {
       allowPositionals: true,
       options: {
         "allow-writes": { type: "boolean", default: false },
+        sandbox: { type: "boolean", default: false },
+        runner: { type: "string" },
         timeout: { type: "string" },
       },
     });
     if (!spec || extra.length) throw new Error();
     const timeoutSec = values.timeout ? Number(values.timeout) : 30;
-    if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 120) throw new Error();
-    return { spec, allowWrites: !!values["allow-writes"], timeoutMs: timeoutSec * 1000 };
+    const runner = values.runner ?? "auto";
+    if (
+      !Number.isInteger(timeoutSec) ||
+      timeoutSec < 1 ||
+      timeoutSec > 120 ||
+      !["auto", "node", "playwright"].includes(runner)
+    )
+      throw new Error();
+    return {
+      spec,
+      allowWrites: !!values["allow-writes"],
+      sandbox: !!values.sandbox,
+      runner: runner as "auto" | "node" | "playwright",
+      timeoutMs: timeoutSec * 1000,
+    };
   } catch {
-    throw new Error("Use run-tests <spec-file> [--allow-writes] [--timeout 1..120].");
+    throw new Error(
+      "Use run-tests <spec-file> [--runner auto|node|playwright] [--sandbox] [--allow-writes] [--timeout 1..120].",
+    );
   }
 }
 
-function runChild(target: string, cwd: string, env: Record<string, string>, timeoutMs: number) {
-  return new Promise<{ status: number | null; output: string; timedOut: boolean }>((resolveRun) => {
-    const child = spawn(process.execPath, ["--test", target], {
-      cwd,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+function selectCommand(
+  runner: "auto" | "node" | "playwright",
+  root: string,
+  target: string,
+  sandbox: boolean,
+  tempDir: string,
+) {
+  const pwBin = join(root, "node_modules/.bin/playwright");
+  const wantPw =
+    runner === "playwright" || (runner === "auto" && /\.spec\.[jt]sx?$/i.test(target) && existsSync(pwBin));
+  if (wantPw && !existsSync(pwBin)) throw new Error("Local Playwright binary not found in workspace.");
+  const baseCmd = wantPw ? pwBin : process.execPath;
+  const baseArgs = wantPw
+    ? ["test", target, "--trace=off", "--video=off", "--reporter=line"]
+    : ["--test", target];
+  const kind = wantPw ? ("playwright" as const) : ("node" as const);
+  if (!sandbox) return { cmd: baseCmd, args: baseArgs, kind };
+  const [bwrap, ...bwrapFlags] = bubblewrap({ network: true });
+  const mounts = ["/usr", "/lib", "/lib64", "/bin", "/etc/ssl", "/etc/resolv.conf"].filter(existsSync);
+  const args = [
+    ...bwrapFlags,
+    ...mounts.flatMap((m) => ["--ro-bind", m, m]),
+    "--ro-bind",
+    root,
+    root,
+    "--bind",
+    tempDir,
+    tempDir,
+    "--chdir",
+    root,
+    "--",
+    baseCmd,
+    ...baseArgs,
+  ];
+  return { cmd: bwrap, args, kind };
+}
+
+function defaultRunChild(
+  cmd: string,
+  args: string[],
+  cwd: string,
+  env: Record<string, string>,
+  timeoutMs: number,
+): Promise<ChildOutcome> {
+  return new Promise((resolveRun) => {
+    const child = spawn(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     const chunks: Buffer[] = [];
     let bytes = 0;
     let timedOut = false;
@@ -143,38 +176,36 @@ function runChild(target: string, cwd: string, env: Record<string, string>, time
       timedOut = true;
       child.kill("SIGKILL");
     }, timeoutMs);
-    child.on("close", (code) => {
+    const finish = (status: number | null) => {
       clearTimeout(timer);
-      resolveRun({ status: code, output: Buffer.concat(chunks).toString("utf8"), timedOut });
-    });
-    child.on("error", () => {
-      clearTimeout(timer);
-      resolveRun({ status: 1, output: Buffer.concat(chunks).toString("utf8"), timedOut });
-    });
+      resolveRun({ status, output: Buffer.concat(chunks).toString("utf8"), timedOut });
+    };
+    child.on("close", finish);
+    child.on("error", () => finish(1));
   });
 }
 
-export async function runIsolatedTests(args: string[], workspace = process.cwd()) {
-  const { spec, allowWrites, timeoutMs } = parseRunnerArgs(args);
-  const policy = buildTestPolicy(workspace, allowWrites);
-  const target = resolveSpec(workspace, spec);
+export async function runIsolatedTests(args: string[], workspace = process.cwd(), deps: TestRunnerDeps = {}) {
+  const { spec, allowWrites, sandbox, runner, timeoutMs } = parseRunnerArgs(args);
+  const policy = buildPolicy(workspace, allowWrites);
+  const { root, full } = resolveSpec(workspace, spec);
   const dir = mkdtempSync(join(tmpdir(), "dokimos-test-iso-"));
   const preload = join(dir, "preload.mjs");
   try {
     writeFileSync(preload, preloadScript, { mode: 0o600 });
     const env = safeEnvironment(policy, pathToFileURL(preload).href);
-    const {
-      status: code,
-      output,
-      timedOut,
-    } = await runChild(target, realpathSync(workspace), env, timeoutMs);
+    const chosen = selectCommand(runner, root, full, sandbox, dir);
+    const exec = deps.run ?? defaultRunChild;
+    const { status: code, output, timedOut } = await exec(chosen.cmd, chosen.args, root, env, timeoutMs);
     const sanitized = sanitizeDiagnostic(output, 6000);
     const status = timedOut ? "TIMEOUT" : code === 0 ? "PASS" : "FAIL";
     return {
       ok: status === "PASS",
       status,
       exitCode: code ?? 1,
-      output: `run-tests ${status} (writes=${allowWrites ? "policy" : "blocked"})\n${fence(sanitized || "(no output)")}`,
+      policy,
+      runner: chosen.kind,
+      output: `run-tests ${status} (runner=${chosen.kind}, sandbox=${sandbox ? "bwrap" : "off"}, writes=${allowWrites ? "policy" : "blocked"})\n${fence(sanitized || "(no output)")}`,
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });

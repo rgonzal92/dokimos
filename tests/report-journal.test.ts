@@ -2893,5 +2893,5 @@ test("startCheck resolves configured context_markers and validates start overrid
   });
   expect(() =>
     startRun(db, "r2", { ...start, start_check: { context_markers: { region: "North" } } }, root),
-  ).toThrow(/Configure region in \[start_check\.context_markers\]/);
+  ).toThrow(/Configure each context marker in \[start_check\.context_markers\]/);
 });

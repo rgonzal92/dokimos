@@ -1,11 +1,12 @@
+import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { sanitizeDiagnostic } from "../src/core/sanitize.ts";
-import { buildTestPolicy, runIsolatedTests } from "../src/surface/test-runner.ts";
+import { runIsolatedTests } from "../src/surface/test-runner.ts";
 import { ticket } from "../src/surface/ticket.ts";
 
 test("sanitizeDiagnostic preserves stack traces and GraphQL/assertion errors while masking secrets, PII, and home paths", () => {
@@ -94,7 +95,7 @@ test("allowed read works, unauthorized host and DELETE are blocked, env stripped
   try {
     const result = await runIsolatedTests(["hostile.test.mjs", "--timeout", "15"], root);
     expect(result.ok, result.output).toBe(true);
-    expect(result.output).toContain("run-tests PASS (writes=blocked)");
+    expect(result.output).toContain("run-tests PASS (runner=node, sandbox=off, writes=blocked)");
     expect(result.output).not.toContain(leakedSecret);
     expect(result.output).not.toContain("user@example.test");
     expect(approvedGets).toBe(1);
@@ -105,7 +106,46 @@ test("allowed read works, unauthorized host and DELETE are blocked, env stripped
     else process.env[envKey] = priorSecret;
   }
 
-  expect(() => buildTestPolicy(root, true)).toThrow(/trusted workspace/);
+  await expect(runIsolatedTests(["hostile.test.mjs", "--allow-writes"], root)).rejects.toThrow(
+    /trusted workspace/,
+  );
+
+  mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
+  const fakePw = join(root, "node_modules/.bin/playwright");
+  writeFileSync(fakePw, "#!/bin/sh\nexit 0\n");
+  chmodSync(fakePw, 0o755);
+  writeFileSync(join(root, "smoke.spec.ts"), "export {};\n", { mode: 0o600 });
+
+  let seenCmd = "";
+  let seenArgs: string[] = [];
+  const pwRun = await runIsolatedTests(["smoke.spec.ts", "--sandbox"], root, {
+    run: async (cmd, args) => {
+      seenCmd = cmd;
+      seenArgs = args;
+      return { status: 0, output: "1 passed", timedOut: false };
+    },
+  });
+  expect(pwRun).toMatchObject({ ok: true, runner: "playwright" });
+  expect(seenCmd).toContain("bwrap");
+  expect(seenArgs).toContain(fakePw);
+  expect(seenArgs).toContain("--trace=off");
+  expect(seenArgs).toContain("--video=off");
+
+  const repoRoot = resolve(import.meta.dirname, "..");
+  for (const sub of ["run-tests", "trust", "readback", "records", "fact"]) {
+    const out = spawnSync(process.execPath, [join(repoRoot, "dist/guard.mjs")], {
+      cwd: repoRoot,
+      input: JSON.stringify({
+        tool_name: "Bash",
+        tool_input: {
+          command: `"${repoRoot}/scripts/dokimos" "/tmp/dokimos-data" "${repoRoot}" ${sub}`,
+        },
+      }),
+      encoding: "utf8",
+    });
+    expect(out.status).toBe(0);
+    expect(out.stdout).not.toContain('"permissionDecision":"allow"');
+  }
 });
 
 test("ticket --search executes read-only Jira JQL duplicate search and fences masked results", async () => {

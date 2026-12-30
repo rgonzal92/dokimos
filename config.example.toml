@@ -112,6 +112,6 @@ auth_timeout_seconds = 5
 # path = "/home"  # Page that shows them, base_url by default
 # account = ["#account", "Sandbox"]
 # role = ["#role", "Dispatcher"]
-# agency = ["#agency", "Staging"]  # Optional legacy tenant/Agency marker
+# agency = ["#agency", "Staging"]  # Optional legacy Agency marker
 # [start_check.context_markers]
 # environment = ["#env", "Staging"]  # Any custom visible marker (up to 8)

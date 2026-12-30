@@ -48,7 +48,7 @@ function runSearch(
     throw new Error("Use an integer --limit between 1 and 20.");
   return searchTickets(flags.target, jira, { limit, run: options.run });
 }
-type Options = Ports & { jira?: ReturnType<typeof loadConfig>["jira"] };
+type Options = Ports & { jira?: ReturnType<typeof loadConfig>["jira"]; workspace?: string };
 export async function ticket(args: string[], _input: string, options: Options = {}) {
   const flags = parse(args);
   const jira = options.jira ?? loadConfig(undefined, { safe: true }).jira;
@@ -62,7 +62,7 @@ export async function ticket(args: string[], _input: string, options: Options = 
       flags.done
     )
       return "Gap. Use attachment mode alone. No Jira access. Continue independent checks.";
-    return attachmentGap(flags, jira, options.run);
+    return attachmentGap({ ...flags, workspace: options.workspace ?? process.cwd() }, jira, options.run);
   }
   const key = ticketKey(flags.target, jira),
     number = flags.page ?? "1";

@@ -3,6 +3,9 @@ import { MAX_RUN } from "../files.ts";
 import { fence, fenceJson } from "../sanitize.ts";
 import { exceeded } from "../stability.ts";
 import { huntPage } from "./_hunt.ts";
+import { renderJiraComment } from "./_jira-comment.ts";
+import type { Evaluation } from "./_outcomes.ts";
+import { activity, sessionActivity } from "./_state.ts";
 import {
   advisoryEntries,
   applicationRevision,
@@ -13,10 +16,7 @@ import {
   priorFailures,
   type ReportCounts,
   type ReportSummary,
-  renderJiraComment,
-} from "./_jira-comment.ts";
-import type { Evaluation } from "./_outcomes.ts";
-import { activity, sessionActivity } from "./_state.ts";
+} from "./_summary.ts";
 import type { Entry, Observation, Session } from "./_types.ts";
 
 function coverage({ results, s: { start } }: Evaluation) {

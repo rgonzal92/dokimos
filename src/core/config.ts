@@ -392,6 +392,10 @@ function validateApp(app: App) {
     throw problem(hostsHint);
 }
 
+export function isProductionUrl(url: string) {
+  return /prod(?:uction)?(?:[^a-z]|$)/i.test(url);
+}
+
 export function signingIn(app: App, value: string) {
   const url = target(value);
   return !!url && matchesHost(address(url), app.auth_hosts);

@@ -152,3 +152,19 @@ A root-level `target_agency` names the expected visible selection for
 setup and login in either browser mode. It conveys no authority to switch
 or make changes. A conflict blocks verification. Keep the Start Check
 independent and verify the screen again after an approved switch.
+
+## Amendment on workspace write policy, owned cleanup, and version-cas (0.2.47)
+
+A trusted non-production Workspace (see ADR-0006 `workspaces.trust`) may declare
+`[policy].allow_writes` (`create`, `edit`, `save`, `cleanup_owned`) for
+non-shared browser runs on non-shared records. When `[standing_approval]` is
+also configured, its agency/scope and optional role checks still apply.
+`cleanup_owned` permits deleting only records tracked in the ledger's
+`created_records` table for the active run; non-owned deletes, sends, equipment
+commands, and shared settings still require personal approval in `effects.allow`.
+
+For shared staging settings, `protection: "version-cas"` generalizes the
+contract beyond On/Off display switches while retaining the staging check,
+monotonic version (`v{n}` to `v{n+1}`), operation/receipt CAS verification,
+and required `effects.allow` grant. Cleanups of owned records compare stored
+versions and leave concurrent external modifications intact.

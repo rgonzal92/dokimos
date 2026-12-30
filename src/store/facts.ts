@@ -65,33 +65,30 @@ export function queryFacts(
     build?: string;
     environment?: string;
     includeStale?: boolean;
+    limit?: number;
   } = {},
-): AppFact[] {
-  const clauses: string[] = [];
+): { facts: AppFact[]; truncated: boolean } {
+  const clauses: string[] = filter.includeStale ? [] : ["stale = 0"];
   const params: (string | number)[] = [];
-  if (!filter.includeStale) clauses.push("stale = 0");
-  if (filter.route_scope) {
-    clauses.push("route_scope = ?");
-    params.push(filter.route_scope);
-  }
-  if (filter.role) {
-    clauses.push("(role = '' OR role = ?)");
-    params.push(filter.role);
-  }
-  if (filter.build) {
-    clauses.push("(build = '' OR build = ?)");
-    params.push(filter.build);
-  }
-  if (filter.environment) {
-    clauses.push("(environment = '' OR environment = ?)");
-    params.push(filter.environment);
+  const filters: [string, string | undefined][] = [
+    ["route_scope = ?", filter.route_scope],
+    ["(role = '' OR role = ?)", filter.role],
+    ["(build = '' OR build = ?)", filter.build],
+    ["(environment = '' OR environment = ?)", filter.environment],
+  ];
+  for (const [sql, val] of filters) {
+    if (!val) continue;
+    clauses.push(sql);
+    params.push(val);
   }
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-  return db
+  const cap = Math.min(Math.max(1, filter.limit ?? 50), 200);
+  const rows = db
     .prepare<(string | number)[], AppFact>(
-      `SELECT * FROM app_facts ${where} ORDER BY verified_ms DESC, fact_id ASC LIMIT 50`,
+      `SELECT * FROM app_facts ${where} ORDER BY verified_ms DESC, fact_id ASC LIMIT ?`,
     )
-    .all(...params);
+    .all(...params, cap + 1);
+  return { facts: rows.slice(0, cap), truncated: rows.length > cap };
 }
 
 export function invalidateFact(db: Database, factId: string): number {
@@ -102,13 +99,14 @@ export function invalidateFactsByFiles(db: Database, fileHashes: ReadonlyMap<str
   return write(db, () => {
     const active = db
       .prepare<[], { fact_id: string; source_ref: string; file_hash: string }>(
-        "SELECT fact_id, source_ref, file_hash FROM app_facts WHERE stale = 0 AND source_ref != ''",
+        "SELECT fact_id, source_ref, file_hash FROM app_facts WHERE stale = 0 AND source_ref != '' LIMIT 5000",
       )
       .all();
     const mark = db.prepare("UPDATE app_facts SET stale = 1 WHERE fact_id = ?");
     let count = 0;
     for (const row of active) {
-      const current = fileHashes.get(row.source_ref);
+      const fileRef = row.source_ref.replace(/:\d+$/, "");
+      const current = fileHashes.get(fileRef);
       if (current === undefined || (row.file_hash && current !== row.file_hash)) {
         mark.run(row.fact_id);
         count++;
