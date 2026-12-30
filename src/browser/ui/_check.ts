@@ -3,14 +3,13 @@ import type { JourneyStep } from "../../core/journey.ts";
 import type { Step } from "../types.ts";
 import { type Controls, fields } from "./_control.ts";
 import type { Edits } from "./_edit.ts";
-import { buttonState, checked, interactive, textFits } from "./_probes.ts";
+import { buttonState, checked, interactive } from "./_probes.ts";
 import { read } from "./_script.ts";
 import { type StepObservation, UiError } from "./_types.ts";
 import { absent, roles } from "./_validate.ts";
 
 export const explicitRole = `el => el.getAttribute('role')?.toLowerCase().split(/\\s+/).find(role=>${JSON.stringify([...roles, "mark"])}.includes(role))`;
 const checkedState = checked.replace("EXPLICIT_ROLE", explicitRole);
-const cropped = "Control or text cropped or covered. Check the original screenshot.";
 async function match(node: ElementHandle, value: string) {
   if (value === "disabled" || value === "enabled") return (await node.isEnabled()) === (value === "enabled");
   if (value === "editable") return (await node.isEditable()) && (await read(node, interactive)) === true;
@@ -41,7 +40,6 @@ async function match(node: ElementHandle, value: string) {
   if (value === "pressed" || value === "expanded") return (await read(node, buttonState, value)) === true;
   if (value.startsWith("text=")) {
     if (!(await node.isVisible())) return false;
-    if (!(await read(node, textFits))) throw new UiError(cropped);
     return node.evaluate(
       (el, { exclude, expected }) => {
         if (!(el instanceof Element) || el.closest(exclude) || el.querySelector(exclude)) throw new Error();

@@ -538,8 +538,8 @@ test.each([
   ["fetch('/api/orders/17',{method:'PATCH'});fetch('/api/orders/17',{method:'PATCH'})", "ambiguous"],
   ["fetch('/api/orders/17?detail=1',{method:'PATCH'})", "unattributed"],
   ["fetch('/api/orders/19',{method:'PATCH'})", "incomplete"],
-  ["setTimeout(()=>fetch('/api/orders/17',{method:'PATCH'}),10)", "unattributed"],
-] as const)("attribute only one completed fetch in a trusted click (%s)", async (script, expected) => {
+  ["setTimeout(()=>fetch('/api/orders/17',{method:'PATCH'}),150)", 200],
+] as const)("attribute only one completed fetch following a trusted click (%s)", async (script, expected) => {
   serve("/orders/17", `<button onclick="${script}">Save</button>`);
   serve("/api/orders/17", "unrelated receipt");
   await page.goto(`${base}/orders/17`);

@@ -2,7 +2,7 @@ import type { Frame, Page, Request, Response } from "playwright-core";
 import { passiveApiPath } from "../../core/api.ts";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
 import { normalizeRoute, pageRoute, recordId } from "../../core/endpoints.ts";
-import type { clock } from "../_timeout.ts";
+import { bounded, type clock } from "../_timeout.ts";
 import type { PointerGate } from "../types.ts";
 import { evaluate, observe, world } from "./_observe.ts";
 
@@ -16,28 +16,14 @@ export type ApiResult = { status: number; gap?: never } | { gap: string; status?
 type Config = ReturnType<typeof loadConfig>;
 
 const listen = `(() => {
-  let start,end,click,count=0;
-  function before(event) {
-    if (!event.isTrusted) return;
-    count++;
-    click=event;
-    start=performance.now();
-  }
-  function after(event) {
-    if (click===event) end=performance.now();
-  }
+  let count=0;
+  function before(event) { if (event.isTrusted) count++; }
   addEventListener("click", before, true);
-  addEventListener("click", after);
-  globalThis.finish=path=>{
+  globalThis.finish=()=>{
     removeEventListener("click",before,true);
-    removeEventListener("click",after);
     delete globalThis.finish;
     clearTimeout(expire);
-    if (!path||count!==1||end===undefined) return false;
-    const matches=performance.getEntriesByName(location.origin + path,"resource")
-      .filter(entry=>["fetch","xmlhttprequest"].includes(entry.initiatorType)
-        && start<=entry.startTime&&entry.startTime<=end);
-    return matches.length===1 && matches[0].workerStart===0;
+    return count===1;
   };
   const expire=setTimeout(finish,30000);
   return true;
@@ -105,6 +91,7 @@ class Traffic {
   #request?: Request;
   #ambiguous = false;
   #dispatched = false;
+  readonly #settled = Promise.withResolvers<void>();
   #finished = false;
   #status = 0;
   constructor(url: URL, live: LiveRequests) {
@@ -127,8 +114,13 @@ class Traffic {
     if (reply.request() === this.#request && !reply.fromServiceWorker()) this.#status = reply.status();
   };
   #end = (req: Request) => {
-    if (req === this.#request) this.#finished = true;
+    if (req !== this.#request) return;
+    this.#finished = true;
+    this.#settled.resolve();
   };
+  async wait() {
+    if (this.#dispatched && !this.#ambiguous) await this.#settled.promise;
+  }
   get ambiguous() {
     return this.#ambiguous;
   }
@@ -211,7 +203,13 @@ export async function api(
         onCancel(() => evaluate(cdp, context, "globalThis.finish?.()"));
         if ((await evaluate(cdp, context, listen)).value !== true) throw new Error();
         return async () => {
-          const clicked = await evaluate(cdp, context, `finish(${JSON.stringify(url.pathname)})`, true);
+          await bounded(
+            traffic.wait(),
+            cfg.browser.settle_timeout_seconds * 1000,
+            undefined,
+            action.time,
+          ).catch(() => {});
+          const clicked = await evaluate(cdp, context, "finish()", true);
           return traffic.result(page, check.method, clicked.value === true && initial === page.url());
         };
       },

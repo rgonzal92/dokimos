@@ -18,7 +18,7 @@ import { check, precheck } from "./_check.ts";
 import { Controls } from "./_control.ts";
 import { Guard } from "./_guard.ts";
 import { address, destination, navigate } from "./_navigate.ts";
-import { Checkpoint } from "./_paint.ts";
+import { Checkpoint } from "./_proof.ts";
 import { evaluate } from "./_script.ts";
 export class View {
   readonly #cfg: Config;

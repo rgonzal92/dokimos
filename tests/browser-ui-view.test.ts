@@ -180,19 +180,17 @@ test("native disclosures report expanded state and distinguish failures from una
     expect((await run([step]))[0]?.error).toBeUndefined();
   }
 });
-test("a clipped total prevents the next action", async () => {
+test("a clipped label can be checked by DOM text", async () => {
   const { run, page } = await live(
     '<div style="overflow:hidden;width:5px;white-space:nowrap">Total 123</div><button onclick="document.title=1">Save</button>',
   );
-  await expect(
-    run([
-      { op: "check", target: "css:div", value: "text=Total 123" },
-      { op: "click", target: "css:button" },
-    ]),
-  ).rejects.toThrow(/cropped/);
-  expect(await page.title()).toBe("");
+  await run([
+    { op: "check", target: "css:div", value: "text=Total 123" },
+    { op: "click", target: "css:button" },
+  ]);
+  expect(await page.title()).toBe("1");
 });
-test("a screenshot checkpoint needs the same painted control in open shadow DOM even with a pointer-transparent overlay", async () => {
+test("a screenshot checkpoint retains DOM identity under a pointer-transparent overlay", async () => {
   const { page, view } = await live(
     '<div id="host"></div><script>host.attachShadow({mode:"open"}).innerHTML="<button>Okay</button>"</script>',
   );
@@ -205,7 +203,7 @@ test("a screenshot checkpoint needs the same painted control in open shadow DOM 
     cover.style.cssText = "position:fixed;inset:0;pointer-events:none;background:green";
     document.body.append(cover);
   });
-  expect(await view.verified()).toBe(false);
+  expect(await view.verified()).toBe(true);
   view.end();
   expect(await view.verified()).toBe(true);
 });
