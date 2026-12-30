@@ -6,7 +6,7 @@ import { reusableIntent } from "./_bounds.ts";
 import { write } from "./db.ts";
 
 type Owned = { owner?: number; handler?: string };
-export type SourceSeeds = {
+type SourceSeeds = {
   frames?: ReadonlyMap<number, string>;
   controls?: readonly (Locator & Owned)[];
   components?: readonly { owner: number; control: Locator }[];

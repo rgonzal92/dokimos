@@ -5,11 +5,9 @@ import {
   codeSymbol,
   effect,
   finding,
-  hasUnknown,
   locator,
   mapQuery,
   outcome,
-  packageImport,
   qualify,
   reset,
   settingKey,
@@ -40,8 +38,6 @@ test("unresolved conditions are distinguished from nullish coalescing", () => {
     when: "x ?? y",
   });
   expect(settingKey(read)).toBe("sessionStorage:refresh");
-  expect(hasUnknown(read)).toBe(false);
-  expect(hasUnknown({ ...read, when: "?" })).toBe(true);
   expect(settingKey({ ...read, subject: "?" })).toBe("");
 });
 test("tool requests are strict and retain their default limits", () => {
@@ -62,8 +58,6 @@ test("legacy symbol data retains field offsets, dependency bindings and empty co
   expect(symbol.control_rules[0]).toEqual([0, 1, [12], "text", "form"]);
   expect(symbol.effects[0]?.storage).toBe("");
   expect(symbol.controls).toEqual([]);
-  expect(packageImport("react#useEffect")).toBe(true);
-  expect(packageImport("@/orders#save")).toBe(false);
 });
 test("a browser response without an observation cannot imply success", () => {
   expect(parse(outcome, {}).result).toBeNull();

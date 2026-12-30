@@ -68,7 +68,6 @@ test.each(["record", "record struct"])(
         kind: "input",
         name: "Booking",
         line: 1,
-        parameters: ["Id", "Tag"],
         refs: [["enum", "Speed"]],
         rules: [
           ["Qty", "GreaterThan", "1"],
@@ -157,7 +156,9 @@ test("authorization and nested refusal conditions stay with each method and all 
     "tentative authorization call AuthorizeItem",
     "tentative authorization call CheckPermission",
   ]);
-  for (const api of symbols.filter((s) => s.kind === "api" && s.category !== "GET")) {
+  const writes = symbols.filter((s) => s.kind === "api" && s.category !== "GET");
+  expect(writes).toHaveLength(2);
+  for (const api of writes) {
     expect(api.rules).toEqual([["access", "authorize", 'Policy="Admin"']]);
     expect(api.refs).toEqual(
       expect.arrayContaining([

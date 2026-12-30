@@ -638,8 +638,10 @@ test.each([
     await page.goto(`${base}/scan`);
     const result = await monitor.scan(check);
     expect(result.gap).toBe(gap);
-    if (result.scope === "#panel > dialog")
+    if ("frames" in check && gap === "") {
+      expect(result.scope).toBe("#panel > dialog");
       expect(result.rules.find((row) => row.rule === "button-name")?.outcome).toBe("violation");
+    }
   },
 );
 const child = "<iframe id=child src='/child'></iframe>";

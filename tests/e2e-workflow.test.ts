@@ -172,13 +172,13 @@ test("debrief reads only the shipped source and cannot run commands", () => {
 
 test("plans keep glossary names, all coverage fields and the shared discovery limits", () => {
   const terms = [...read("GLOSSARY.md").matchAll(/\*\*([^*]+)\*\*/g)]
-    .map((hit) => hit[1] ?? "")
+    .map((hit) => (hit[1] ?? "").replace(/\s+/g, " "))
     .filter((name) => name.includes(" ") && name !== "Unconfirmed Case");
   expect(terms).toEqual(
     expect.arrayContaining(["Existing Tests", "Live Effect", "Outside-Browser Check", "Risk Priority"]),
   );
   for (const term of terms) {
-    const pattern = new RegExp(`\\b${term.replace(/[^\w -]/g, "\\RegExp.escape(term)")}s?\\b`, "ig");
+    const pattern = new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}s?\\b`, "ig");
     for (const [file, text] of Object.entries(guides))
       for (const hit of text.matchAll(pattern)) expect(hit[0].startsWith(term), file).toBe(true);
   }

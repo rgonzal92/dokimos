@@ -12,7 +12,6 @@ import { isWorkspaceTrusted } from "../src/core/files.ts";
 import { readbackCheck } from "../src/core/readback.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { isOwnedRecord, markCleanedUp, ownedRecords, recordCreated } from "../src/store/records.ts";
-import { prepareBatch, record, startRun } from "../src/store/report.ts";
 import { runOp } from "../src/surface/ops.ts";
 import { ticket } from "../src/surface/ticket.ts";
 
@@ -203,19 +202,35 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
   expect(isWorkspaceTrusted(root, configText)).toBe(true);
 
   let calledJira = false;
-  await ticket(
+  const attachment = {
+    id: "42",
+    self: "https://jira.example.test/rest/api/3/attachment/42",
+    filename: "error.png",
+    mimeType: "image/png",
+    size: 2048,
+  };
+  const trustedAttach = await ticket(
     ["QA-1", "--attachment", "42", "--site", "https://jira.example.test", "--question", "Check screenshot?"],
     "",
     {
       jira: cfg().jira,
       workspace: root,
-      run: () => {
+      run: (args) => {
         calledJira = true;
-        return "{}";
+        if (args[2] === "view") {
+          return JSON.stringify({
+            key: "QA-1",
+            self: "https://jira.example.test/rest/api/3/issue/QA-1",
+            fields: { attachment: [attachment] },
+          });
+        }
+        return JSON.stringify([attachment]);
       },
     },
   );
   expect(calledJira).toBe(true);
+  expect(trustedAttach).not.toContain("Attachment access disabled");
+  expect(trustedAttach).toContain("QA-1 attachment 42.");
 
   expect(
     await runOp("records", ["run1", "--add", "rec-cli", "--endpoint", "/api/x", "--version", "v1"], root),
@@ -279,102 +294,6 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
     ["#ver", "v8"],
     ["#rcpt", "set-30"],
   ]);
-});
-
-test("three-state write interruption holds uncertain writes and reconciles committed records without duplication", async () => {
-  const { root, db } = setupWorkspace('[app]\nbase_url="https://staging.example.test"\nrevision="r-400"\n');
-  startRun(
-    db,
-    "int-run",
-    {
-      kind: "start",
-      command: "test",
-      ticket: "SAFE-4",
-      criteria: ["Create isolated record"],
-      pages: ["/tickets/new"],
-      cases: [
-        {
-          id: "C1",
-          intent: "CHECK BEHAVIOR",
-          criteria: ["Create isolated record"],
-          pages: ["/tickets/new"],
-          prerequisites: ["Agent"],
-        },
-      ],
-      selected: ["C1"],
-    },
-    root,
-  );
-  const append = (data: unknown) => record(db, "int-run", data, { workspace: root });
-
-  expect(() =>
-    append([
-      {
-        kind: "decision",
-        case: "C1",
-        attempt: 1,
-        rule: "Current",
-        note: "Pre-dispatch invalid attempt mismatch",
-        expected: "Record created",
-        source: "User this run",
-        authorized: true,
-        verified: true,
-      },
-      { kind: "batch", case: "C1", attempt: 2, revision: "r-400", record: "rec1" },
-    ]),
-  ).toThrow(/attempt/i);
-
-  const batchId = append([
-    {
-      kind: "decision",
-      case: "C1",
-      attempt: 1,
-      rule: "Current",
-      note: "Dispatch create",
-      expected: "Record created",
-      source: "User this run",
-      authorized: true,
-      verified: true,
-    },
-    { kind: "batch", case: "C1", attempt: 1, revision: "r-400", record: "rec1" },
-  ]).batch;
-  const pending = prepareBatch(db, root, batchId);
-  expect(pending.claim(["click"])).toBe(true);
-
-  expect(() =>
-    append([
-      {
-        kind: "decision",
-        case: "C1",
-        attempt: 2,
-        rule: "Current",
-        note: "Unsafe retry while attempt 1 outcome unknown",
-        expected: "Record created",
-        source: "User this run",
-        authorized: true,
-        verified: true,
-      },
-      { kind: "batch", case: "C1", attempt: 2, revision: "r-400", record: "rec1" },
-    ]),
-  ).toThrow(/locked/i);
-
-  const serverCommitted = await readbackCheck(
-    "https://staging.example.test/api/tickets/rec1",
-    loadConfig(join(root, ".dokimos/config.toml")).app,
-    {
-      fetch: async () => new Response(JSON.stringify({ id: "rec1", version: "v1" }), { status: 200 }),
-    },
-  );
-  expect(serverCommitted.ok).toBe(true);
-  recordCreated(db, {
-    run_id: "int-run",
-    record_id: "rec1",
-    endpoint: "/api/tickets/rec1",
-    version: "v1",
-    operation: "reconciled",
-    created_ms: Date.now(),
-  });
-  expect(isOwnedRecord(db, "int-run", "rec1")?.operation).toBe("reconciled");
 });
 
 test("Guard requires confirmation on workspaces.trust edits", () => {

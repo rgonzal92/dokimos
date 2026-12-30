@@ -113,7 +113,7 @@ export function impactData(map: Lookup, target: string) {
     paths: gaps(map, reverse.nodes),
   };
 }
-export type Impact = ReturnType<typeof impactData>;
+type Impact = ReturnType<typeof impactData>;
 
 function controlText({
   strategy,

@@ -2,7 +2,7 @@ import { allowed, type loadConfig, signInUrl } from "./config.ts";
 import { evidenceText } from "./sanitize.ts";
 
 type App = ReturnType<typeof loadConfig>["app"];
-export type ReadbackOptions = {
+type ReadbackOptions = {
   method?: "GET" | "HEAD";
   headers?: Record<string, string>;
   timeoutMs?: number;
@@ -10,7 +10,7 @@ export type ReadbackOptions = {
   expectedContext?: string;
   fetch?: typeof globalThis.fetch;
 };
-export type ReadbackResult = {
+type ReadbackResult = {
   ok: boolean;
   status: number;
   url: string;

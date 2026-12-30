@@ -164,25 +164,10 @@ export function foldSpaces(text: string) {
     .trim();
 }
 
-export function specText(text: string, literals?: readonly string[]) {
+export function specText(text: string) {
   const local = /(?:^|[\s=("'])(?:~|[A-Za-z]:|\.\.?)?\/[^/\s]+\//;
-  if (isPrivate(text) || (literals ?? [text]).some((value) => local.test(value))) return "[withheld]";
-  return mask(literals === undefined ? foldSpaces(text) : text);
-}
-
-type Formatter = (text: string) => string;
-export function eachText(value: unknown, change: Formatter, fields: Record<string, Formatter> = {}): unknown {
-  if (typeof value === "string") return change(value);
-  if (Array.isArray(value)) return value.map((item) => eachText(item, change, fields));
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => {
-        const transform = Object.hasOwn(fields, key) ? (fields[key] ?? change) : change;
-        return [key, eachText(item, transform, fields)];
-      }),
-    );
-  }
-  return value;
+  if (isPrivate(text) || local.test(text)) return "[withheld]";
+  return mask(foldSpaces(text));
 }
 
 export function printable(value: string) {

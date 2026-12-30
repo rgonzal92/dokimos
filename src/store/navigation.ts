@@ -1,4 +1,4 @@
-import { complete, pageBounds, reusableIntent, rowLimit } from "./_bounds.ts";
+import { pageBounds, reusableIntent } from "./_bounds.ts";
 import { addLocator, controlHints, discardUnused, frameHint, linkedLocator } from "./_seeds.ts";
 
 export { existingTests, replaceSourceSeeds } from "./_seeds.ts";
@@ -28,7 +28,7 @@ export function pageWriter(db: Database) {
   };
 }
 
-export function ensurePage(db: Database, pattern: string) {
+function ensurePage(db: Database, pattern: string) {
   return pageWriter(db)(pattern);
 }
 
@@ -44,7 +44,7 @@ function learnRouteSample(db: Database, page: number, url: string, now = Date.no
      ORDER BY updated_ms DESC,sample_path LIMIT 2)`).run(page, page);
 }
 
-export function listRouteSamples(db: Database, route: string, limit = 2) {
+function listRouteSamples(db: Database, route: string, limit = 2) {
   pageBounds(limit);
   return db
     .prepare<[string, number], string>(`SELECT sample_path FROM route_samples JOIN pages USING(page_id)
@@ -179,15 +179,6 @@ export function intentNames(db: Database, page: number) {
     .all(page);
 }
 
-export function listLocators(db: Database, page: number) {
-  const rows = db
-    .prepare<[number], Locator>(
-      `${selectLocator} WHERE page_id=? AND p.${reusableIntent} ORDER BY hit_count DESC,p.intent LIMIT ${rowLimit + 1}`,
-    )
-    .all(page);
-  return complete(rows.map(normalized));
-}
-
 export function pageFrame(db: Database, page: number) {
   if (!page) return "";
   return (
@@ -208,24 +199,16 @@ export function isSource(db: Database, control: Locator) {
   );
 }
 
-function saveLocator(
-  db: Database,
-  control: Locator,
-  time: number,
-  hits = 0,
-  healed = false,
-  regressed = false,
-) {
+function saveLocator(db: Database, control: Locator, time: number, hits = 0, healed = false) {
   const same = isDeepStrictEqual(getLocator(db, control.page_id, control.intent), control);
   const { locator_id = 0, owner_node_id = null } = linkedLocator(db, control) ?? {};
   db.prepare(`INSERT INTO page_locators
      (page_id,intent,locator_id,area,frame_chain,updated_ms,hit_count,heal_count,a11y_regressed)
-     VALUES (@page_id,@intent,@locator,@area,@frame_chain,@time,@hits,@healed,@regressed)
+     VALUES (@page_id,@intent,@locator,@area,@frame_chain,@time,@hits,@healed,0)
      ON CONFLICT(page_id,intent) DO UPDATE SET
        locator_id=excluded.locator_id,area=excluded.area,frame_chain=excluded.frame_chain,
        handler=CASE WHEN @same THEN handler END,updated_ms=excluded.updated_ms,
-       hit_count=hit_count+excluded.hit_count,heal_count=heal_count+excluded.heal_count,
-       a11y_regressed=max(a11y_regressed,excluded.a11y_regressed)`).run({
+       hit_count=hit_count+excluded.hit_count,heal_count=heal_count+excluded.heal_count`).run({
     ...control,
     area: control.area ?? null,
     locator: same ? locator_id : addLocator(db, control, owner_node_id),
@@ -233,7 +216,6 @@ function saveLocator(
     hits,
     same: Number(same),
     healed: Number(healed),
-    regressed: Number(regressed),
   });
   if (!same) discardUnused(db, locator_id);
 }
@@ -258,12 +240,11 @@ export function canSave(db: Database, anchor: Locator, cached: Locator | null, p
   if (old.area) return old.area === anchor.area;
   return !anchor.area || !!cached || isSource(db, old) || compatible(old, anchor);
 }
-export function commitLocator(
+function commitLocator(
   db: Database,
   anchor: Locator | null,
   cached: Locator | null,
   frame?: [number, string],
-  now = Date.now,
 ) {
   return browserWrite(
     db,
@@ -275,7 +256,7 @@ export function commitLocator(
       if (!anchor) return [null, null] as const;
       const reused = cached && !isSource(db, cached);
       const healed = !!reused && !compatible(cached, anchor);
-      saveLocator(db, anchor, now(), reused ? 1 : 0, healed);
+      saveLocator(db, anchor, Date.now(), reused ? 1 : 0, healed);
       adopt(db, anchor);
       return [healed ? "healed" : reused ? "reused" : "stored", anchor.intent] as const;
     },
@@ -328,7 +309,7 @@ export function rememberEvidence(db: Database, location: Visit, anchor: Locator)
   return learnAt(db, location, (page) => saveEvidence(db, { ...anchor, page_id: page }) || null);
 }
 
-export function saveEvidence(db: Database, anchor: Locator, now = Date.now): boolean {
+function saveEvidence(db: Database, anchor: Locator): boolean {
   return browserWrite(
     db,
     () => {
@@ -339,7 +320,7 @@ export function saveEvidence(db: Database, anchor: Locator, now = Date.now): boo
         if (!anchor.area || previous.area) return isDeepStrictEqual(previous, anchor);
         if (!compatible(previous, anchor)) return false;
       }
-      saveLocator(db, anchor, now());
+      saveLocator(db, anchor, Date.now());
       return true;
     },
     () => false,
@@ -384,13 +365,6 @@ export function markRegressed(db: Database, control: Locator) {
     },
     100,
   );
-}
-
-export function recordHeal(db: Database, control: Locator, regressed = false, now = Date.now) {
-  write(db, () => {
-    saveLocator(db, control, now(), 0, true, regressed);
-    adopt(db, control);
-  });
 }
 
 export function pageHints(db: Database, page: number, route: string, frame: string, baseUrl = "", limit = 0) {

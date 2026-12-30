@@ -114,14 +114,6 @@ export class Monitor {
   readonly #frames = new Set<Frame>();
   readonly #documents = new Set<Request>();
   #owned = new WeakSet<Request>();
-  get activity() {
-    return (
-      this.#busy ||
-      !!this.pendingDialogs ||
-      [...this.#active.values()].some((item) => item.fetch) ||
-      Object.values(this.#events.counts).some(Boolean)
-    );
-  }
   #spare({ traffic }: State) {
     return traffic.quiet || (!this.#required && this.#polls.repeats(traffic));
   }

@@ -1,7 +1,7 @@
 import type { Database } from "better-sqlite3";
 import { write } from "./db.ts";
 
-export type CreatedRecord = {
+type CreatedRecord = {
   run_id: string;
   record_id: string;
   endpoint: string;

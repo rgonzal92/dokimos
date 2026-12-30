@@ -55,9 +55,10 @@ function definition(node: DefinitionNode, offset: number) {
   if (node.kind === Kind.OPERATION_DEFINITION || node.kind === Kind.FRAGMENT_DEFINITION) {
     const op = node.kind === Kind.OPERATION_DEFINITION;
     const item = symbol(op ? "operation" : "fragment", node.name?.value ?? `anonymous_${at}`, at);
+    const spreads: string[] = [];
     visit(node, {
       FragmentSpread(spread) {
-        item.spreads.push(spread.name.value);
+        spreads.push(spread.name.value);
       },
     });
     if (op) {
@@ -71,7 +72,7 @@ function definition(node: DefinitionNode, offset: number) {
       item.category = root;
       for (const field of selected(node.selectionSet)) item.refs.push(["resolver", field]);
     }
-    for (const name of item.spreads) item.refs.push(["fragment", name]);
+    for (const name of spreads) item.refs.push(["fragment", name]);
     return item;
   }
   return schema(node, at);
@@ -141,7 +142,6 @@ function template(node: ts.Node, checker: ts.TypeChecker) {
 function annotate(results: CodeSymbol[], node: ts.Node, value: ts.Node, fragments: string[]) {
   for (const item of results) {
     item.owner = String(line(value));
-    item.fragments = fragments;
     if (fragments.includes("?")) issue(item, "unsupported fragment interpolation");
     if (ts.isVariableDeclaration(node.parent)) item.aliases.push(node.parent.name.getText());
   }
@@ -168,7 +168,6 @@ export function client(node: ts.CallExpression, scope: Scope) {
   }
   const arg = node.arguments[0] && unwrap(node.arguments[0]);
   if (!arg || ts.isObjectLiteralExpression(arg) || ts.isFunctionLike(arg)) return;
-  owner.clients.push([line(node), called]);
   if (ts.isStringLiteralLike(arg) || ts.isTaggedTemplateExpression(arg)) return;
   if (!ts.isIdentifier(arg) && !ts.isPropertyAccessExpression(arg))
     return issue(owner, "computed operation document");

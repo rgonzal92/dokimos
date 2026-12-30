@@ -24,7 +24,7 @@ const numbered = /^[0-9]+\s+/;
 const owner =
   "xpath=ancestor-or-self::*[self::button or self::a or self::input or self::select or self::textarea or @role][1]";
 type Detail = { role: string; name: string };
-export type Located = {
+type Located = {
   element: Locator;
   cached: Saved | null;
   chain: string | null;

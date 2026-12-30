@@ -2,7 +2,6 @@ import { expect, test } from "vitest";
 import {
   capLines,
   clean,
-  eachText,
   fence,
   fenceJson,
   foldSpaces,
@@ -113,11 +112,6 @@ test("keep spacing inside quoted input and withhold assertions about local paths
   expect(quotedParts('enter “a b” then "c"')).toEqual(["enter ", "“a b”", " then ", '"c"', ""]);
   expect(specText("  order   total  ")).toBe("order total");
   expect(specText('read "/home/example/orders"')).toBe("[withheld]");
-  expect(specText("expect text", ["/var/tmp/test"])).toBe("[withheld]");
-  expect(eachText({ steps: [steps], name: "  Name   " }, foldSpaces, { name: (value) => value })).toEqual({
-    steps: [foldSpaces(steps)],
-    name: "  Name   ",
-  });
 });
 
 test("mask the entire secret after an invisible separator or an unfinished quote", () => {

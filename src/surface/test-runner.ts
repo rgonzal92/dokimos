@@ -9,7 +9,7 @@ import { isWorkspaceTrusted } from "../core/files.ts";
 import { bubblewrap } from "../core/sandbox.ts";
 import { fence, sanitizeDiagnostic } from "../core/sanitize.ts";
 
-export type IsolationPolicy = {
+type IsolationPolicy = {
   base_origin: string;
   allowed_hosts: string[];
   auth_hosts: string[];
@@ -24,7 +24,7 @@ type ChildRunner = (
   env: Record<string, string>,
   timeoutMs: number,
 ) => Promise<ChildOutcome>;
-export type TestRunnerDeps = { run?: ChildRunner };
+type TestRunnerDeps = { run?: ChildRunner };
 
 const SAFE_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "NODE_ENV"] as const;
 const preloadScript = [

@@ -18,7 +18,7 @@ export function label(n: Node) {
   return shown(n.name);
 }
 
-export type Reach = { nodes: Node[]; paths: Map<number, Node[]>; edges: Edge[] };
+type Reach = { nodes: Node[]; paths: Map<number, Node[]>; edges: Edge[] };
 export type Hit = Page & { root?: Node; reason: string; path: Node[]; shared?: boolean };
 
 export function walk(map: Lookup, roots: Node[], depth = 128): Reach {

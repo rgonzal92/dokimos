@@ -391,11 +391,10 @@ class SavedMap {
     return [...ids].flatMap((id) => this.#nodes.get(id) ?? []);
   }
 
-  edges(front: Node[], back = false) {
-    const key = back ? "dst" : "src";
+  edges(front: Node[]) {
     const rows = this.#db
       .prepare<[string, number], Edge>(
-        `SELECT src,dst,kind FROM code_edges WHERE ${key} IN (SELECT value FROM json_each(?)) LIMIT ?`,
+        "SELECT src,dst,kind FROM code_edges WHERE src IN (SELECT value FROM json_each(?)) LIMIT ?",
       )
       .all(JSON.stringify(front.map((n) => n.id)), this.#links + 1);
     if (rows.length > this.#links) {

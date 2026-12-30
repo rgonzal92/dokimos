@@ -172,7 +172,7 @@ function standing(cfg: Config, { live }: Preparation, effect: Effect) {
   );
 }
 type OwnedCheck = (runId: string, recordId: string) => boolean;
-type GrantKind = "standing" | "policy" | "goal";
+type GrantKind = "standing" | "policy";
 function grantToken(kind: GrantKind, digest: string) {
   return `${kind} ${digest}`;
 }
@@ -216,7 +216,6 @@ export function authorizer(workspace: string, config: () => Config, owned?: Owne
 export class Approvals {
   readonly #workspace: string;
   readonly #config: () => Config;
-  readonly #goals = new Set<string>();
   readonly #history: () => Prior[];
   readonly #owned?: OwnedCheck;
   constructor(
@@ -243,22 +242,6 @@ export class Approvals {
       live,
       effect,
     ]);
-  }
-  key(p: Preparation, effect: Effect) {
-    const cfg = this.#config();
-    validate(p, cfg);
-    return this.#key(p, effect, cfg);
-  }
-  approveGoal(p: Preparation, effect: Effect) {
-    const { prepare: c } = p.live;
-    if (c.shared || c.restore || c.designation !== "user" || !c.effects.includes(effect))
-      throw new ApprovalError("A separate personal approval is required.");
-    this.#goals.add(this.key(p, effect));
-  }
-  requireGoal(p: Preparation, effect: Effect) {
-    const digest = this.key(p, effect);
-    if (!this.#goals.has(digest)) throw new ApprovalError("Personal approval required for this goal.");
-    return grantToken("goal", digest);
   }
   #historyAllowsStanding(p: Preparation, cfg: Config) {
     const { prepare: c } = p.live;
@@ -287,9 +270,6 @@ export class Approvals {
     }
     if (!found && c.restore) throw new ApprovalError("No verified change to restore.");
     return routine;
-  }
-  end() {
-    this.#goals.clear();
   }
   appliesTo(url: string) {
     const base = new URL(this.#config().app.base_url);

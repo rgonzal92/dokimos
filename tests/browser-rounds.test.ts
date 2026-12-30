@@ -11,7 +11,7 @@ import { personalStorage } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { readPng } from "../src/core/png.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
-import { ensurePage, getLocator } from "../src/store/navigation.ts";
+import { getLocator, pageId, pageWriter } from "../src/store/navigation.ts";
 import { evaluateRun, finishRun, planBatch, readRun, record, startRun } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
 
@@ -82,7 +82,7 @@ beforeEach(async () => {
     mode: 0o700,
   });
   const map = connectMap(join(workspace, ".dokimos/map.db"));
-  ensurePage(map, "/items");
+  pageWriter(map)("/items");
   map.close();
   db = connectLedger(join(workspace, ".dokimos/ledger.db"));
   const { criteria, pages, id } = item;
@@ -295,7 +295,7 @@ test("unexpected wording is dismissed and locks the record, and no answer is lef
   ]);
   const map = connectMap(join(workspace, ".dokimos/map.db"));
   try {
-    expect(getLocator(map, ensurePage(map, "/items"), "remove")).toBeUndefined();
+    expect(getLocator(map, pageId(map, "/items"), "remove")).toBeUndefined();
   } finally {
     map.close();
   }

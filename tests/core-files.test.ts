@@ -30,7 +30,6 @@ import {
   openAt,
   peerCredentials,
   pidfdOpen,
-  unlock,
   writeProcessFilter,
 } from "../src/core/linux.ts";
 import { bwrapCommand } from "../src/core/sandbox.ts";
@@ -66,18 +65,19 @@ test("read a bounded regular file without following any link", () => {
 });
 
 test("a held workspace lock rejects competing writers immediately", () => {
-  const held = openDirectory(home);
+  let held: number | null = openDirectory(home);
   const contender = openDirectory(home);
   try {
     flock(held, { shared: true });
     expect(() => flock(contender, { nonblocking: true })).toThrow(/EAGAIN/);
-    unlock(held);
+    closeSync(held);
+    held = null;
     flock(contender, { nonblocking: true });
     const fd = openAt(contender, "state", constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY);
     closeSync(fd);
     expect(statSync(join(home, "state")).mode & 0o777).toBe(0o600);
   } finally {
-    closeSync(held);
+    if (held !== null) closeSync(held);
     closeSync(contender);
   }
 });

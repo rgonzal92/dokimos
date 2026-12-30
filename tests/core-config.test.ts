@@ -9,7 +9,6 @@ import {
   InvalidApplicationRevision,
   loadConfig,
   signInUrl,
-  signingIn,
 } from "../src/core/config.ts";
 
 let workspace: string;
@@ -106,7 +105,7 @@ test("sign-in and application origins stay separate, including implied default p
     expect(allowed(target, url), url).toBe(false);
     expect(signInUrl(target, url)).toBe(false);
   }
-  expect(signingIn(target, "https://login.example.test/")).toBe(true);
+  expect(signInUrl(target, "https://login.example.test/")).toBe(true);
   expect(signInUrl(target, "https://cdn.example.test/sign-in")).toBe(true);
   expect(signInUrl(target, "https://app.example.test/?next=/login")).toBe(false);
   expect(allowed(target, "https://cdn.example.test/", true)).toBe(false);

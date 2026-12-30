@@ -22,7 +22,6 @@ function input(field: string, binding: string, node: ts.Node): Input {
     line: line(node),
     target: "",
     prop: "",
-    parent: "",
     state: "",
     producer: "",
     call_line: 0,
@@ -133,7 +132,7 @@ function initial(value: ts.PropertyAccessExpression, checker: ts.TypeChecker) {
   }
   return calls.length === 1 ? calls[0] : undefined;
 }
-export function routeInputs(node: Opening, scope: Scope, parent: string) {
+export function routeInputs(node: Opening, scope: Scope) {
   const { checker, owner } = scope;
   for (const [prop, value] of properties(node)) {
     if (!ts.isIdentifier(value) && !ts.isPropertyAccessExpression(value)) continue;
@@ -145,7 +144,6 @@ export function routeInputs(node: Opening, scope: Scope, parent: string) {
       value,
     );
     if (ts.isPropertyAccessExpression(value)) source.state = value.expression.getText();
-    source.parent = parent;
     source.target = reference(node.tagName, checker);
     source.prop = prop;
     source.uncertain = overridden(node, prop);

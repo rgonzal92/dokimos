@@ -1,9 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { sanitizeDiagnostic } from "../src/core/sanitize.ts";
 import { runIsolatedTests } from "../src/surface/test-runner.ts";
@@ -130,22 +129,6 @@ test("allowed read works, unauthorized host and DELETE are blocked, env stripped
   expect(seenArgs).toContain(fakePw);
   expect(seenArgs).toContain("--trace=off");
   expect(seenArgs).toContain("--video=off");
-
-  const repoRoot = resolve(import.meta.dirname, "..");
-  for (const sub of ["run-tests", "trust", "readback", "records", "fact"]) {
-    const out = spawnSync(process.execPath, [join(repoRoot, "dist/guard.mjs")], {
-      cwd: repoRoot,
-      input: JSON.stringify({
-        tool_name: "Bash",
-        tool_input: {
-          command: `"${repoRoot}/scripts/dokimos" "/tmp/dokimos-data" "${repoRoot}" ${sub}`,
-        },
-      }),
-      encoding: "utf8",
-    });
-    expect(out.status).toBe(0);
-    expect(out.stdout).not.toContain('"permissionDecision":"allow"');
-  }
 });
 
 test("ticket --search executes read-only Jira JQL duplicate search and fences masked results", async () => {

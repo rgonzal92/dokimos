@@ -13,7 +13,7 @@ import { syncMap } from "../src/codemap/sync.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { connectMap } from "../src/store/db.ts";
-import { ensurePage } from "../src/store/navigation.ts";
+import { pageWriter } from "../src/store/navigation.ts";
 import { browserPath } from "./browser-path.ts";
 
 function project(shared: boolean, url: string) {
@@ -180,7 +180,7 @@ test("a browser-learned shell stays unmapped while a declared module reports its
     syncMap(path, [{ id: "ui", role: "frontend", root: repo }]);
     const db = connectMap(path);
     try {
-      ensurePage(db, "/portal/plans/day");
+      pageWriter(db)("/portal/plans/day");
     } finally {
       db.close();
     }

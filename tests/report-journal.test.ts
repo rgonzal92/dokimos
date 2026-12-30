@@ -935,7 +935,8 @@ test("a linked Finding stays OPEN until every affected Page passes one verificat
           id,
           ...common,
         );
-        expect(saved).toEqual(key || saved);
+        if (key) expect(saved).toBe(key);
+        else expect(saved).toMatch(/^[0-9a-f]{16}$/);
         key = saved;
       } else {
         const proof = await call("verify", key, "--run", run, ...common);
@@ -957,12 +958,12 @@ test("a shared setting is required and may not be replaced with an ordinary user
   expect(() => append([decision, batch])).toThrow(/shared/i);
   expect(readRun(db, "trial")).toHaveLength(1);
 });
-test("reject unsafe passive scopes and invalid snapshot IDs before admission", () => {
+test("reject unsafe passive API and accessibility scopes before admission", () => {
   const { db, root } = workspace();
   const begin = (overrides: object) =>
     startRun(db, "trial", { ...start, cases: [{ ...order, ...overrides }] }, root);
-  expect(() => begin({ api: { method: "POST", path: "/login", status: 200 } })).toThrow();
-  expect(() => begin({ accessibility: { region: "iframe[id]" } })).toThrow();
+  expect(() => begin({ api: { method: "POST", path: "/login", status: 200 } })).toThrow(/public API path/);
+  expect(() => begin({ accessibility: { region: "iframe[id]" } })).toThrow(/accessibility region/);
 });
 function white(root: string, run: string, width = 1) {
   const image = new PNG({ width, height: 1 });
@@ -1625,13 +1626,13 @@ import { existsSync, symlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { captureStep } from "../src/core/journey.ts";
 import { connectMap } from "../src/store/db.ts";
-import { commitLocator, ensurePage } from "../src/store/navigation.ts";
+import { pageWriter, rememberControl, visit } from "../src/store/navigation.ts";
 import { exportSpec } from "../src/surface/spec.ts";
 
 function control(root: string, name = "Submit") {
   const db = connectMap(join(root, ".dokimos/map.db"));
   const anchor = {
-    page_id: ensurePage(db, "/items"),
+    page_id: pageWriter(db)("/items"),
     intent: "submit",
     frame_chain: "#outer >> iframe[name=inner]",
     test_id: null,
@@ -1639,7 +1640,7 @@ function control(root: string, name = "Submit") {
     aria_name: name,
     stable_selector: null,
   };
-  commitLocator(db, anchor, null);
+  rememberControl(db, visit(db, "/items"), { anchor, cached: null })();
   db.close();
   return anchor;
 }

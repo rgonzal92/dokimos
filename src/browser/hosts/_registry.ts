@@ -28,7 +28,7 @@ export const identity = v.strictObject({
   build: text,
   protocol: v.literal(2),
 });
-export type Identity = v.InferOutput<typeof identity>;
+type Identity = v.InferOutput<typeof identity>;
 const record = v.strictObject({ identity, owner: processId, chrome: v.nullable(processId) });
 export type Entry = v.InferOutput<typeof record>;
 let build: string | undefined;

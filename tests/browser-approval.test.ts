@@ -62,31 +62,6 @@ test("staging approvals bind exact effects, role, Agency and current settings be
   settings(false, true);
   expect(() => grants.authorize(item)).toThrow(/staging/);
 });
-test("a live goal grants only its own action in this run, with no handoff to the next client or run", () => {
-  const read = settings(true);
-  const client = new Approvals(workspace, read);
-  client.approveGoal(item, "save");
-  expect(() => client.authorize(item)).toThrow(/personal/i);
-  expect(client.requireGoal(item, "save")).toMatch(/^goal /);
-  expect(() => new Approvals(workspace, read).requireGoal(item, "save")).toThrow(/personal approval/i);
-  for (const alter of [
-    (c: Preparation) => {
-      c.live.identity[1] = "Other";
-    },
-    (c: Preparation) => {
-      c.batch = "b.001122334455.later";
-    },
-    (c: Preparation) => {
-      c.live.prepare.effects = ["delete"];
-    },
-  ]) {
-    const changed = structuredClone(item);
-    alter(changed);
-    expect(() => client.requireGoal(changed, "save")).toThrow(/personal approval/i);
-  }
-  client.end();
-  expect(() => client.requireGoal(item, "save")).toThrow(/personal approval/i);
-});
 test("shared settings need a current personal grant, a version and a matching receipt", () => {
   const change = structuredClone(item);
   change.live.identity = ["#name", "Compact rows"];
@@ -103,11 +78,16 @@ test("shared settings need a current personal grant, a version and a matching re
     },
   });
   const grants = new Approvals(workspace, settings());
-  expect(() => grants.authorize(change)).toThrow(/personal approval/i);
+  let key = "";
+  try {
+    grants.authorize(change);
+  } catch (error) {
+    key = /([0-9a-f]{64})$/.exec(error instanceof Error ? error.message : "")?.[1] ?? "";
+  }
+  expect(key).toMatch(/^[0-9a-f]{64}$/);
   const directory = join(process.env.HOME ?? "", ".local/share/dokimos");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const path = join(directory, "effects.allow");
-  const key = grants.key(change, "save");
   writeFileSync(path, `${key}\n`, { mode: 0o600 });
   expect(grants.authorize(change)).toEqual({ save: key });
   const after = grants.markers(change, true);

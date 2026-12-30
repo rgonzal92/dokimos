@@ -36,14 +36,10 @@ export function openAt(dir: number, name: string, flags: number, mode = 0o600) {
 const lock = libc.func("int flock(int fd, int operation)");
 const LOCK_SH = 1,
   LOCK_EX = 2,
-  LOCK_NB = 4,
-  LOCK_UN = 8;
+  LOCK_NB = 4;
 
 export function flock(fd: number, options: { shared?: boolean; nonblocking?: boolean } = {}) {
   checked(lock(fd, (options.shared ? LOCK_SH : LOCK_EX) | (options.nonblocking ? LOCK_NB : 0)));
-}
-export function unlock(fd: number) {
-  checked(lock(fd, LOCK_UN));
 }
 
 const mkdir = libc.func("int mkdirat(int dirfd, const char *pathname, unsigned int mode)");

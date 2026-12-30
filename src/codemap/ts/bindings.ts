@@ -53,9 +53,7 @@ export function commonOwner(node: ts.Node): CodeSymbol | undefined {
   if (!key) return;
   const name = key[1] ?? "default";
   const item = symbol(/^[A-Z]/.test(name) ? "component" : "function", name, node.left);
-  item.exported = true;
   item.end_line = node.getSourceFile().getLineAndCharacterOfPosition(node.end).line + 1;
-  item.parameters = node.right.parameters.map((param) => param.name.getText());
   return item;
 }
 export function binding(node: ts.Node, scope: Scope) {

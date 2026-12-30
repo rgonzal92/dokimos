@@ -10,7 +10,7 @@ import { loadConfig } from "../src/core/config.ts";
 import { personalStorage } from "../src/core/files.ts";
 import { act } from "../src/core/models.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
-import { ensurePage } from "../src/store/navigation.ts";
+import { pageWriter } from "../src/store/navigation.ts";
 import { readRun, startRun } from "../src/store/report.ts";
 import { browserPath } from "./browser-path.ts";
 
@@ -38,7 +38,8 @@ export async function recordedRun(answer: RequestListener, { pages, settings = "
   const profile = profileId(loadConfig(file), workspace);
   mkdirSync(join(personalStorage(true), "profiles", profile), { recursive: true, mode: 0o700 });
   const map = connectMap(join(workspace, ".dokimos/map.db"));
-  for (const page of pages) ensurePage(map, page);
+  const writePage = pageWriter(map);
+  for (const page of pages) writePage(page);
   map.close();
   const db = connectLedger(join(workspace, ".dokimos/ledger.db"));
   const item = { id: "C1", intent: "CHECK BEHAVIOR", criteria: ["Shown"], pages, prerequisites: [] };

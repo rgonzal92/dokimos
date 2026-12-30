@@ -40,11 +40,8 @@ function local(node: ts.VariableDeclaration, scope: Scope) {
   return `${owner?.getText() ?? "anonymous"}.${node.name.getText()}`;
 }
 export function zodOwner(node: ts.Node, scope: Scope) {
-  if (ts.isExportAssignment(node) && object(unwrap(node.expression), scope)) {
-    const item = symbol("symbol", "default", node);
-    item.exported = true;
-    return item;
-  }
+  if (ts.isExportAssignment(node) && object(unwrap(node.expression), scope))
+    return symbol("symbol", "default", node);
   if (!ts.isVariableDeclaration(node) || !ts.isIdentifier(node.name) || !node.initializer) return;
   const z = object(unwrap(node.initializer), scope);
   if (!z) return;

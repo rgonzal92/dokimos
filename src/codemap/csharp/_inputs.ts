@@ -44,7 +44,6 @@ export function declaration(cls: SgNode) {
   const item = service ?? symbol(cls, "input", nameOf(cls));
   item.rules.push(...rules);
   item.refs.push(...refs);
-  item.parameters = positional.map(nameOf);
   return item;
 }
 
