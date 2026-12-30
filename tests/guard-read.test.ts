@@ -80,6 +80,15 @@ it.each([
   ["main.js", "allow"],
   ["App.jsx", "allow"],
   ["Orders.cs", "allow"],
+  ["api.py", "allow"],
+  ["server.go", "allow"],
+  ["Example.java", "allow"],
+  ["service.rb", "allow"],
+  ["Panel.vue", "allow"],
+  ["Panel.svelte", "allow"],
+  ["query-keys.ts", "allow"],
+  ["password-form.tsx", "allow"],
+  ["environment.ts", "allow"],
   ["schema.graphql", "allow"],
   ["query.gql", "allow"],
   [".env", ""],
@@ -187,6 +196,8 @@ it.each(["Grep", "Glob"])("limits %s to a verified directory tree", async (tool)
   const source = put(join(web, "src/Panel.tsx"));
   put(join(web, "docs/guide.md"));
   put(join(web, "routes.json"));
+  put(join(web, "src/api.py"));
+  put(join(web, "src/query-keys.ts"));
   put(join(web, "theme.scss"));
   const lookup = search(tool, workspace);
   expect(await lookup(web)).toBe("allow");
@@ -349,12 +360,12 @@ it("unsafe and malformed settings do not authorize reads", async () => {
     "[[repos]]\nroot = ' '",
     '[[repos]]\nroot = "a\\u0000b"',
     `x = ${"[".repeat(9000)}`,
-    `[[repos]]\nroot = '.'\n#${"x".repeat(65536)}`,
+    `[[repos]]\nroot = '.'\n#${"x".repeat(1_048_576)}`,
   ]) {
     writeFileSync(config, data);
     expect(await read(source, cwd)).toBe("");
   }
-  configure(cwd, ".");
+  writeFileSync(config, `[[repos]]\nroot = '.'\n#${"x".repeat(65_536)}`);
   expect(await read(source, cwd)).toBe("allow");
   chmodSync(config, 0);
   expect(await read(source, cwd)).toBe("");

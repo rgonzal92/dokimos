@@ -3,7 +3,7 @@ import { scanExpectation } from "../accessibility.ts";
 import { apiExpectation } from "../api.ts";
 import { knownId, safeMarkerSelector } from "../config.ts";
 import { interaction, snapshotId } from "../operations.ts";
-import { isPrivate, printable } from "../sanitize.ts";
+import { mask, printable } from "../sanitize.ts";
 import { checkDecision, confirmedExpectation, passiveBatch } from "./_evidence.ts";
 import type { ReadImage } from "./_grade.ts";
 import { outcome } from "./_outcomes.ts";
@@ -105,7 +105,7 @@ function prerequisites(live: Live) {
   requireAdmission(
     new Set(markers.map((m) => m[0])).size === markers.length &&
       markers.every(
-        ([k, v]) => safeMarkerSelector.test(k) && v.length <= 80 && printable(v) && !isPrivate(v),
+        ([k, v]) => safeMarkerSelector.test(k) && v.length <= 80 && printable(v) && mask(v) === v,
       ),
     "Use distinct, safe live markers.",
   );

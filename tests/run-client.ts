@@ -17,8 +17,11 @@ import { profileId } from "./browser-profile.ts";
 
 export type Input = v.InferInput<typeof act>;
 export const idOf = (text = "") => text.match(/snapshot=(s\d+)/)?.[1];
-type Setup = { pages: string[]; settings?: string; start?: Record<string, unknown> };
-export async function recordedRun(answer: RequestListener, { pages, settings = "", start = {} }: Setup) {
+type Setup = { pages: string[]; settings?: string; application?: string; start?: Record<string, unknown> };
+export async function recordedRun(
+  answer: RequestListener,
+  { pages, settings = "", application = "", start = {} }: Setup,
+) {
   const hits: string[] = [];
   const app = createServer((req, res) => {
     if (req.url !== "/favicon.ico") hits.push(req.url ?? "");
@@ -33,7 +36,7 @@ export async function recordedRun(answer: RequestListener, { pages, settings = "
   const file = join(workspace, ".dokimos/config.toml");
   writeFileSync(
     file,
-    `[app]\nbase_url="http://127.0.0.1:${address.port}"\n[browser]\nexecutable_path="${browserPath}"\n${settings}`,
+    `[app]\nbase_url="http://127.0.0.1:${address.port}"\n${application}\n[browser]\nexecutable_path="${browserPath}"\n${settings}`,
     { mode: 0o600 },
   );
   const profile = profileId(loadConfig(file), workspace);

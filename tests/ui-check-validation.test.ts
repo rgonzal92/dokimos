@@ -150,7 +150,12 @@ test.each([
     "textbox Account",
     "ACCT-8812",
   ],
-  ["sensitive label", `<input aria-label="API token" value="tok-554433">`, "textbox API token", "tok-554433"],
+  [
+    "data-pii input",
+    `<input data-pii aria-label="API token" value="tok-554433">`,
+    "textbox API token",
+    "tok-554433",
+  ],
 ])(
   "UI Check refuses validity probes on %s without leaking values",
   async (_kind, html, label, secret) => {

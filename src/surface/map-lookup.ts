@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import * as v from "valibot";
 import { buildHash } from "../core/build.ts";
-import { mapQuery, sourceExtension } from "../core/models.ts";
+import { mapQuery } from "../core/models.ts";
 import { dossier, publicInventory } from "../core/plan/index.ts";
 import { evidenceText, fence, fenceJson, printable } from "../core/sanitize.ts";
 import { type Reply, type Runner, readAsync, runReader } from "../store/read-process.ts";
@@ -122,7 +122,9 @@ export function contextTarget(q: { target: string | null; details?: boolean }) {
   const value = q.target ?? "";
   if (value.startsWith("/")) return validRoute(value);
   const file =
-    sourceExtension.test(value) && value.split(/[:/]/).every((part) => part && part !== "." && part !== "..");
+    /^(?:[\w.-]+:)?[\p{L}\p{M}\p{N}_. /-]+$/u.test(value) &&
+    /[:/.]/.test(value) &&
+    value.split(/[:/]/).every((part) => part && part !== "." && part !== "..");
   const symbol = value.split(".").every((part) => /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(part));
   return !q.details && (file || symbol);
 }

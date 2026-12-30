@@ -4,7 +4,6 @@ import { closeSync, fstatSync, lstatSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { openDirectory, openRegular, readBounded, readRegular } from "../core/files.ts";
-import { sourceExtension } from "../core/models.ts";
 import { isPrivate, mask } from "../core/sanitize.ts";
 import type { Repo, Warning } from "../store/codemap/types.ts";
 
@@ -296,5 +295,5 @@ export function changedFiles(root: string, base: string) {
     ".",
   );
   if (names === null) return null;
-  return names.split("\0").filter((path) => path && safeInput(path) && sourceExtension.test(path));
+  return names.split("\0").filter((path) => path && safeInput(path));
 }

@@ -1,10 +1,9 @@
 import type { Locator, Page } from "playwright-core";
-import { safeMarkerSelector } from "../core/config.ts";
+import { pageLabel, safeMarkerSelector } from "../core/config.ts";
 import { matchesCasePage, type RouteMapping } from "../core/endpoints.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import { interaction } from "../core/operations.ts";
 import type { Batch, Decision, Live } from "../core/report/index.ts";
-import { isPrivate } from "../core/sanitize.ts";
 import type { Stability } from "../core/stability.ts";
 import type { Capture } from "../store/report-images.ts";
 import { ApprovalError, type Approvals, type Preparation } from "./approval.ts";
@@ -76,7 +75,7 @@ async function verify(
 }
 export async function matching(root: Locator, markers: Marker[], row = false) {
   ensure(markers.length <= 20 && new Set(markers.map((m) => m[0])).size === markers.length);
-  for (const [, label] of markers) ensure(/^[\w .:/-]{1,80}$/.test(label) && !isPrivate(label));
+  for (const [, label] of markers) ensure(pageLabel(label));
   return root.evaluate(
     (root, { markers, row }) => {
       const field = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]";
@@ -156,8 +155,7 @@ async function readSharedVersion(
     observed &&
       observed !== before &&
       (!shared.after_version || observed === shared.after_version) &&
-      /^[\w .:/-]{1,80}$/.test(observed) &&
-      !isPrivate(observed),
+      pageLabel(observed),
   );
   return observed;
 }

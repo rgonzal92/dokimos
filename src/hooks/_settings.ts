@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parse } from "smol-toml";
 import { record } from "./_policy.ts";
 
-const maxSettings = 65_536;
+const maxSettings = 1_048_576;
 
 export function settings(cwd: string): Record<string, unknown> {
   try {

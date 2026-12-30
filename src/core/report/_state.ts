@@ -161,7 +161,8 @@ export function exact(s: State, key: Key) {
     a && !a.assessment && !a.fault ? `${a.decision.case} attempt ${a.decision.attempt} is still open. ` : "";
   requireAdmission(matches, `${open}Match the active case and attempt.`);
   requireAdmission(a.epoch === s.deployments.length, "Deployment changed. Record a fresh decision first.");
-  requireAdmission(!a.assessment && !a.fault, "The attempt already ended. Do not replay.");
+  if (a.assessment || a.fault)
+    throw new AdmissionStop("The attempt already ended. Check report RUN. Never replay.");
   return a;
 }
 function preparation(b: Batch, d: Decision) {

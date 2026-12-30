@@ -128,10 +128,7 @@ export function sourceLocator(
     .replace(/[^\p{L}\p{N}_]+/gu, "_")
     .replace(/^_+|_+$/g, "");
   const intent = SHORT_REF.test(id) ? `control_${id}` : id;
-  if (
-    !intent ||
-    [intent, testId, role, name, selector, chain].some((s) => s.length > 300 || isPrivate(s) || mask(s) !== s)
-  )
+  if (!intent || [intent, testId, role, name, selector, chain].some((s) => s.length > 300 || mask(s) !== s))
     return null;
   if (role === "button" && /^\d+\s+/.test(name.trim()) && !testId && !selector) return null;
   return {

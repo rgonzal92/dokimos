@@ -118,7 +118,6 @@ test("recorded runs surface specific admission refusals and keep a safe fallback
 
 test("child routes allow read-only checks and back while blocking writes, and frame_routes map module to shell", async () => {
   const settings = [
-    'allowed_hosts = ["module.example.test"]',
     "[map]",
     "[[map.frame_routes]]",
     'origin = "https://module.example.test"',
@@ -130,6 +129,7 @@ test("child routes allow read-only checks and back while blocking writes, and fr
     (_, res) => void res.writeHead(200, { "content-type": "text/html" }).end("<button>Detail</button>"),
     {
       pages: ["/module/items"],
+      application: 'allowed_hosts = ["module.example.test"]',
       settings,
       start: {
         pages: ["/module/items"],

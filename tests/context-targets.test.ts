@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { beforeAll, expect, test } from "vitest";
+import { changedFiles } from "../src/codemap/changes.ts";
 import { savedPlan } from "../src/store/plans.ts";
 
 let cwd: string, base: string;
@@ -79,6 +80,13 @@ function ticket(fields: object) {
   writeFileSync(join(cwd, "issue.txt"), JSON.stringify(fields));
   return inventory("QA-1", "--paste", "@issue.txt");
 }
+test("diff discovery includes source in unsupported languages", () => {
+  const root = join(cwd, "ui");
+  writeFileSync(join(root, "server.py"), "print('Ready')\n");
+  execFileSync("git", ["add", "server.py"], { cwd: root });
+  expect(changedFiles(root, base)).toContain("server.py");
+});
+
 test.each([
   ["direct file", ["ui:src/orders/Index.tsx"], ["/orders"]],
   ["multi-repository diff", ["--diff"], ["/orders", "/history"]],

@@ -105,16 +105,15 @@ test("shared settings use opaque version-cas with non-staging headings and match
   if (change.live.prepare.shared) change.live.prepare.shared.receipt = ["#receipt", "apply"];
   expect(() => grants.authorize(change)).toThrow(/shared/);
 });
-test("word-bounded target filters allow harmless Payroll and Accessories while blocking Role and Admin", () => {
+test("policy may approve ordinary staging targets regardless of their wording", () => {
   const grants = new Approvals(workspace, settings());
-  const payroll = structuredClone(item);
-  payroll.live.ready = ["h1", "Payroll Accessories"];
-  payroll.live.identity = [".order", "Payroll Item"];
-  expect(grants.authorize(payroll).save).toMatch(/^policy /);
-
-  const restricted = structuredClone(item);
-  restricted.live.identity = [".order", "Admin Role"];
-  expect(() => grants.authorize(restricted)).toThrow(/Restricted/);
+  const target = structuredClone(item);
+  target.live.ready = ["h1", "Global Shipping Policy"];
+  target.live.identity = [".order", "Shared Grant Application"];
+  target.live.role = ["#role", "Manager"];
+  target.live.route = "/admin/roles";
+  expect(grants.authorize(target).save).toMatch(/^policy /);
+  expect(() => new Approvals(workspace, settings(false, true)).authorize(target)).toThrow(/staging/);
 });
 test("a restore must reverse a verified change in the same run and cannot inherit personal approval", () => {
   const config = settings();

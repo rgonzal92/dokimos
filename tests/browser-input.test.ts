@@ -14,12 +14,12 @@ const paired = (attributes = "") => `
 document.addEventListener('keydown',e=>fetch('/key-'+e.target.id))
 document.addEventListener('input',e=>fetch('/input-'+e.target.id))
 </script>`;
-async function site(html: string, frame = "") {
+async function site(html: string, frame = "", settings = "") {
   const run = await recordedRun(
     (req, res) => {
       res.writeHead(200, { "content-type": "text/html" }).end(req.url === "/frame" ? frame : html);
     },
-    { pages: ["/items"] },
+    { pages: ["/items"], settings },
   );
   const opened = await run.send(
     await run.reset(),
@@ -222,6 +222,31 @@ test("a field retains a bare key through check and wait, and submits the intende
   ]);
   expect(result).toMatchObject({ ok: true, steps_completed: 4 });
   expect(hits).toEqual(["/items", "/input-town", "/key-town", "/submit"]);
+});
+
+test("standard autocomplete supports retention, validity, and named absence checks", async () => {
+  const { send } = await site(
+    "<input aria-label=Town autocomplete=street-address required><textarea></textarea>",
+  );
+  const result = await send([
+    { ...fill, value: "1234567" },
+    { op: "check", target: town, value: "retained" },
+    { op: "check", target: town, value: "valid" },
+    { op: "check", target: "text:Missing marker", value: "hidden" },
+  ]);
+  expect(result).toMatchObject({ ok: true, steps_completed: 4 });
+});
+
+test.each([
+  "<input id=probe type=password>",
+  "<input id=probe autocomplete=cc-number>",
+  "<section data-pii><input id=probe></section>",
+  "<section class=private-field><input id=probe></section>",
+])("validity checks keep protected fields unavailable in %s", async (html) => {
+  const { send } = await site(html, "", 'mask_selectors=[".private-field"]');
+  const result = await send([{ op: "check", target: "css:#probe", value: "valid" }]);
+  expect(result.ok).toBe(false);
+  expect(result.error).toContain("non-sensitive form field");
 });
 
 test.each(["Tab", "Shift+Tab"])("a targeted %s may leave a native selection", async (key) => {

@@ -193,11 +193,12 @@ test("a batch recorded without plan waits for the Start Check", async () => {
 test("start names only a configured role or Agency, and never the account", async () => {
   const { db, workspace } = await site(bar());
   const [opening] = readRun(db, "trial");
+  let attempt = 0;
   const start = (start_check: Record<string, string>) =>
-    startRun(db, "other", { ...opening, start_check }, workspace);
+    startRun(db, `other-${++attempt}`, { ...opening, start_check }, workspace);
   expect(() => start({ account: "Jane Doe" })).toThrow(/Invalid report fields/);
-  expect(() => start({ role: "Gérant" })).toThrow(/plain visible text/);
-  expect(() => start({ role: "Viewer 1234567" })).toThrow(/plain visible text/);
+  expect(() => start({ role: "Gérant" })).not.toThrow();
+  expect(() => start({ role: "Viewer 1234567" })).not.toThrow();
   writeFileSync(
     join(workspace, ".dokimos/config.toml"),
     '[app]\nbase_url="http://127.0.0.1:1"\n[start_check]\nrole=["#role","Viewer"]\n',

@@ -4,14 +4,15 @@ import { append, expand, Paths, protectedRoot } from "./_paths.ts";
 import { record } from "./_policy.ts";
 import { settings } from "./_settings.ts";
 
-const source = /.+\.(?:tsx?|jsx?|cs|graphql|gql|html|s?css|json|md)$/;
+const source =
+  /.+\.(?:[cm]?[jt]sx?|cs|fsx?|vb|pyi?|go|java|kt[s]?|scala|rb|php|vue|svelte|astro|sql|ya?ml|graphql|gql|html|s?css|less|jsonc?|toml|mdx?|rs|swift|c|h|cpp|hpp|cc|hh|cxx|zig|lua|exs?|erl|hrl|clj[cs]?|dart|sh|bash|zsh|ps1|pl|pm|r|jl|hs|ml[i]?|nim|sol|proto|xml|tf)$/i;
 const camel = /(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/g;
 const privateNames = [
-  /\/\.|secret|credential|passw|passphrase|passcode|token|private|environment|dotenv/,
-  /\/(?:appsettings[^/]*|local\.settings|launchsettings)\.json(?:\/|$)/,
+  /\/\.|secret|credential|passw(?!ord-form\.)|passphrase|passcode|token|private|dotenv/,
+  /\/(?:environment\.[^/]+\.[jt]s|(?:appsettings[^/]*|local\.settings|launchsettings)\.json)(?:\/|$)/,
   /key(?:store|file|chain|ring|pair|vault)|(?:api|access|auth|signing|encryption|master|ssh|rsa)-?key/,
   /(?<![a-z])(?:env|creds?|id[-_](?:rsa|dsa|ecdsa|ed25519))(?![a-z])|\.allow(?![a-z])/,
-  /(?<![a-z])(?!(?:mon|hot|tur|don|on)keys?(?![a-z]))[a-z]*keys?(?![a-z]|-(?:code|board|down|up|press|event|frame|bind|stroke|pad|map))/,
+  /\/(?:keys?|(?:priv|jwt|license|client|host|prod)-?keys?)(?:[./]|$)/,
 ];
 const folders = new Set(["src", "hooks", "skills", "docs", "scripts"]);
 const files = new Set(["GLOSSARY.md", ".claude-plugin/plugin.json", "scripts/check-env"]);

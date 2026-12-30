@@ -107,7 +107,8 @@ test("withhold unsafe IDs, route patterns and source controls", () => {
     aria_name: "7 Days",
   });
   expect(sourceLocator("", "button", "3 Pending", "")).toBeNull();
-  expect(sourceLocator("token", "button", "View", "")).toBeNull();
+  expect(sourceLocator("token", "button", "View", "")).toMatchObject({ test_id: "token" });
+  expect(sourceLocator("", "button", "token=secret-example", "")).toBeNull();
 });
 
 test("keep spacing inside quoted input and withhold assertions about local paths", () => {

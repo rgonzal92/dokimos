@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "vitest";
@@ -15,11 +23,9 @@ test("the shipped launcher advertises the same build in a Node-only path with no
     data = join(temp, "plugin data");
   mkdirSync(work);
   symlinkSync(process.execPath, join(temp, "node"));
-  for (const name of ["git", "npm"])
-    symlinkSync(
-      execFileSync("/bin/sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim(),
-      join(temp, name),
-    );
+  writeFileSync(join(temp, "npm"), '#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = --version ]\n', { mode: 0o700 });
+  const git = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  symlinkSync(git, join(temp, "git"));
   const run = (args: string[], input = "") =>
     execFileSync(resolve("scripts/dokimos"), [data, work, ...args], {
       input,
