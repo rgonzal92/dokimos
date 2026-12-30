@@ -30,9 +30,9 @@ to direct glab commands.
 
 When an opening version lookup fails, ordinary checks can grade on
 evidence at an unrecorded revision, with a visible Deployment Gap.
-User-confirmed versions can replace missing component versions. VERIFY FIX,
-General QA build pinning, and Live Effect approval retain their own
-requirements. See [ADR-0016](0016-derive-reports-from-case-evidence.md).
+User-confirmed versions can replace missing component versions. VERIFY FIX
+and Live Effect approval retain their own requirements.
+See [ADR-0016](0016-derive-reports-from-case-evidence.md).
 
 We kept the local glab sign-in so the runner needs no Workspace credential
 store. Source Map, Git history and successful pipeline status alone cannot
@@ -67,7 +67,7 @@ older journals keep their original verdicts. The Run Report shows
 A fix claim must identify the deployed build. Keep the revision and
 correction requirements for VERIFY FIX, superseding a FAIL and verifying
 a Finding. A failure without a known revision cannot serve as the baseline
-for verification. General QA build pinning and action approvals still apply.
+for verification. Action approvals still apply.
 
 ## Client isolation in 0.2.3
 

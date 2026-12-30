@@ -217,28 +217,24 @@ with the Workspace settings. Dokimos runs it on the first page of a run and
 records the result. It grants no approval. _Avoid_: login check, identity check
 
 **Prerequisite**: A condition that must hold before a Test Case can run, such as
-a role, Agency, flag, data or earlier state. Unobserved values stay unknown.
+a role, scope, flag, data or earlier state. Unobserved values stay unknown.
 _Avoid_: precondition, setup step
 
 **Designated Test Record**: A record identified for testing by the user or
-by an agreed selection rule within an **Agency**. Designation alone grants
-no permission for a **Live Effect**.
+by an agreed selection rule within the application's context. Designation alone
+grants no permission for a **Live Effect**.
 
 **Candidate Rule**: A Constraint from the Source Map on a matched Page, offered
-in the Context Packet as a possible acceptance criterion. Code alone stays
-an Advisory lead on ticket tests. A corroborating rule can support an
-Inferred Expectation. A Candidate Rule never counts as a Requirement.
+in the Context Packet as an Advisory lead for a ticket test.
 _Avoid_: suggested criterion, derived requirement
 
 **Unconfirmed Case**: A **Test Case** whose suggested expectation has a stated
-basis and awaits user confirmation unless the ticket run verifies an
-**Inferred Expectation**. Confirmation establishes the expectation for
-this run only. PASS or FAIL still requires current **Case Evidence**.
+basis and awaits user confirmation. Confirmation establishes the expectation
+for this run only. PASS or FAIL still requires current **Case Evidence**.
 
-**Inferred Expectation** (**Ticket + Code**): An expectation stated in the
-verified ticket description or comments and corroborated by a current
-Source Map rule or reviewed source line. Its citations travel together.
-It grants no approval. A Workspace can require manual confirmation instead.
+**Inferred Expectation** (**Ticket + Code**): A historical expectation that
+can appear in imported reports. New tests use verified Jira criteria or an
+explicit user expectation.
 
 **Stale Case**: A saved **Test Case** whose expected result no
 longer matches the applicable rule. A change in wording alone leaves the
@@ -317,12 +313,8 @@ the **Prerequisites**, intermediate checkpoints and destination checks.
 **Frame Chain**:
 The ordered selectors for the frames between the page and a control.
 
-**Counted Control**: A button whose label holds a changing count, such as "3
-Pending", matched structurally by a stable `data-testid` or `#id` with an area
-outside a list row. _Avoid_: numbered button
-
 **Info-only Check**: A Snapshot call with only `info_only=true`. It reports the
-build, capabilities, configured browser mode, Standing Approval, current time
+build, capabilities, configured browser mode, write policy, current time
 with its UTC offset and page state without touching the page. `profile=owned`
 means this connection holds the configured Saved Profile lock.
 
@@ -347,8 +339,8 @@ operation. Subscriptions and operations listed in `background_operations`
 are exempt even when GraphQL is required. Otherwise the monitor can also skip
 waiting for a recognized poll. Its unfinished work gets a separate background
 count, while observed failures and unreadable replies still need review.
-On a non-redirect HTTP 401, Dokimos verifies whether sign-in expired before
-ending the browser session.
+On an unexpected HTTP 401 for the top-level document, Dokimos verifies whether
+sign-in expired. A subresource 401 is recorded in passive diagnostics.
 
 ## Safety and approval
 
