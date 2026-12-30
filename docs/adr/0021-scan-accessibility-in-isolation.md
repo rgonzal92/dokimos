@@ -1,5 +1,7 @@
 # 21. Scan accessibility in an isolated browser context
 
+> Current scoped scans pin the selected DOM root and return bounded observations. Whole-document visual state comparison was retired.
+
 Status: Accepted for the first automated checks (#446)
 
 Use a pinned local copy of axe-core 4.14.1. Execute verified source in a

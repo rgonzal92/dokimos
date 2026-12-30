@@ -1,5 +1,7 @@
 # 5. Let a Standing Approval cover routine staging changes
 
+> Current routine approval uses the workspace write policy and its trust receipt. The standing approval setting below is historical. Non-policy effects still require explicit personal authorization.
+
 Status: Accepted
 
 ## Decision

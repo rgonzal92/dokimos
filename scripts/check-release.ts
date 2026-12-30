@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { measure, workingFiles } from "./measure.ts";
-import { compare, parts, read, readVersion, versions } from "./release.ts";
+import { compare, read, readVersion, versions } from "./release.ts";
 
 const SHIPPED = [
   ".claude-plugin",
@@ -14,9 +14,6 @@ const SHIPPED = [
   "dist",
   "package.json",
   "package-lock.json",
-  "lib",
-  "uv.lock",
-  "pyproject.toml",
 ];
 const assets = [
   "dist/guard.mjs",
@@ -35,30 +32,17 @@ function commit(value: string) {
   } catch {}
   throw Error("Cannot resolve commit");
 }
-function tree(rev: string, candidate: boolean) {
+function tree(rev: string) {
   const files = new Map<string, string>();
   const text = git("ls-tree", "-rz", "--full-tree", rev);
-  const linkTarget = "lib/dokimos/config.example.toml";
-  let linked = false;
   for (const entry of text.split("\0").filter(Boolean)) {
     const tab = entry.indexOf("\t"),
       path = entry.slice(tab + 1),
       [mode, type, oid] = entry.slice(0, tab).split(" ");
-    if (
-      !candidate &&
-      mode === "120000" &&
-      path === "config.example.toml" &&
-      oid &&
-      execFileSync("git", ["cat-file", "blob", oid], { ...opts, encoding: "utf8" }) === linkTarget
-    ) {
-      linked = true;
-      continue;
-    }
     if (!oid || type !== "blob" || !["100644", "100755"].includes(mode ?? ""))
       throw Error("Expected regular files in release");
     files.set(path, oid);
   }
-  if (linked && !files.has(linkTarget)) throw Error("Missing historical settings template");
   return files;
 }
 function contents(files: Map<string, string>) {
@@ -78,13 +62,8 @@ function contents(files: Map<string, string>) {
   }
   return values;
 }
-function legacy(path: string) {
-  return path.endsWith(".py") || path === "pyproject.toml" || path === "uv.lock";
-}
 function revision(ref: string, candidate: boolean) {
-  const files = tree(ref, candidate);
-  const node = files.has("package.json");
-  if (candidate && [...files.keys()].some(legacy)) throw Error("Remove legacy runtime files");
+  const files = tree(ref);
   const source = new Map<string, string>();
   for (const [name, oid] of files) {
     if (
@@ -100,11 +79,6 @@ function revision(ref: string, candidate: boolean) {
     if (text === undefined) throw Error(`Incomplete release, missing ${name}`);
     return text;
   };
-  if (!node && !candidate) {
-    const version = JSON.parse(at(".claude-plugin/plugin.json")).version;
-    parts(version);
-    return { version, total: 0 };
-  }
   for (const asset of assets) if (!files.has(asset)) throw Error("Missing Guard bundle or grammar");
   const inventory = JSON.parse(at("src/core/inventory.json"));
   if (!Array.isArray(inventory) || inventory.some((item) => typeof item !== "string" || !files.has(item)))

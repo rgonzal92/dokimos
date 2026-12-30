@@ -180,7 +180,7 @@ function deploy(round: number, reuse: boolean) {
   return evidence;
 }
 
-assert.equal(process.versions.node.split(".")[0], "24");
+assert(Number(process.versions.node.split(".")[0]) >= 24);
 const rounds = Number(process.argv[2] ?? 5);
 assert(Number.isSafeInteger(rounds) && rounds >= 5);
 const cwd = process.cwd();

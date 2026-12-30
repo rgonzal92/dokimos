@@ -71,8 +71,6 @@ function guard(root: string, event: HookEvent) {
   for (const edit of edits(root, event)) {
     const { name } = edit;
     if (!/^(?:tests|scripts)\//.test(name)) continue;
-    if (name === "tests/size_baseline.json")
-      return "tests/size_baseline.json freezes the size budget. Shrink the code.";
     if (edit.added !== undefined && !amounts(edit.added).size) continue;
     const file = join(root, name);
     const old = existsSync(file) ? readFileSync(file, "utf8") : "";

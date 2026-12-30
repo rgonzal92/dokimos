@@ -9,11 +9,9 @@ Terms marked *planned* describe agreed behavior that is not yet available.
 ## Source Map and code evidence
 
 **Workspace**: The local Git working folder that holds Dokimos settings and private
-data under `.dokimos/`. _Avoid_: workspace for the area chosen inside the
-application (that is an Agency).
+data under `.dokimos/`. The tenant or organization chosen inside the application is the scope.
 
-**Target Agency** is the expected visible Agency during setup or login. Naming
-it grants no permission to switch, save, create or edit.
+**Target scope** is the expected visible organization or tenant during setup or login. Its name grants no permission.
 
 **Page**: A screen identified by a route pattern. Several record URLs can share
 one page. Routes that differ only in the name given to a required, unrestricted
@@ -37,8 +35,7 @@ pattern, used as its example link.
 constraints and links across its source files. _Avoid_: codemap (except the
 module name), index, saved map
 
-**Ledger database**: The private SQLite file `.dokimos/ledger.db` for Evidence Declarations,
-Test Plans, run history and Findings. Rebuilding the Source Map leaves these
+**Ledger database**: The private SQLite file `.dokimos/ledger.db` for Test Plans, run history, Findings and learned application facts. Rebuilding the Source Map leaves these
 records intact. The Coverage Ledger is the part that records one plan.
 
 **Import receipt** records which earlier Workspace data was checked and
@@ -64,22 +61,14 @@ ticket words to Pages. _Avoid_: copy, string
 address, such as `rest:PUT /api/orders/{param}` or `gql:Mutation.cancelOrder`.
 Every caller links to it and it links to the one server method that handles
 it. The name comes from source. It proves neither deployment nor a live call.
-_Avoid_: contract alone (that is an Evidence Declaration), endpoint
+Use API Contract for source-derived server addresses.
 
-**Evidence Declaration**: A Workspace-scoped local record anchored to a source
-file in the Source Map. `.dokimos/config.toml` currently accepts `requirement`
-declarations, enabled when the Workspace is trusted. _Avoid_: knowledge input,
-knowledge record (outside the CLI command name)
+**Requirement**: An expected result confirmed by the user or supplied by a
+verified ticket criterion. Code and saved observations can guide discovery.
 
-**Requirement**: An **Evidence Declaration** of a documented rule that the user
-approved personally for a specific scope. An applicable **Requirement**, a
-**Trusted Jira Criterion** or a direct user rule can establish the expected
-result for PASS or FAIL. _Avoid_: criterion, expected
-
-**General QA Requirement**: A **Requirement** for rendering, interaction
-stability, save persistence or withholding raw exceptions. One personal
-review covers the named **Pages** in one application under a specific role,
-build and set of **Prerequisites**. It supplies only that expectation.
+**Cached observation**: A learned application fact scoped to a route,
+environment, build and role where known. A source edit can invalidate it.
+An observation supplies context and grants no write permission.
 
 **Stability Check** measures one explicitly selected Render or Interact
 action. It sums unexpected layout shifts during that action and counts
@@ -95,16 +84,8 @@ can supply text. Verify once at run start and refresh only on request.
 Copies supply no trust. No criterion grants **Case Intent** or permission
 for a **Live Effect**.
 
-**Setting** and **Contract**: Evidence Declarations in which a setting
-definition or a documented contract asserts a relationship. They need no
-approval, cannot prove a live value and can never become Requirements.
-
-**Observation**: An Evidence Declaration of one personally reviewed historical
-example on a named build.
-
-**Code Lead**: An Evidence Declaration (config value `link`) pinning a possible
-technical relationship to indexed code. It supports a consistency check only,
-never a verdict. _Avoid_: technical lead, unverified lead, link
+**Code Lead**: Source evidence of a possible relationship or behavior.
+Inspect the relevant code and verify the behavior in the application.
 
 **Gap**: A recorded limit of a lookup or plan, such as an unresolved link, an
 offline root or a case with no sourced rule. A Gap never counts as a pass. An
@@ -114,13 +95,7 @@ reaches them.
 
 **Note**: A `Note:` line in the sync summary that states a known limit of the
 map, such as skipped build folders or an import of a file outside the index.
-A **Run Report** also uses Notes for **Approved Startup Notices**. A Note never
-blocks a PASS. If a limit could affect a requested check, what a Trace leaves
-unproven becomes a separate **Gap**. _Avoid_: warning, Advisory (that is a Gap)
-
-**Approved Startup Notice**: A known console error during a `goto` page load
-matching a trusted `[app].known_startup_errors` entry. It stays visible as a
-**Note** in the **Run Report** for the matching startup message and origin.
+A Note gives context. If a relevant question remains unresolved, record a Gap.
 
 **Advisory**: A Gap about mapping, a tentative lead or automation coverage
 that cannot affect the requested check. It remains visible without giving
@@ -237,33 +212,29 @@ check beyond the passive, single-tab browser. It stays visible in the plan
 and Run Report without using a browser Test Case slot. A passing browser
 verdict shows how many Outside-Browser Checks remain.
 
-**Start Check**: An optional comparison of the visible account, role and Agency
+**Start Check**: An optional comparison of the visible account, role and scope
 with the Workspace settings. Dokimos runs it on the first page of a run and
 records the result. It grants no approval. _Avoid_: login check, identity check
 
 **Prerequisite**: A condition that must hold before a Test Case can run, such as
-a role, Agency, flag, data or earlier state. Unobserved values stay unknown.
+a role, scope, flag, data or earlier state. Unobserved values stay unknown.
 _Avoid_: precondition, setup step
 
 **Designated Test Record**: A record identified for testing by the user or
-by an agreed selection rule within an **Agency**. Designation alone grants
-no permission for a **Live Effect**.
+by an agreed selection rule within the application's context. Designation alone
+grants no permission for a **Live Effect**.
 
 **Candidate Rule**: A Constraint from the Source Map on a matched Page, offered
-in the Context Packet as a possible acceptance criterion. Code alone stays
-an Advisory lead on ticket tests. A corroborating rule can support an
-Inferred Expectation. A Candidate Rule never counts as a Requirement.
+in the Context Packet as an Advisory lead for a ticket test.
 _Avoid_: suggested criterion, derived requirement
 
 **Unconfirmed Case**: A **Test Case** whose suggested expectation has a stated
-basis and awaits user confirmation unless the ticket run verifies an
-**Inferred Expectation**. Confirmation establishes the expectation for
-this run only. PASS or FAIL still requires current **Case Evidence**.
+basis and awaits user confirmation. Confirmation establishes the expectation
+for this run only. PASS or FAIL still requires current **Case Evidence**.
 
-**Inferred Expectation** (**Ticket + Code**): An expectation stated in the
-verified ticket description or comments and corroborated by a current
-Source Map rule or reviewed source line. Its citations travel together.
-It grants no approval. A Workspace can require manual confirmation instead.
+**Inferred Expectation** (**Ticket + Code**): A historical expectation that
+can appear in imported reports. New tests use verified Jira criteria or an
+explicit user expectation.
 
 **Stale Case**: A saved **Test Case** whose expected result no
 longer matches the applicable rule. A change in wording alone leaves the
@@ -342,12 +313,8 @@ the **Prerequisites**, intermediate checkpoints and destination checks.
 **Frame Chain**:
 The ordered selectors for the frames between the page and a control.
 
-**Counted Control**: A button whose label holds a changing count, such as "3
-Pending", matched structurally by a stable `data-testid` or `#id` with an area
-outside a list row. _Avoid_: numbered button
-
 **Info-only Check**: A Snapshot call with only `info_only=true`. It reports the
-build, capabilities, configured browser mode, Standing Approval, current time
+build, capabilities, configured browser mode, write policy, current time
 with its UTC offset and page state without touching the page. `profile=owned`
 means this connection holds the configured Saved Profile lock.
 
@@ -372,8 +339,8 @@ operation. Subscriptions and operations listed in `background_operations`
 are exempt even when GraphQL is required. Otherwise the monitor can also skip
 waiting for a recognized poll. Its unfinished work gets a separate background
 count, while observed failures and unreadable replies still need review.
-On a non-redirect HTTP 401, Dokimos verifies whether sign-in expired before
-ending the browser session.
+On an unexpected HTTP 401 for the top-level document, Dokimos verifies whether
+sign-in expired. A subresource 401 is recorded in passive diagnostics.
 
 ## Safety and approval
 
@@ -385,9 +352,9 @@ an application after sign-in, which decides whose data a user sees. Prefer
 saving or deleting a record, sending a message or triggering external commands.
 Judged by what the action does, not by its label.
 
-**Standing Approval**: The kinds of Live Effect a user allows in advance for one
-named staging Agency. It covers only changes named in the Test Plan or Run
-Report. _Avoid_: auto-approve, saved approval
+**Write policy**: Operations approved in `[policy]` for a trusted,
+non-production workspace, with any configured role and scope. Other effects
+require explicit confirmation for the named target and operation.
 
 **Approved Goal**: One change the user approves live during a run, by answering
 the end question or by direct instruction. It names the target, pattern or

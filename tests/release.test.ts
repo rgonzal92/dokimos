@@ -139,24 +139,14 @@ test("settings templates and generated guard changes both require a release", ()
   expect(run(root, "check-release", base, record()).stdout).toMatch(/version increased/);
 }, 20000);
 
-test("the pre-cutover public template link is accepted only as a base", () => {
+test("rejects a symlinked settings template", () => {
   const { root, base, record, put } = repository();
   const path = join(root, "config.example.toml");
-  const old = "lib/dokimos/config.example.toml";
-  put(old, "[browser]");
   rmSync(path);
-  symlinkSync(old, path);
+  symlinkSync("other", path);
   const linked = record();
   rmSync(path);
   put("config.example.toml", "[browser]");
-  const after = record();
   expect(run(root, "check-release", "--draft", base, linked).stderr).toMatch(/regular/);
-  const comparison = run(root, "check-release", "--draft", linked, after);
-  expect(comparison.status, comparison.stderr).toBe(0);
-  rmSync(path);
-  symlinkSync("other", path);
-  const bad = record();
-  rmSync(path);
-  put("config.example.toml", "[browser]");
-  expect(run(root, "check-release", "--draft", bad, record()).stderr).toMatch(/regular/);
+  expect(run(root, "check-release", "--draft", linked, record()).stderr).toMatch(/regular/);
 }, 15000);

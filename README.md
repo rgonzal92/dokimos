@@ -28,7 +28,7 @@ when prompted, enter your staging settings, review the proposed edit to
 sign in to `acli` first (see [Jira setup](skills/setup/config.md)).
 
 Review the real `--install` command and lock fingerprint before approving.
-An optional `target_agency` remembers the expected visible Agency without
+An optional `target_scope` remembers the expected visible tenant or organization without
 granting permission to switch or make changes.
 
 For an existing Workspace, run setup again. Dokimos checks the earlier
@@ -71,9 +71,9 @@ feature phrase for planners).
 
 For a stability check, add
 `"stability":true` to the individual report batch. The Run Report shows
-unexpected layout shifts and main-thread freezes during that action. A
-shift score above 0.1 or a task longer than 500 ms fails the check.
-A missing frame leaves a Gap.
+unexpected layout shifts and main-thread freezes during that action. Use
+these measurements to investigate responsiveness. Functional verdicts use
+the recorded evidence for the expected behavior.
 
 ## Export a Playwright draft
 

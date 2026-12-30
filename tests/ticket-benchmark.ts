@@ -241,7 +241,7 @@ async function journey(kind: Journey, mode: string) {
     }
   }
 }
-assert.equal(process.versions.node.split(".")[0], "24");
+assert(Number(process.versions.node.split(".")[0]) >= 24);
 const rounds = Number(process.argv[2] ?? 5);
 assert(Number.isSafeInteger(rounds) && rounds >= 5);
 assert(["preview", "single", "summary"].includes(process.argv[3] ?? "preview"));

@@ -1,5 +1,7 @@
 # 16. Derive reports and verdicts from structured Case Evidence
 
+> This describes the evolution of journal grading. Current measurements for layout shifts, long tasks and pixel change are observational. New screenshot evidence records its digest and verdicts require passive counts.
+
 Status: Accepted
 
 Ticket verification and exploratory testing both need to explain what ran,
