@@ -110,11 +110,9 @@ test("allowed read works, unauthorized host and DELETE are blocked, env stripped
   );
 
   writeFileSync(join(root, "smoke.spec.ts"), "export {};\n", { mode: 0o600 });
-  await expect(runIsolatedTests(["smoke.spec.ts"], root)).rejects.toThrow(
-    /Playwright execution is restricted/,
-  );
+  await expect(runIsolatedTests(["smoke.spec.ts"], root)).rejects.toThrow(/Node\/API test file/);
   await expect(runIsolatedTests(["hostile.test.mjs", "--runner", "playwright"], root)).rejects.toThrow(
-    /Playwright execution is restricted/,
+    /Node\/API test file/,
   );
 });
 
