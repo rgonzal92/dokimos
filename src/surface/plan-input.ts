@@ -1,8 +1,9 @@
 import { currentGeneration } from "../codemap/changes.ts";
 import { loadConfig } from "../core/config.ts";
+import { canonicalPageRoute } from "../core/endpoints.ts";
 import type { Plan } from "../core/plan/index.ts";
 import type { Runner as Jira } from "../core/remote.ts";
-import { capLines, evidenceText, fence, fenceJson, printable, shown } from "../core/sanitize.ts";
+import { capLines, evidenceText, fence, fenceJson, mask, printable, shown } from "../core/sanitize.ts";
 import { fetchVersions } from "../gitlab/client.ts";
 import { readTicket, type Ticket, ticketKey } from "../jira/client.ts";
 import type { Runner, readAsync } from "../store/read-process.ts";
@@ -25,28 +26,78 @@ type Config = ReturnType<typeof loadConfig>;
 type Scope = {
   target: string;
   base?: string;
+  request?: string;
+  pages?: string[];
   paste?: string;
   details?: boolean;
   inventory?: boolean;
   "no-sync"?: boolean;
 };
+function validateRequest(req: string, pages: string[]) {
+  requireOption(
+    req.trim() && req.length <= 512 && printable(req) && evidenceText(req) === req && mask(req) === req,
+    "Use a concise, non-sensitive request phrase.",
+  );
+  for (const p of pages)
+    requireOption(
+      p.startsWith("/") && contextTarget({ target: p }),
+      "Use a safe application route for --page.",
+    );
+}
 export function prepare(o: Scope, goal?: string) {
   const cfg = loadConfig(undefined, { safe: true });
+  const modes = [Boolean(o.base), Boolean(o.target), Boolean(o.request)].filter(Boolean).length;
+  if (o.request && (o.target || o.base))
+    requireOption(false, "Use either a ticket/target or --request, not both.");
   requireOption(
-    !!o.base !== !!o.target && printable(o.target || o.base || "") && evidenceText(o.target) === o.target,
+    modes === 1 && printable(o.target || o.base || o.request || "") && evidenceText(o.target) === o.target,
   );
-  const key = o.base ? "" : ticketKey(o.target, cfg.jira);
+  const req = o.request ?? "";
+  const pages = o.pages ?? [];
+  requireOption(!pages.length || !!req, "Use --page only with --request.");
+  if (req) validateRequest(req, pages);
+  const key = o.base || req ? "" : ticketKey(o.target, cfg.jira);
   requireOption(o.paste === undefined || (o.paste && key));
-  requireOption(goal === undefined || key, "Use a ticket with --goal.");
-  if (!key && !o.base) requireOption(contextTarget(o), "Use a safe application route, symbol or file.");
-  return { cfg, key, goal: requestedGoal(goal) } as const;
+  requireOption(goal === undefined || key || req, "Use a ticket or --request with --goal.");
+  if (!key && !o.base && !req)
+    requireOption(contextTarget(o), "Use a safe application route, symbol or file.");
+  const canonicalPages = [...new Set(pages.map((p) => canonicalPageRoute(p, cfg.map.frame_routes).route))];
+  return { cfg, key, request: req, pages: canonicalPages, goal: requestedGoal(goal) } as const;
+}
+export async function requestCandidates(
+  o: Scope,
+  { run }: Discovery,
+  { cfg, request: req }: ReturnType<typeof prepare>,
+) {
+  const synced = !o["no-sync"] && cfg.repos.length ? await refresh() : undefined;
+  const { map, ledger } = paths();
+  const found = answer(map, ledger, { mode: "find", target: req, max_nodes: 8000 }, run);
+  const routes: string[] = [];
+  if (found.outcome === "ok") {
+    for (const m of found.text.matchAll(/(?:Related Page|Focus|Saved)\s+(\/[^\s()\]]+)/g)) {
+      const route = canonicalPageRoute(m[1] ?? "", cfg.map.frame_routes).route;
+      if (route && !routes.includes(route)) routes.push(route);
+      if (routes.length >= 10) break;
+    }
+  }
+  const gaps = synced?.lines ? synced.lines.slice(1) : [];
+  if (found.outcome !== "ok") gaps.push(found.text);
+  const body = [
+    `Request: ${req}`,
+    routes.length ? `Candidate Pages:\n${routes.map((r) => `- ${r}`).join("\n")}` : "Candidate Pages: None",
+    ...gaps,
+  ].join("\n");
+  const prompt = routes.length
+    ? "No plan seeded. Ask the user once to choose from the candidate Pages below, then re-run with --page <route>."
+    : "No plan seeded. No candidate Pages matched in the saved Source Map. Ask the user for the Page route and re-run with --page <route>.";
+  return `${prompt}\n${fence(body)}`;
 }
 
 export async function gather(
   o: Scope,
   { jira, run, read }: Discovery,
   plain = false,
-  { cfg, key } = prepare(o),
+  { cfg, key, request: req = "" } = prepare(o),
 ) {
   const ticket = key
     ? readTicket(key, cfg.jira, o.paste, { run: jira, workspace: process.cwd() })
@@ -55,6 +106,15 @@ export async function gather(
   const synced = !o["no-sync"] && cfg.repos.length ? await refresh() : undefined;
   if (synced?.lines) scope.gaps.push(...synced.lines.slice(1));
   const input = { cfg, key, ticket, ...scope, synced: synced?.generation };
+  const displayOnly = (display: () => string) => ({
+    data: reconcile([], scope.gaps),
+    display,
+    key,
+    request: req,
+    ticket,
+    cfg,
+    lookupFailed: true,
+  });
   if (o.details) {
     const { map, ledger } = paths();
     const text = lookupMap(
@@ -63,20 +123,12 @@ export async function gather(
       { mode: "context", target: o.target, details: true },
       { strict: true, gaps: scope.gaps, run },
     );
-    return { data: reconcile([], scope.gaps), display: () => text, key, ticket, cfg, lookupFailed: true };
+    return displayOnly(() => text);
   }
-  if (plain && !o.inventory)
-    return {
-      data: reconcile([], scope.gaps),
-      display: () => plainContext(input, run),
-      key,
-      ticket,
-      cfg,
-      lookupFailed: true,
-    };
+  if (plain && !o.inventory) return displayOnly(() => plainContext(input, run));
   const jobs = inventoryJobs(input);
   const rows = jobs.length > 1 ? await readInventories(jobs, read) : serial(jobs, run);
-  return lookup(input, rows, run);
+  return { ...lookup(input, rows, run), request: req };
 }
 
 function inventoryJobs({ items, ticket }: Inputs) {
@@ -209,9 +261,13 @@ export function intent(
   goal: ReturnType<typeof requestedGoal>,
   found: Awaited<ReturnType<typeof gather>>,
 ): Plan["default_goal"] {
+  if (found.request) {
+    if (goal && goal !== "auto") return [goal, "User command"];
+    return ["CHECK BEHAVIOR", "user request, no ticket"];
+  }
   if (!goal) return;
   const { key, ticket, cfg } = found;
-  requireOption(key && ticket, "Use a ticket with --goal.");
+  requireOption(key && ticket, "Use a ticket or --request with --goal.");
   if (goal !== "auto") {
     return [goal, "User command"];
   }

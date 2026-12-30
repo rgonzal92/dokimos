@@ -44,27 +44,39 @@ const supplied: Record<string, string> = {
   review: "",
 };
 function fields(data: unknown) {
-  ensure(!!data && typeof data === "object" && !Array.isArray(data), "Use one report record with a kind.");
+  requireAdmission(
+    !!data && typeof data === "object" && !Array.isArray(data),
+    "Use one report record with a kind.",
+  );
   const o = data as Record<string, unknown>;
   const field = o.kind;
-  ensure(
+  requireAdmission(
     typeof field === "string" && Object.hasOwn(supplied, field),
     "Invalid kind. Browser evidence is recorded only by Dokimos.",
   );
   for (const key of supplied[field]?.split(" ") ?? [])
-    ensure(!Object.hasOwn(o, key), "Omit fields supplied by Dokimos.");
+    requireAdmission(!Object.hasOwn(o, key), "Omit fields supplied by Dokimos.");
   if (o.confirmation && typeof o.confirmation === "object")
-    ensure(!Object.hasOwn(o.confirmation, "build"), "Omit confirmation.build.");
+    requireAdmission(!Object.hasOwn(o.confirmation, "build"), "Omit confirmation.build.");
   if (o.visit && typeof o.visit === "object")
-    ensure(!Object.hasOwn(o.visit, "generation"), "Omit visit.generation.");
+    requireAdmission(!Object.hasOwn(o.visit, "generation"), "Omit visit.generation.");
   if (o.deployment && typeof o.deployment === "object")
-    ensure(!Object.hasOwn(o.deployment, "links"), "Omit deployment links.");
-  return decode(o);
+    requireAdmission(!Object.hasOwn(o.deployment, "links"), "Omit deployment links.");
+  try {
+    return decode(o);
+  } catch (error) {
+    requireAdmission(
+      false,
+      error instanceof Error
+        ? error.message
+        : "Invalid report fields. Check the kind, required fields and types.",
+    );
+  }
 }
 export function request(data: unknown) {
   if (!Array.isArray(data)) return [fields(data)];
   const group = data.map(fields);
-  ensure(
+  requireAdmission(
     (group.length === 2 && group[0]?.kind === "decision" && group[1]?.kind === "batch") ||
       (group.length >= 2 && group.every((e) => e.kind === "review" && e.source !== "correction")),
     "Group one decision with its first batch or multiple ordinary reviews.",
@@ -86,11 +98,11 @@ function prerequisites(live: Live) {
   if (live.identity) markers.push(live.identity);
   if (live.state) markers.push(live.state);
   if (live.release) markers.push(live.release);
-  ensure(
+  requireAdmission(
     !!live.identity === !!live.state && (!change || live.identity),
     "Confirm both record identity and state.",
   );
-  ensure(
+  requireAdmission(
     new Set(markers.map((m) => m[0])).size === markers.length &&
       markers.every(
         ([k, v]) => safeMarkerSelector.test(k) && v.length <= 80 && printable(v) && !isPrivate(v),
@@ -99,7 +111,7 @@ function prerequisites(live: Live) {
   );
 }
 function validateSeries(plan: NonNullable<Decision["intermittent"]>) {
-  ensure(
+  requireAdmission(
     /^[1-9]\d{0,5}$/.test(plan.generation[1]) &&
       [
         plan.target,
@@ -117,13 +129,13 @@ function sampling(s: State, c: Case, d: Decision) {
   const plan = d.intermittent;
   const prior = s.attempts.get(c.id)?.findLast((a) => a.decision.intermittent)?.decision.intermittent;
   if (!plan) {
-    ensure(
+    requireAdmission(
       !prior || isSetup(d) || ["Gap", "Stale Case"].includes(d.rule),
       "Keep intermittent settings across attempts.",
     );
     return;
   }
-  ensure(
+  requireAdmission(
     d.live &&
       c.pages.includes(d.live.route) &&
       !c.transition &&
@@ -137,21 +149,21 @@ function sampling(s: State, c: Case, d: Decision) {
   );
   validateSeries(plan);
   if (prior)
-    ensure(
+    requireAdmission(
       isDeepStrictEqual(plan, { ...prior, generation: [prior.generation[0], plan.generation[1]] }),
       "Keep the original intermittent sampling plan.",
     );
   for (const o of s.observed.values())
     if (o.began.binding.case === c.id && o.began.binding.revision === d.revision)
-      ensure(o.generation < Number(plan.generation[1]), "Use a fresh independent generation.");
+      requireAdmission(o.generation < Number(plan.generation[1]), "Use a fresh independent generation.");
 }
 function decide(s: State, c: Case, d: Decision) {
-  ensure(
+  requireAdmission(
     printable(d.note) && d.attempt > (s.attempts.get(c.id)?.at(-1)?.decision.attempt ?? 0),
     "Provide decision.note and use a higher attempt.",
   );
   const { prepare: change } = d.live ?? {};
-  ensure(
+  requireAdmission(
     (d.rule === "Preparation") === !!change && (!change || change.after === d.expected),
     "Match the preparation and the expected change.",
   );
@@ -159,15 +171,15 @@ function decide(s: State, c: Case, d: Decision) {
   sampling(s, c, d);
 }
 function single(d: Decision, b: Batch, label: string) {
-  ensure(confirmedExpectation(d, b, label), "Confirm this exact expectation with the user.");
+  requireAdmission(confirmedExpectation(d, b, label), "Confirm this exact expectation with the user.");
 }
 function stability(d: Decision, b: Batch) {
-  ensure(
+  requireAdmission(
     (d.rule === "Current" || d.rule === "Suggestion") &&
       (!d.general || ["Render", "Interact"].includes(d.expected)),
     "Stability requires a Current or Suggestion check.",
   );
-  ensure(
+  requireAdmission(
     !b.visit &&
       !b.navigation &&
       !d.intermittent &&
@@ -181,29 +193,28 @@ function stability(d: Decision, b: Batch) {
 
 function special(c: Case, d: Decision, b: Batch) {
   const { api, accessibility: scan } = c;
-  if (b.scan || b.verify_api) ensure(passiveBatch(d, b), "Use one current Snapshot for a passive check.");
+  if (b.scan || b.verify_api)
+    requireAdmission(passiveBatch(d, b), "Use one current Snapshot for a passive check.");
   if (b.verify_api) {
-    ensure(api, "Declare the API expectation first.");
+    requireAdmission(api, "Declare the API expectation first.");
     single(d, b, apiExpectation(api));
   }
   if (b.scan) {
-    ensure(scan && !isSetup(d), "Declare an accessibility check first.");
+    requireAdmission(scan && !isSetup(d), "Declare an accessibility check first.");
     if (scan.required) single(d, b, scanExpectation(scan));
   }
 }
 function liveBinding(c: Case, d: Decision, b: Batch) {
   if (!d.live) {
-    ensure(
-      !b.row &&
-        !b.frame &&
-        (!b.snapshot_id || b.scan || b.verify_api || b.stability) &&
-        (!c.protected || d.rule === "Prerequisite"),
+    requireAdmission(!c.protected || d.rule === "Prerequisite", "Protected case needs live markers.");
+    requireAdmission(
+      !b.row && !b.frame && (!b.snapshot_id || b.scan || b.verify_api || b.stability),
       "Verify live prerequisites for this case.",
     );
     return;
   }
   const id = b.snapshot_id;
-  ensure(
+  requireAdmission(
     snapshotId.test(id) &&
       !!d.live.identity === !!b.row &&
       !!d.live.frame_origin === !!b.frame &&
@@ -216,10 +227,14 @@ function issue(s: State, c: Case, b: Batch) {
   const a = exact(s, b),
     d = a.decision;
   checkDecision(s.start, c, d, b);
-  ensure(!s.ids.has(b.batch), "Use a fresh batch ID.");
-  ensure(!d.intermittent || s.recent === d, "Use an intermittent batch immediately after its decision.");
+  requireAdmission(!s.ids.has(b.batch), "Use a fresh batch ID.");
+  requireAdmission(
+    !d.intermittent || s.recent === d,
+    "Use an intermittent batch immediately after its decision.",
+  );
   for (const e of s.events)
-    if (e.kind === "batch" && same(e, b)) ensure(e.record === b.record, "Keep one record per attempt.");
+    if (e.kind === "batch" && same(e, b))
+      requireAdmission(e.record === b.record, "Keep one record per attempt.");
   recovery(s, b);
   if (b.stability) stability(d, b);
   special(c, d, b);
@@ -295,7 +310,7 @@ export function checkFaults(s: State, read: ReadImage, c?: Case) {
   stops(s, reset, c);
 }
 export function admit(s: State, e: Entry, read: ReadImage = () => false) {
-  ensure(!s.closed, "Run is closed. Never replay.");
+  requireAdmission(!s.closed, "Run is closed. Never replay.");
   if (e.kind === "fault") return fault(s, e);
   if (!("case" in e)) return checkFaults(s, read);
   const c = selected(s.start, e.case);
@@ -307,7 +322,7 @@ export function admit(s: State, e: Entry, read: ReadImage = () => false) {
 function oneMeasurement(d: Decision, ops: string[]) {
   const [op] = ops;
   const interact = d.expected === "Interact" && interaction(op ?? "");
-  ensure(
+  requireAdmission(
     ops.length === 1 && (op === "check" || op === "wait" || interact),
     "Use one stability check or wait, or one Interact action.",
   );
@@ -319,14 +334,14 @@ export function actions(s: State, b: Batch, ops: string[], accepting = false) {
     !accepting || d.rule === "Current" || d.rule === "Preparation",
     "This rule allows no accepted dialog. Use a Current decision with approval for its effect.",
   );
-  ensure(ops.length > 0 && ops.length <= 20, "Supply 1 to 20 operations.");
+  requireAdmission(ops.length > 0 && ops.length <= 20, "Supply 1 to 20 operations.");
   if (b.verify_api || d.rule === "Preparation")
-    ensure(ops.length === 1 && ops[0] === "click", "Use one approved click.");
+    requireAdmission(ops.length === 1 && ops[0] === "click", "Use one approved click.");
   if (b.stability) oneMeasurement(d, ops);
   if (b.scan || d.intermittent || (s.start.command === "bug-hunt" && b.checks.length))
     requireAdmission(ops.length === 1 && ops[0] === "check", "Use one UI Check.");
   if (d.live)
-    ensure(
+    requireAdmission(
       ops.slice(0, -1).every((op) => op === "check") && ["check", "click"].includes(ops.at(-1) ?? ""),
       "Bound record checks allow only checks followed by one check or click.",
     );
@@ -338,7 +353,7 @@ export function actions(s: State, b: Batch, ops: string[], accepting = false) {
       "Read-only action required.",
     );
   const saved = d.general && d.expected === "Persist";
-  if (saved) ensure(ops.length === 1 && ops[0] === "click", "Allow only one Save click.");
+  if (saved) requireAdmission(ops.length === 1 && ops[0] === "click", "Allow only one Save click.");
   writes(s, b, !!saved);
 }
 function writes(s: State, b: Batch, saved: boolean) {
@@ -351,10 +366,10 @@ function writes(s: State, b: Batch, saved: boolean) {
     if (o?.error === "preflight") continue;
     const sent = o?.error === "halted" ? e.ops.slice(0, o.completed) : e.ops;
     if (saved && prior.case === b.case)
-      ensure(!sent.includes("click"), "A save may already have run. Never replay.");
+      requireAdmission(!sent.includes("click"), "A save may already have run. Never replay.");
     if (prior.record !== b.record && prior.case !== b.case) continue;
     if (changed || prior.revision !== b.revision)
-      ensure(
+      requireAdmission(
         isRead(sent) &&
           !(
             prior.case === b.case && s.events.some((x) => x.kind === "assessment" && x.batch === prior.batch)

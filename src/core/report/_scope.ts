@@ -112,8 +112,8 @@ export function validateStart(data: unknown) {
     "Use one or more declared case IDs in start.selected.",
   );
   ensure(
-    start.command !== "test" || (start.ticket.trim() && selected.size === ids.size),
-    "Ticket verification needs a ticket and every case selected.",
+    start.command !== "test" || ((start.ticket.trim() || start.request.trim()) && selected.size === ids.size),
+    "Ticket verification needs a ticket or request and every case selected.",
   );
   const criteria = unique(start.criteria, "criteria"),
     pages = unique(start.pages, "pages");

@@ -140,7 +140,11 @@ function headerLines(run: string, report: Evaluation, summary: ReportSummary) {
     summary.counts.outside_browser ? `${summary.counts.outside_browser} outside-browser remaining` : "",
   ].filter(Boolean);
   const lines = [
-    start.ticket ? `- **Ticket:** ${safe(start.ticket, 80)}` : "",
+    start.ticket
+      ? `- **Ticket:** ${safe(start.ticket, 80)}`
+      : start.request
+        ? `- **Ticket:** Request (no ticket)\n- **Request:** ${safe(start.request, 200)}`
+        : "",
     `- **Run:** \`${run}\``,
     meta.environments.length ? `- **Environment:** ${meta.environments.join(", ")}` : "",
     `- **Build:** ${meta.revisions.length ? meta.revisions.join("; ") : "Application revision unrecorded"}`,

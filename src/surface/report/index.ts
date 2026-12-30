@@ -190,17 +190,18 @@ function show(db: Database, run: string, workspace: string, finish: boolean, con
   const path = `.dokimos/runs/${run}/report.md`;
   const jiraPath = `.dokimos/runs/${run}/jira-comment.md`;
   const closed = result.s.last?.kind === "finish" && !result.s.last.active;
+  const writeJira = closed && !(result.s.start.request && !result.s.start.ticket);
   let target = path;
   try {
     privateFolder(join(workspace, ".dokimos/runs", run), true);
     const backup = publishText(join(workspace, path), text);
     target = jiraPath;
-    const jiraBackup = closed ? publishText(join(workspace, jiraPath), jiraComment, false) : "";
+    const jiraBackup = writeJira ? publishText(join(workspace, jiraPath), jiraComment, false) : "";
     if (concise)
       return JSON.stringify({
         ...summary,
         path,
-        jira_comment_path: closed ? jiraPath : undefined,
+        jira_comment_path: writeJira ? jiraPath : undefined,
         published: true,
         backup: backup || undefined,
         jira_backup: jiraBackup || undefined,

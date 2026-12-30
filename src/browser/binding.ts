@@ -1,6 +1,6 @@
 import type { Locator, Page } from "playwright-core";
 import { safeMarkerSelector } from "../core/config.ts";
-import { pageRoute } from "../core/endpoints.ts";
+import { matchesCasePage, type RouteMapping } from "../core/endpoints.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import { interaction } from "../core/operations.ts";
 import type { Batch, Decision, Live } from "../core/report/index.ts";
@@ -186,11 +186,19 @@ export class DispatchGuard {
   readonly #view: View;
   readonly #monitor: Monitor;
   readonly #route: (url?: string) => string | null;
-  constructor(page: Page, view: View, monitor: Monitor, route: (url?: string) => string | null) {
+  readonly #frameRoutes: readonly RouteMapping[];
+  constructor(
+    page: Page,
+    view: View,
+    monitor: Monitor,
+    route: (url?: string) => string | null,
+    frameRoutes: readonly RouteMapping[] = [],
+  ) {
     this.#page = page;
     this.#view = view;
     this.#monitor = monitor;
     this.#route = route;
+    this.#frameRoutes = frameRoutes;
   }
   async #record(cmd: Act, change: Change, after: boolean) {
     const { target: p, authority } = change;
@@ -274,9 +282,11 @@ export class DispatchGuard {
   async #verify(cmd: Act, binding: Binding, step = cmd.steps[0], admission = false, destination?: string) {
     ensure(step);
     const route = this.#target(step, binding, destination);
+    const allowChild = ["check", "wait", "scroll", "goto", "back", "reload"].includes(step.op);
     ensure(
       route &&
-        (binding.checks?.transitionRead || binding.pages.some((p) => pageRoute(p) === pageRoute(route))),
+        (binding.checks?.transitionRead ||
+          binding.pages.some((p) => matchesCasePage(p, route, allowChild, this.#frameRoutes))),
       "Verify this check on a Page from its case.",
     );
     if (binding.accessibility || binding.api) {

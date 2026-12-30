@@ -100,6 +100,7 @@ export class Monitor {
   readonly #notices: Notices;
   #batch = "";
   #loading = false;
+  #sentRequest = false;
   #navigations?: WeakSet<Request>;
   #run = "";
   #last = 0;
@@ -208,11 +209,15 @@ export class Monitor {
       .off("dialog", this.#dialogs.handle);
     this.#dialogs.take();
   }
+  get sentRequest() {
+    return this.#sentRequest;
+  }
   begin(runId: string, batch = runId, required = false, expectedHttp?: ExpectedHttp) {
     this.#required = required;
     this.#expectedHttp = expectedHttp;
     this.#run = runId;
     this.#batch = batch;
+    this.#sentRequest = false;
     this.#health.phase = "batch before actions";
   }
   take(allowRaw = true) {
@@ -240,6 +245,7 @@ export class Monitor {
     this.#events = new Events(this.#now());
     this.#run = "";
     this.#required = false;
+    this.#sentRequest = false;
     this.#health.phase = "idle, no action started";
     const tabs = this.#health.children.take();
     return { counts, errors, details, dropped, raw, dialogs, tabs };
@@ -303,6 +309,7 @@ export class Monitor {
     this.#navigations = undefined;
   }
   #assign(req: Request, appDocument: boolean) {
+    this.#sentRequest = true;
     this.#owned.add(req);
     if (!appDocument) return;
     try {

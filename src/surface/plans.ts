@@ -6,13 +6,14 @@ import { parseArgs } from "node:util";
 type Database = ReturnType<typeof connectLedger>;
 
 import { buildHash } from "../core/build.ts";
-import { knownId } from "../core/config.ts";
+import { knownId, loadConfig } from "../core/config.ts";
 import { emptyTicket, jiraNotice } from "../core/jira-notice.ts";
 import {
   completeSelection,
   confirm,
   describe,
   type Merges,
+  type PageDiff,
   type Plan,
   prepareSelection,
   priorCaseMatch,
@@ -47,7 +48,7 @@ import { priorRuns } from "../store/prior.ts";
 import { requireOption as check, paths } from "./map-cli.ts";
 import { generationLabel } from "./map-lookup.ts";
 import { freshness } from "./plan-check.ts";
-import { type Discovery, gather, intent, prepare } from "./plan-input.ts";
+import { type Discovery, gather, intent, prepare, requestCandidates } from "./plan-input.ts";
 import {
   completedCases,
   type StartServices,
@@ -68,29 +69,33 @@ function nameOf(given: string) {
 }
 function checkIdentity({
   ticket,
+  request,
   target,
   base,
   pasted,
-}: Pick<Plan, "ticket" | "target" | "base" | "pasted">) {
+}: Pick<Plan, "ticket" | "request" | "target" | "base" | "pasted">) {
   check(
-    [ticket, target, base].every(
+    [ticket, request, target, base].every(
       (s) => !s || (s.length <= 512 && printable(s) && evidenceText(s) === s && !s.includes("…")),
     ),
     "Stop. Cannot safely verify the complete plan identity.",
   );
+  const modes = [Boolean(base), Boolean(target), Boolean(request)].filter(Boolean).length;
   check(
-    !!base !== !!target &&
+    modes === 1 &&
       (!pasted || ticket) &&
+      (!request || (!ticket && !pasted)) &&
       ticket === ticketKey(target, { project_key: ticket.split("-")[0] ?? "" }),
     "Stop. The plan target and ticket do not match.",
   );
 }
 const revision = (plan: Plan) => hash("sha256", JSON.stringify(plan));
 function identity(plan: Plan) {
-  const { plan_id, ticket, target, base, pasted, created_ms, final, generation, obligations } = plan;
+  const { plan_id, ticket, request, target, base, pasted, created_ms, final, generation, obligations } = plan;
   return fenceJson({
     plan_id,
     ticket,
+    ...(request ? { request } : {}),
     target,
     base,
     pasted,
@@ -177,6 +182,8 @@ function request(args: string[], context: boolean) {
       diff: word,
       paste: word,
       goal: word,
+      request: word,
+      page: { type: "string", multiple: true },
       "no-sync": flag,
       details: flag,
       inventory: flag,
@@ -184,28 +191,38 @@ function request(args: string[], context: boolean) {
       name: word,
     },
   });
-  const names = tokens.filter((t) => t.kind === "option").map((t) => t.name);
+  const names = tokens.filter((t) => t.kind === "option" && t.name !== "page").map((t) => t.name);
   check(names.length === new Set(names).size);
   check(context ? v.name === undefined : v.seed === undefined && !v.details && !v.inventory);
   const given = context ? v.seed : v.name,
     plain = context && given === undefined;
   check(!extra.length && [v.details, v.inventory, given].filter(Boolean).length <= 1);
-  check(v.goal === undefined || !plain);
+  check(v.goal === undefined || !plain || !!v.request);
   check(v.diff === undefined || !!v.diff);
   check(!v.details || target.startsWith("/"));
-  const id = plain ? "" : nameOf(given ?? fresh(target || v.diff || ""));
-  return { id, plain, options: { ...v, target, base: v.diff } };
+  const id = plain ? "" : nameOf(given ?? fresh(target || v.diff || v.request || ""));
+  return { id, plain, options: { ...v, target, base: v.diff, pages: v.page ?? [] } };
 }
 async function create(args: string[], context: boolean, services: Services) {
   const { id, plain, options: v } = request(args, context);
   const input = prepare(v, v.goal);
-  if (!plain) checkIdentity({ ticket: input.key, target: v.target, base: v.diff ?? "", pasted: !!v.paste });
+  if (input.request && !input.pages.length) return requestCandidates(v, services, input);
+  if (!plain)
+    checkIdentity({
+      ticket: input.key,
+      request: input.request,
+      target: v.target,
+      base: v.diff ?? "",
+      pasted: !!v.paste,
+    });
   if (!plain || !v["no-sync"]) requireUpgrade(process.cwd());
   if (!plain) checkNew(id);
   const found = await gather(v, services, plain, input);
   if (plain) return found.display();
   const plan = seed(id, v.target, found.data, {
     ticket: found.key,
+    request: input.request,
+    requestPages: input.pages,
     base: v.diff,
     pasted: !!v.paste,
     goal: intent(input.goal, found),
@@ -219,7 +236,11 @@ async function create(args: string[], context: boolean, services: Services) {
 async function compare(plan: Plan, args: string[], services: Services) {
   const { values: v } = parseArgs({ args, options: { paste: word, "no-sync": flag } });
   check(!plan.pasted || v.paste, "Supply the same local ticket with --paste.");
-  const context = await gather({ ...v, target: plan.target, base: plan.base }, services);
+  const pages = plan.request ? plan.pages.map((p) => p.route) : [];
+  const context = await gather(
+    { ...v, target: plan.target, base: plan.base, request: plan.request || undefined, pages },
+    services,
+  );
   return freshness(plan, context);
 }
 function prior(db: Database, plan: Plan, runs: string[]) {
@@ -364,6 +385,28 @@ function editRecord(plan: Plan, args: string[]): unknown {
   }
   return JSON.parse(values.record);
 }
+function configuredFrameRoutes() {
+  try {
+    return loadConfig(undefined, { safe: true }).map.frame_routes;
+  } catch {
+    return [];
+  }
+}
+function editReply(base: string, merges: Merges, warnings: string[], pageDiffs: PageDiff[]) {
+  const parts = [base];
+  for (const w of warnings) parts.push(w);
+  if (pageDiffs.length) {
+    const lines = pageDiffs.map((d) => `${d.id}: ${d.before.join(", ") || "none"} -> ${d.after.join(", ")}`);
+    parts.push(`Pages updated:\n${fence(lines.join("\n"))}`);
+  }
+  if (merges.length) {
+    const merged = merges.slice(0, 30);
+    parts.push(
+      `Read the current Markdown above for surviving IDs and links.\n${fenceJson({ merged, omitted: merges.length - merged.length })}`,
+    );
+  }
+  return parts.join("\n");
+}
 function existing(db: Database, [op, ...args]: string[], services: Services) {
   if (!op || op === "--init") {
     check(!args.length);
@@ -383,13 +426,16 @@ function existing(db: Database, [op, ...args]: string[], services: Services) {
   if (op === "start") return start(db, plan, args, services);
   const data = editRecord(plan, args);
   const merges: Merges = [];
+  const warnings: string[] = [];
+  const pageDiffs: PageDiff[] = [];
+  const saveOpts = { frameRoutes: configuredFrameRoutes(), warnings, pageDiffs };
   const proof = citations(process.cwd());
-  const edited = op === "save" ? update(plan, data, proof, merges) : confirm(plan, data, merges, proof);
+  const edited =
+    op === "save"
+      ? update(plan, data, proof, merges, saveOpts)
+      : confirm(plan, data, merges, proof, saveOpts);
   savePlan(db, edited, plan);
-  const reply = show(edited);
-  if (!merges.length) return reply;
-  const merged = merges.slice(0, 30);
-  return `${reply}\nRead the current Markdown above for surviving IDs and links.\n${fenceJson({ merged, omitted: merges.length - merged.length })}`;
+  return editReply(show(edited), merges, warnings, pageDiffs);
 }
 export async function plans(cmd: string, args: string[], services: Services = {}) {
   if (cmd === "context") return create(args, true, services);

@@ -23,11 +23,20 @@ export const listens = `path => {
     return false;
 }`;
 const editable = `el => (${usable})(el) && !el.matches('[readonly]') &&
-    !el.closest('[aria-readonly=true i]') && (el.matches('input,textarea') || el.isContentEditable)`;
+    !el.closest('[aria-readonly=true i]') &&
+    (el.matches('input,textarea,[role=spinbutton]') || el.isContentEditable)`;
+const spinbuttons = `el => {
+    if (el.matches('input,textarea,select') || el.isContentEditable) return [];
+    const parts = [...el.querySelectorAll('[role=spinbutton]')].filter(n => (${editable})(n));
+    return parts.length >= 2 && parts.length <= 6 &&
+        !el.querySelector('input:not([aria-hidden=true]):not([tabindex="-1"]),textarea,select') ? parts : [];
+}`;
 const textField = `el => ['email','number','password','search','tel','text','url','textarea'].includes(el.type)`;
 export const inputKind = `(el, value) => {
     const direct = ['color','date','time','datetime-local','month','range','week'].includes(el.type);
     const text = (${textField})(el);
+    if (el.matches('[role=spinbutton]') && !el.matches('input,textarea')) return 'segment';
+    if ((${spinbuttons})(el).length) return 'segments';
     if (!direct && !text && !el.isContentEditable) return "rejected";
     if (el.type === "number" && isNaN(Number(value))) return "rejected";
     if (direct) {
@@ -50,8 +59,12 @@ const selectAll = `el => {
 }`;
 const selected = `el => {
     const selection = el.ownerDocument.getSelection();
-    if (el.isContentEditable) return selection?.anchorNode === el && selection.focusNode === el &&
-        selection.anchorOffset === 0 && selection.focusOffset === el.childNodes.length;
+    if (el.isContentEditable) {
+        if (selection?.anchorNode === el && selection.focusNode === el &&
+            selection.anchorOffset === 0 && selection.focusOffset === el.childNodes.length) return true;
+        return Boolean(selection && el.contains(selection.anchorNode) && el.contains(selection.focusNode) &&
+            selection.toString() === el.textContent);
+    }
     if (el.selectionStart == null) return selection?.toString() === el.value;
     return el.selectionStart === 0 && el.selectionEnd === el.value.length;
 }`;
@@ -180,10 +193,10 @@ const expectedEdit = `(el, event, initial) => {
     } else return;
     return initial.slice(0, start) + change + initial.slice(end);
 }`;
-const delivery = `(el, current, text, valid) => {
+const delivery = `(el, current, edit, select, valid) => {
     const win = el.ownerDocument.defaultView, stop = new AbortController();
     let pending, redirected = false, typed;
-    if (!text && el.matches('input,textarea') && (${textField})(el) && el.type !== "password") {
+    if (!edit && el.matches('input,textarea') && (${textField})(el) && el.type !== "password") {
         const initial = el.value;
         let expected;
         win.addEventListener('beforeinput', event => {
@@ -205,7 +218,7 @@ const delivery = `(el, current, text, valid) => {
         if (!event.isTrusted || !event.cancelable) return;
         pending = event;
         try {
-            if (!redirected && event.composedPath()[0] === el && current(text, text) && valid()) return;
+            if (!redirected && event.composedPath()[0] === el && current(edit, select) && valid()) return;
         } catch {}
         cancel();
     };
@@ -234,14 +247,19 @@ export const watch = `(el, boundary) => {
     };
     return {
         current, started,
-        listen: ({text, end}) => {
-            if (!current(text, text) || !before(end)) return false;
-            sending = (${delivery})(el, current, text, () => before(end));
+        listen: ({edit, select, end}) => {
+            if (!current(edit, select) || !before(end)) return false;
+            sending = (${delivery})(el, current, edit, select, () => before(end));
             return true;
         },
+        selected: () => (${selected})(el),
+        segmented: () => el instanceof HTMLInputElement && el.selectionStart != null &&
+            el.selectionEnd != null && el.selectionEnd > el.selectionStart && el.selectionEnd < el.value.length,
+        skipSeparator: ch => el instanceof HTMLInputElement && el.selectionStart != null &&
+            el.selectionStart > 0 && el.value[el.selectionStart - 1] === ch,
         finish: () => sending.finish(),
         matches: value => sending?.matches(value),
-        inspect: !el.shadowRoot && !el.matches('input,textarea,button,select,a'),
+        inspect: !el.shadowRoot && !el.matches('input,textarea,button,select,a,[role=spinbutton]'),
         guarded: async ({value, end}) => {
             try { return !boundary && await (${move})(el, value, current, start, () => before(end)); }
             finally { start(false); }

@@ -6,6 +6,8 @@ type Options = {
   build: string;
   now: number;
   ticket?: string;
+  request?: string;
+  requestPages?: string[];
   base?: string;
   pasted?: boolean;
   goal?: Plan["default_goal"];
@@ -45,6 +47,21 @@ function entries(data: Inventory, enumIds: Set<string>) {
 export function seed(name: string, target: string, input: unknown, opts: Options) {
   return fromInventory(name, target, input, opts).plan;
 }
+function requestObligation(opts: Options) {
+  if (!opts.request) return [];
+  return [
+    {
+      id: "REQ1",
+      text: opts.request,
+      origin: "user",
+      page: opts.requestPages?.[0] ?? "",
+      also: opts.requestPages?.slice(1) ?? [],
+      source: `User request (${new Date(opts.now).toISOString().slice(0, 10)})`,
+      disposition: "unknown",
+      digest: digest(["user", opts.request]),
+    },
+  ];
+}
 function fromInventory(name: string, target: string, input: unknown, opts: Options) {
   const enumIds = new Set<string>();
   const data = v.parse(inventory, input);
@@ -64,6 +81,7 @@ function fromInventory(name: string, target: string, input: unknown, opts: Optio
     plan_id: name,
     target,
     ticket: opts.ticket ?? "",
+    request: opts.request ?? "",
     base: opts.base ?? "",
     pasted: opts.pasted ?? false,
     default_goal: opts.goal,
@@ -72,7 +90,7 @@ function fromInventory(name: string, target: string, input: unknown, opts: Optio
     dokimos_build: opts.build,
     generation: data.generation,
     pages: data.pages,
-    obligations: entries(data, enumIds),
+    obligations: [...requestObligation(opts), ...entries(data, enumIds)],
     gaps: [
       ...gaps,
       ...(data.shared_leads ?? []).map((route) => ({

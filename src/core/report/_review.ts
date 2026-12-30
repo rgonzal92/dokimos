@@ -1,7 +1,7 @@
 import { observationProblem, reviews } from "./_outcomes.ts";
 import { type Authority, activityProblem, authority, resolutionProblem } from "./_saved-review.ts";
 import type { State } from "./_state.ts";
-import { type Decision, ensure, type Review } from "./_types.ts";
+import { type Decision, ensure, type Review, requireAdmission } from "./_types.ts";
 
 function item(s: State, e: Review, auth: Authority, run: string) {
   const status = reviews(s);
@@ -80,8 +80,8 @@ export function dependent(s: State, d: Decision) {
   for (const [item, n] of reviews(s).answers) {
     if (s.start.observations[item] || (s.start.requirements[item] ?? d.case) !== d.case) continue;
     const e = s.events[n - 1];
-    ensure(n > 0, "A required condition reopened. Resolve it first.");
-    ensure(
+    requireAdmission(n > 0, "A required condition reopened. Resolve it first.");
+    requireAdmission(
       e?.kind !== "review" || !e.after || s.events.indexOf(d) >= n,
       "Use a fresh decision after a correction.",
     );

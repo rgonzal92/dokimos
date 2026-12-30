@@ -25,6 +25,53 @@ export function pageRoute(page: string) {
   return page && declaredPageRoute(page.slice(colon + 1) || page);
 }
 
+export type RouteMapping = {
+  paths: readonly string[];
+  routes?: Readonly<Record<string, string>>;
+};
+function routeMatch(route: string, base: string) {
+  return route === base || (base !== "/" && route.startsWith(`${base}/`));
+}
+export function canonicalPageRoute(page: string, frameRoutes: readonly RouteMapping[] = []) {
+  const normalized = pageRoute(page);
+  if (!normalized) return { route: "", mapped: false, unmappedModule: false };
+  for (const fr of frameRoutes) {
+    for (const [shell, mod] of Object.entries(fr.routes ?? {})) {
+      const shellNorm = pageRoute(shell),
+        modNorm = pageRoute(mod);
+      if (modNorm && routeMatch(normalized, modNorm))
+        return { route: shellNorm + normalized.slice(modNorm.length), mapped: true, unmappedModule: false };
+      if (shellNorm && routeMatch(normalized, shellNorm))
+        return { route: normalized, mapped: false, unmappedModule: false };
+    }
+  }
+  const unmappedModule = frameRoutes.some((fr) => fr.paths.some((p) => routeMatch(normalized, pageRoute(p))));
+  return { route: normalized, mapped: false, unmappedModule };
+}
+export function moduleRoutesForShell(shellPage: string, frameRoutes: readonly RouteMapping[] = []) {
+  const normalized = pageRoute(shellPage);
+  const found: string[] = [];
+  for (const fr of frameRoutes) {
+    for (const [shell, mod] of Object.entries(fr.routes ?? {})) {
+      const shellNorm = pageRoute(shell),
+        modNorm = pageRoute(mod);
+      if (shellNorm && modNorm && routeMatch(normalized, shellNorm))
+        found.push(modNorm + normalized.slice(shellNorm.length));
+    }
+  }
+  return [...new Set(found)];
+}
+export function matchesCasePage(
+  casePage: string,
+  actualRoute: string,
+  allowChild: boolean,
+  frameRoutes: readonly RouteMapping[] = [],
+) {
+  const listed = canonicalPageRoute(casePage, frameRoutes).route;
+  const actual = canonicalPageRoute(actualRoute, frameRoutes).route;
+  return Boolean(listed && actual && (actual === listed || (allowChild && routeMatch(actual, listed))));
+}
+
 export function urlPath(value: string) {
   return value.replace(/[?#].*$/s, "").replace(/^(?:[a-z][\w+.-]*:)?\/\/[^/]*/i, "");
 }

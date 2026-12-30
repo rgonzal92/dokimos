@@ -62,8 +62,9 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
 {"obligations":[{"id":"AC1","text":"A clerk can pay","origin":"jira","page":"/checkout","source":"PROJ-7 criterion 1"},{"id":"AC2","text":"Totals survive 1000 users","origin":"jira"}],"cases":[{"id":"C1","obligation_ids":["AC1"],"status":"PLANNED","intent":"CHECK BEHAVIOR","priority":"P1","category":"Happy path","source":"User this run","pages":["/checkout"],"prerequisites":["Clerk signed in"],"steps":"Open /checkout and inspect the form","expected":"Pay is visible","proof":"Form screenshot, passive errors"}],"dispositions":[{"ids":["AC2"],"disposition":"outside_browser","outside":"manual","reason":"Needs concurrent users"}],"rest":[{"disposition":"uncovered","reason":"Outside the core journey"}],"gaps":[{"text":"Ticket history unavailable","advisory":"mapping"}],"notes":["Storage not tested"],"final":true}
 ```
 
-- **obligations** holds each ticket claim (`jira`) and each risk you found
-  (`ai`). Mapped rules are already there.
+- **obligations** holds each ticket claim (`jira`), user request claim (`user`)
+  and each risk you found (`ai`). Mapped rules are already there. Seeding with
+  `--request` adds the dated `user` request claim `REQ1` automatically.
 - **cases** need one or more `obligation_ids`. PLANNED needs source, steps and
   expected. For UNCONFIRMED cases, put the proposed result in `expected`
   and its basis only in `source`. Use the basis text itself.
@@ -163,9 +164,12 @@ Record only the user's own answer for each UNCONFIRMED case. Equivalent cases ca
 Send `intent` for a goal and the exact `expected` text for a rule, even
 when the user agrees with the proposal. Include the source of each answer.
 Answer in either order or send both together. A goal alone leaves the rule
-open. Never promote a suggestion through `plans save`. For older plans,
-recheck any unconfirmed rule against current authority. No answer grants
-permission for a Live Effect.
+open. On a final plan, a Page-only correction on a PLANNED case may pass
+`pages` (with `source` and no `intent`/`expected`) in one confirmation without
+changing Obligation IDs; Dokimos prints the old and new Pages diff. Never
+promote a suggestion through `plans save`. For older plans, recheck any
+unconfirmed rule against current authority. No answer grants permission for a
+Live Effect.
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans confirm "<plan>" --record '[{"id":"C2","expected":"Delete is hidden","source":"No Delete for Viewers"}]' --expected-revision "<revision>"`
 
 If validation rejects a batch, it saves no answers from that batch. You can
@@ -211,8 +215,8 @@ Choose a batch and record its start in one command.
   as a required Gap when it matches other opening text.
 - `--command test` verifies the full Ticket Scope at every priority, even
   when all cases are BLOCKED. Omit `--cases` and `--next-batch`.
-  Link at least one case to an in-scope Jira claim before starting. If none
-  exists, stop without opening a run. Keep requested checks mandatory.
+  Link at least one case to an in-scope Jira or `user` request claim before
+  starting. If none exists, stop without opening a run. Keep requested checks mandatory.
   Each selected blocker stays in the opening Gaps with its reason. Only
   read-only Prerequisite checks may run for it. Even after reviewing its
   Gap, start a new run once the blocker is resolved to earn a verdict.

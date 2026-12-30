@@ -360,3 +360,67 @@ test("changing only the query while editing still allows the intended native sub
   expect(result).toMatchObject({ ok: true, steps_completed: 2 });
   expect(hits).toEqual(["/items", "/items?town=East"]);
 });
+
+test("pre-input fill failure with zero steps and no request halts as unsent without locking the record", async () => {
+  const { send, db, hits } = await site(
+    `<input aria-label=Broken onfocus="this.readOnly=true"><input aria-label=Town oninput="fetch('/saved')">`,
+  );
+  const failed = await send([{ op: "fill", target: "role:textbox:Broken", value: "x" }]);
+  expect(failed).toMatchObject({ ok: false, steps_completed: 0, halted: "unsent" });
+  expect(readRun(db, "trial").at(-1)).toMatchObject({ kind: "observation", error: "halted", completed: 0 });
+  const recovered = await send([fill], failed.snapshot);
+  expect(recovered.ok, recovered.error ?? "").toBe(true);
+  expect(hits).toEqual(["/items", "/saved"]);
+});
+
+test("fill supports segmented MM/DD/YYYY input and spinbutton date pickers", async () => {
+  const { send, hits } = await site(`
+    <input id=seg6 aria-label="Date V6" value="MM/DD/YYYY">
+    <div id=seg7 role="group" aria-label="Date V7">
+      <span role="spinbutton" contenteditable="true" aria-label="Month">MM</span>/
+      <span role="spinbutton" contenteditable="true" aria-label="Day">DD</span>/
+      <span role="spinbutton" contenteditable="true" aria-label="Year">YYYY</span>
+    </div>
+    <button id=verify>Check</button>
+    <script>
+      verify.onclick = () => {
+        const v7 = [...seg7.querySelectorAll("[role=spinbutton]")].map(s => s.textContent).join("/");
+        fetch("/result?v=" + encodeURIComponent(seg6.value + "|" + v7));
+      };
+      let sec = 0, buf = "";
+      const parts = ["MM", "DD", "YYYY"], ranges = [[0, 2], [3, 5], [6, 10]];
+      const selSec = i => { sec = i; seg6.setSelectionRange(ranges[i][0], ranges[i][1]); };
+      seg6.addEventListener("focus", () => selSec(0));
+      seg6.addEventListener("select", () => { if (seg6.selectionStart === 0 && seg6.selectionEnd === seg6.value.length) selSec(0); });
+      seg6.addEventListener("beforeinput", e => {
+        e.preventDefault();
+        if (!e.data || !/^\\d$/.test(e.data)) return;
+        buf += e.data;
+        const max = sec === 2 ? 4 : 2;
+        parts[sec] = buf.padStart(max, "0").slice(-max);
+        seg6.value = parts.join("/");
+        if (buf.length >= max) { buf = ""; selSec(Math.min(2, sec + 1)); }
+        else selSec(sec);
+      });
+      for (const sp of seg7.querySelectorAll("[role=spinbutton]")) {
+        sp.addEventListener("focus", () => {
+          const r = document.createRange(); r.selectNodeContents(sp.firstChild);
+          const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+        });
+        let b7 = "";
+        sp.addEventListener("beforeinput", e => {
+          e.preventDefault();
+          if (!e.data || !/^\\d$/.test(e.data)) return;
+          b7 += e.data;
+          sp.textContent = b7;
+        });
+      }
+    </script>`);
+  const r1 = await send([{ op: "fill", target: "role:textbox:Date V6", value: "03/15/2026" }]);
+  expect(r1.ok, r1.error ?? "").toBe(true);
+  const r2 = await send([{ op: "fill", target: "css:#seg7", value: "04/20/2027" }], r1.snapshot);
+  expect(r2.ok, r2.error ?? "").toBe(true);
+  const r3 = await send([{ op: "click", target: "role:button:Check" }], r2.snapshot);
+  expect(r3.ok, r3.error ?? "").toBe(true);
+  expect(hits.at(-1)).toBe("/result?v=03%2F15%2F2026%7C04%2F20%2F2027");
+});

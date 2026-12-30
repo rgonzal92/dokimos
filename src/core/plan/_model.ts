@@ -51,7 +51,7 @@ const ruling = {
 const obligation = v.strictObject({
   ...claim,
   ...ruling,
-  origin: v.picklist(["map", "ai", "jira"]),
+  origin: v.picklist(["map", "ai", "jira", "user"]),
   disposition: v.optional(disposition, "unknown"),
   kind: v.nullish(text),
   digest: blank,
@@ -200,6 +200,7 @@ const schema = v.strictObject({
   schema_version: v.literal(1),
   plan_id: id,
   ticket: text,
+  request: blank,
   target: text,
   dokimos_build: text,
   generation: blank,
@@ -220,7 +221,7 @@ const schema = v.strictObject({
 });
 export const edit = v.strictObject({
   obligations: v.optional(
-    v.array(v.strictObject({ ...claim, origin: v.picklist(["jira", "ai"]) })),
+    v.array(v.strictObject({ ...claim, origin: v.picklist(["jira", "ai", "user"]) })),
     () => [],
   ),
   cases: v.optional(v.array(v.strictObject(fields)), () => []),
@@ -244,7 +245,15 @@ export const edit = v.strictObject({
   final: flag,
 });
 export const answers = v.pipe(
-  v.array(v.strictObject({ id, source: required, expected: blank, intent: v.optional(intent) })),
+  v.array(
+    v.strictObject({
+      id,
+      source: required,
+      expected: blank,
+      intent: v.optional(intent),
+      pages: v.optional(v.pipe(items, v.minLength(1))),
+    }),
+  ),
   v.minLength(1),
 );
 export type Plan = v.InferOutput<typeof schema>;
@@ -258,9 +267,33 @@ export function insist(
 ): asserts value {
   if (!value) throw new Error(msg);
 }
+function formatPath(path: v.BaseIssue<unknown>["path"], unknownKey: boolean) {
+  const items = unknownKey ? (path?.slice(0, -1) ?? []) : (path ?? []);
+  let out = "";
+  for (const item of items) {
+    if (typeof item.key === "number") out += `[${item.key}]`;
+    else if (typeof item.key === "string") out += out ? `.${item.key}` : item.key;
+  }
+  return out;
+}
+function issueHint(issue: v.BaseIssue<unknown>) {
+  const unknownKey = issue.type === "strict_object" && issue.expected === "never";
+  const where = formatPath(issue.path, unknownKey);
+  const reason = unknownKey
+    ? "unknown key"
+    : issue.type === "min_length"
+      ? "must not be empty"
+      : issue.type === "max_length"
+        ? "exceeds maximum length"
+        : issue.expected
+          ? `expected ${issue.expected}`
+          : "invalid value";
+  const target = where ? `Invalid field ${where}` : "Invalid plan record";
+  return `${target}: ${reason}. Review the plan fields and IDs in skills/run/ledger.md.`;
+}
 export function clean<T extends v.GenericSchema>(model: T, value: unknown): v.InferOutput<T> {
   const parsed = v.safeParse(model, value);
-  insist(parsed.success);
+  insist(parsed.success, parsed.success ? "" : issueHint(parsed.issues[0]));
   const raw = JSON.stringify(value);
   insist(Buffer.byteLength(raw) <= 1048576 && mask(raw) === raw, "Use redacted plan content of up to 1 MiB.");
   return parsed.output;

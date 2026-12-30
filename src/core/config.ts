@@ -82,6 +82,12 @@ const frameRoute = v.strictObject({
     v.maxLength(128),
     v.check((items) => unique(items)),
   ),
+  routes: v.optional(
+    v.pipe(
+      v.record(route, route),
+      v.check((items) => Object.keys(items).length <= 128),
+    ),
+  ),
   producers: v.optional(
     v.pipe(
       v.record(required, required),
@@ -154,7 +160,6 @@ const jira = v.pipe(
     );
   }),
 );
-
 const component = v.pipe(
   v.strictObject({
     id: v.pipe(text, v.check(knownId)),
@@ -170,7 +175,6 @@ const component = v.pipe(
     );
   }),
 );
-
 function uniqueIds(list: { id: string }[]) {
   return unique(list.map((item) => item.id));
 }
@@ -185,7 +189,6 @@ const gitlab = v.strictObject({
   ),
   timeout_seconds: bounded([1, 60, 20]),
 });
-
 function mergePolicy(pol: v.InferOutput<typeof policy>, s: v.InferOutput<typeof standing> | null) {
   return {
     allow_writes: pol.allow_writes.length ? pol.allow_writes : s ? [...s.allow] : [],
@@ -309,7 +312,6 @@ function freeze(value: unknown) {
   for (const item of Object.values(value)) freeze(item);
   Object.freeze(value);
 }
-
 function decode(raw: Buffer, diagnose: boolean) {
   let data: unknown;
   try {
@@ -332,7 +334,6 @@ function decode(raw: Buffer, diagnose: boolean) {
   freeze(cfg);
   return cfg;
 }
-
 function signature(fd: number) {
   const { dev, ino, mtimeNs, ctimeNs, size, mode, uid, nlink } = fstatSync(fd, { bigint: true });
   return [dev, ino, mtimeNs, ctimeNs, size, mode, uid, nlink].join(":");
@@ -357,28 +358,23 @@ export function loadConfig(
     closeSync(fd);
   }
 }
-
 function problem(hint = "Check settings") {
   return new SettingsError(`${hint} ${location} Compare with the example in /dokimos:setup.`);
 }
-
 type App = WorkspaceConfig["app"];
 type Host = { hostname: string; port: string };
-
 function target(value: string) {
   const raw = /^https?:\/\/([^/?#]+)/i.exec(value)?.[1];
   if (!raw || /[%@]/.test(raw) || raw.endsWith(":") || /[\\\s\p{Cc}]/u.test(value)) return null;
   const url = URL.parse(value);
   return url?.hostname && url.port !== "0" ? url : null;
 }
-
 function parseHost(value: string): Host | null {
   if (/[/?#]/.test(value)) return null;
   const url = target(`https://${value}`);
   if (!url) return null;
   return { hostname: url.hostname, port: url.port || (/:\d+$/.test(value) ? "443" : "") };
 }
-
 function matchesHost(host: Host, rules: readonly string[]) {
   return rules.some((rule) => {
     const other = parseHost(rule);

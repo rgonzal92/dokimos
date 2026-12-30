@@ -643,3 +643,51 @@ test.each([
     else expect(seen.stop_screenshot).toBeUndefined();
   },
 );
+
+test("a dense styled iframe grid verifies visible Ref and text checks while rejecting clipped or covered controls", async () => {
+  const { run } = await live();
+  const rows = Array.from(
+    { length: 400 },
+    (_, i) =>
+      `<tr style="transform:translateY(0px)"><td><span>Row ${i}</span></td><td><button><span>Act ${i}</span></button></td><td><b>Val</b></td></tr>`,
+  ).join("");
+  const grid = `<style>th{position:sticky;top:0;box-shadow:0 2px 4px #0002}th::before{content:"*"}#wrap{filter:drop-shadow(0 0 0 #000)}</style><div id=wrap><button style="position:relative;padding:0;border:0"><span>Order Ready</span><span style="position:absolute;inset:0;pointer-events:none"></span></button><table><thead><tr><th>H</th><th>A</th><th>B</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  pages.set("/grid-child", shell(grid));
+  pages.set(
+    "/grid-host",
+    shell(`<iframe src="/grid-child" style="width:360px;height:260px;border:0"></iframe>`),
+  );
+  pages.set(
+    "/grid-clipped",
+    shell('<div style="width:20px;overflow:hidden"><button style="width:100px">Order Ready</button></div>'),
+  );
+  pages.set(
+    "/grid-clipped-host",
+    shell(`<iframe src="/grid-clipped" style="width:360px;height:260px;border:0"></iframe>`),
+  );
+  pages.set(
+    "/grid-covered-host",
+    shell(
+      `<iframe src="/grid-child" style="width:360px;height:260px;border:0"></iframe><div style="position:fixed;inset:0;pointer-events:none;background:rgba(0,0,0,0.5)"></div>`,
+    ),
+  );
+  const opened = await run([{ op: "goto", target: "/grid-host" }], { screenshot: false });
+  const sid1 = opened.snapshot?.match(/snapshot=(s\d+)/)?.[1];
+  const ref = opened.snapshot?.match(/(f\d+e\d+) button Order Ready/)?.[1];
+  const byRef = await run([{ op: "check", target: ref, value: "visible" }], { snapshot_id: sid1 });
+  expect(byRef.ok, byRef.error ?? "").toBe(true);
+  const sid2 = byRef.snapshot?.match(/snapshot=(s\d+)/)?.[1];
+  const fref = byRef.snapshot?.match(/ (f\d+) iframe/)?.[1];
+  const byText = await run([{ op: "check", scope: fref, target: "text:Order Ready", value: "visible" }], {
+    snapshot_id: sid2,
+  });
+  expect(byText.ok, byText.error ?? "").toBe(true);
+  for (const path of ["/grid-clipped-host", "/grid-covered-host"]) {
+    const bad = await run([{ op: "goto", target: path }], { screenshot: false });
+    const sid = bad.snapshot?.match(/snapshot=(s\d+)/)?.[1];
+    const target = bad.snapshot?.match(/(f\d+e\d+) button Order Ready/)?.[1];
+    const failed = await run([{ op: "check", target, value: "visible" }], { snapshot_id: sid });
+    expect(failed, path).toMatchObject({ ok: false, halted: "cropped" });
+    expect(failed.error).toContain("Screenshot unverified");
+  }
+}, 20000);

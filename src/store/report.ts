@@ -265,7 +265,7 @@ function reservation(
 ) {
   const length = s.events.length - planned.length;
   const last = s.last;
-  ensure(
+  requireAdmission(
     !s.closed && last?.kind === "batch",
     "Use only the latest unclaimed batch of an active run. Never replay.",
   );
@@ -416,7 +416,10 @@ export function planBatch(db: Database, workspace: string, run: string, { data, 
     group = inputs(data);
   if (events.some((e) => e.kind === "began" && e.binding.turn === turn && !isPassive(e.ops)))
     throw new AdmissionStop("This snapshot_id already ran a batch. Check report RUN. Never replay.");
-  ensure(group.at(-1)?.kind === "batch", "Send one batch in plan, or a decision with its first batch.");
+  requireAdmission(
+    group.at(-1)?.kind === "batch",
+    "Send one batch in plan, or a decision with its first batch.",
+  );
   const options = { ...o, workspace, read: proofReader(workspace, run) };
   const planned = group.map((e) => {
     const item = supply(run, active(events, run), e, options);
