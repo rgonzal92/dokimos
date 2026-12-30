@@ -188,3 +188,16 @@ export function eachText(value: unknown, change: Formatter, fields: Record<strin
 export function printable(value: string) {
   return !!value.trim() && !/(?! )[\p{C}\p{Z}]/u.test(value);
 }
+
+const diagnosticEmail = /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi;
+const diagnosticHome = /(?:\/(?:home|Users)\/[^/\s"'`]+|[A-Za-z]:\\Users\\[^\\\s"'`]+)/g;
+const diagnosticSecretIds =
+  /\b(?:\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}|\d{3}-\d{2}-\d{4}|[0-9a-f]{24,})\b/gi;
+
+export function sanitizeDiagnostic(text: string, maxChars = 4000) {
+  const redacted = evidenceText(text)
+    .replace(diagnosticHome, "~")
+    .replace(diagnosticEmail, "[masked]")
+    .replace(diagnosticSecretIds, "[masked]");
+  return capLines(redacted, { maxLines: 120, maxChars });
+}

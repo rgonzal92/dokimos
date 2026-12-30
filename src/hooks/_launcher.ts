@@ -8,6 +8,7 @@ const allowed = new Set([
   "report",
   "context",
   "ticket",
+  "run-tests",
   "find",
   "trace",
   "impact",
