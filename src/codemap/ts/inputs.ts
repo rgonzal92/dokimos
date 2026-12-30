@@ -1,7 +1,7 @@
 import ts from "typescript";
+import type { FrameRoute } from "../../core/config.ts";
 import type { CodeSymbol } from "../../store/codemap/types.ts";
 import { expression } from "./effects.ts";
-import { messages } from "./frames.ts";
 import {
   declaration,
   issue,
@@ -196,13 +196,31 @@ function index(files: ReadonlyMap<string, CodeSymbol[]>) {
   }
   return catalog;
 }
-export function bindInputs(files: ReadonlyMap<string, CodeSymbol[]>) {
+function frameProducers(page: CodeSymbol, frameRoutes: readonly FrameRoute[]) {
+  const matched = frameRoutes.filter((fr) => fr.paths.includes(page.name));
+  if (!matched.length) return;
+  for (const source of [...page.inputs]) {
+    if (!source.state) continue;
+    for (const fr of matched) {
+      const producer = fr.producers[source.field];
+      if (!producer) continue;
+      page.inputs.push({
+        ...source,
+        producer,
+        binding: `postMessage ${source.binding}`,
+      });
+    }
+  }
+}
+export function bindInputs(
+  files: ReadonlyMap<string, CodeSymbol[]>,
+  frameRoutes: readonly FrameRoute[] = [],
+) {
   const catalog = index(files);
-  const deliver = messages(files, catalog);
   for (const [path, items] of files) {
     for (const page of items) {
       if (page.kind !== "route") continue;
-      deliver(path, page);
+      frameProducers(page, frameRoutes);
       for (const source of page.inputs) {
         if (!source.producer) continue;
         if (source.uncertain || !consumed(page, source, catalog, path)) {

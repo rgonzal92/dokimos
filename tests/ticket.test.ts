@@ -44,6 +44,50 @@ test("a full untrusted ticket is paged without repeating, dropping or splitting 
   expect(copy).toContain("Leads only");
   expect(copy).toContain("From clipboard");
 });
+test("a Jira issue edited between page reads either detects revision change or serves a consistent snapshot", async () => {
+  let version = 1;
+  const run = () =>
+    issue(key, {
+      description: `${version === 1 ? "first " : "edited "}${"a".repeat(7000)}${version === 1 ? "old end" : "new end"}`,
+    });
+
+  // Ordinary paging with the printed --snapshot detects mid-read edits instead of mixing revisions.
+  const page1 = await ticket([key], "", { run, jira });
+  const snap = /--page 2 --snapshot ([a-f0-9]{16})/.exec(page1)?.[1];
+  expect(snap).toMatch(/^[a-f0-9]{16}$/);
+  expect(await ticket([key, "--page", "2", "--snapshot", snap ?? ""], "", { run, jira })).toContain(
+    "old end",
+  );
+
+  version = 2;
+  await expect(ticket([key, "--page", "2", "--snapshot", snap ?? ""], "", { run, jira })).rejects.toThrow(
+    "Ticket changed between page reads",
+  );
+  for (const bad of ["short", "Z".repeat(16), "secret-value-echo"]) {
+    await expect(ticket([key, "--page", "2", "--snapshot", bad], "", { run, jira })).rejects.toThrow(
+      "Use the printed --snapshot value",
+    );
+  }
+  await expect(ticket([key, ...question, "--snapshot", snap ?? ""], "", { run, jira })).rejects.toThrow(
+    "Gap.",
+  );
+
+  // Cached question snapshot preserves the pre-edit page 2 even after a mid-read live edit.
+  version = 1;
+  const saved1 = await ticket([key, ...question], "", { run, jira, workspace: "/edit-mid-read" });
+  const cursor = after(saved1);
+  version = 2;
+  const saved2 = await ticket([key, ...question, ...cursor, "--page", "2"], "", {
+    run,
+    jira,
+    workspace: "/edit-mid-read",
+  });
+  expect(saved2).toContain("old end");
+  expect(saved2).not.toContain("new end");
+  expect(
+    await ticket([key, ...question, ...cursor, "--done"], "", { run, jira, workspace: "/edit-mid-read" }),
+  ).toBe("");
+});
 test("a pasted pipe, directory or symlink fails promptly without a Jira fallback", () => {
   const dir = personalStorage(true);
   const pipe = join(dir, "pipe");

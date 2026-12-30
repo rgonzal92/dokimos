@@ -1,6 +1,6 @@
 import { readRegular } from "../core/files.ts";
 import type { Runner } from "../core/remote.ts";
-import { evidenceText, mask, printable } from "../core/sanitize.ts";
+import { evidenceText, fence, mask, printable } from "../core/sanitize.ts";
 import { call, field, type Jira, object, origin, ticketPattern } from "./_auth.ts";
 import { comments, links } from "./_comments.ts";
 import { flatten, header } from "./_content.ts";
@@ -124,5 +124,47 @@ export function readTicket(key: string, jira: Jira, paste?: string | null, optio
     return parse(raw, jira, key, options);
   } catch {
     return failure("invalid response");
+  }
+}
+
+function searchRow(item: unknown) {
+  if (!object(item) || typeof item.key !== "string" || !ticketPattern.test(item.key)) return "";
+  const fields = object(item.fields) ? item.fields : item;
+  const summary = evidenceText(mask(flatten(fields.summary)).replace(/\s+/g, " ").trim());
+  const status = name(fields.status) || "unknown";
+  const kind = name(fields.issuetype);
+  return `${item.key} [${status}${kind ? ` / ${kind}` : ""}] ${summary || "(no summary)"}`;
+}
+
+export function searchTickets(query: string, jira: Jira, options: { limit?: number; run?: Runner } = {}) {
+  const phrase = query
+    .replace(/["\\\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!phrase || phrase.length > 200) throw new Error("Supply a short non-empty Jira search phrase.");
+  const cap = Math.min(Math.max(1, options.limit ?? 10), 20);
+  const project = /^[A-Z][A-Z0-9_]*$/.test(jira.project_key) ? `project = "${jira.project_key}" AND ` : "";
+  const jql = `${project}(summary ~ "${phrase}" OR description ~ "${phrase}") ORDER BY updated DESC`;
+  const { raw, reason, sandboxed } = call(
+    ["jira", "workitem", "search", "--jql", jql, "--json", "--limit", String(cap)],
+    jira.ticket_timeout_seconds,
+    options.run,
+  );
+  if (raw === undefined)
+    return `[WARN] Jira search unavailable (${sandboxed ? `acli jira workitem search, ${reason}` : reason}).`;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const items = Array.isArray(parsed)
+      ? parsed
+      : object(parsed) && Array.isArray(parsed.issues)
+        ? parsed.issues
+        : null;
+    if (!items) return "[WARN] Jira search unavailable (invalid response).";
+    const rows = items.slice(0, cap).map(searchRow).filter(Boolean);
+    return rows.length
+      ? fence(rows.join("\n"), { maxLines: cap + 2, maxChars: 6000 })
+      : "No matching Jira issues found.";
+  } catch {
+    return "[WARN] Jira search unavailable (invalid response).";
   }
 }

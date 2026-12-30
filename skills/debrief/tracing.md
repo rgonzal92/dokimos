@@ -39,8 +39,8 @@ fill in the template's Source line:
    cause.
 7. Trace the full chain from the state mutator through the error site and into
    post-error capture and rendering. Check sibling lookup paths that share or
-   duplicate the rule. Read `docs/adr/` and `GLOSSARY.md` before proposing fixes.
-   Record conflicts and required amendments under **ADR check**.
+   duplicate the rule. Read `docs/adr/` and `GLOSSARY.md` before proposing
+   changes. Record conflicts and required amendments under **ADR check**.
    Follow the aftermath. Note when the refusal also locks a record, ends an
    Attempt or forces a restart, and cite the code that does it.
 8. Search for other callers of the faulty code. Look for one shared cause
@@ -49,18 +49,51 @@ fill in the template's Source line:
 An issue is traced when every fact from step 1 is marked and every path from
 step 3 is ruled out or kept.
 
-## Label the cause
+## Label causes
+
+An incident can have **multiple contributing factors** (for example, an
+application-specific workflow interacting with a strict skill rule or a timing
+limit). List every supported factor rather than forcing one root cause.
 
 - **Traced in source**: the code path explains every observed fact and no
   rival survives.
 - **Likely**: the source allows it. Name the missing fact that would settle
   it. Use this when the cause depends on code outside the plugin folders, such
   as the browser library.
-- **Unknown**: list what you checked.
+- **Unknown**: evidence is missing, truncated or conflicting. List what you
+  checked and name the missing evidence needed to settle it.
+- **Application-specific**: the behavior stems from one application's layout,
+  roles, frames, settings or workflow rather than a general Dokimos defect.
 - **Intended behavior**: the source or a guide requires it on purpose. Cite
-  the rule and say what confused the agent.
+  the rule and say what confused or blocked the agent.
 
 You did not replay the issue. Say "traced" and never call it reproduced.
+
+## Recommend the smallest justified response
+
+Match the recommendation to **severity and evidence**. Choose the smallest
+option below that solves the issue:
+
+1. **Make no change**: use this when the cause is Unknown, the evidence is
+   incomplete, the event looks isolated or existing tools already cover it.
+   Name the missing evidence needed before acting. Never recommend a permanent
+   core rule or global prompt rule from an incomplete incident.
+2. **Keep local**: store an application-specific fact, workflow note or
+   setting in the project's local Workspace rather than in Dokimos core code
+   or global skills.
+3. **Relax restriction**: remove or narrow a Dokimos limit or instruction that
+   blocked safe work without protecting permissions or evidence integrity.
+4. **Fix Dokimos defect**: source trace and evidence confirm a Dokimos bug. A
+   single serious defect (such as a safety breach, data corruption, crash or a
+   false pass without decisive Case Evidence) justifies an immediate fix
+   recommendation and regression test.
+5. **Propose reusable capability**: existing tools cannot express a general QA
+   need cleanly and the capability applies beyond one application.
+
+Before recommending any core code or global skill change (options 3, 4 or 5),
+complete the **Portability** check: explain why the change also makes sense
+for an unfamiliar application. If it only helps one application, choose
+**Keep local** or **Make no change**.
 
 ## Give the builder the evidence
 

@@ -25,7 +25,7 @@ import { modes, operations } from "../core/operations.ts";
 import { VERSION } from "../version.ts";
 
 export function buildInfo(root?: string) {
-  return `Dokimos ${VERSION} build=${buildHash(root)} act=plan,dialog,field_state,check,scroll,snapshot,snapshot_id,scope,find,hover,back,reload,burst map=query snapshot=scope,cursor,max_lines,find,info_only,snapshot_id`;
+  return `Dokimos ${VERSION} build=${buildHash(root)} act=plan,dialog,check,scroll,snapshot,snapshot_id,scope,find,hover,back,reload,burst map=query snapshot=scope,cursor,max_lines,find,info_only,snapshot_id`;
 }
 export function installedBuild(root?: string) {
   try {

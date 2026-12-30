@@ -623,29 +623,16 @@ test("scroll moves only the named region, retires its refs and stops after five 
   await expect(run([{ op: "scroll", scope }])).rejects.toThrow(/Five-scroll/);
 });
 
-test("field_state pins the approved number field and rejects the same row reinserted", async () => {
-  const rule = `[field_state]\nframe_origin="${base}"\nroute="/orders"\ngroup="items"\nrow="item"\nfield="qty"\nposition=1`;
-  const { page, shot, run } = await live(
+test("general validity UI check inspects a number field without exposing its value", async () => {
+  const { shot, run } = await live(
     '<div data-testid="items"><div data-testid="item"><input type=number aria-label="Count" required min="7" data-testid="qty" value="8231"></div></div>',
-    rule,
   );
   const text = await shot();
   expect(text).not.toContain("8231");
-  const step = { op: "field_state", target: `s1:${token(text, "spinbutton Count")}` } as const;
-  const [out] = await run([step]);
-  expect(out?.field_state).toEqual({
-    type: "number",
-    editable: true,
-    required: true,
-    focused: false,
-    min_present: true,
-    max_present: false,
-    aria_invalid: "absent",
-    group_start: "unknown",
-    group_end: "unknown",
-  });
-  await page.evaluate("const g=document.querySelector('div'); g.append(g.firstChild)");
-  await expect(run([step])).rejects.toThrow(/unavailable/);
+  const target = `s1:${token(text, "spinbutton Count")}`;
+  const [out] = await run([{ op: "check", target, value: "valid" }]);
+  expect(out?.check_failed).toBeUndefined();
+  expect(JSON.stringify(out)).not.toContain("8231");
 });
 test("validity and retention use the exact control and the current run", async () => {
   const { run, shot, page } = await live('<input aria-label="Count" type=number max=4>');

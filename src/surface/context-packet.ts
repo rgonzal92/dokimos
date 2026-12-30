@@ -76,7 +76,7 @@ function inventory(
 ) {
   const counts = { pages: more.length, obligations: omitted, tests: 0, findings: 0 };
   const shownPages = pages.map(({ route, component, reason, views, details: data, frame, nodes }) => {
-    const { tests, findings, samples, controls } = data;
+    const { tests, candidateTests, findings, samples, controls } = data;
     counts.tests += data.testCount - tests.length;
     counts.findings += data.omitted;
     return {
@@ -91,7 +91,14 @@ function inventory(
       tests,
       findings,
       obligations: list(route),
-      ...(details ? { samples, controls, frame: isPrivate(frame) ? "[withheld]" : frame } : {}),
+      ...(details
+        ? {
+            samples,
+            controls,
+            frame: isPrivate(frame) ? "[withheld]" : frame,
+            ...(candidateTests.length ? { candidate_tests: candidateTests } : {}),
+          }
+        : {}),
     };
   });
   return {

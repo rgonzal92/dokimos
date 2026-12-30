@@ -1,7 +1,17 @@
 import type { ElementHandle, Frame, JSHandle } from "playwright-core";
 import { isPrivate, mask } from "../../core/sanitize.ts";
 import { clock, dispatchWindow } from "../_timeout.ts";
-import { askProbes, fillProbe, focused, inputKind, listens, locate, select, watch } from "./_editProbes.ts";
+import {
+  askProbes,
+  fillProbe,
+  focused,
+  inputKind,
+  listens,
+  locate,
+  select,
+  validityProbe,
+  watch,
+} from "./_editProbes.ts";
 import { interactive, pathOf } from "./_probes.ts";
 import { moved } from "./_records.ts";
 import { bounded, read, script } from "./_script.ts";
@@ -233,6 +243,31 @@ export async function choose(
   }
 }
 type Probe = { frame: Frame; probe: JSHandle };
+const sensitiveField =
+  "password|credential|secret|cookie|token|api.?key|session.?id|bearer|one.time|cc-|card|security.code|passcode|pin|otp|ssn|[0-9]{6,}|[0-9a-f]{16,}";
+const validityWindowMs = 1500;
+const invalidFieldError = "UI check unavailable. Check a non-sensitive form field.";
+
+async function checkValidity(node: ElementHandle, key: string, time = clock) {
+  const sample = () => read<boolean | null>(node, validityProbe, [sensitiveField, key]);
+  const first = await sample();
+  if (first === null) throw new UiError(invalidFieldError);
+  if (first) return true;
+  const deadline = time.now() + validityWindowMs;
+  while (time.now() < deadline) {
+    await time.sleep(50);
+    const current = await sample();
+    if (current === null) throw new UiError(invalidFieldError);
+    if (current) {
+      await time.sleep(50);
+      const settled = await sample();
+      if (settled === null) throw new UiError(invalidFieldError);
+      if (settled) return true;
+    }
+  }
+  return false;
+}
+
 export class Edits {
   #run = "";
   readonly #probes: Probe[] = [];
@@ -248,15 +283,13 @@ export class Edits {
     if (isPrivate(value) || value !== mask(value) || value.length > 1000) return this.reset();
     const frame = await node.ownerFrame();
     if (!frame) return;
-    const probe = await retained(node, fillProbe, [
-      value,
-      "password|credential|secret|cookie|token|api.?key|session.?id|bearer|[0-9]{6,}|[0-9a-f]{16,}",
-    ]).catch(() => null);
+    const probe = await retained(node, fillProbe, [value, sensitiveField]).catch(() => null);
     if (!probe) return;
     this.#probes.unshift({ frame, probe });
     if (this.#probes.length > 20) await this.#probes.pop()?.probe.dispose();
   }
   async check(node: ElementHandle, key: string) {
+    if (key === "valid" || key === "invalid") return checkValidity(node, key);
     const frame = await node.ownerFrame();
     const probes = this.#probes.filter((p) => p.frame === frame).map((p) => p.probe);
     const result = await read(node, askProbes, [probes, key]);

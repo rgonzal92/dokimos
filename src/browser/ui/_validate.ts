@@ -84,11 +84,8 @@ function validateStep(step: Step) {
 function single(cmd: Act, filtered: boolean) {
   const step = cmd.steps[0];
   if (!step || cmd.steps.length !== 1 || step.value != null || step.save_as != null)
-    throw new UiError("Use scroll or field_state alone.");
-  if (step.op === "scroll") {
-    if (!step.scope || step.target != null || filtered) throw new UiError("Use only scope with scroll.");
-  } else if (!ref.test(step.target ?? "") || cmd.screenshot || step.scope != null)
-    throw new UiError("Use field_state alone with only a target Ref.");
+    throw new UiError("Use scroll alone.");
+  if (!step.scope || step.target != null || filtered) throw new UiError("Use only scope with scroll.");
 }
 export function validateAct(cmd: Act) {
   const { steps, run_id: run, find } = cmd;
@@ -101,6 +98,6 @@ export function validateAct(cmd: Act) {
   if (cmd.burst && steps.some((s) => s.op === "eval" || (s.op === "press" && !s.target?.trim())))
     throw new UiError("Burst requires scoped actions.");
   for (const step of steps) validateDialog(step);
-  if (steps.some((s) => s.op === "scroll" || s.op === "field_state")) return single(cmd, filtered);
+  if (steps.some((s) => s.op === "scroll")) return single(cmd, filtered);
   for (const step of steps) validateStep(step);
 }

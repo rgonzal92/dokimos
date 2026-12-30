@@ -170,10 +170,6 @@ export class Browser {
     return fail(this.#blocked);
   }
   async #local(cfg: Config, cmd: Act | Snapshot) {
-    if (!this.#tabs && "steps" in cmd && cmd.steps[0]?.op === "field_state") {
-      const { refusal } = await import("../validation.ts");
-      return refusal("Field state needs a current snapshot.");
-    }
     const tabs = this.#tabs ?? (await this.#open(cfg));
     let outcome: Outcome | undefined;
     try {

@@ -5,7 +5,7 @@ check during setup, or doctor for standalone login. Check browser_act,
 browser_snapshot and browser_reset. When available, run the Info-only Check (`browser_snapshot`
 with info_only=true alone) once per connection before page access or reset. It proves no
 sign-in. Trust matching build hashes from the local check and this check with `installed=match` for tool
-definitions. Require `act=field_state` for field checks.
+definitions.
 
 Use `skills/setup/recovery.md` for preflight profile and owner states, LOCK_PRESENT, BUSY,
 restored tabs and tool errors. Follow **Reconnect** in that guide for connection reuse,

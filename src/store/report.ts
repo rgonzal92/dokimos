@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
 import { join } from "node:path";
 import type { Database } from "better-sqlite3";
-import { InvalidApplicationRevision, loadConfig, pageLabel } from "../core/config.ts";
+import { InvalidApplicationRevision, loadConfig } from "../core/config.ts";
 import { MAX_ENTRY, MAX_RUN } from "../core/files.ts";
 import { emptyTicket, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
 import { compactCases, ensure, identifier, validateEntry, validateStart } from "../core/report/index.ts";
@@ -79,20 +79,10 @@ function configRevision(workspace: string) {
     return "";
   }
 }
+
+import { startFields } from "./_start-fields.ts";
+
 type Config = ReturnType<typeof loadConfig>;
-type Wanted = NonNullable<ReturnType<typeof validateStart>["start_check"]>;
-function startFields({ start_check }: Config, wanted: Wanted = {}) {
-  return (["account", "role", "agency"] as const).flatMap((name) => {
-    const marker = start_check?.[name],
-      label = name === "account" ? undefined : wanted[name];
-    ensure(
-      marker || !label,
-      `Configure ${name} in [start_check] through /dokimos:setup before naming it in start.`,
-    );
-    ensure(!label || pageLabel(label), "Name the role or Agency in start_check as plain visible text.");
-    return marker ? [{ name, marker: [marker[0], label ?? marker[1]] as [string, string] }] : [];
-  });
-}
 export function startRun(
   db: Database,
   run: string,
@@ -282,7 +272,7 @@ function reservation(
   const b = last;
   const { decision, proof: prior } = exact(s, b);
   const c = selected(s.start, b.case);
-  const { api, accessibility, pages, transition } = c;
+  const { api, accessibility, pages, transition, expected_http } = c;
   let began: Began | undefined;
   function check(ops: string[], cmd?: Act, address?: string) {
     verifyClaim(s, b, workspace, cmd);
@@ -357,6 +347,7 @@ function reservation(
   return {
     pages,
     transition,
+    expected_http,
     initial: prior.length === 0,
     batch: b,
     decision,

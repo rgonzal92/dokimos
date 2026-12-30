@@ -40,6 +40,7 @@ const appSchema = v.strictObject({
   ignore_noise: list,
   graphql_paths: v.optional(v.array(route), () => []),
   background_operations: v.optional(v.pipe(v.array(helper), v.maxLength(100)), () => []),
+  known_startup_errors: v.optional(v.pipe(v.array(required), v.maxLength(32)), () => []),
   revision: v.optional(v.pipe(text, v.check(validRevision)), ""),
 });
 const repo = v.strictObject({
@@ -58,11 +59,32 @@ type Range = readonly [number, number, number];
 function bounded([min, max, fallback]: Range) {
   return v.optional(v.pipe(integer, v.minValue(min), v.maxValue(max)), fallback);
 }
+const frameRoute = v.strictObject({
+  origin: v.pipe(
+    text,
+    v.check((s) => /^https?:\/\/[^/?#]+$/.test(s) && !!target(s)),
+  ),
+  paths: v.pipe(
+    v.array(route),
+    v.minLength(1),
+    v.maxLength(128),
+    v.check((items) => unique(items)),
+  ),
+  producers: v.optional(
+    v.pipe(
+      v.record(required, required),
+      v.check((items) => Object.keys(items).length <= 32),
+    ),
+    () => ({}),
+  ),
+});
+export type FrameRoute = v.InferOutput<typeof frameRoute>;
 const map = v.strictObject({
   permission_helpers: v.optional(v.pipe(v.array(helper), v.maxLength(16)), () => []),
   discovery_lookups: bounded(mapLimits.discovery_lookups),
   discovery_excerpts: bounded(mapLimits.discovery_excerpts),
   discovery_excerpt_lines: bounded(mapLimits.discovery_excerpt_lines),
+  frame_routes: v.optional(v.pipe(v.array(frameRoute), v.maxLength(32)), () => []),
 });
 export function changedLimits(value: WorkspaceConfig["map"]) {
   const keys = Object.keys(mapLimits) as (keyof typeof mapLimits)[];
@@ -101,6 +123,7 @@ const jira = v.pipe(
     acceptance_criteria_field: blank,
     trusted_criteria_site: blank,
     trusted_criteria: list,
+    allow_attachment_metadata: v.optional(v.boolean()),
     strict_confirmation: flag,
     ticket_timeout_seconds: bounded([1, 300, 90]),
     auth_timeout_seconds: bounded([1, 30, 5]),
@@ -155,36 +178,25 @@ const gitlab = v.strictObject({
 function unique(values: readonly unknown[]) {
   return new Set(values).size === values.length;
 }
-const standing = v.strictObject({
-  agency: v.pipe(text, v.check(printable)),
-  allow: v.pipe(
-    v.array(v.picklist(["save", "create", "edit"])),
-    v.minLength(1),
-    v.check((items) => unique(items)),
-  ),
-  role: v.optional(
-    v.pipe(
-      text,
-      v.check((role) => !role || printable(role)),
-    ),
-    "",
-  ),
-});
-const fieldId = v.pipe(text, v.regex(/^[\w.:-]{1,128}$/));
-const fieldRule = v.pipe(
+const standing = v.pipe(
   v.strictObject({
-    route,
-    frame_origin: v.pipe(
-      text,
-      v.check((s) => /^https?:\/\/[^/?#]+$/.test(s) && !!target(s)),
+    agency: v.optional(v.pipe(text, v.check(printable))),
+    scope: v.optional(v.pipe(text, v.check(printable))),
+    allow: v.pipe(
+      v.array(v.picklist(["save", "create", "edit"])),
+      v.minLength(1),
+      v.check((items) => unique(items)),
     ),
-    group: fieldId,
-    row: fieldId,
-    field: fieldId,
-    error_slot: v.nullish(fieldId, null),
-    position: positive,
+    role: v.optional(
+      v.pipe(
+        text,
+        v.check((role) => !role || printable(role)),
+      ),
+      "",
+    ),
   }),
-  v.check(({ group, row, field, error_slot }) => unique([group, row, field, error_slot])),
+  v.check(({ agency, scope }) => !!(agency ?? scope) && (!agency || !scope || agency === scope)),
+  v.transform(({ agency, scope, allow, role }) => ({ agency: (agency ?? scope) as string, allow, role })),
 );
 const control = v.strictObject({ route, intent: required });
 const controls = v.pipe(
@@ -207,35 +219,74 @@ const knowledge = v.strictObject({
 export function pageLabel(value: string) {
   return /^[\w.:/-]+(?: [\w.:/-]+)*$/.test(value) && value.length <= 80 && !isPrivate(value);
 }
-const startMarker = v.optional(v.strictTuple([selector, v.pipe(text, v.check(pageLabel))]));
+const startMarkerTuple = v.strictTuple([selector, v.pipe(text, v.check(pageLabel))]);
+const startMarker = v.optional(startMarkerTuple);
+const reservedMarker = new Set(["path", "account", "role", "agency", "context_markers"]);
+const markerKey = v.pipe(
+  text,
+  v.regex(/^[a-z][a-z0-9_]{0,31}$/),
+  v.check((name) => !reservedMarker.has(name)),
+);
+const contextMarkers = v.optional(
+  v.pipe(
+    v.record(markerKey, startMarkerTuple),
+    v.check((items) => Object.keys(items).length <= 8),
+  ),
+);
 const startCheck = v.pipe(
-  v.strictObject({ path: v.optional(route), account: startMarker, role: startMarker, agency: startMarker }),
-  v.check(({ account, role, agency }) => {
-    const used = [account, role, agency].flatMap((marker) => (marker ? [marker[0]] : []));
+  v.strictObject({
+    path: v.optional(route),
+    account: startMarker,
+    role: startMarker,
+    agency: startMarker,
+    context_markers: contextMarkers,
+  }),
+  v.check(({ account, role, agency, context_markers }) => {
+    const extra = Object.values(context_markers ?? {});
+    const used = [account, role, agency, ...extra].flatMap((marker) => (marker ? [marker[0]] : []));
     return used.length > 0 && unique(used);
   }),
 );
-const settings = v.strictObject({
-  target_agency: v.optional(v.pipe(text, v.check(pageLabel))),
-  knowledge: v.optional(
+const policy = v.strictObject({
+  allow_writes: v.optional(
     v.pipe(
-      v.array(knowledge),
-      v.maxLength(200),
-      v.check((items) => uniqueIds(items)),
+      v.array(v.picklist(["create", "edit", "save", "cleanup_owned"])),
+      v.check((items) => unique(items)),
     ),
     () => [],
   ),
-  app: appSchema,
-  browser: v.optional(browser, () => ({})),
-  jira: v.optional(jira, () => ({})),
-  gitlab: v.optional(gitlab, () => ({})),
-  repos: v.optional(v.array(repo), () => []),
-  standing_approval: v.nullish(standing, null),
-  field_state: v.nullish(fieldRule, null),
-  start_check: v.nullish(startCheck, null),
-  counted_controls: v.optional(controls, () => []),
-  map: v.optional(map, () => ({})),
 });
+const settings = v.pipe(
+  v.strictObject({
+    target_agency: v.optional(v.pipe(text, v.check(pageLabel))),
+    target_scope: v.optional(v.pipe(text, v.check(pageLabel))),
+    knowledge: v.optional(
+      v.pipe(
+        v.array(knowledge),
+        v.maxLength(200),
+        v.check((items) => uniqueIds(items)),
+      ),
+      () => [],
+    ),
+    app: appSchema,
+    browser: v.optional(browser, () => ({})),
+    jira: v.optional(jira, () => ({})),
+    gitlab: v.optional(gitlab, () => ({})),
+    repos: v.optional(v.array(repo), () => []),
+    standing_approval: v.nullish(standing, null),
+    policy: v.optional(policy, () => ({})),
+    start_check: v.nullish(startCheck, null),
+    counted_controls: v.optional(controls, () => []),
+    map: v.optional(map, () => ({})),
+  }),
+  v.check(
+    ({ target_agency, target_scope }) => !target_agency || !target_scope || target_agency === target_scope,
+  ),
+  v.transform(({ target_agency, target_scope, ...rest }) => ({
+    ...rest,
+    target_agency: target_agency ?? target_scope,
+  })),
+);
 type WorkspaceConfig = v.InferOutput<typeof settings>;
 
 const location = "in .dokimos/config.toml.";
@@ -258,7 +309,8 @@ function decode(raw: Buffer, diagnose: boolean) {
   validateApp(cfg.app);
   const opening = cfg.start_check?.path;
   if (opening && !startPage(cfg.app, opening)) throw problem("Check settings in start_check");
-  if (cfg.field_state && !allowed(cfg.app, cfg.field_state.frame_origin)) throw problem();
+  if (cfg.map.frame_routes.some((fr) => !allowed(cfg.app, fr.origin)))
+    throw problem("Check settings in map.frame_routes");
   if (!uniqueIds(cfg.repos))
     throw new SettingsError(`Duplicate repository ID. Choose unique IDs ${location}`);
   const ids = new Set(cfg.repos.map((r) => r.id));
@@ -285,8 +337,6 @@ export function loadConfig(
       throw new SettingsError("Settings file too large. Keep .dokimos/config.toml within 1 MiB.");
     const cfg = key === cached?.key ? cached.cfg : decode(readBounded(fd, info.size), !!options.diagnose);
     if (key !== signature(fd)) throw new SettingsError("Settings changed during read. Try again.");
-    if (cfg.field_state && !safeFile(info))
-      throw new SettingsError("Field checks require private settings (owner only, mode 0600, no links).");
     cached = { key, cfg };
     return cfg;
   } finally {
@@ -342,6 +392,10 @@ function validateApp(app: App) {
     throw problem(hostsHint);
 }
 
+export function isProductionUrl(url: string) {
+  return /prod(?:uction)?(?:[^a-z]|$)/i.test(url);
+}
+
 export function signingIn(app: App, value: string) {
   const url = target(value);
   return !!url && matchesHost(address(url), app.auth_hosts);
@@ -368,7 +422,8 @@ function startPage(app: App, path: string) {
 function hintFor(issue: v.BaseIssue<unknown>, diagnose: boolean) {
   const section = issue.path?.[0]?.key;
   const name = issue.path?.[1]?.key;
-  if (typeof section !== "string" || !Object.hasOwn(settings.entries, section)) {
+  const sections = settings.pipe[0].entries;
+  if (typeof section !== "string" || !Object.hasOwn(sections, section)) {
     return diagnose ? new SettingsError(`Check unknown sections or keys ${location}`) : problem();
   }
   if (section === "app" && name === "revision")

@@ -4,7 +4,6 @@ import {
   act,
   codeSymbol,
   effect,
-  fieldState,
   finding,
   hasUnknown,
   locator,
@@ -50,7 +49,6 @@ test("tool requests are strict and retain their default limits", () => {
   expect(parse(reset, {}).reload_auth).toBe(true);
   expect(parse(mapQuery, { mode: "context" })).toMatchObject({ top: 10, details: false });
   expect(() => parse(mapQuery, { mode: "sync" })).toThrow();
-  expect(() => parse(fieldState, { type: "number", value: "secret" })).toThrow();
 });
 
 test("legacy symbol data retains field offsets, dependency bindings and empty collections", () => {

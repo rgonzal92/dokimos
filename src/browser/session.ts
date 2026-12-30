@@ -55,7 +55,6 @@ function learned(result: StepResult, obs: StepObservation) {
   if (obs.cache) result.cache.push(obs.cache);
 }
 function record(result: StepResult, obs: StepObservation) {
-  if (obs.field_state) result.field_state = obs.field_state;
   if (obs.evaluation !== undefined) result.eval_results.push(obs.evaluation);
   if (obs.check_failed) result.check_failed = true;
   if (obs.error || obs.check_failed) result.error = obs.error || "UI check failed.";
@@ -277,10 +276,8 @@ export class LivePage {
             )
           : await this.#run(cmd, result);
         this.#connected();
-        if (cmd.steps[0]?.op !== "field_state") {
-          const image = await this.#evidence(cmd, result);
-          if (image) binding?.captured?.(image);
-        }
+        const image = await this.#evidence(cmd, result);
+        if (image) binding?.captured?.(image);
         await this.#check();
         if (binding?.accessibility && scan) {
           const gap = (result.check_failed && scan.gap) || "changed state";

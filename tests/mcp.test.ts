@@ -350,20 +350,32 @@ test("discovery charges scoped retries, isolates plans and leaves ordinary looku
       content: [{ text: expect.stringContaining("MCP only: 1/2 lookups, 6/30000 bytes") }],
     });
     expect(JSON.stringify(await query("first"))).toContain("2/2 lookups");
-    expect(JSON.stringify(await query("first"))).toContain("Discovery limit");
+    expect(JSON.stringify(await query("first"))).toContain("Notice: Discovery budget reached");
     expect(JSON.stringify(await query("other"))).toContain("1/2 lookups");
     expect(await query()).toMatchObject({ content: [{ text: "日本" }] });
-    expect(lookup).toHaveBeenCalledTimes(4);
+    expect(lookup).toHaveBeenCalledTimes(5);
     lookup.mockReturnValueOnce({ text: "字".repeat(10001), failed: false });
-    expect(JSON.stringify(await query("bytes"))).toContain("Result withheld");
-    expect(JSON.stringify(await query("bytes"))).toContain("Discovery limit reached");
+    const overBytes = JSON.stringify(await query("bytes"));
+    expect(overBytes).toContain("Notice: Discovery budget reached");
+    expect(overBytes).toContain("字".repeat(100));
+    expect(overBytes).not.toContain("Result withheld");
+    lookup.mockReturnValueOnce({ text: "字".repeat(80000), failed: false });
+    await query("bytes");
+    expect(JSON.stringify(await query("bytes"))).toContain("Discovery safety limit reached");
     lookup.mockImplementationOnce(() => {
       now += 60001;
       return { text: "Late", failed: false };
     });
-    expect(JSON.stringify(await query("time"))).toContain("Result withheld");
-    expect(JSON.stringify(await query("time"))).toContain("Discovery limit reached");
-    expect(lookup).toHaveBeenCalledTimes(6);
+    const overTime = JSON.stringify(await query("time"));
+    expect(overTime).toContain("Late");
+    expect(overTime).toContain("Notice: Discovery budget reached");
+    lookup.mockImplementationOnce(() => {
+      now += 180000;
+      return { text: "VeryLate", failed: false };
+    });
+    await query("time");
+    expect(JSON.stringify(await query("time"))).toContain("Discovery safety limit reached");
+    expect(lookup).toHaveBeenCalledTimes(9);
   } finally {
     await server.close();
   }

@@ -1,4 +1,5 @@
 import { extname } from "node:path";
+import type { FrameRoute } from "../core/config.ts";
 import { citations, previous, publish } from "../store/codemap/publish.ts";
 import type { Indexed, Repo, Scan, Summary } from "../store/codemap/types.ts";
 import { capture, digest, type Git } from "./_files.ts";
@@ -9,7 +10,13 @@ import * as cs from "./csharp/index.ts";
 import { openapi } from "./openapi.ts";
 import { bindInputs, project } from "./ts/index.ts";
 
-type Options = { setup?: boolean; full?: boolean; git?: Git; now?: () => number };
+type Options = {
+  setup?: boolean;
+  full?: boolean;
+  git?: Git;
+  now?: () => number;
+  frameRoutes?: readonly FrameRoute[];
+};
 type Inputs = ReturnType<typeof capture>;
 type Previous = ReturnType<typeof previous>;
 type Analysis = ReturnType<typeof project>;
@@ -45,7 +52,7 @@ function extract(data: Inputs, program: Analysis, path: string, dependencies: st
   return { dependencies, symbols: program.extract(path) };
 }
 
-function analyze(data: Inputs, cache: Previous) {
+function analyze(data: Inputs, cache: Previous, frameRoutes: readonly FrameRoute[]) {
   const { repo, hashes, files } = data;
   const analyzer = project(repo.root, files);
   const config = digest(
@@ -77,7 +84,7 @@ function analyze(data: Inputs, cache: Previous) {
       symbols: structuredClone(summary.symbols),
     });
   }
-  bindInputs(new Map(indexed.filter((f) => f.lang !== "cs").map((f) => [f.path, f.symbols])));
+  bindInputs(new Map(indexed.filter((f) => f.lang !== "cs").map((f) => [f.path, f.symbols])), frameRoutes);
   const backend = new Map(indexed.filter((f) => f.lang === "cs").map((f) => [f.path, f.symbols]));
   if (backend.size) {
     cs.bindCsharp(backend);
@@ -86,9 +93,9 @@ function analyze(data: Inputs, cache: Previous) {
   return { files: indexed, reused, parsed: indexed.length - reused };
 }
 
-function scan(input: Inputs, cache: Previous): Scan {
+function scan(input: Inputs, cache: Previous, frameRoutes: readonly FrameRoute[]): Scan {
   const { repo, tracked, head, generation, warnings, missing } = input;
-  return { repo, tracked, head, generation, warnings, missing, ...analyze(input, cache) };
+  return { repo, tracked, head, generation, warnings, missing, ...analyze(input, cache, frameRoutes) };
 }
 
 export class IndexFailure extends Error {}
@@ -111,7 +118,7 @@ export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Opti
     const inputs = repos.map((repo) =>
       capture(repo, cache.tracked.has(repo.id), options.git, cited.get(repo.id)),
     );
-    const scans = inputs.map((input) => scan(input, cache));
+    const scans = inputs.map((input) => scan(input, cache, options.frameRoutes ?? []));
     return { inputs, scans, graph: link(scans) };
   });
   const generation = sourceGeneration(scans);
@@ -123,6 +130,8 @@ export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Opti
   );
   const totals = new Map<string, number>();
   for (const { repo } of graph.nodes) totals.set(repo, (totals.get(repo) ?? 0) + 1);
+  const fileHashes = new Map<string, string>();
+  for (const s of scans) for (const f of s.files) fileHashes.set(`${s.repo.id}:${f.path}`, f.hash);
   return {
     sources: scans.map(({ repo, missing, files }) => ({
       id: repo.id,
@@ -136,5 +145,6 @@ export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Opti
     warnings: [...graph.warnings, ...changed],
     parsed: scans.reduce((n, s) => n + s.parsed, 0),
     reused: scans.reduce((n, s) => n + s.reused, 0),
+    fileHashes,
   };
 }

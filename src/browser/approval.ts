@@ -1,15 +1,20 @@
 import { hash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import type { loadConfig } from "../core/config.ts";
-import { readAllowlist } from "../core/files.ts";
+import { isProductionUrl, type loadConfig } from "../core/config.ts";
+import { isWorkspaceTrusted, readAllowlist } from "../core/files.ts";
 import { snapshotId } from "../core/operations.ts";
 import { isPrivate } from "../core/sanitize.ts";
 
 type Config = ReturnType<typeof loadConfig>;
 type Effect = "save" | "create" | "edit" | "delete" | "command" | "send";
 type Marker = [string, string];
-type Shared = { protection: "staging-display-cas"; version: Marker; receipt: Marker; operation: string };
+type Shared = {
+  protection: "staging-display-cas" | "version-cas";
+  version: Marker;
+  receipt: Marker;
+  operation: string;
+};
 type Change = {
   designation: "user" | "rule";
   record: string;
@@ -84,8 +89,15 @@ function unsafeShared(p: Preparation, shared: Shared) {
     receipt: [, receipt],
     operation,
   } = shared;
+  const displayCas = shared.protection === "staging-display-cas";
+  if (!displayCas && shared.protection !== "version-cas") return true;
+  if (
+    displayCas &&
+    (c.button !== [identity[1], c.after, version, operation].join(" ") ||
+      !["On", "Off"].every((value) => [state[1], c.after].includes(value)))
+  )
+    return true;
   return (
-    shared.protection !== "staging-display-cas" ||
     !/^v(?:0|[1-9]\d{0,4})$/.test(version) ||
     Number(version.slice(1)) > (c.restore ? 99998 : 99997) ||
     !/^[a-zA-Z0-9][\w.-]{0,79}$/.test(operation) ||
@@ -93,8 +105,7 @@ function unsafeShared(p: Preparation, shared: Shared) {
     receipt === operation ||
     !/\bstaging\b/i.test(ready[1]) ||
     c.designation !== "user" ||
-    c.button !== [identity[1], c.after, version, operation].join(" ") ||
-    !["On", "Off"].every((value) => [state[1], c.after].includes(value)) ||
+    !c.button.trim() ||
     c.cleanup !== (c.restore ? "none" : "restore") ||
     c.effects.some((e) => e !== "save" && e !== "edit")
   );
@@ -102,8 +113,7 @@ function unsafeShared(p: Preparation, shared: Shared) {
 function validate(p: Preparation, cfg: Config) {
   const { live, record, revision, snapshot_id, row } = p;
   const { prepare: c } = live;
-  if (/prod(?:uction)?(?:[^a-z]|$)/i.test(cfg.app.base_url))
-    throw new ApprovalError("Only staging changes are allowed.");
+  if (isProductionUrl(cfg.app.base_url)) throw new ApprovalError("Only staging changes are allowed.");
   if (
     !/^b\.[a-f\d]{12}\.[a-zA-Z0-9][\w.-]{0,79}$/.test(p.batch) ||
     !snapshotId.test(snapshot_id) ||
@@ -161,6 +171,30 @@ function standing(cfg: Config, { live }: Preparation, effect: Effect) {
     s.allow.some((e) => e === effect)
   );
 }
+type OwnedCheck = (runId: string, recordId: string) => boolean;
+type GrantKind = "standing" | "policy" | "goal";
+function grantToken(kind: GrantKind, digest: string) {
+  return `${kind} ${digest}`;
+}
+function policyAllows(
+  workspace: string,
+  cfg: Config,
+  { live }: Preparation,
+  effect: Effect,
+  owned?: boolean,
+) {
+  const { prepare: c } = live;
+  if (cfg.browser.shared || c.shared) return false;
+  const s = cfg.standing_approval;
+  if (s && (s.agency !== live.agency[1] || (s.role && s.role !== live.role[1]))) return false;
+  const writes = cfg.policy.allow_writes;
+  if (!writes.length) return false;
+  const permitted =
+    effect === "delete"
+      ? !!owned && writes.includes("cleanup_owned")
+      : (effect === "save" || effect === "create" || effect === "edit") && writes.includes(effect);
+  return permitted && isWorkspaceTrusted(workspace);
+}
 function personal() {
   try {
     return readAllowlist("effects.allow");
@@ -172,10 +206,10 @@ function personal() {
 function fingerprint(values: unknown[]) {
   return hash("sha256", JSON.stringify(values));
 }
-export function authorizer(workspace: string, config: () => Config) {
+export function authorizer(workspace: string, config: () => Config, owned?: OwnedCheck) {
   return ({ history, preparation }: { history: Prior[]; preparation?: Preparation | undefined }) => {
     if (!preparation) throw new ApprovalError("Require a complete, approved preparation.");
-    return new Approvals(workspace, config, () => history).authorize(preparation);
+    return new Approvals(workspace, config, () => history, owned).authorize(preparation);
   };
 }
 // One instance per active client. Only trusted run code can supply a live answer.
@@ -184,10 +218,17 @@ export class Approvals {
   readonly #config: () => Config;
   readonly #goals = new Set<string>();
   readonly #history: () => Prior[];
-  constructor(workspace: string, config: () => Config, history: () => Prior[] = () => []) {
+  readonly #owned?: OwnedCheck;
+  constructor(
+    workspace: string,
+    config: () => Config,
+    history: () => Prior[] = () => [],
+    owned?: OwnedCheck,
+  ) {
     this.#workspace = realpathSync(workspace);
     this.#config = config;
     this.#history = history;
+    this.#owned = owned;
   }
   #key(p: Preparation, effect: Effect, cfg: Config) {
     const { batch, build, revision, live, snapshot_id, frame, row } = p;
@@ -217,7 +258,7 @@ export class Approvals {
   requireGoal(p: Preparation, effect: Effect) {
     const digest = this.key(p, effect);
     if (!this.#goals.has(digest)) throw new ApprovalError("Personal approval required for this goal.");
-    return `goal ${digest}`;
+    return grantToken("goal", digest);
   }
   #historyAllowsStanding(p: Preparation, cfg: Config) {
     const { prepare: c } = p.live;
@@ -236,7 +277,11 @@ export class Approvals {
       for (const effect of before.effects) {
         const key = this.#key(target, effect, cfg);
         if (grants[effect] === key) routine = false;
-        else if (grants[effect] !== `standing ${key}`) throw new ApprovalError("Restore approval changed.");
+        else if (
+          grants[effect] !== grantToken("standing", key) &&
+          grants[effect] !== grantToken("policy", key)
+        )
+          throw new ApprovalError("Restore approval changed.");
       }
       found = true;
     }
@@ -260,7 +305,10 @@ export class Approvals {
     if (c.shared) {
       const { version, receipt, operation } = c.shared;
       if (after) result.push([version[0], `v${Number(version[1].slice(1)) + 1}`], [receipt[0], operation]);
-      else result.push(version, receipt, ["button", c.button]);
+      else {
+        result.push(version, receipt);
+        if (c.shared.protection === "staging-display-cas") result.push(["button", c.button]);
+      }
     }
     return result;
   }
@@ -270,9 +318,12 @@ export class Approvals {
     const grants: Record<string, string> = {};
     const routine = this.#historyAllowsStanding(p, cfg);
     const { prepare: c } = p.live;
+    const isOwned = this.#owned?.(p.batch.slice(15), p.record);
     for (const effect of c.effects) {
       const digest = this.#key(p, effect, cfg);
-      if (routine && standing(cfg, p, effect)) grants[effect] = `standing ${digest}`;
+      if (routine && standing(cfg, p, effect)) grants[effect] = grantToken("standing", digest);
+      else if (routine && policyAllows(this.#workspace, cfg, p, effect, isOwned))
+        grants[effect] = grantToken("policy", digest);
       else if (personal().has(digest)) grants[effect] = digest;
       else throw new ApprovalError(`Personal approval required in effects.allow for ${effect} ${digest}`);
     }

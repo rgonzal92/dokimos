@@ -36,6 +36,8 @@ const testCase = v.strictObject({
   intent_basis: blank,
   plan_digest: blank,
   blocked: flag,
+  persistence: v.optional(v.boolean()),
+  expected_http: v.optional(v.picklist([401, 403])),
   visual: v.optional(v.boolean()),
   api: v.nullish(api),
   accessibility: v.nullish(accessibility),
@@ -77,7 +79,13 @@ const start = v.strictObject({
   unrecorded: dict,
   configured_revision: blank,
   outside_browser: list,
-  start_check: v.optional(v.strictObject({ role: v.optional(text), agency: v.optional(text) })),
+  start_check: v.optional(
+    v.strictObject({
+      role: v.optional(text),
+      agency: v.optional(text),
+      context_markers: v.optional(v.record(text, text)),
+    }),
+  ),
   jira: v.nullish(jira),
   plan_link: blank,
 });
@@ -107,7 +115,7 @@ export function parseStart(data: unknown) {
 }
 
 const shared = v.strictObject({
-  protection: v.literal("staging-display-cas"),
+  protection: v.picklist(["staging-display-cas", "version-cas"]),
   version: marker,
   receipt: marker,
   operation: text,

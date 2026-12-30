@@ -171,6 +171,7 @@ const detailPage = v.strictObject({
   reason: text,
   views: items,
   tests: existingTests,
+  candidate_tests: v.optional(existingTests),
   findings: activeFindings,
   obligations: detailsFacts,
   samples: items,

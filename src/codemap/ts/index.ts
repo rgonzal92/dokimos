@@ -6,7 +6,6 @@ import { controls } from "./controls.ts";
 import { client, documentNode, documents } from "./documents.ts";
 import { behavior, call, conditional, render } from "./effects.ts";
 import { fields } from "./fields.ts";
-import { frames } from "./frames.ts";
 import { uses, writes } from "./inputs.ts";
 import { route } from "./routes.ts";
 import { issue, ownerOf, type Scope, symbol } from "./syntax.ts";
@@ -29,13 +28,7 @@ function nested(node: ts.Node, scope: Scope) {
     return conditional(scope, parent.left, parent.operatorToken.getText() === "||");
   return scope;
 }
-function extractFile(
-  source: ts.SourceFile,
-  checker: ts.TypeChecker,
-  files: Files,
-  missing: Map<string, string>,
-  resolve: (node: ts.StringLiteralLike) => string | undefined,
-) {
+function extractFile(source: ts.SourceFile, checker: ts.TypeChecker, missing: Map<string, string>) {
   const results: CodeSymbol[] = [];
   const module = symbol("module", "module", 1);
   const ui = controls();
@@ -116,18 +109,17 @@ function extractFile(
   }
   const sideEffect = missing.get("");
   if (sideEffect) issue(module, sideEffect);
-  frames({ source, checker, files, resolve }, results);
   if (module.issues.length || module.refs.length || module.effects.length || module.rules.length)
     results.push(module);
   return results;
 }
 export function project(root: string, files: Files) {
-  const { program, dependencies, resolve, missing, error } = compiler(root, files);
+  const { program, dependencies, missing, error } = compiler(root, files);
   function extract(path: string): CodeSymbol[] {
     if (/\.(?:gql|graphql)$/.test(path)) return documents(files.get(path) ?? "");
     const source = program.getSourceFile(path);
     if (!source) return [];
-    const results = extractFile(source, program.getTypeChecker(), files, missing(source), resolve);
+    const results = extractFile(source, program.getTypeChecker(), missing(source));
     const reason = error(source);
     if (reason) for (const item of results) issue(item, reason);
     return results;

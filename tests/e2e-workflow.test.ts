@@ -81,7 +81,7 @@ const required: Record<string, string[]> = {
   "login/SKILL": ["setup/sign-in"],
   "bug-hunt/SKILL": ["run/report"],
   "test/SKILL": ["generate-regression/SKILL", "run/SKILL", "run/ledger"],
-  "test/verification": ["test/exports", "test/recording", "test/attachments", "test/number"],
+  "test/verification": ["test/exports", "test/recording", "test/attachments"],
 };
 test("guide links resolve and the safety, planning and verification guides stay reachable", () => {
   const linked = new Set<string>();
@@ -167,6 +167,7 @@ test("debrief reads only the shipped source and cannot run commands", () => {
   expect(skill).not.toMatch(/!`|\.dokimos\/runs\/\*\.md/);
   expect(skill).not.toContain(launcher);
   expect(read("README.md")).toContain("/dokimos:debrief");
+  expect(body("debrief/tracing")).not.toContain(launcher);
 });
 
 test("plans keep glossary names, all coverage fields and the shared discovery limits", () => {

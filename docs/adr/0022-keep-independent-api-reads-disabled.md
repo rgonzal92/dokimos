@@ -37,3 +37,16 @@ the bytes taken by the reader, without proving a bound on browser buffering.
   at a documented verification point. A stale or delayed result leaves a
   Gap. Application evidence alone cannot prove database durability.
 - Repeat the safety and privacy checks on both hosts before enabling reads.
+
+## Amendment — opt-in CLI readback command (0.2.47)
+
+Browser hosts (`browser_act` / passive API expectations) continue to forbid
+automatic independent `readback` requests per the decision above. Separately,
+a user-confirmed CLI subcommand (`dokimos readback <url> [--method GET|HEAD] [--expect <context>]`,
+excluded from Guard Tier 3 auto-allow per ADR-0008) provides a bounded,
+read-only verification read outside the browser host. It enforces `GET`/`HEAD`
+only, approved non-auth application hosts, `redirect: "error"`, zero automatic
+retries, streaming decoded-byte abort at 64 KiB before buffering unbounded
+bodies, optional expected account/scope context matching, and `evidenceText`
+secret masking. Passive browser API status checks still never establish save
+persistence on their own (ADR-0016, ADR-0020).

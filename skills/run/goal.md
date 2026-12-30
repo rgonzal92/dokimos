@@ -45,20 +45,9 @@ none of them.
 
 ## Times
 
-Use times the user named. Otherwise work them out:
-
-- Read `now=` immediately before filling, from a fresh Info-only Check. It
-  shows local time with its UTC offset and leaves the page, Refs and Cursor
-  alone.
-- Start at the earliest value the form accepts that is strictly later than
-  `now=` at the form's precision. For a form in whole minutes, 10:04:30 gives
-  10:05.
-- End 5 minutes after the start unless the task requires longer.
-- Fill both times in one batch. If they repeat, have no name or sit in a
-  table row or list item, take a fresh Snapshot between them. Do the same
-  for repeated cards or a field with its own input checks.
-- Read `now=` again just before the final action. If the start has passed,
-  take a fresh Snapshot and refill both times without asking. A refill before
-  the final action is not a replay.
-- Ask only when the page's time zone conflicts with the offset in `now=` or
-  cannot be established. A visible zone label or page clock can establish it.
+Use times named by the user or ticket. When a form depends on current or
+relative time, read `now=` from a fresh Info-only Check (local time with its
+UTC offset) before filling, and recheck `now=` before the final action if
+elapsed time could invalidate the input. Ask only when the page's time zone
+conflicts with `now=` or cannot be established from a visible zone label or
+page clock.

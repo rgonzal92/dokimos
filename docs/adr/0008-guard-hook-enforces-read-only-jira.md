@@ -204,3 +204,13 @@ The verified launcher may create a new private draft with the default path.
 Guard asks for every explicit destination or overwrite. Dokimos independently
 refuses linked paths and requires an existing visible folder in a configured
 repository for application tests. It publishes owner-only files.
+
+## Amendment on trust receipts and non-allowlisted operational subcommands (0.2.47)
+
+The Guard protects `workspaces.trust` alongside `*.allow` files with Tier 2
+`ask` on file edits and shell commands. New operational subcommands that grant
+trust, issue independent reads, mutate ledger state outside reports, or execute
+workspace test code (`trust`, `readback`, `records`, `fact`, `run-tests`) are
+excluded from Tier 3 auto-allow so every invocation stays user-confirmed.
+Read-only Jira duplicate search (`ticket "<phrase>" --search`) uses only
+`acli jira workitem search` and stays within the read-only Jira boundary.

@@ -15,11 +15,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { expect, onTestFinished, test, vi } from "vitest";
+import { loadConfig } from "../src/core/config.ts";
 import { flock } from "../src/core/linux.ts";
 import { readPng } from "../src/core/png.ts";
 import { active, decode, review } from "../src/core/report/index.ts";
 import { connectLedger, runLedger, write } from "../src/store/db.ts";
-import { allowUnrecorded, finishRun, readRun, startRun } from "../src/store/report.ts";
+import { allowUnrecorded, finishRun, readRun, startCheck, startRun } from "../src/store/report.ts";
 
 const order = {
   id: "C1",
@@ -2870,4 +2871,27 @@ test.each([
   shot(copy.root);
   importRun(copy.db, "trial", readRun(t.db, "trial"));
   expect(evidenceSource(copy.db, copy.root).read(id)).toEqual(original);
+});
+
+test("startCheck resolves configured context_markers and validates start overrides", () => {
+  const { db, root } = workspace();
+  const configPath = join(root, ".dokimos/config.toml");
+  writeFileSync(
+    configPath,
+    `[app]\nbase_url="https://app.example.test"\n[start_check]\npath="/home"\nrole=["#role","Nurse"]\n[start_check.context_markers]\nclinic=["#clinic","Clinic East"]\nenvironment=["#env","Staging"]\n`,
+    { mode: 0o600 },
+  );
+  const cfg = loadConfig(configPath);
+  startRun(db, "r1", { ...start, start_check: { context_markers: { clinic: "Clinic West" } } }, root);
+  expect(startCheck(db, "r1", cfg)).toEqual({
+    path: "/home",
+    fields: [
+      { name: "role", marker: ["#role", "Nurse"] },
+      { name: "clinic", marker: ["#clinic", "Clinic West"] },
+      { name: "environment", marker: ["#env", "Staging"] },
+    ],
+  });
+  expect(() =>
+    startRun(db, "r2", { ...start, start_check: { context_markers: { region: "North" } } }, root),
+  ).toThrow(/Configure each context marker in \[start_check\.context_markers\]/);
 });

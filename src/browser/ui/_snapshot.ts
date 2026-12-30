@@ -263,7 +263,6 @@ export class Refs {
         step.target,
         step.op === "check" && /^(hidden|count=0+)$/.test(step.value ?? ""),
       );
-      if (step.op === "field_state") continue;
       if (item)
         required.set(
           step.target,

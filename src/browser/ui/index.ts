@@ -16,7 +16,6 @@ export { validateAct };
 
 import { check, precheck } from "./_check.ts";
 import { Controls } from "./_control.ts";
-import { Field } from "./_field.ts";
 import { Guard } from "./_guard.ts";
 import { address, destination, navigate } from "./_navigate.ts";
 import { Checkpoint } from "./_paint.ts";
@@ -31,9 +30,7 @@ export class View {
   readonly #guard: Guard;
   #at = 0;
   #steps: Step[] = [];
-  readonly #field: Field;
   constructor(page: Page, cfg: Config, map: Database, nextId: () => number, options: Options) {
-    this.#field = new Field(options);
     this.#cfg = cfg;
     this.#options = options;
     this.#refs = new Refs(page, nextId, () => this.#guard.edits.reset());
@@ -41,16 +38,11 @@ export class View {
     this.#guard = new Guard(this.#refs, this.#controls, options, cfg);
   }
   async snapshot(cmd: Snapshot, compact = false) {
-    return this.#field.snapshot(
-      this.#refs.page,
-      () =>
-        this.#refs.snapshot(
-          cmd,
-          () => this.#controls.intents(),
-          (tree) => this.#guard.reset(tree),
-          compact,
-        ),
-      !cmd.cursor,
+    return this.#refs.snapshot(
+      cmd,
+      () => this.#controls.intents(),
+      (tree) => this.#guard.reset(tree),
+      compact,
     );
   }
   expandPartial(text: string) {
@@ -82,8 +74,6 @@ export class View {
     await this.#checkpoint.clear();
     validateAct(cmd);
     await this.#refs.begin(cmd);
-    const first = cmd.steps[0];
-    if (first?.op === "field_state") await this.#field.precheck(this.root(first.target ?? ""));
     await this.#guard.checkFrames(cmd.steps);
     await this.#ready(cmd.steps[0]);
     await precheck(this.#controls, cmd.steps);
@@ -153,10 +143,7 @@ export class View {
   async #perform(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
     const pin = await this.#guard.admit(step, this.#steps.slice(this.#at));
     this.#at++;
-    if (["field_state", "scroll", "eval", "check"].includes(step.op)) await this.#guard.recheck?.(step);
-    if (step.op === "field_state") {
-      return this.#field.check(this.root(step.target ?? ""));
-    }
+    if (["scroll", "eval", "check"].includes(step.op)) await this.#guard.recheck?.(step);
     if (step.op === "scroll" || step.op === "eval") return this.#scoped(step);
     if (["goto", "back", "reload"].includes(step.op)) return this.#navigate(step, journey);
     if (step.op === "check") {
@@ -244,11 +231,9 @@ export class View {
     this.#refs.clear(reason);
     void this.#checkpoint.clear();
     void this.#guard.edits.reset();
-    void this.#field.close();
   }
   async close() {
     this.#refs.clear();
-    await this.#field.close();
     await this.#guard.close();
     await this.#checkpoint.clear();
     await this.#refs.documents.close();

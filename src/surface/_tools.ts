@@ -94,11 +94,12 @@ export class Dispatch {
     }
     const limit = loadConfig(join(this.#workspace, ".dokimos/config.toml"), { safe: true }).map
       .discovery_lookups;
+    const maxCalls = Math.max(limit * 4, 60);
     const used = this.#usage.get(plan) ?? { calls: 0, bytes: 0, ms: 0 };
     if (!used.calls && this.#usage.size >= 256)
       return content("Gap: Too many active plans. Stop discovery.", true);
-    if (used.calls >= limit || used.bytes >= 30000 || used.ms >= 60000)
-      return content("Gap: Discovery limit reached. Stop and record unresolved work.", true);
+    if (used.calls >= maxCalls || used.bytes >= 240000 || used.ms >= 240000)
+      return content("Gap: Discovery safety limit reached. Stop and record unresolved work.", true);
     this.#usage.set(plan, used);
     used.calls++;
     const clock = this.#options.elapsed ?? (() => performance.now());
@@ -110,13 +111,11 @@ export class Dispatch {
       used.ms += clock() - start;
     }
     used.bytes += Buffer.byteLength(result.text);
-    if (used.bytes > 30000 || used.ms > 60000) {
-      return content(
-        "Gap: Discovery limit exceeded. Result withheld. Stop and record unresolved work.",
-        true,
-      );
-    }
-    const meter = `MCP only: ${used.calls}/${limit} lookups, ${used.bytes}/30000 bytes, ${Math.ceil(used.ms)}/60000 ms`;
+    const over = used.calls > limit || used.bytes > 30000 || used.ms > 60000;
+    const note = over
+      ? " · Notice: Discovery budget reached; stop unless a named requirement remains unresolved."
+      : "";
+    const meter = `MCP only: ${used.calls}/${limit} lookups, ${used.bytes}/30000 bytes, ${Math.ceil(used.ms)}/60000 ms${note}`;
     return content(`${result.text}\n${meter}`, result.failed);
   }
   async call(params: Record<string, unknown>): Promise<Payload> {

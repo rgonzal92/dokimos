@@ -1,4 +1,3 @@
-import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type Browser, chromium } from "playwright-core";
@@ -508,7 +507,7 @@ test.each([false, true])(
 
 test("shutdown during an idle failed answer skips a pinned field's blocked cleanup", async () => {
   const shown = Promise.withResolvers<() => Promise<void>>();
-  const { workspace, live, page, answers } = await trial(
+  const { live, page, answers } = await trial(
     async () => {},
     "",
     undefined,
@@ -516,18 +515,6 @@ test("shutdown during an idle failed answer skips a pinned field's blocked clean
       shown.resolve(release);
       throw new Error("failed before release");
     },
-  );
-  appendFileSync(
-    join(workspace, ".dokimos/config.toml"),
-    `
-[field_state]
-frame_origin="${new URL(page.url()).origin}"
-route="/items"
-group="items"
-row="item"
-field="qty"
-position=1
-`,
   );
   await page.setContent(
     '<div data-testid="items"><div data-testid="item"><input type="number" aria-label="Count" data-testid="qty"></div></div>',

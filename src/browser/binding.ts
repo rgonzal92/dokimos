@@ -36,6 +36,7 @@ export type Observed =
 export type Binding = Observed & {
   id: string;
   pages: string[];
+  expected_http?: 401 | 403;
   change?: Change;
   checks?: { transitionRead: boolean; batch: Batch; decision: Decision; verified?: boolean };
   // The run journal must commit this claim before any action. A stopped attempt is consumed.
@@ -268,7 +269,12 @@ export class DispatchGuard {
     if (binding.change) sameGrants(binding.change);
     binding.claimed = binding.claim(cmd.steps.map((s) => s.op));
     ensure(binding.claimed, "The run changed or this batch already started. Check report RUN. Never replay.");
-    this.#monitor.begin(cmd.run_id.slice(15), cmd.run_id, binding.checks?.batch.graphql_required);
+    this.#monitor.begin(
+      cmd.run_id.slice(15),
+      cmd.run_id,
+      binding.checks?.batch.graphql_required,
+      binding.expected_http,
+    );
     this.#view.spend(cmd.steps);
     return route;
   }

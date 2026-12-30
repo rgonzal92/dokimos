@@ -307,9 +307,10 @@ conditions, and REOPENED means the same defect was confirmed again.
 **UI Check**: A read-only step in a browser batch that checks one live condition
 on an Intent Locator, Ref or explicit selector. A mismatch stops the batch as an
 assertion failure. Other read-only Test Cases on the same record can continue if
-all actions completed with confirmed effects. For a non-sensitive input filled
-in the current run, a check can report browser validity or whether the input
-kept the entered value. The field value itself stays in the browser.
+all actions completed with confirmed effects. For a non-sensitive form field, a check can report browser or delayed validation
+state (`valid` or `invalid`) without reading the value; after filling it in the
+current run, `retained` checks whether the input kept the entered value. The
+field value itself stays in the browser.
 
 **Snapshot**: A bounded view of the controls and text currently exposed on a
 page or frame. It prints its Snapshot ID once and lists each control with a Ref.
@@ -350,9 +351,6 @@ saved as an Intent Locator. _Avoid_: numbered button
 build, capabilities, configured browser mode, Standing Approval, current time
 with its UTC offset and page state without touching the page. `profile=owned`
 means this connection holds the configured Saved Profile lock.
-
-**Field State Check**: An opt-in, read-only observation of one approved number
-input's invalid flag and error slot. It never reports the value.
 
 **Saved Profile**: The dedicated, locked browser profile in personal storage
 that holds the sign-in for one project folder, app origin and browser. _Avoid_:

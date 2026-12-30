@@ -5,6 +5,7 @@ import { snapshot } from "../core/models.ts";
 import { AdmissionStop, admissionRefusal, isRead, type Observation } from "../core/report/index.ts";
 import { type connectLedger, runLedger } from "../store/db.ts";
 import { requireUpgrade } from "../store/migrate.ts";
+import { isOwnedRecord, recordCreated } from "../store/records.ts";
 import {
   allowUnrecorded,
   nextCheck,
@@ -24,6 +25,7 @@ import { refusal } from "./validation.ts";
 type Pending = ReturnType<typeof prepareBatch>;
 const settings = (workspace: string) => loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
 function binding(
+  db: Ledger,
   workspace: string,
   p: Pending,
   cmd: Act,
@@ -35,6 +37,7 @@ function binding(
     workspace,
     () => settings(workspace),
     () => history,
+    (runId, recordId) => !!isOwnedRecord(db, runId, recordId),
   );
   const change = preparation ? { authority, target: preparation, grants: b.grants } : undefined;
   return {
@@ -43,6 +46,7 @@ function binding(
     pages,
     claim,
     change,
+    expected_http: p.expected_http,
     checks: {
       batch: b,
       decision,
@@ -95,11 +99,30 @@ function stopped({ p, ops }: Request, result: StepResult, reason: Refusal, recei
   result.batch = p.batch.batch;
   return item;
 }
-async function perform(live: LivePage, request: Request, workspace: string, receipt?: string) {
+function trackCreated(db: Ledger, batch: string, change: Binding["change"], ok: boolean, safety: boolean) {
+  if (!change || !ok || safety) return;
+  const {
+    target: {
+      record,
+      batch: opBatch,
+      live: { route, prepare: c },
+    },
+  } = change;
+  if (!c.effects.includes("create")) return;
+  recordCreated(db, {
+    run_id: batch.slice(15),
+    record_id: record,
+    endpoint: route,
+    version: c.shared?.version[1] ?? "",
+    operation: c.shared?.operation ?? opBatch,
+    created_ms: Date.now(),
+  });
+}
+async function perform(db: Ledger, live: LivePage, request: Request, workspace: string, receipt?: string) {
   const { p, single } = request;
   let tried = false;
   const extras: Record<string, unknown> = {};
-  const bound = binding(workspace, p, single, extras, (ops) => {
+  const bound = binding(db, workspace, p, single, extras, (ops) => {
     tried = true;
     return p.claim(ops, single, live.address(single.steps[0]));
   });
@@ -119,6 +142,7 @@ async function perform(live: LivePage, request: Request, workspace: string, rece
     };
   }
   r.batch = p.batch.batch;
+  trackCreated(db, p.batch.batch, bound.change, r.ok, Boolean(safety));
   const { live: markers, intermittent, offset } = p.decision;
   if ((markers || p.batch.visit) && (r.ok || r.check_failed) && bound.checks?.verified) {
     extras.live_checked = true;
@@ -176,7 +200,7 @@ async function series(
   try {
     for (;;) {
       rest = [];
-      const step = await perform(live, current, workspace, checks.length ? undefined : receipt);
+      const step = await perform(db, live, current, workspace, checks.length ? undefined : receipt);
       out = step.out;
       if (!current.many || !step.item) break;
       checks.push(recorded(step.item));
@@ -270,7 +294,11 @@ function ready(db: Ledger, workspace: string, live: LivePage, cmd: Act, plan: un
   const p = planBatch(db, workspace, cmd.run_id, {
     data: plan,
     turn,
-    authorize: authorizer(workspace, () => settings(workspace)),
+    authorize: authorizer(
+      workspace,
+      () => settings(workspace),
+      (runId, recordId) => !!isOwnedRecord(db, runId, recordId),
+    ),
   });
   if (!live.accepts(turn))
     throw new AdmissionStop("Copy snapshot_id from the newest reply, or take a fresh browser_snapshot.");

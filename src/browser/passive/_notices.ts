@@ -86,7 +86,7 @@ export class Notices {
         const script = new URL(source);
         const key = digest("startup notice", origin, script.origin + script.pathname, text);
         row.grant = digest(key, shape);
-        if (granted(row.grant)) events.approve(row);
+        if (this.#app.known_startup_errors.includes(text) || granted(row.grant)) events.approve(row);
       })
       .catch(() => {})
       .finally(() => this.#pending.delete(pending));

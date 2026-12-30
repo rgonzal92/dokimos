@@ -198,6 +198,14 @@ test("limit Standing Approval to the configured Agency and permitted routine cha
     allow: ["create"],
     role: "",
   });
+  expect(load('[standing_approval]\nscope="Clinic East"\nallow=["edit"]\n').standing_approval).toEqual({
+    agency: "Clinic East",
+    allow: ["edit"],
+    role: "",
+  });
+  expect(() => load('[standing_approval]\nagency="North"\nscope="South"\nallow=["edit"]\n')).toThrow(
+    /standing_approval/,
+  );
   for (const bad of [
     '["delete"]',
     '["save","send"]',
@@ -208,6 +216,31 @@ test("limit Standing Approval to the configured Agency and permitted routine cha
   ])
     expect(() => rule("Staging", bad)).toThrow(/standing_approval in \.dokimos/);
   expect(() => rule("  ", '["save"]')).toThrow(/standing_approval/);
+});
+
+test("accept generic target_scope and start_check.context_markers aliases while preserving uniqueness", () => {
+  writeFileSync(file, `target_scope="Clinic East"\n${app}`, { mode: 0o600 });
+  expect(loadConfig(file).target_agency).toBe("Clinic East");
+  writeFileSync(file, `target_agency="North"\ntarget_scope="South"\n${app}`, { mode: 0o600 });
+  expect(() => loadConfig(file)).toThrow(/Check settings/);
+  const cfg = load(
+    '[start_check]\npath="/home"\nrole=["#role","Nurse"]\n[start_check.context_markers]\nclinic=["#clinic","Clinic East"]\nregion=["#region","West"]\n',
+  );
+  expect(cfg.start_check).toEqual({
+    path: "/home",
+    role: ["#role", "Nurse"],
+    context_markers: { clinic: ["#clinic", "Clinic East"], region: ["#region", "West"] },
+  });
+  expect(
+    load('[start_check.context_markers]\nenvironment=["#env","Staging"]\n').start_check?.context_markers,
+  ).toEqual({ environment: ["#env", "Staging"] });
+  for (const bad of [
+    '[start_check]\nrole=["#same","Nurse"]\n[start_check.context_markers]\nclinic=["#same","East"]\n',
+    '[start_check.context_markers]\nrole=["#r","Nurse"]\n',
+    '[start_check.context_markers]\n"Bad-Key"=["#x","West"]\n',
+  ]) {
+    expect(() => load(bad), bad).toThrow(/Check settings/);
+  }
 });
 
 test.each([
@@ -222,24 +255,24 @@ test.each([
   );
 });
 
-test("Field State Checks require private settings on the configured origin", () => {
-  const field =
-    '[field_state]\nroute="/edit"\nframe_origin="https://app.example.test"\ngroup="dialog"\nrow="line"\nfield="qty"\nposition=1\n';
-  expect(load(field).field_state?.error_slot).toBeNull();
-  chmodSync(file, 0o644);
-  expect(() => loadConfig(file)).toThrow(/0600/);
-  chmodSync(file, 0o600);
+test("declarative map.frame_routes validates allowed origins, paths, and producers", () => {
+  const valid =
+    '[[map.frame_routes]]\norigin="https://app.example.test"\npaths=["/edit","/items/:id"]\n[map.frame_routes.producers]\nquota="data.ts#load"\n';
+  expect(load(valid).map.frame_routes).toEqual([
+    {
+      origin: "https://app.example.test",
+      paths: ["/edit", "/items/:id"],
+      producers: { quota: "data.ts#load" },
+    },
+  ]);
+  expect(load("").map.frame_routes).toEqual([]);
   for (const bad of [
-    "position=0",
-    'field="line"',
-    'route="*"',
-    'group="dialog "]',
-    'frame_origin="https://elsewhere.test"',
+    valid.replace("https://app.example.test", "https://elsewhere.test"),
+    valid.replace('["/edit","/items/:id"]', "[]"),
+    valid.replace('["/edit","/items/:id"]', '["/edit","/edit"]'),
   ]) {
-    const name = bad.split("=")[0];
-    expect(() => load(field.replace(new RegExp(`${name}=.*`), bad))).toThrow(/Check settings in/);
+    expect(() => load(bad)).toThrow(/Check settings in/);
   }
-  expect(load("").field_state).toBeNull();
   chmodSync(file, 0o666);
   expect(() => loadConfig(file, { safe: true })).toThrow(/Unsafe/);
 });

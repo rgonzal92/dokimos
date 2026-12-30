@@ -132,3 +132,13 @@ its identity if the same option remains available.
 Export opens read-only snapshots. A draft confers no coverage. Review and
 enable it in a safe test environment, run it, commit it and sync the map.
 The existing assertion-line check still applies to any automated Disposition.
+
+## Amendment — unreviewed map candidates on finalization (0.2.47)
+
+When finalizing a plan (`final: true`), untouched `origin: "map"` obligations
+that still carry `disposition: "unknown"` automatically default to
+`disposition: "uncovered"` with reason `"Unreviewed map candidate"` rather than
+blocking plan finalization. Explicit `origin: "jira"` and `origin: "ai"`
+obligations, previously linked obligations that were reopened, and explicit
+`excluded` reasons remain strictly required. Uncovered counts remain visible in
+the ledger and final reports.

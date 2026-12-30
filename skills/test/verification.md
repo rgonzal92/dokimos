@@ -67,9 +67,9 @@ For a route, symbol or diff hunt follow only the specific consumer or changed
 file behind that decision. Skip unrelated results and stop once resolved.
 
 **What counts?** After initial context use one shared budget across the
-investigation. Stop at 15 lookups, 50 unique locations, 5 binding checks,
+investigation. Default guidance is 15 lookups, 50 unique locations, 5 binding checks,
 10 source excerpts of up to 200 lines each, 30,000 bytes of follow-up evidence
-or 60 seconds waiting for discovery, whichever comes first. When the Context
+or 60 seconds waiting for discovery. When the Context
 Packet footer outside the evidence fences names `discovery_lookups`,
 `discovery_excerpts` or `discovery_excerpt_lines`, use that value for lookups,
 source excerpts or lines per excerpt. Limits it does not name keep their
@@ -81,9 +81,9 @@ A required freshness check before grading remains separate.
 **Which limits are measured?** During /dokimos:test supply the seeded plan ID
 in `plan_id` on every follow-up `map_query`. The MCP only line counts lookup
 attempts, returned evidence bytes and wait time for that plan on this connection.
-Keep the shared total across reconnects, errors, other tools, searches and
-direct reads. Stop at the first limit, even if the partial counter has room.
-Record a Gap on exhaustion. Never switch IDs or omit the field to continue.
+Bounded read-only lookup replies are returned with the meter and a budget notice
+when the guidance limit is reached; stop unless a named requirement remains
+unresolved, and stop on the safety limit or a Gap. Never switch IDs or omit the field to continue.
 If you cannot recover the shared totals, stop dependent discovery.
 
 **Has the map changed?** Compare the full 64-digit hexadecimal `generation=`
@@ -231,54 +231,35 @@ separate. Cite each rule.
 Check current role, build, data and settings before relying on saved facts. An
 unknown value stays unknown.
 
-For a signal panel smoke request, follow prerequisites back to their editors.
-Use them for setup.
-Check selection, the required fields and switching records. Include failure or
-hidden states only if
-relevant and authorized. Keep unrelated configuration screens and exhaustive
-boundaries out of scope.
-Review each shared rule once within its approved scope. Recheck on changes and
-apply step 2 of `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` before testing.
-A conflict blocks that expectation. An observed pass cannot settle it.
+For a scoped smoke request on a feature panel, trace Prerequisites back to
+their editors, check selection, required fields and record switching, and keep
+unrelated configuration screens out of scope.
+Review each shared rule once within its approved scope; apply step 2 of
+`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` before testing. A conflict blocks
+that expectation.
 
 ## Evidence
 
 - `Partial changes` proves neither absence nor a Live Effect. Only printed
-  Refs are usable. After a changing call, discard earlier IDs and Refs even
-  for untouched fields. Batch verified fields and submission when safe and
-  authorized, or use independently verified Intent Locators. Use the returned
-  Cursor to see the captured view from the start. Take a fresh Snapshot on
-  uncertainty. Never repeat a step to retrieve the view.
+  Refs are usable; discard earlier IDs and Refs after any changing call, and
+  use the returned Cursor or a fresh Snapshot instead of repeating a step.
+  Batch verified fields and submission when safe and authorized.
 
 For relevant media, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/attachments.md` before requesting attachment metadata or relying on media. Require approved read-only access. Never fetch links.
 
-- A fresh attributable toast may prove rejection. It cannot prove the value
-  retained after blur. Verify a safe same-run preview explicitly mirrors the
-  field at that checkpoint, including any replacement. A total is insufficient.
-  A visible toggle proves only its selection. Persistence needs separately
-  authorized proof after reopening.
-- In headless checks a manual report cannot establish the agent's actual result.
-  Never request another export, sign-in or mode change for proof. Keep values
-  and files local.
-- Screenshots are independent of the map. Cite their path. Open one only under step 4
-  of `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`. Eligible runtime failures
-  attempt one even if unrequested. Early rejection, expiry or a write failure
-  can leave none. Fresh snapshots combine the live tree and cached names. Paging
-  reuses rows. A source hint can use the known Page frame. UI Checks cannot
-  repair or save identities. For row controls verify the record and use a
-  current Snapshot Ref. `healed_locators` lists repaired intents after successful use.
-- On a new tab, popup, download, export or `popup_blob_seen` count,
-  read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/exports.md` before continuing. Never infer contents or
-  replay the click. Keep unseen document contents BLOCKED.
-- Timing alone cannot tie an event to a click. A batch can receive a delayed
-  `console` or `page` error from earlier work. The Passive Monitor counts it
-  once where observed. Require independent evidence before naming a cause.
-  Keep `unassigned_console`, `unassigned_page`, `unassigned_dialog` and other
-  unassigned counts outside cases, including on reset. Keep prior activity
-  separate. A late response cannot supply missing evidence for an earlier batch.
-  Unresolved unexpected activity during the run blocks overall PASS.
-  Preserve independent case verdicts. Missing reason or event support on older
-  builds and lost replies leave evidence unknown.
+- A fresh attributable toast or visible toggle proves only its immediate state,
+  never persistence or post-blur retention; verify persistence after reload or
+  reopening, and use `retained` or a safe same-run checkpoint for field checks.
+- Screenshots are independent of the map; cite their path and open one only
+  under step 4 of `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`. UI Checks never
+  repair or save identities; verify the record and use a current Snapshot Ref
+  for row controls. `healed_locators` lists repaired intents after live reuse.
+- On a new tab, popup, download, export or `popup_blob_seen` count, read and
+  follow `${CLAUDE_PLUGIN_ROOT}/skills/test/exports.md` before continuing. Keep
+  unseen document contents BLOCKED.
+- Timing alone cannot tie an event to a click. Keep `unassigned_*` counts
+  separate from cases (including on reset); unresolved unexpected activity
+  blocks overall PASS while preserving independent case verdicts.
 
 ## Bounded scrolling
 
@@ -290,7 +271,5 @@ whether earlier rows disappeared.
 Stop on repeated content, no movement, missing proof or five scrolls.
 Never bypass the limit. Mounted off-screen matches need visual proof.
 Unseen rows stay BLOCKED.
-
-For an optional numeric check, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/number.md` before setup or use. Default off. Require consent.
 
 Use the shared report command in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` for all three workflows. Preserve the original Ticket Scope and separate unselected cases from blocked work.

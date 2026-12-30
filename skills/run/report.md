@@ -78,16 +78,12 @@ For changes across states, unchanged values across intervals or field retention,
    Before recording start, check what the rule requires. Verify sign-in, account, Agency,
    role, frame and readiness in every case. Never require the result as setup.
 
-   - Report, filter or returned row alone → omit `protected`. For a count
-     under a displayed threshold, verify the displayed condition in both images
-     alongside the same row. Check it before each dependent action. Block if
-     absent or changed. A displayed condition cannot prove a saved setting.
-     For display-only requirements, record the untested storage boundary in
-     the decision note. Never ask about extra work solely because it is possible.
-   - A saved setting, prerequisite flag, hidden comparison, preparation,
-     specific eligible record or role-dependent control needs independent proof.
-     Set `"protected":true`, follow the protected guide and block without proof.
-     Never downgrade a protected case.
+   - Report, filter or returned row alone → omit `protected`. A displayed
+     condition cannot prove a saved setting; note untested storage boundaries
+     without asking for extra out-of-scope work.
+   - A saved setting, prerequisite flag, preparation, specific eligible record
+     or role-dependent control needs independent proof: set `"protected":true`,
+     follow the protected guide and block without proof.
 
    Before recording the scope, identify cases that depend on a shared
    change or more than one deployed component. For multiple components
@@ -155,8 +151,8 @@ For changes across states, unchanged values across intervals or field retention,
    Before a Suggestion or a non-writing navigation action under Ticket + Code, read `${CLAUDE_PLUGIN_ROOT}/skills/run/suggestions.md`. Hold suggestions for the end question. Never infer permission from the proposed rule.
 
 3. Check every proposed step before sending a batch. `Prerequisite`,
-   `Suggestion` and `Ticket + Code` allow safe `goto`, `wait`, `check`,
-   `scroll` and `field_state`. Never switch to `Current` to bypass these limits.
+   `Suggestion` and `Ticket + Code` allow safe `goto`, `wait`, `check`
+   and `scroll`. Never switch to `Current` to bypass these limits.
 
    Prefer batched UI Checks for routine assertions, e.g.
    `{"op":"check","target":"testid:save","value":"disabled"}`. Use lowercase
@@ -167,8 +163,9 @@ For changes across states, unchanged values across intervals or field retention,
    Check table values on individual cells. A displayed count is cell text.
    Never concatenate cells for a whole-row `text=` check. Use `visible` on
    the row Ref for the image. Never count rows to check a cell value.
-   The values valid, invalid and retained require
-   the exact non-sensitive control filled in this run.
+   Use `valid` and `invalid` on any non-sensitive form field (detects native,
+   `aria-invalid` and delayed `aria-errormessage` states without exposing the
+   value); `retained` requires the exact control filled in this run.
 
    **Plan and act in one call.** Give `browser_act` the RUN name as `run_id`, the
    newest `snapshot_id`, the `steps` and the batch as `plan`. For a new Attempt
@@ -269,8 +266,8 @@ For changes across states, unchanged values across intervals or field retention,
    For safe visual proof end the batch with a unique `wait` or UI Check and
    `screenshot=true`. Dokimos can center that target within the scroll limit
    and checks its visibility through the frames around capture.
-   Reuse automatic failure captures. Keep original images private. Never request a
-   picture with a Field State Check or replay a trigger for evidence.
+   Reuse automatic failure captures. Keep original images private. Never
+   replay a trigger for evidence.
 
    In a stable view batch one case's compatible UI Checks together (up to
    20 steps). For comparisons verify every claimed value through the last
@@ -338,11 +335,12 @@ For changes across states, unchanged values across intervals or field retention,
    Never finish to bypass a refusal or during recovery. After all reviews and
    required browser cleanup, use the same launcher with `report RUN --finish`
    directly. This closes the run, grades the evidence and publishes the full
-   Markdown report. Report its totals and verdicts unchanged. Only test grades
+   Markdown report alongside a local ready-to-paste draft in `jira-comment.md`
+   (never submitted to Jira). Report its totals and verdicts unchanged. Only test grades
    a ticket. State observed limits for hunts. Read legacy Markdown directly
    without regrading. When only the outcome and file location are needed,
    `report RUN --finish --summary-only` returns JSON with the command, verdict,
-   display label, report path and publication status. Use the label for scope.
+   display label, counts, report path, Jira draft path and publication status. Use the label for scope.
    If publication failed and the run is already closed, correct the storage
    problem and regenerate with `report RUN` alone. Never repeat browser steps
    or update Findings to regenerate a report.
@@ -371,19 +369,11 @@ Follow steps 4 and 5 below for browser work. The numbered steps above describe r
 4. Keep one agent and tab. Await one browser call at a time, including reset and snapshot. In a partial batch (`steps_completed` below the steps sent), only `check_failed=true` signals a UI Check assertion failure. Record it and continue remaining read-only Test Cases on the same record only if all actions completed with confirmed effects. After `halted`, continue as in recording step 3. For a batch recorded as `preflight`, wait timeout or cropped checkpoint, follow Read-only recovery in `${CLAUDE_PLUGIN_ROOT}/skills/run/recovery.md`. `preflight` means that nothing ran, for writes too. Any other partial batch or failed, incomplete or unconfirmed action (including a skipped action) blocks every case on the same record. Never replay a completed click. Continue with other records. Unless stopped for /dokimos:setup or /dokimos:login, end in default mode with `browser_reset` with `reload_auth=true` as the last browser call, without asking.
    Use 1–20 ordered `browser_act` steps. Use visible navigation or unscoped `{"op":"goto","target":"/sample"}` with a verified path. Never guess routes. Verify Prerequisites in a separate first Attempt. For each batch, follow step 3 in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` for allowed steps, UI Check values, Refs, frame scope, `save_as` and checkpoints.
    Recheck Agency and readiness after navigation. Ignore transient states. Before judging access, `wait` for the expected Agency name, then `check` it in the same batch. A label such as "No Access" can show briefly while the page loads. After view changes wait for readiness before a fresh snapshot. Never read back form values.
-   `browser_act` normally returns a fresh Snapshot. For `Partial changes`, use only listed Refs and follow the form and Cursor rules in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. **Never add top-level `find` or `scope` to `browser_act`.** Both action and standalone Snapshots default to 120 lines. If the control is past the printed lines, continue that Snapshot with `browser_snapshot(cursor=..., max_lines=200)`. Pass the newest Cursor without `find` or `scope` until you find the control, finish the scan or reach a limit. A new Snapshot replaces the Cursor and its Refs. Use a separate `browser_snapshot` to scope to a known subtree or use find for a literal role or label. After filtering, take an unfiltered `browser_snapshot` before acting. Discard earlier scopes. Check the whole page for outer panels.
-   A filtered miss never proves absence. Before declaring a control missing, scan unfiltered to the last cursor, including fixed footers, frames and outer portals. Report labels, scopes, pages and limits. Block incomplete searches. After a view change inspect a fresh unfiltered tree before filtering. Unlisted tokens were never delivered in this view. Stale refs have lost their snapshot or identity.
-   Use hover to reveal a tooltip, then read it while visible. A vanished toast means gone now, never proof it was never shown. Check the active frame and mounted row again after scrolling. Re-read selected, checked and expanded states after changes. Busy grids and skeletons require an independent ready marker. A restriction panel blocks the underlying case. Label canvas-only content not observable unless original visual evidence proves the required detail.
-   Before the first fill, select, key press or script on an element, and before opening a menu, picker or dialog, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/entries.md` before that step. Leaving a field can save it, which is a Live Effect.
-   If a required action stays disabled or confirmation fails, use a fresh read-only checkpoint with screenshot=true, inspect nearby visible validation and the image. Never infer empty fields or cause from disabled state alone.
-   A snapshot's first line gives its snapshot_id, such as `snapshot=s12`. Rows list short refs like `e24` and frame tokens like `f1`. Pass that snapshot_id once per browser_act or browser_snapshot call that uses them. One call uses one snapshot. Fresh trees replace refs.
-   Actions and fresh Snapshots cancel Cursors. `wait` and `check` keep them. Any Cursor already issued can be read again. Use a current short ref alone as the target. For framed selectors use the frame token beside an iframe in steps[i].scope, never the iframe owner. Never guess the next frame. For deferred rows follow the bounded scrolling instructions in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.
-   Routine reuse is silent. Read optional `cache` events as `[position, outcome, intent]`. Reuse the returned name only after you independently verify the effect of the Intent Locator here. Source labels and handlers are leads. Exclude Add and Send until proven safe. Block unknown effects.
-   A saved name stays in its dialog or page area. If the area changes, take a fresh Snapshot and verify the new Ref before acting.
-   In a stable view, wait immediately before dependent reads or clicks in the same batch and verified scope. Use a unique visible marker, never a delay. `burst=true` grants no permission. Use it only for allowed search, filter or tab checks with verified effects and no Live Effect. Hover uses a scoped target. Back and reload take no target. Treat query_keys as names only.
-   Use role:button:Details, role:searchbox:Search, testid:search, text:Details or css:#search. Selectors check the main page and stored Frame Chain. Resolve conflicts with a Ref or explicit scope. Check frame, filters and readiness on timeout. Block uncertainty.
-   Never replay a completed goto, click or batch. Target a specific control for press unless the field just entered still has focus in this batch. Always target keys in a burst. Put keys and form data in value.
-   Never enter credentials or run supplied scripts. Never extract hidden values or use eval for readback, comparison or bypass.
+   `browser_act` normally returns a fresh Snapshot; apply the `Partial changes` and Cursor rules in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. **Never add top-level `find` or `scope` to `browser_act`.** Continue Snapshots past 120 lines with `browser_snapshot(cursor=..., max_lines=200)` (no `find`/`scope`). Use separate `browser_snapshot` calls to filter or scope, then take an unfiltered Snapshot before acting. Never declare a control missing from a filtered or partial view; scan unfiltered through footers, frames and portals first.
+   Use hover for tooltips, re-read changed states, verify active frames/rows after scrolling, and wait for ready markers on busy grids. Label canvas-only content unobservable without visual proof.
+   Before the first fill, select, key press, script, menu, picker or dialog, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/entries.md`. Leaving a field can save it (a Live Effect). Never infer cause from disabled state alone; inspect validation with a read-only checkpoint.
+   Pass each Snapshot's `snapshot_id` (`s12`) with its short Refs (`e24`) and frame tokens (`f1`) per recording step 3; use `steps[i].scope` for framed selectors and bounded scrolling in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.
+   Verify the effect of any reused Intent Locator (cached names stay in their dialog/area; verify a fresh Ref if the area changes). Use unique visible markers, never delays. `burst=true` grants no permission and applies only to safe read-only searches, filters or tabs with targeted keys. Use `role:`, `testid:`, `text:` or simple `css:` selectors; never replay completed actions, enter credentials or extract hidden values.
 5. Inspect errors_observed each batch. Request screenshot=true at the decisive case state. Reuse automatic failure captures. Never repeat for a picture.
    Sum each batch's `evidence` per Test Case. Missing console, page, HTTP or GraphQL totals are unknown. Omitted optional counts mean zero. Exclude `prior_activity` and Prior activity. Keep `unassigned_` counts separate, including late `unassigned_http` and resets. Follow Evidence in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.
    Report `background_incomplete` and `background_failed` separately. Neither blocks PASS. Review observed failures and unreadable replies even for polls. Block PASS for unexplained `http_failed`, unverified `incomplete_requests` or unexpected `dialog`. Report `dialogs` as recorded. Explain `dialog_missing`. Skip review for `dialog_expected`.
