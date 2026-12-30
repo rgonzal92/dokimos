@@ -172,9 +172,8 @@ export function render(node: ts.Node, scope: Scope) {
   }
 }
 const reads =
-  /^(?:(?:window\.)?(?:localStorage|sessionStorage)\.getItem|readSetting|getSetting|settings\.get|useFeatureFlag|useFlag|hasPermission)$/;
-const writes =
-  /^(?:(?:window\.)?(?:localStorage|sessionStorage)\.setItem|writeSetting|setSetting|settings\.set)$/;
+  /^(?:(?:window\.)?(?:localStorage|sessionStorage)\.getItem|settings\.get|useFeatureFlag|useFlag|hasPermission)$/;
+const writes = /^(?:(?:window\.)?(?:localStorage|sessionStorage)\.setItem|settings\.set)$/;
 function key(node: ts.CallExpression) {
   const text = string(node.arguments[0]);
   return /^[\w.-]{1,80}$/.test(text) && !isPrivate(text) ? text : "?";
