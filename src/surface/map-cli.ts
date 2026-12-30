@@ -58,6 +58,7 @@ function warningReport({ sources, warnings }: Sync) {
 export async function refresh({ full = false, detailed = false, json = false } = {}) {
   const { map, ledger } = paths();
   const cfg = loadConfig(undefined, { safe: true });
+  connectLedger(ledger).close();
   const { syncMap, IndexFailure } = await import("../codemap/sync.ts");
   let result: Sync;
   try {
