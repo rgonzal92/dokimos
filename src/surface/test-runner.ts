@@ -73,6 +73,8 @@ function safeEnvironment(policy: IsolationPolicy, preloadUrl: string) {
   return env;
 }
 
+const testRunnerHelp = "Use run-tests <Node/API test file> [--sandbox] [--allow-writes] [--timeout 1..120].";
+
 function parseRunnerArgs(args: string[]) {
   try {
     const {
@@ -90,37 +92,23 @@ function parseRunnerArgs(args: string[]) {
     });
     if (!spec || extra.length) throw new Error();
     const timeoutSec = values.timeout ? Number(values.timeout) : 30;
-    const runner = values.runner ?? "node";
-    if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 120 || runner !== "node") {
-      if (runner === "playwright")
-        throw new Error(
-          "Playwright execution is restricted in run-tests until Chromium browser-context isolation is verified. Run Node/API specs via --runner node or test browser behavior through Dokimos browser tools.",
-        );
-      throw new Error();
-    }
+    if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 120) throw new Error();
+    if (values.runner !== undefined && values.runner !== "node") throw new Error();
     return {
       spec,
       allowWrites: !!values["allow-writes"],
       sandbox: !!values.sandbox,
-      runner: "node" as const,
       timeoutMs: timeoutSec * 1000,
     };
-  } catch (err) {
-    if (err instanceof Error && err.message.startsWith("Playwright execution is restricted")) throw err;
-    throw new Error(
-      "Use run-tests <spec-file> [--runner node] [--sandbox] [--allow-writes] [--timeout 1..120].",
-    );
+  } catch {
+    throw new Error(testRunnerHelp);
   }
 }
 
-function selectCommand(root: string, target: string, sandbox: boolean, tempDir: string) {
-  if (/\.spec\.[jt]sx?$/i.test(target))
-    throw new Error(
-      "Playwright execution is restricted in run-tests until Chromium browser-context isolation is verified. Run Node/API specs via --runner node or test browser behavior through Dokimos browser tools.",
-    );
+function nodeCommand(root: string, target: string, sandbox: boolean, tempDir: string) {
   const baseCmd = process.execPath;
   const baseArgs = ["--test", target];
-  if (!sandbox) return { cmd: baseCmd, args: baseArgs, kind: "node" as const };
+  if (!sandbox) return { cmd: baseCmd, args: baseArgs };
   const [bwrap, ...bwrapFlags] = bubblewrap({ network: true });
   const mounts = ["/usr", "/lib", "/lib64", "/bin", "/etc/ssl", "/etc/resolv.conf"].filter(existsSync);
   const args = [
@@ -138,7 +126,7 @@ function selectCommand(root: string, target: string, sandbox: boolean, tempDir: 
     baseCmd,
     ...baseArgs,
   ];
-  return { cmd: bwrap, args, kind: "node" as const };
+  return { cmd: bwrap, args };
 }
 
 function defaultRunChild(
@@ -178,12 +166,13 @@ export async function runIsolatedTests(args: string[], workspace = process.cwd()
   const { spec, allowWrites, sandbox, timeoutMs } = parseRunnerArgs(args);
   const policy = buildPolicy(workspace, allowWrites);
   const { root, full } = resolveSpec(workspace, spec);
+  if (/\.spec\.[jt]sx?$/i.test(full)) throw new Error(testRunnerHelp);
   const dir = mkdtempSync(join(tmpdir(), "dokimos-test-iso-"));
   const preload = join(dir, "preload.mjs");
   try {
     writeFileSync(preload, preloadScript, { mode: 0o600 });
     const env = safeEnvironment(policy, pathToFileURL(preload).href);
-    const chosen = selectCommand(root, full, sandbox, dir);
+    const chosen = nodeCommand(root, full, sandbox, dir);
     const exec = deps.run ?? defaultRunChild;
     const { status: code, output, timedOut } = await exec(chosen.cmd, chosen.args, root, env, timeoutMs);
     const sanitized = sanitizeDiagnostic(output, 6000);
@@ -193,10 +182,17 @@ export async function runIsolatedTests(args: string[], workspace = process.cwd()
       status,
       exitCode: code ?? 1,
       policy,
-      runner: chosen.kind,
-      output: `run-tests ${status} (runner=${chosen.kind}, sandbox=${sandbox ? "bwrap" : "off"}, writes=${allowWrites ? "policy" : "blocked"})\n${fence(sanitized || "(no output)")}`,
+      runner: "node" as const,
+      output: `run-tests ${status} (runner=node, sandbox=${sandbox ? "bwrap" : "off"}, writes=${allowWrites ? "policy" : "blocked"})\n${fence(sanitized || "(no output)")}`,
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+export async function testRunner(args: string[]) {
+  if (args.length === 1 && args[0] === "--help") return testRunnerHelp;
+  const result = await runIsolatedTests(args);
+  if (!result.ok) process.exitCode = 1;
+  return result.output;
 }

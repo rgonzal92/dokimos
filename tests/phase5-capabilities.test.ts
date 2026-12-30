@@ -7,6 +7,23 @@ import { expect, onTestFinished, test } from "vitest";
 import { sanitizeDiagnostic } from "../src/core/sanitize.ts";
 import { runIsolatedTests } from "../src/surface/test-runner.ts";
 import { ticket } from "../src/surface/ticket.ts";
+import { discoveryCommand } from "./discovery-command.ts";
+
+test("workspace operations still reach their CLI handlers", () => {
+  const root = mkdtempSync(join(tmpdir(), "workspace-ops-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".dokimos"), { mode: 0o700 });
+  for (const [args, expected] of [
+    [["trust", "extra"], "Use trust with no arguments."],
+    [["readback"], "Use readback <url>"],
+    [["records"], "Use records <run>"],
+    [["fact", "unknown"], "Use fact list|save|invalidate."],
+  ] as const) {
+    const result = discoveryCommand(root, [...args], {});
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(expected);
+  }
+});
 
 test("sanitizeDiagnostic preserves stack traces and GraphQL/assertion errors while masking secrets, PII, and home paths", () => {
   const token = ["Bearer ", "eyJ", "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"].join("");
@@ -110,11 +127,9 @@ test("allowed read works, unauthorized host and DELETE are blocked, env stripped
   );
 
   writeFileSync(join(root, "smoke.spec.ts"), "export {};\n", { mode: 0o600 });
-  await expect(runIsolatedTests(["smoke.spec.ts"], root)).rejects.toThrow(
-    /Playwright execution is restricted/,
-  );
+  await expect(runIsolatedTests(["smoke.spec.ts"], root)).rejects.toThrow(/Node\/API test file/);
   await expect(runIsolatedTests(["hostile.test.mjs", "--runner", "playwright"], root)).rejects.toThrow(
-    /Playwright execution is restricted/,
+    /Node\/API test file/,
   );
 });
 
