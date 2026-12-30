@@ -7,9 +7,10 @@ Never open the browser or act on the application when only planning.
 
 Use the private plan launcher. `context --seed` opens a discovery-backed
 plan for the ticket, request or route. Reuse the current plan when a
-ticket workflow already seeded it. Use the printed IDs in `plans save`,
-keep unresolved requirements pending and use `plans confirm` to
-record the user's decisions. Check `plans <ID>` after an unclear
+ticket workflow already seeded it. In `plans save`, exact ticket or request
+expectations can match a case by its text and route. Use a printed ID when
+linking different wording to a specific requirement. Unplanned requirements
+stay uncovered. Record unresolved decisions with `plans confirm`. Check `plans <ID>` after an unclear
 write reply instead of retrying it blindly.
 
 Give each case a clear expected result, visible preconditions and a
