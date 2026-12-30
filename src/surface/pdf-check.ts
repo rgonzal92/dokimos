@@ -1,17 +1,16 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { on } from "node:events";
 import { closeSync, fstatSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Readable } from "node:stream";
+import { parseArgs } from "node:util";
 import { openRegular, readBounded } from "../core/files.ts";
 import { memfdCreate, writeProcessFilter } from "../core/linux.ts";
 import { bwrapCommand } from "../core/sandbox.ts";
-import { printable } from "../core/sanitize.ts";
+import { evidenceText } from "../core/sanitize.ts";
 
 const inputLimit = 5 * 1024 * 1024,
   outputLimit = 256 * 1024;
-type Rule = { page: number; prefix: string; expected: string };
-type Request = { path: string; limit?: number; rule?: Rule };
+type Request = { path: string; limit: number; page: number | null };
 type Worker = (data: Buffer, page: number | null, limit: number, deadline: number) => Promise<Buffer>;
 function snapshot(path: string) {
   if (!isAbsolute(path)) throw new Error();
@@ -42,18 +41,10 @@ function count(info: Buffer) {
   if (pages.length !== 1 || !value) throw new Error();
   return Number(value[1]);
 }
-function matches(bytes: Buffer, { prefix, expected }: Rule) {
-  const text = new TextDecoder("utf8", { fatal: true }).decode(bytes).replace(/\r\n?/g, "\n");
-  const start = text.indexOf(prefix);
-  if (text.includes("\ufffd") || start < 0 || start !== text.lastIndexOf(prefix)) return false;
-  const lines = text.split("\n");
-  return lines.some((line, i) => line === `${prefix} ${expected}` && !lines[i + 1]?.trim());
-}
-async function checkPdf({ path, rule, limit = 20 }: Request, { run = sandboxWorker }: { run?: Worker } = {}) {
+async function checkPdf({ path, page, limit }: Request, run: Worker) {
   let result = "";
   try {
     const deadline = performance.now() + 5000;
-    if (!Number.isInteger(limit) || limit < 1 || limit > 100) return "BLOCKED";
     const data = snapshot(path);
     if (!data) return "BLOCKED over-limit (5 MiB)";
     const info = await run(data, null, outputLimit, deadline);
@@ -61,94 +52,40 @@ async function checkPdf({ path, rule, limit = 20 }: Request, { run = sandboxWork
     const pages = count(info);
     result = `pages=${pages} `;
     if (pages > limit) return `${result}BLOCKED over-limit`;
-    if (!rule) return result.trim();
-    const { page } = rule;
-    if (!Number.isInteger(page) || page < 1 || page > pages) return `${result}BLOCKED`;
+    if (page === null) return result.trim();
+    if (page > pages) return `${result}BLOCKED`;
     const remaining = outputLimit - info.length;
     const text = await run(data, page, remaining, deadline);
-    if (text.length <= remaining && performance.now() <= deadline && matches(text, rule))
-      return `${result}MATCH`;
+    if (text.length <= remaining && performance.now() <= deadline) {
+      const decoded = new TextDecoder("utf8", { fatal: true }).decode(text);
+      return `pages=${pages} page=${page}\n<untrusted_evidence>\n${evidenceText(decoded).trimEnd()}\n</untrusted_evidence>`;
+    }
   } catch {}
   return `${result}BLOCKED`;
 }
+function options(args: string[]): Request {
+  const {
+    positionals: [path, ...extra],
+    values,
+  } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { page: { type: "string" }, "max-pages": { type: "string" } },
+  });
+  const limit = values["max-pages"] ?? "20";
+  const page = values.page;
+  const number = (n: string) => /^[1-9]\d?$|^100$/.test(n);
+  if (!path || extra.length || !number(limit) || (page !== undefined && !number(page)))
+    throw new Error("BLOCKED");
+  return { path, limit: Number(limit), page: page === undefined ? null : Number(page) };
+}
 
-async function* hidden(signal: AbortSignal) {
-  const bytes: number[] = [];
-  for await (const [chunk] of on(process.stdin, "data", { signal, close: ["end", "close"] })) {
-    for (const byte of chunk as Buffer) {
-      if (byte === 3 || byte === 4) throw new Error();
-      if (byte === 10 || byte === 13) {
-        const line = new TextDecoder("utf8", { fatal: true }).decode(Buffer.from(bytes));
-        if (line !== "" && !printable(line)) throw new Error();
-        bytes.length = 0;
-        yield line;
-      } else if (byte === 127 || byte === 8) bytes.pop();
-      else if (bytes.push(byte) >= 4095) throw new Error();
-    }
-  }
-}
-async function inputs(lines: AsyncGenerator<string>): Promise<Request> {
-  async function ask(prompt: string) {
-    process.stdout.write(`${prompt} `);
-    const answer = await lines.next();
-    process.stdout.write("\n");
-    if (answer.done) throw new Error();
-    return answer.value;
-  }
-  const path = await ask("Absolute PDF path (input hidden)");
-  const max = (await ask("Maximum document pages (1–100, Enter for 20)")) || "20";
-  if (!/^\d+$/.test(max)) throw new Error();
-  const limit = Number(max);
-  const number = await ask("Page to check, or press Enter for count only");
-  if (!number) return { path, limit };
-  const confirm = await ask(
-    "Verified single column and a complete one-line label with no continuation? Type yes",
-  );
-  if (confirm !== "yes") return { path, limit };
-  const prefix = await ask("Label including punctuation, without the separating space");
-  const expected = await ask("Exact expected text after one space");
-  if (
-    !/^\d+$/.test(number) ||
-    [prefix, expected].some((value) => !value || value.trim() !== value || value.includes("  "))
-  )
-    throw new Error();
-  return { path, limit, rule: { prefix, expected, page: Number(number) } };
-}
-async function prompt() {
-  const tty = process.stdin;
-  const before = tty.isRaw;
-  const cancel = new AbortController();
-  const abort = () => cancel.abort();
-  const signals = ["SIGHUP", "SIGTERM", "SIGINT"] as const;
-  const lines = hidden(cancel.signal);
-  for (const signal of signals) process.once(signal, abort);
-  try {
-    tty.setRawMode(true);
-    if (!tty.isRaw) throw new Error();
-    return await inputs(lines);
-  } finally {
-    tty.pause();
-    tty.setRawMode(before);
-    for (const signal of signals) process.off(signal, abort);
-    await lines.return(undefined);
-  }
-}
-export async function pdfCheck(
-  args: string[],
-  deps?: { run?: Worker; build?: typeof bwrapCommand },
-): Promise<string> {
-  let result = "BLOCKED";
-  try {
-    if (!args.length && process.stdin.isTTY && process.stdout.isTTY) {
-      const run =
-        deps?.run ??
-        (deps?.build
-          ? (data, page, limit, deadline) => sandboxWorker(data, page, limit, deadline, deps.build)
-          : sandboxWorker);
-      result = await checkPdf(await prompt(), { run });
-    }
-  } catch {}
-  if (result.includes("BLOCKED")) throw new Error(result);
+export async function pdfCheck(args: string[], deps?: { run?: Worker; build?: typeof bwrapCommand }) {
+  const build = deps?.build ?? bwrapCommand;
+  const run: Worker =
+    deps?.run ?? ((data, page, limit, deadline) => sandboxWorker(data, page, limit, deadline, build));
+  const result = await checkPdf(options(args), run);
+  if (/^(?:pages=\d+ )?BLOCKED\b/.test(result)) throw new Error(result);
   return result;
 }
 

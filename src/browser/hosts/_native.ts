@@ -26,9 +26,6 @@ export function requireDisplay() {
       ["/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/mnt/wslg"].some(exists)
     )
       throw new HostError(wsl);
-    const roots = boot.split(/\s+/).filter((part) => part.startsWith("root="));
-    if (roots.length !== 1 || !/^root=(?:\/dev\/|UUID=|PARTUUID=|LABEL=).+/.test(roots[0] ?? ""))
-      throw new HostError(unavailable);
     closeSync(pidfdOpen(process.pid));
   } catch (e) {
     if (e instanceof HostError) throw e;
