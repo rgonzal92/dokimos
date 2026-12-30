@@ -58,11 +58,32 @@ type Range = readonly [number, number, number];
 function bounded([min, max, fallback]: Range) {
   return v.optional(v.pipe(integer, v.minValue(min), v.maxValue(max)), fallback);
 }
+const frameRoute = v.strictObject({
+  origin: v.pipe(
+    text,
+    v.check((s) => /^https?:\/\/[^/?#]+$/.test(s) && !!target(s)),
+  ),
+  paths: v.pipe(
+    v.array(route),
+    v.minLength(1),
+    v.maxLength(128),
+    v.check((items) => unique(items)),
+  ),
+  producers: v.optional(
+    v.pipe(
+      v.record(required, required),
+      v.check((items) => Object.keys(items).length <= 32),
+    ),
+    () => ({}),
+  ),
+});
+export type FrameRoute = v.InferOutput<typeof frameRoute>;
 const map = v.strictObject({
   permission_helpers: v.optional(v.pipe(v.array(helper), v.maxLength(16)), () => []),
   discovery_lookups: bounded(mapLimits.discovery_lookups),
   discovery_excerpts: bounded(mapLimits.discovery_excerpts),
   discovery_excerpt_lines: bounded(mapLimits.discovery_excerpt_lines),
+  frame_routes: v.optional(v.pipe(v.array(frameRoute), v.maxLength(32)), () => []),
 });
 export function changedLimits(value: WorkspaceConfig["map"]) {
   const keys = Object.keys(mapLimits) as (keyof typeof mapLimits)[];
@@ -175,22 +196,6 @@ const standing = v.pipe(
   v.check(({ agency, scope }) => !!(agency ?? scope) && (!agency || !scope || agency === scope)),
   v.transform(({ agency, scope, allow, role }) => ({ agency: (agency ?? scope) as string, allow, role })),
 );
-const fieldId = v.pipe(text, v.regex(/^[\w.:-]{1,128}$/));
-const fieldRule = v.pipe(
-  v.strictObject({
-    route,
-    frame_origin: v.pipe(
-      text,
-      v.check((s) => /^https?:\/\/[^/?#]+$/.test(s) && !!target(s)),
-    ),
-    group: fieldId,
-    row: fieldId,
-    field: fieldId,
-    error_slot: v.nullish(fieldId, null),
-    position: positive,
-  }),
-  v.check(({ group, row, field, error_slot }) => unique([group, row, field, error_slot])),
-);
 const control = v.strictObject({ route, intent: required });
 const controls = v.pipe(
   v.array(control),
@@ -258,7 +263,6 @@ const settings = v.pipe(
     gitlab: v.optional(gitlab, () => ({})),
     repos: v.optional(v.array(repo), () => []),
     standing_approval: v.nullish(standing, null),
-    field_state: v.nullish(fieldRule, null),
     start_check: v.nullish(startCheck, null),
     counted_controls: v.optional(controls, () => []),
     map: v.optional(map, () => ({})),
@@ -293,7 +297,8 @@ function decode(raw: Buffer, diagnose: boolean) {
   validateApp(cfg.app);
   const opening = cfg.start_check?.path;
   if (opening && !startPage(cfg.app, opening)) throw problem("Check settings in start_check");
-  if (cfg.field_state && !allowed(cfg.app, cfg.field_state.frame_origin)) throw problem();
+  if (cfg.map.frame_routes.some((fr) => !allowed(cfg.app, fr.origin)))
+    throw problem("Check settings in map.frame_routes");
   if (!uniqueIds(cfg.repos))
     throw new SettingsError(`Duplicate repository ID. Choose unique IDs ${location}`);
   const ids = new Set(cfg.repos.map((r) => r.id));
@@ -320,8 +325,6 @@ export function loadConfig(
       throw new SettingsError("Settings file too large. Keep .dokimos/config.toml within 1 MiB.");
     const cfg = key === cached?.key ? cached.cfg : decode(readBounded(fd, info.size), !!options.diagnose);
     if (key !== signature(fd)) throw new SettingsError("Settings changed during read. Try again.");
-    if (cfg.field_state && !safeFile(info))
-      throw new SettingsError("Field checks require private settings (owner only, mode 0600, no links).");
     cached = { key, cfg };
     return cfg;
   } finally {

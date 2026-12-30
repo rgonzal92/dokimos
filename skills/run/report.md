@@ -151,8 +151,8 @@ For changes across states, unchanged values across intervals or field retention,
    Before a Suggestion or a non-writing navigation action under Ticket + Code, read `${CLAUDE_PLUGIN_ROOT}/skills/run/suggestions.md`. Hold suggestions for the end question. Never infer permission from the proposed rule.
 
 3. Check every proposed step before sending a batch. `Prerequisite`,
-   `Suggestion` and `Ticket + Code` allow safe `goto`, `wait`, `check`,
-   `scroll` and `field_state`. Never switch to `Current` to bypass these limits.
+   `Suggestion` and `Ticket + Code` allow safe `goto`, `wait`, `check`
+   and `scroll`. Never switch to `Current` to bypass these limits.
 
    Prefer batched UI Checks for routine assertions, e.g.
    `{"op":"check","target":"testid:save","value":"disabled"}`. Use lowercase
@@ -266,8 +266,8 @@ For changes across states, unchanged values across intervals or field retention,
    For safe visual proof end the batch with a unique `wait` or UI Check and
    `screenshot=true`. Dokimos can center that target within the scroll limit
    and checks its visibility through the frames around capture.
-   Reuse automatic failure captures. Keep original images private. Never request a
-   picture with a Field State Check or replay a trigger for evidence.
+   Reuse automatic failure captures. Keep original images private. Never
+   replay a trigger for evidence.
 
    In a stable view batch one case's compatible UI Checks together (up to
    20 steps). For comparisons verify every claimed value through the last

@@ -352,9 +352,6 @@ build, capabilities, configured browser mode, Standing Approval, current time
 with its UTC offset and page state without touching the page. `profile=owned`
 means this connection holds the configured Saved Profile lock.
 
-**Field State Check**: An opt-in, read-only observation of one approved number
-input's invalid flag and error slot. It never reports the value.
-
 **Saved Profile**: The dedicated, locked browser profile in personal storage
 that holds the sign-in for one project folder, app origin and browser. _Avoid_:
 session file, default profile

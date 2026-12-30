@@ -41,11 +41,7 @@ beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "browser-test-"));
   mkdirSync(join(root, ".dokimos"), { mode: 0o700 });
   const config = join(root, ".dokimos/config.toml");
-  writeFileSync(
-    config,
-    `[app]\nbase_url="http://127.0.0.1:${address.port}"\n[field_state]\nframe_origin="http://127.0.0.1:${address.port}"\nroute="/orders"\ngroup="items"\nrow="item"\nfield="qty"\nposition=1\n`,
-    { mode: 0o600 },
-  );
+  writeFileSync(config, `[app]\nbase_url="http://127.0.0.1:${address.port}"\n`, { mode: 0o600 });
   const browser = await chromium.launch({
     executablePath: browserPath,
     headless: false,
@@ -447,14 +443,13 @@ test("a recorded check binds a scan to the selected page without evidence from a
   expect(failed.result?.ok).toBe(false);
   expect(seen[1]).toMatchObject({ gap: "changed state", rules: [] });
 });
-test("a field state check accepts a short Ref with its Snapshot ID and withholds the number", async () => {
+test("a UI check accepts a short Ref with its Snapshot ID and withholds the number", async () => {
   const { image, snapshot_id } = await order();
   const target = image.match(/((?:f\d+)?e\d+) spinbutton Count/)?.[1];
-  const result = await live.execute(v.parse(act, { steps: [{ op: "field_state", target }], snapshot_id }));
-  expect(result.result?.field_state, JSON.stringify(result)).toMatchObject({
-    type: "number",
-    editable: true,
-  });
+  const result = await live.execute(
+    v.parse(act, { steps: [{ op: "check", target, value: "valid" }], snapshot_id }),
+  );
+  expect(result.result?.ok, JSON.stringify(result)).toBe(true);
   expect(JSON.stringify([result, image])).not.toContain("8231");
 });
 test("a malformed later selector refuses the entire batch before the first click", async () => {

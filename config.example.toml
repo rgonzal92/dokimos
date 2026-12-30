@@ -17,6 +17,11 @@ background_operations = []  # GraphQL polls and telemetry that never block a cas
 # discovery_lookups = 15  # 1 to 50
 # discovery_excerpts = 10  # 1 to 30, shared by application, test and helper reads
 # discovery_excerpt_lines = 200  # 10 to 500, per excerpt
+# [[map.frame_routes]]
+# origin = "https://module.example.test"
+# paths = ["/orders", "/orders/:id"]
+# [map.frame_routes.producers]
+# quota = "src/settings.ts#readQuota"
 
 [browser]
 channel = "chrome"  # chrome or msedge
@@ -103,14 +108,3 @@ auth_timeout_seconds = 5
 # agency = ["#agency", "Staging"]  # Optional legacy tenant/Agency marker
 # [start_check.context_markers]
 # environment = ["#env", "Staging"]  # Any custom visible marker (up to 8)
-
-# Optional, one approved non-sensitive number input. See skills/test/verification.md.
-# Use exact data-testid values, one-based row position and a private 0600 settings file.
-# [field_state]
-# route = "/edit"
-# frame_origin = "https://app.example.test"
-# group = "dialog"
-# row = "line"
-# position = 2
-# field = "quantity"
-# error_slot = "persistent-error"  # Omit for absent, temporary or shared helper slots.

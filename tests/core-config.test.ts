@@ -255,24 +255,24 @@ test.each([
   );
 });
 
-test("Field State Checks require private settings on the configured origin", () => {
-  const field =
-    '[field_state]\nroute="/edit"\nframe_origin="https://app.example.test"\ngroup="dialog"\nrow="line"\nfield="qty"\nposition=1\n';
-  expect(load(field).field_state?.error_slot).toBeNull();
-  chmodSync(file, 0o644);
-  expect(() => loadConfig(file)).toThrow(/0600/);
-  chmodSync(file, 0o600);
+test("declarative map.frame_routes validates allowed origins, paths, and producers", () => {
+  const valid =
+    '[[map.frame_routes]]\norigin="https://app.example.test"\npaths=["/edit","/items/:id"]\n[map.frame_routes.producers]\nquota="data.ts#load"\n';
+  expect(load(valid).map.frame_routes).toEqual([
+    {
+      origin: "https://app.example.test",
+      paths: ["/edit", "/items/:id"],
+      producers: { quota: "data.ts#load" },
+    },
+  ]);
+  expect(load("").map.frame_routes).toEqual([]);
   for (const bad of [
-    "position=0",
-    'field="line"',
-    'route="*"',
-    'group="dialog "]',
-    'frame_origin="https://elsewhere.test"',
+    valid.replace("https://app.example.test", "https://elsewhere.test"),
+    valid.replace('["/edit","/items/:id"]', "[]"),
+    valid.replace('["/edit","/items/:id"]', '["/edit","/edit"]'),
   ]) {
-    const name = bad.split("=")[0];
-    expect(() => load(field.replace(new RegExp(`${name}=.*`), bad))).toThrow(/Check settings in/);
+    expect(() => load(bad)).toThrow(/Check settings in/);
   }
-  expect(load("").field_state).toBeNull();
   chmodSync(file, 0o666);
   expect(() => loadConfig(file, { safe: true })).toThrow(/Unsafe/);
 });

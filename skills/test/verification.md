@@ -67,9 +67,9 @@ For a route, symbol or diff hunt follow only the specific consumer or changed
 file behind that decision. Skip unrelated results and stop once resolved.
 
 **What counts?** After initial context use one shared budget across the
-investigation. Stop at 15 lookups, 50 unique locations, 5 binding checks,
+investigation. Default guidance is 15 lookups, 50 unique locations, 5 binding checks,
 10 source excerpts of up to 200 lines each, 30,000 bytes of follow-up evidence
-or 60 seconds waiting for discovery, whichever comes first. When the Context
+or 60 seconds waiting for discovery. When the Context
 Packet footer outside the evidence fences names `discovery_lookups`,
 `discovery_excerpts` or `discovery_excerpt_lines`, use that value for lookups,
 source excerpts or lines per excerpt. Limits it does not name keep their
@@ -81,9 +81,9 @@ A required freshness check before grading remains separate.
 **Which limits are measured?** During /dokimos:test supply the seeded plan ID
 in `plan_id` on every follow-up `map_query`. The MCP only line counts lookup
 attempts, returned evidence bytes and wait time for that plan on this connection.
-Keep the shared total across reconnects, errors, other tools, searches and
-direct reads. Stop at the first limit, even if the partial counter has room.
-Record a Gap on exhaustion. Never switch IDs or omit the field to continue.
+Bounded read-only lookup replies are returned with the meter and a budget notice
+when the guidance limit is reached; stop unless a named requirement remains
+unresolved, and stop on the safety limit or a Gap. Never switch IDs or omit the field to continue.
 If you cannot recover the shared totals, stop dependent discovery.
 
 **Has the map changed?** Compare the full 64-digit hexadecimal `generation=`
@@ -271,7 +271,5 @@ whether earlier rows disappeared.
 Stop on repeated content, no movement, missing proof or five scrolls.
 Never bypass the limit. Mounted off-screen matches need visual proof.
 Unseen rows stay BLOCKED.
-
-For an optional numeric check, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/number.md` before setup or use. Default off. Require consent.
 
 Use the shared report command in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` for all three workflows. Preserve the original Ticket Scope and separate unselected cases from blocked work.

@@ -108,7 +108,10 @@ test("large first pages retain the navigation or Gap, later over-budget results 
   const after = first.match(/--after (\S+)/)?.[1];
   expect(after).toBeTruthy();
   expect(first).toContain("lines clipped");
-  expect(await query(server, { ...impact, after }, "pages")).toContain("Result withheld");
+  const continued = await query(server, { ...impact, after }, "pages");
+  expect(continued).toContain("/two (30-day");
+  expect(continued).toContain("Notice: Discovery budget reached");
+  expect(continued).not.toContain("Result withheld");
   expect(await query(server, { ...impact, after }, "other")).toContain("/two (30-day");
 });
 
@@ -151,7 +154,7 @@ test("legacy and missing Generations cannot forge an MCP footer", async ({ onTes
   }
 });
 
-test("byte and time limits include exact equality once, then refuse the next dispatch", async ({
+test("byte and time limits advise past soft budget and stop at the runaway safety limit", async ({
   onTestFinished,
 }) => {
   let now = 0;
@@ -167,7 +170,11 @@ test("byte and time limits include exact equality once, then refuse the next dis
     const args = { mode: "find", target };
     const reply = await query(server, args, target);
     expect(reply).toContain(target === "time" ? "60000/60000 ms" : "30000/30000 bytes");
-    expect(await query(server, args, target)).toContain("Discovery limit reached");
+    expect(reply).not.toContain("Discovery budget reached");
+    const advised = await query(server, args, target);
+    expect(advised).toContain("Notice: Discovery budget reached");
+    for (let i = 0; i < (target === "time" ? 2 : 6); i++) await query(server, args, target);
+    expect(await query(server, args, target)).toContain("Discovery safety limit reached");
   }
 });
 

@@ -89,7 +89,7 @@ export async function refresh({ full = false, detailed = false, json = false } =
   const { syncMap, IndexFailure } = await import("../codemap/sync.ts");
   let result: Sync;
   try {
-    result = syncMap(map, cfg.repos, { full, setup: json });
+    result = syncMap(map, cfg.repos, { full, setup: json, frameRoutes: cfg.map.frame_routes });
   } catch (error) {
     const conflict = error instanceof RefreshConflict;
     if (!json || (!conflict && !(error instanceof IndexFailure))) throw error;

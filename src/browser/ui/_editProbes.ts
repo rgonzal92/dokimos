@@ -157,54 +157,6 @@ export const askProbes = `(el, [probes, key]) => probes.reduce((result, probe) =
     try { return result ?? probe(el, key); }
     catch { return null; }
 }, null)`;
-export const pin = `rule => {
-    const all = (root, id) => Array.from(root.querySelectorAll('[data-testid="' + id + '"]'));
-    const unique = (root, id) => {
-        const matches = root && id ? all(root, id) : [];
-        return matches.length === 1 ? matches[0] : null;
-    };
-    const group = unique(document, rule.group);
-    if (!group) return null;
-    const rows = all(group, rule.row);
-    const row = rows[rule.position - 1];
-    const field = unique(row, rule.field);
-    if (!(field instanceof HTMLInputElement)) return null;
-    let slot = unique(group, rule.error_slot);
-    const tracked = [group, ...rows, field];
-    let intact = true;
-    const observer = new MutationObserver(changes => {
-        for (const change of changes) for (const node of change.removedNodes) {
-            if (tracked.some(item => node.contains(item))) intact = false;
-            if (slot && node.contains(slot)) slot = null;
-        }
-    });
-    observer.observe(document, {subtree:true, childList:true});
-    const rendered = node => node.checkVisibility({visibilityProperty:true, opacityProperty:true})
-        && node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0;
-    const valid = () => {
-        const current = all(group, rule.row);
-        const hints = ['id','name','autocomplete','aria-label','data-testid','placeholder']
-            .map(k => field.getAttribute(k)).concat(Array.from(field.labels || [], l => l.textContent));
-        const sensitive = /password|secret|token|one.time|cc-|card|security.code|passcode|pin|otp|ssn/i;
-        return intact && field.type === 'number' && rendered(field) && !sensitive.test(hints.join(' '))
-            && unique(document, rule.group) === group && current.length === rows.length
-            && current.every((node,i) => node === rows[i]) && unique(row, rule.field) === field;
-    };
-    const sample = () => {
-        if (!valid()) return null;
-        if (slot !== unique(group, rule.error_slot)) slot = null;
-        const flag = field.getAttribute('aria-invalid')?.toLowerCase();
-        return {
-            type:'number', editable:!field.matches(':disabled') && !field.readOnly,
-            required:field.required, focused:document.activeElement === field,
-            min_present:field.hasAttribute('min'), max_present:field.hasAttribute('max'),
-            aria_invalid:flag === undefined ? 'absent' : ['true','false'].includes(flag) ? flag : 'other',
-            group_end:!slot ? 'unknown' : rendered(slot) && !!slot.innerText.trim() ? 'visible' : 'inactive'
-        };
-    };
-    return {field, valid, sample, close: () => observer.disconnect()};
-}`;
-export const sampleRaf = `pin => new Promise(done => requestAnimationFrame(() => { const a = pin.sample(); requestAnimationFrame(() => { const b = pin.sample(); if (a && b && a.group_end !== b.group_end) b.group_end = 'unknown'; done(a && b); }); }))`;
 export const focused = `(el, owner) => {
     if (owner?.origin && owner.origin !== el.ownerDocument.defaultView.origin) return null;
     if (!(${usable})(el) || (!owner && el.matches('body,html,iframe,frame'))) return null;

@@ -81,7 +81,7 @@ const required: Record<string, string[]> = {
   "login/SKILL": ["setup/sign-in"],
   "bug-hunt/SKILL": ["run/report"],
   "test/SKILL": ["generate-regression/SKILL", "run/SKILL", "run/ledger"],
-  "test/verification": ["test/exports", "test/recording", "test/attachments", "test/number"],
+  "test/verification": ["test/exports", "test/recording", "test/attachments"],
 };
 test("guide links resolve and the safety, planning and verification guides stay reachable", () => {
   const linked = new Set<string>();

@@ -107,18 +107,6 @@ export function settingKey({ action, subject, storage }: Effect) {
   return storage ? `${storage}:${subject}` : subject;
 }
 
-const group = v.picklist(["visible", "inactive", "unknown"]);
-export const fieldState = v.strictObject({
-  type: v.literal("number"),
-  editable: v.boolean(),
-  required: v.boolean(),
-  focused: v.boolean(),
-  min_present: v.boolean(),
-  max_present: v.boolean(),
-  aria_invalid: v.picklist(["true", "false", "absent", "other"]),
-  group_start: group,
-  group_end: group,
-});
 export const snapshot = v.strictObject({
   scope: optionalText,
   max_lines: v.optional(int, 120),
@@ -170,22 +158,6 @@ const input = v.object({
   call_line: zero,
   uncertain: off,
 });
-const frame = v.object({
-  config: text,
-  line: int,
-  matcher: blank,
-  fields: strings,
-  checked: strings,
-  route: blank,
-  producers: v.optional(v.record(text, v.tuple([text, int])), () => ({})),
-  sender: blank,
-  factory: blank,
-  env: blank,
-  state: blank,
-  paths: strings,
-  guard: zero,
-  issue: blank,
-});
 const controlRules = v.tuple([int, int, list(int), blank, blank]);
 export const codeSymbol = v.object({
   end_line: zero,
@@ -198,9 +170,6 @@ export const codeSymbol = v.object({
   aliases: strings,
   effects: list(effect),
   inputs: list(input),
-  frame: v.nullish(frame, null),
-  route_matcher: off,
-  frame_factory: off,
   parameters: strings,
   method: blank,
   checks: list(numbered),
@@ -247,7 +216,6 @@ const stepResult = v.object({
   eval_results: strings,
   evidence: v.nullish(counts, null),
   cache: list(v.tuple([int, text, text])),
-  field_state: v.optional(fieldState),
   prior_activity: v.optional(text),
   snapshot: v.optional(text),
   check_failed: v.optional(v.boolean()),
