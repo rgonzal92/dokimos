@@ -78,10 +78,11 @@ function cite({ rows, changed }: Comments) {
 }
 function older(items: Comments, key: string, jira: Jira, run?: Runner) {
   const cmd = ["jira", "workitem", "comment", "list", "--key", key, "--json", "--paginate"];
-  const { raw } = call(cmd, jira.ticket_timeout_seconds, run);
-  if (raw)
+  const { raw, stdout, code } = call(cmd, jira.ticket_timeout_seconds, run);
+  const body = raw ?? (code === "ACLI_OUTPUT" ? stdout : undefined);
+  if (body)
     try {
-      const listed = parse(JSON.parse(raw));
+      const listed = parse(JSON.parse(body));
       if (listed.rows.length) return merge(items, listed);
     } catch {}
   return items;

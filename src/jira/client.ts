@@ -101,6 +101,21 @@ function failure(reason: string) {
     summary: `[WARN] Jira read unavailable (${reason}). Use --paste @file.`,
   };
 }
+function tryRecover(
+  stdout: string | undefined,
+  code: string | undefined,
+  jira: Jira,
+  key: string,
+  options: Options,
+) {
+  if (!stdout || (code !== "ACLI_OUTPUT" && code !== "ACLI_FAILED")) return;
+  try {
+    const recovered = parse(stdout, jira, key, options);
+    return recovered.key === key ? recovered : undefined;
+  } catch {
+    return;
+  }
+}
 export function readTicket(key: string, jira: Jira, paste?: string | null, options: Options = {}): Ticket {
   if (paste != null) {
     try {
@@ -114,12 +129,15 @@ export function readTicket(key: string, jira: Jira, paste?: string | null, optio
   const fields = ["summary", "description", "comment", "issuetype", "status", "resolution"];
   if (field.test(jira.acceptance_criteria_field)) fields.push(jira.acceptance_criteria_field);
   if (options.full) fields.push("issuelinks");
-  const { raw, reason, sandboxed } = call(
+  const { raw, stdout, code, reason, sandboxed } = call(
     ["jira", "workitem", "view", key, "--json", "--fields", fields.join(",")],
     jira.ticket_timeout_seconds,
     options.run,
   );
-  if (raw === undefined) return failure(sandboxed ? `acli jira workitem view, ${reason}` : reason);
+  if (raw === undefined) {
+    const recovered = tryRecover(stdout, code, jira, key, options);
+    return recovered ?? failure(sandboxed ? `acli jira workitem view, ${reason}` : reason);
+  }
   try {
     return parse(raw, jira, key, options);
   } catch {
@@ -135,7 +153,23 @@ function searchRow(item: unknown) {
   const kind = name(fields.issuetype);
   return `${item.key} [${status}${kind ? ` / ${kind}` : ""}] ${summary || "(no summary)"}`;
 }
-
+function formatSearch(body: string, cap: number) {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    const items = Array.isArray(parsed)
+      ? parsed
+      : object(parsed) && Array.isArray(parsed.issues)
+        ? parsed.issues
+        : null;
+    if (!items) return;
+    const rows = items.slice(0, cap).map(searchRow).filter(Boolean);
+    return rows.length
+      ? fence(rows.join("\n"), { maxLines: cap + 2, maxChars: 6000 })
+      : "No matching Jira issues found.";
+  } catch {
+    return;
+  }
+}
 export function searchTickets(query: string, jira: Jira, options: { limit?: number; run?: Runner } = {}) {
   const phrase = query
     .replace(/["\\\r\n]+/g, " ")
@@ -145,26 +179,15 @@ export function searchTickets(query: string, jira: Jira, options: { limit?: numb
   const cap = Math.min(Math.max(1, options.limit ?? 10), 20);
   const project = /^[A-Z][A-Z0-9_]*$/.test(jira.project_key) ? `project = "${jira.project_key}" AND ` : "";
   const jql = `${project}(summary ~ "${phrase}" OR description ~ "${phrase}") ORDER BY updated DESC`;
-  const { raw, reason, sandboxed } = call(
+  const { raw, stdout, code, reason, sandboxed } = call(
     ["jira", "workitem", "search", "--jql", jql, "--json", "--limit", String(cap)],
     jira.ticket_timeout_seconds,
     options.run,
   );
-  if (raw === undefined)
-    return `[WARN] Jira search unavailable (${sandboxed ? `acli jira workitem search, ${reason}` : reason}).`;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    const items = Array.isArray(parsed)
-      ? parsed
-      : object(parsed) && Array.isArray(parsed.issues)
-        ? parsed.issues
-        : null;
-    if (!items) return "[WARN] Jira search unavailable (invalid response).";
-    const rows = items.slice(0, cap).map(searchRow).filter(Boolean);
-    return rows.length
-      ? fence(rows.join("\n"), { maxLines: cap + 2, maxChars: 6000 })
-      : "No matching Jira issues found.";
-  } catch {
-    return "[WARN] Jira search unavailable (invalid response).";
-  }
+  const body = raw ?? (code === "ACLI_OUTPUT" ? stdout : undefined);
+  const formatted = body === undefined ? undefined : formatSearch(body, cap);
+  if (formatted !== undefined) return formatted;
+  const why =
+    raw === undefined ? (sandboxed ? `acli jira workitem search, ${reason}` : reason) : "invalid response";
+  return `[WARN] Jira search unavailable (${why}).`;
 }

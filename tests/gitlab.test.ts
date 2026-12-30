@@ -95,7 +95,7 @@ test("real sandboxes expose only the selected read-only settings and hide the wo
       join(root, "acli"),
       `#!/bin/sh
  set -eu
- test "$1 $2" = "auth status"
+ test "$1 $2 $3" = "jira auth status"
  test -f "$HOME/.config/acli/synthetic.marker"
  test ! -e "$HOME/.config/glab-cli"
  test ! -w "$HOME/.config/acli/synthetic.marker"
@@ -114,6 +114,7 @@ test("real sandboxes expose only the selected read-only settings and hide the wo
  test ! -e "$HOME/.config/acli"
  test ! -w "$HOME/.config/glab-cli/synthetic.marker"
  test -z "\${DOKIMOS_SYNTHETIC_MARKER+x}"
+ test -z "\${DBUS_SESSION_BUS_ADDRESS+x}"
  test "$GLAB_ENABLE_CI_AUTOLOGIN" = false
  test "$1" = api
  test "$2" = --hostname
@@ -201,12 +202,13 @@ test("one timed out component leaves the next its share of the total timeout", (
 test.for([
   ["Read-only file system", "read-only filesystem"],
   ["failed to open keyring", "keyring unavailable"],
+  ["✗ Error: failed to output command result in JSON format", "json output error"],
   ["HTTP 401 Unauthorized", "authorization failed"],
-  ["dial tcp: no such host", "network failure"],
+  ["dial tcp: lookup corp.example.test: no such host", "network failure"],
   ["bwrap: creating new namespace failed", "sandbox startup failed"],
   ["other failure", "command failed"],
 ] as const)(
-  "the sandbox reduces %s to a safe reason for status and ticket reads",
+  "the sandbox reduces %s to a safe reason with redacted exit code and stderr line",
   ([detail, reason], { skip, onTestFinished }) => {
     requireSandbox(skip);
     const root = mkdtempSync(join(tmpdir(), "tool-acli-"));
@@ -219,17 +221,84 @@ test.for([
     writeFileSync(
       join(root, "acli"),
       `#!/bin/sh
-echo '${detail} https://private.invalid?token=secret' >&2
+echo '${detail} https://private.invalid?token=secret alice@corp.example.test' >&2
+echo 'second line ignored' >&2
 exit 3
 `,
       { mode: 0o700 },
     );
     process.env.PATH = root;
-    expect(authStatus(true, jira)).toBe(`WARN  Jira status (acli auth status) ${reason}`);
-    expect(readTicket("DEMO-1", jira)).toMatchObject({
-      failed: true,
-      claims: [],
-      summary: `[WARN] Jira read unavailable (acli jira workitem view, ${reason}). Use --paste @file.`,
-    });
+    const status = authStatus(true, jira);
+    expect(status).toContain(`WARN  Jira status (acli jira auth status) ${reason}: exit 3, `);
+    expect(status).not.toMatch(/private\.invalid|token=secret|alice@corp|corp\.example\.test|second line/);
+    const ticket = readTicket("DEMO-1", jira);
+    expect(ticket).toMatchObject({ failed: true, claims: [] });
+    expect(ticket.summary).toContain(`(acli jira workitem view, ${reason}: exit 3, `);
+    expect(ticket.summary).not.toMatch(
+      /private\.invalid|token=secret|alice@corp|corp\.example\.test|second line/,
+    );
   },
 );
+
+test("the sandbox recovers a complete valid JSON issue on acli JSON-output nonzero exit and rejects invalid JSON", ({
+  skip,
+  onTestFinished,
+}) => {
+  requireSandbox(skip);
+  const root = mkdtempSync(join(tmpdir(), "tool-acli-json-"));
+  const path = process.env.PATH;
+  onTestFinished(() => {
+    process.env.PATH = path;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const { jira } = config(web);
+  const payload = JSON.stringify({
+    id: "42",
+    key: "DEMO-1",
+    self: "https://jira.example.test/rest/api/3/issue/42",
+    fields: { summary: "Recovered ticket", description: "Body text" },
+  });
+  writeFileSync(
+    join(root, "acli"),
+    `#!/bin/sh
+printf '%s\\n' '${payload}'
+echo '✗ Error: failed to output command result in JSON format' >&2
+exit 1
+`,
+    { mode: 0o700 },
+  );
+  process.env.PATH = root;
+  const ok = readTicket("DEMO-1", jira);
+  expect(ok.failed).toBe(false);
+  expect(ok.key).toBe("DEMO-1");
+  expect(ok.summary).toBe("Recovered ticket");
+
+  writeFileSync(
+    join(root, "acli"),
+    `#!/bin/sh
+printf '%s\\n' '{"key":"DEMO-1","broken":'
+echo '✗ Error: failed to output command result in JSON format' >&2
+exit 1
+`,
+    { mode: 0o700 },
+  );
+  const bad = readTicket("DEMO-1", jira);
+  expect(bad.failed).toBe(true);
+  expect(bad.summary).toContain(
+    "json output error: exit 1, ✗ Error: failed to output command result in JSON format",
+  );
+  expect(bad.summary).not.toContain("authorization failed");
+
+  writeFileSync(
+    join(root, "acli"),
+    `#!/bin/sh
+printf '%s\\n' '${payload}'
+echo '✗ Error: unauthorized: use acli jira auth login' >&2
+exit 1
+`,
+    { mode: 0o700 },
+  );
+  const auth = readTicket("DEMO-1", jira);
+  expect(auth.failed).toBe(true);
+  expect(auth.summary).toContain("authorization failed: exit 1");
+});

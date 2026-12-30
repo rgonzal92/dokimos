@@ -43,7 +43,7 @@ test("workspace criteria configuration binds site and project without jira.allow
   expect(criteriaConfigured(key, personal)).toBe(false);
   expect(criteriaConfigured(key, jira)).toBe(true);
   const run = (args: string[]) => {
-    expect(args).toEqual(["auth", "status"]);
+    expect(args).toEqual(["jira", "auth", "status"]);
     return "Site: JIRA.example.test/\nEmail: user@example.test\nToken: hidden";
   };
   const status = authStatus(true, { ...jira, allow_attachment_metadata: true }, run);
@@ -380,7 +380,7 @@ test.each([
 });
 test("a reported site does not establish issue access or approve criteria on a denied read", () => {
   const run = (args: string[]) => {
-    if (args[0] === "auth") return `Site: ${site}`;
+    if (args[0] === "jira" && args[1] === "auth") return `Site: ${site}`;
     throw new Error("private denial");
   };
   const status = authStatus(true, jira, run);
@@ -405,4 +405,75 @@ test.each([
     throw Object.assign(new Error("private details"), { code });
   };
   expect(authStatus(true, jira, run)).toBe(`WARN  ${reason}`);
+});
+
+test("readTicket handles auth failure, network failure, nonzero exit with valid JSON, and nonzero exit with invalid JSON", () => {
+  const validJson = JSON.stringify(issue("Acceptance Criteria:\nKeep date", "Keep date"));
+
+  // 1. Auth failure: distinct warning with exit code + redacted stderr; never treats stdout as success
+  const authFailed = readTicket(key, jira, null, {
+    workspace: trustedRoot,
+    run: () => {
+      throw Object.assign(new Error("Command failed."), {
+        code: "ACLI_AUTH",
+        exitCode: 1,
+        detail: "✗ Error: unauthorized: use 'acli jira auth login' to authenticate",
+        stdout: validJson,
+      });
+    },
+  });
+  expect(authFailed.failed).toBe(true);
+  expect(authFailed.summary).toContain("authorization failed: exit 1");
+  expect(authFailed.summary).toContain("unauthorized");
+
+  // 2. Network failure: distinct warning with exit code + redacted stderr
+  const netFailed = readTicket(key, jira, null, {
+    workspace: trustedRoot,
+    run: () => {
+      throw Object.assign(new Error("Command failed."), {
+        code: "ACLI_NETWORK",
+        exitCode: 1,
+        detail: "dial tcp: lookup [redacted]: no such host",
+      });
+    },
+  });
+  expect(netFailed.failed).toBe(true);
+  expect(netFailed.summary).toContain("network failure: exit 1, dial tcp: lookup [redacted]: no such host");
+
+  // 3. Nonzero exit with complete valid issue JSON + acli JSON-output error -> succeeds
+  const recovered = readTicket(key, jira, null, {
+    workspace: trustedRoot,
+    run: () => {
+      throw Object.assign(new Error("Command failed."), {
+        code: "ACLI_OUTPUT",
+        exitCode: 1,
+        detail: "✗ Error: failed to output command result in JSON format",
+        stdout: validJson,
+      });
+    },
+  });
+  expect(recovered.failed).toBe(false);
+  expect(recovered.key).toBe(key);
+  expect(recovered.summary).toBe("Orders");
+  expect(recovered.claims[0]).toMatchObject({ status: "Approved", expected: "Keep date" });
+
+  // 4. Nonzero exit with invalid or incomplete JSON -> fails with json output error (not authorization failed)
+  for (const badStdout of ["{truncated", JSON.stringify({ errorMessages: ["Issue does not exist"] }), ""]) {
+    const failedOut = readTicket(key, jira, null, {
+      workspace: trustedRoot,
+      run: () => {
+        throw Object.assign(new Error("Command failed."), {
+          code: "ACLI_OUTPUT",
+          exitCode: 1,
+          detail: "✗ Error: failed to output command result in JSON format",
+          stdout: badStdout,
+        });
+      },
+    });
+    expect(failedOut.failed).toBe(true);
+    expect(failedOut.summary).toContain(
+      "json output error: exit 1, ✗ Error: failed to output command result in JSON format",
+    );
+    expect(failedOut.summary).not.toContain("authorization failed");
+  }
 });

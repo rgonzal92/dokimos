@@ -33,9 +33,14 @@ function member(rows: unknown, key: string, id: string) {
 type Lookup = { jira: Jira; key: string; site: string; id: string; run?: Runner };
 function metadata({ jira, key, site, id, run }: Lookup) {
   function read(...args: string[]): unknown {
-    const { raw } = call(["jira", "workitem", ...args], Math.min(jira.ticket_timeout_seconds, 30), run);
-    if (!raw || Buffer.byteLength(raw) > 15000) throw new Error();
-    return JSON.parse(raw);
+    const { raw, stdout, code } = call(
+      ["jira", "workitem", ...args],
+      Math.min(jira.ticket_timeout_seconds, 30),
+      run,
+    );
+    const body = raw ?? (code === "ACLI_OUTPUT" ? stdout : undefined);
+    if (!body || Buffer.byteLength(body) > 15000) throw new Error();
+    return JSON.parse(body);
   }
   try {
     const issue = read("view", key, "--json", "--fields", "attachment");
