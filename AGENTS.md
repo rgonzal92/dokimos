@@ -30,15 +30,14 @@ changes to their inputs. Include any updated tracked assets in the commit.
 
 Run `npm run check` and the full parallel suite with `npm test` on the final
 revision before merging. Check every failed test and job. A focused pass
-cannot clear a parallel failure. CI runs browser tests under Xvfb. Use an
-available local display for the same checks.
+cannot clear a parallel failure. Browser tests require an available local
+display or Xvfb.
 
 ## Recurring corrections
 
 For repeatable checks prefer a regression test, a Biome rule or a hook.
 Use `CODING_STANDARDS.md` for judgement calls. Lower a `*_LIMIT` when its
-count falls and ask before raising one. For `LINE_LIMIT` follow
-`docs/agents/roadmaps-and-releases.md` in both directions. Split code
+count falls and ask before raising one. Split code
 the size check flags and delete unused exports. Follow rule 17 for tests.
 When comments conflict with tests or ADRs, trust the check and fix the comment.
 

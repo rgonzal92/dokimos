@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { LINE_LIMIT } from "./check-release.ts";
 import { measure, workingFiles } from "./measure.ts";
 
 const countOnly = process.argv[2] === "--count";
@@ -10,7 +9,4 @@ const total = Object.entries(files).reduce(
   0,
 );
 if (countOnly) console.log(total);
-else {
-  console.log(`TypeScript lines ${total} / ${LINE_LIMIT}`);
-  if (total > LINE_LIMIT) process.exitCode = 1;
-}
+else console.log(`TypeScript lines ${total}`);

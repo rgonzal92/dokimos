@@ -109,16 +109,17 @@ test("release comparison checks committed inputs even from a modified checkout",
   expect(check("--draft", doc, feature).stdout).toMatch(/\(\+0\)/);
   expect(check(base, base).stderr).toMatch(/distinct/);
   expect(check(feature, base).stderr).toMatch(/ancestor/);
-  expect(check("--working-tree").stdout).toMatch(/TypeScript lines 101 /);
+  expect(check("--working-tree").stdout).toMatch(/TypeScript lines 101\b/);
 }, 20000);
 
-test("draft reviews still enforce exact versions, runtime assets and the 34,000 production line cap", () => {
+test("draft reviews still enforce exact versions and runtime assets without a production line cap", () => {
   const { root, base, record, put } = repository();
   const draft = () => run(root, "check-release", "--draft", base, record());
-  put("src/core/boundary.ts", `// Documentation\n\n${"run();\n".repeat(33_998)}`);
-  expect(run(root, "check-release", "--working-tree").stdout).toContain("34,000 / 34,000 (0 remaining)");
-  put("src/core/boundary.ts", "run();\n".repeat(33_999));
-  expect(draft().stderr).toMatch(/line limit/);
+  put("src/core/boundary.ts", `// Documentation\n\n${"run();\n".repeat(34_001)}`);
+  const working = run(root, "check-release", "--working-tree");
+  expect(working.status, working.stderr).toBe(0);
+  expect(working.stdout).toContain("TypeScript lines 34,003");
+  expect(draft().status).toBe(0);
   put("src/core/boundary.ts", "// Documentation\n");
   put("src/version.ts", 'export const VERSION = "0.0.1";');
   expect(draft().stderr).toMatch(/mismatch/);

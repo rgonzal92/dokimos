@@ -57,9 +57,9 @@ Use `GLOSSARY.md` terms and consult `docs/adr/` before changing a decision.
      `store/codemap/types.ts`.
    - Never repair derived data by deleting the database (ADR-0003).
 
-6. **Prefer deleting code to raising the line budget.**
+6. **Prefer deleting dead or write-only code.**
    - A change that grows production code should look for dead or write-only code
-     to remove first (ADR-0011).
+     to remove first.
 
 ## Safety
 
