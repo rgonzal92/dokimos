@@ -14,12 +14,12 @@ const paired = (attributes = "") => `
 document.addEventListener('keydown',e=>fetch('/key-'+e.target.id))
 document.addEventListener('input',e=>fetch('/input-'+e.target.id))
 </script>`;
-async function site(html: string, frame = "") {
+async function site(html: string, frame = "", settings = "") {
   const run = await recordedRun(
     (req, res) => {
       res.writeHead(200, { "content-type": "text/html" }).end(req.url === "/frame" ? frame : html);
     },
-    { pages: ["/items"] },
+    { pages: ["/items"], settings },
   );
   const opened = await run.send(
     await run.reset(),
@@ -235,6 +235,18 @@ test("standard autocomplete supports retention, validity, and named absence chec
     { op: "check", target: "text:Missing marker", value: "hidden" },
   ]);
   expect(result).toMatchObject({ ok: true, steps_completed: 4 });
+});
+
+test.each([
+  "<input id=probe type=password>",
+  "<input id=probe autocomplete=cc-number>",
+  "<section data-pii><input id=probe></section>",
+  "<section class=private-field><input id=probe></section>",
+])("validity checks keep protected fields unavailable in %s", async (html) => {
+  const { send } = await site(html, "", 'mask_selectors=[".private-field"]');
+  const result = await send([{ op: "check", target: "css:#probe", value: "valid" }]);
+  expect(result.ok).toBe(false);
+  expect(result.error).toContain("non-sensitive form field");
 });
 
 test.each(["Tab", "Shift+Tab"])("a targeted %s may leave a native selection", async (key) => {
