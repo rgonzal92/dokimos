@@ -7,15 +7,7 @@ import { authorizer } from "../../browser/approval.ts";
 import { type Evidence, emptyTicket, type JiraNotice, jiraNotice } from "../../core/jira-notice.ts";
 import { privateFolder, publishText } from "../../core/private.ts";
 import type { Runner } from "../../core/remote.ts";
-import {
-  checkHuntScope,
-  ensure,
-  identifier,
-  inputs,
-  render,
-  type Start,
-  validateStart,
-} from "../../core/report/index.ts";
+import { ensure, identifier, inputs, render, type Start, validateStart } from "../../core/report/index.ts";
 import { fetchVersions } from "../../gitlab/client.ts";
 import { criteriaConfigured, readTicket } from "../../jira/client.ts";
 import { type connectLedger, runLedger, write } from "../../store/db.ts";
@@ -160,7 +152,6 @@ function append(db: Database, run: string, data: unknown, workspace: string, ser
   if (first && typeof first === "object" && (first as { kind?: unknown }).kind === "start") {
     const [e] = inputs(data);
     ensure(e?.kind === "start", "Missing report entry.");
-    checkHuntScope(e);
     const context = startContext(workspace, services);
     const { opened: start, evidence } = startPlan(e, context)(db, run);
     const n = start.selected.length;
@@ -249,8 +240,6 @@ export async function report(
   );
   identifier(run);
   const data = value === undefined || concise ? undefined : parseJson(value === "-" ? input : value);
-  if (data && typeof data === "object" && "kind" in data && data.kind === "plan")
-    return preview(data, previewContext(workspace));
   const { db, close } = open(workspace);
   try {
     return data === undefined
@@ -263,20 +252,3 @@ export async function report(
 export { finding } from "./_finding.ts";
 
 import { buildHash } from "../../core/build.ts";
-import { preview } from "../../core/report/index.ts";
-import { citations } from "../../store/plans.ts";
-
-function previewContext(workspace: string) {
-  let revision = "",
-    base_url = "";
-  try {
-    ({ revision, base_url } = environment(workspace).app);
-  } catch {}
-  return {
-    revision,
-    environment: base_url,
-    now: Date.now(),
-    build: buildHash(),
-    verify: citations(workspace),
-  };
-}

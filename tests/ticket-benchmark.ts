@@ -46,7 +46,6 @@ function plan(kind: Journey) {
         reason: blocked ? "Missing rule" : "",
       },
     ],
-    rest: [{ disposition: "uncovered", reason: "Other suggestions" }],
     final: true,
   };
 }

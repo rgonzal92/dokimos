@@ -58,7 +58,6 @@ const final = () =>
       entry,
       { ...entry, id: "C2", steps: "Check status", priority: "P0", obligation_ids: ["status:valid:A"] },
     ],
-    rest: [{ disposition: "uncovered", reason: "Later" }],
     final: true,
   });
 test("a saved plan records uncovered rules and rejects invented coverage", () => {
@@ -132,7 +131,6 @@ test("ticket scope retains uncovered criteria while map guesses are advisory", (
 const ticket = () => seed("orders", "ABC-4", example(), { build: "release", now: 42, ticket: "ABC-4" });
 const risk = { id: "R1", origin: "ai", text: "Unexpected quantity" };
 const claim = { id: "AC", origin: "jira", text: "Order limit" };
-const rest = [{ disposition: "uncovered", reason: "Later" }];
 
 test("the plan shows advisory scopes but asks only about required checks in selected cases", () => {
   const api = { method: "POST", path: "/submit", status: 201 };
@@ -145,7 +143,6 @@ test("the plan shows advisory scopes but asks only about required checks in sele
       { ...entry, id: "C5", api, accessibility: { frames: ["#orders"], region: "#total" } },
       { ...entry, id: "C6", accessibility: { required: "color-contrast", region: "#total" } },
     ],
-    rest,
     final: true,
   });
   const start = select(p, { size: 5 });
@@ -173,7 +170,6 @@ test.each([
     const p = update(ticket(), {
       obligations: [claim],
       cases: [{ ...entry, status: "UNCONFIRMED", obligation_ids: ["AC"], api }],
-      rest,
       final: true,
     });
     const start = validateStart(select(p, { command: "test" }));
@@ -223,7 +219,7 @@ test.each(invalidProof)("a new or confirmed case cannot promise $value as proof"
 });
 
 test("mixed-case API segments keep their exact spelling and one lowercase :id", () => {
-  const saved = update(plan(), { cases: [{ ...entry, api: apiProof }], rest, final: true });
+  const saved = update(plan(), { cases: [{ ...entry, api: apiProof }], final: true });
   const start = validateStart(select(saved));
   expect(start.questions).toEqual([
     "C1: confirm API POST /Items/:id/Update 200 for this run. Approve Live Effects separately.",
@@ -238,7 +234,6 @@ function withBlockedProof(fields: object) {
       { ...entry, status: "UNCONFIRMED", obligation_ids: ["AC"], ...fields },
       { ...entry, id: "C2", steps: "Check status" },
     ],
-    rest,
     final: true,
   });
 }
@@ -323,7 +318,6 @@ test.each(["UNCONFIRMED", "PLANNED", "BLOCKED"])(
     const p = update(ticket(), {
       obligations: [risk],
       cases: [{ ...entry, status, reason: "Waiting", obligation_ids: ["R1"] }],
-      rest,
       final: true,
     });
     expect(() => select(p, { command: "test" })).toThrow("Include at least one ticket claim.");
@@ -331,7 +325,7 @@ test.each(["UNCONFIRMED", "PLANNED", "BLOCKED"])(
   },
 );
 test("an unrelated unlinked Jira claim cannot qualify a map-only plan", () => {
-  const saved = update(ticket(), { cases: [entry], rest, final: true });
+  const saved = update(ticket(), { cases: [entry], final: true });
   expect(() => select(saved, { command: "test" })).toThrow("Include at least one ticket claim.");
   const p = update(saved, {
     obligations: [claim],
@@ -349,7 +343,6 @@ test("a blocked ticket still reports while linked and unlinked guesses remain ad
       { ...entry, id: "C2", status: "UNCONFIRMED", expected: "Check quantity", obligation_ids: ["R1"] },
       { ...entry, id: "C3", status: "UNCONFIRMED", expected: "Maybe allowed" },
     ],
-    rest,
     final: true,
   });
   const start = validateStart(select(p, { command: "test" }));
@@ -370,7 +363,6 @@ test("ticket scope keeps mixed links and requested checks needing a new answer",
       { ...entry, id: "C1", status: "UNCONFIRMED", obligation_ids: ["AC", "R1"] },
       { ...entry, id: "C2", obligation_ids: ["R1"], expected: "Requested" },
     ],
-    rest,
     final: true,
   });
   const p = update(original, {
@@ -384,7 +376,6 @@ test("resolving a rule by case keeps its intent question regardless of punctuati
   const p = update(ticket(), {
     obligations: [claim],
     cases: [{ ...entry, status: "UNCONFIRMED", intent: "UNCONFIRMED", obligation_ids: ["AC"] }],
-    rest,
     final: true,
   });
   const draft = prepareSelection(p, { command: "test" });
@@ -496,7 +487,6 @@ test("ticket blockers remain required when a saved Advisory already names the re
       { text, advisory: "lead" },
       { text: `${text} (duplicate notice 1)`, advisory: "lead" },
     ],
-    rest,
     final: true,
   });
   const result = evaluate(active([validateStart(select(p, { command: "test" }))]), () => false);
@@ -571,4 +561,23 @@ test("a plan can request an installed axe rule within a class selector", () => {
   const accessibility = { required: "heading-order", region: ".dashboard" };
   const saved = update(plan(), { cases: [{ ...entry, accessibility }], final: true });
   expect(validateStart(select(saved)).cases[0]?.accessibility).toMatchObject(accessibility);
+});
+
+test("a case list runs and can change intent directly without static obligations", () => {
+  const simple = seed("sample", "/items", {}, { build: "demo", now: 42 });
+  const item = { id: "one", pages: ["/items"], steps: "Open", source: "User", expected: "Visible" };
+  const saved = update(simple, [item]);
+  expect(select(saved).selected).toEqual(["one"]);
+  expect(render(saved)).not.toContain("Coverage Ledger");
+  expect(update(plan(), [item]).obligations).toEqual([]);
+  const revised = update(saved, [{ ...item, expected: "Hidden", intent: "REPRODUCE" }]);
+  expect(select(revised).cases[0]).toMatchObject({ intent: "REPRODUCE", criteria: ["Hidden"] });
+  expect(select(revised).questions).toEqual([]);
+});
+
+test("a ticket can run a concrete case list with no map or ledger entries", () => {
+  const input = seed("sample", "ABC-1", {}, { ticket: "ABC-1", build: "demo", now: 42 });
+  const item = { id: "one", pages: ["/items"], steps: "Open", source: "ABC-1", expected: "Visible" };
+  const saved = update(input, [item]);
+  expect(validateStart(select(saved, { command: "test" })).criteria).toEqual(["Visible"]);
 });

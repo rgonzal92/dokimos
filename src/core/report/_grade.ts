@@ -31,22 +31,9 @@ function complete(o: Observation, a: Assessment, final: boolean) {
   if (o.error === "halted") return !final;
   return !o.error && o.completed === o.began.ops.length;
 }
-function repeated(proof: Observation[]) {
-  let start: Observation | undefined;
-  for (const [i, o] of proof.entries()) {
-    if (o.began.ops.join() !== "check") {
-      start = undefined;
-      continue;
-    }
-    start ??= o;
-    if (start !== o && proof[i + 1]?.began.ops.join() !== "check" && (!start.screenshot || !o.screenshot))
-      return false;
-  }
-  return true;
-}
 function independent(d: Decision, proof: Observation[], a: Assessment) {
   const plan = d.intermittent;
-  if (!plan) return repeated(proof);
+  if (!plan) return true;
   if (proof.length !== d.offset + 1 || !d.live) return false;
   for (const [i, o] of proof.entries()) {
     const b = o.began.binding;
@@ -265,7 +252,11 @@ function decisive(c: Case, d: Decision, proof: Observation[], a: Assessment) {
   }
   return d.rule === "Current" || d.rule === "Ticket + Code";
 }
-export function grade(s: State, c: Case, attempt: Attempt): Verdict {
+export function grade(s: State, c: Case, attempt: Attempt, read: ReadImage) {
+  const valid = images(attempt.proof, read);
+  return { valid, verdict: valid ? assess(s, c, attempt) : ("BLOCKED" as const) };
+}
+function assess(s: State, c: Case, attempt: Attempt): Verdict {
   if (
     attempt.issued !== attempt.proof.length ||
     attempt.proof.some((o) => mismatched(s.events.slice(0, s.events.indexOf(o))))
@@ -276,6 +267,7 @@ export function grade(s: State, c: Case, attempt: Attempt): Verdict {
   if (
     !a ||
     !last?.screenshot ||
+    !imageDigest(last) ||
     a.batch !== last.began.binding.batch ||
     !decisive(c, d, proof, a) ||
     !persisted(c, proof, a) ||
@@ -293,9 +285,9 @@ export function imageDigest(o: Observation) {
 export function validImage(o: Observation, read?: ReadImage) {
   if (o.image_gap || o.visual_gap || o.dimension_mismatch) return false;
   const digest = imageDigest(o);
-  return !o.screenshot || ((!!digest || !!o.last_clean) && (!read || read(o.screenshot, digest)));
+  return !o.screenshot || (!!digest && (!read || read(o.screenshot, digest)));
 }
-export function images(proof: Observation[], readImage: ReadImage) {
+function images(proof: Observation[], readImage: ReadImage) {
   const before = proof[0]?.screenshot;
   return proof.every((o) => {
     if (!validImage(o, readImage)) return false;

@@ -190,20 +190,21 @@ export function render(plan: Plan) {
     out.push(
       "",
       `### ${c.id} · ${c.priority} · ${c.status} · ${c.intent}${c.required ? " · Required" : ""}`,
-      `Checks ${c.obligation_ids.join(", ")} on ${c.pages.join(", ")}`,
+      `Pages ${c.pages.join(", ")}`,
     );
     for (const field of ["prerequisites", "steps", "expected", "source", "proof", "reason"] as const)
       if (c[field].length) out.push("", `**${field}** ${String(c[field])}`);
     for (const { kind, label, reason } of proofs(c))
       out.push("", `**${proofTitle[kind]}** \`${label}\`${reason ?? ""}`);
   }
-  out.push("", "## Coverage Ledger");
-  for (const o of plan.obligations)
-    out.push(`- ${o.id} [${o.disposition}] ${o.text} ${o.source} ${o.reason}`.trim());
   sections(plan, out);
   return `${mask(out.join("\n"))}\n`;
 }
 function sections(plan: Plan, out: string[]) {
+  if (plan.obligations.some((o) => o.origin !== "map")) out.push("", "## Requirements");
+  for (const o of plan.obligations.filter((o) => o.origin !== "map"))
+    out.push(`- ${o.id} [${o.disposition}] ${o.text} ${o.source} ${o.reason}`.trim());
+
   out.push(
     "",
     "## Exclusions",
@@ -232,7 +233,10 @@ function scope(plan: Plan, named?: string[], done?: Set<string>) {
   insist(!named && !done && (plan.ticket || plan.request), "Use the full ticket scope.");
   const linked = ticketLinks(plan);
   insist(
-    plan.cases.some(linked),
+    plan.cases.some(linked) ||
+      (plan.ticket &&
+        !plan.obligations.some(ticketClaim) &&
+        plan.cases.some((c) => !c.obligation_ids.length && c.status === "PLANNED" && !blocked(c))),
     plan.request ? "Include at least one request claim." : "Include at least one ticket claim.",
   );
   return plan.cases

@@ -93,7 +93,6 @@ test("a local plan round trips via the CLI, keeps written notes and links its st
         steps: "Open orders",
       },
     ],
-    rest: [{ disposition: "uncovered", reason: "Outside scope" }],
     final: true,
   };
   run("plans", "save", "demo", "--record", JSON.stringify(data));
@@ -157,7 +156,6 @@ test("a copied case digest cannot count a different ticket toward a saved plan",
         steps: "Open",
       },
     ],
-    rest: [{ disposition: "uncovered", reason: "Outside scope" }],
     final: true,
   };
   run("plans", "save", "ticket", "--record", JSON.stringify(data));
@@ -266,7 +264,6 @@ paths:
         steps: "Check form",
       },
     ],
-    rest: [{ disposition: "uncovered", reason: "Later" }],
     final: true,
   };
   run("plans", "save", "schema", "--record", JSON.stringify(saved));

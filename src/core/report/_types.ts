@@ -21,7 +21,7 @@ const api = v.strictObject({
   requires: v.optional(v.picklist(["status", "json", "graphql", "readback"]), "status"),
 });
 const accessibility = v.strictObject({ required: v.nullish(checks), region: blank, frames: list });
-export const intent = v.picklist(["REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR", "UNCONFIRMED"]);
+const intent = v.picklist(["REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR", "UNCONFIRMED"]);
 const testCase = v.strictObject({
   id: text,
   intent,
@@ -53,7 +53,7 @@ const jira = v.strictObject({
   claims: v.optional(v.array(claim), () => []),
   inferred: v.optional(v.record(text, marker), () => ({})),
 });
-export const deployment = v.strictObject({
+const deployment = v.strictObject({
   source: v.picklist(["visible", "history", "user"]),
   observed_ms: num,
   environment: text,
@@ -257,7 +257,6 @@ const assessment = v.strictObject({
   exclusion: blank,
   cause: blank,
   independent_evidence: blank,
-  require_same_record: v.optional(v.boolean()),
   viewed: v.optional(v.boolean()),
   general: v.nullish(general),
 });

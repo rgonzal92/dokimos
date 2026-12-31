@@ -727,28 +727,6 @@ test("Finding records require the matching failed batch and recheck every origin
   await expect(finding(add, "", root)).rejects.toThrow(/failure/);
 });
 
-test("risk preview groups duplicate smoke checks without opening a report", async () => {
-  const { root, db } = workspace();
-  const one = {
-    id: "A",
-    priority: "P1",
-    source: "User",
-    basis: "rule",
-    page: "/items",
-    risk: "Missing items",
-    conditions: "Viewer",
-    checkpoint: "Empty list",
-  };
-  const plan = {
-    kind: "plan",
-    mode: "smoke",
-    cases: [one, { ...one, id: "B" }, { ...one, id: "C", priority: "P2", risk: "Load" }],
-  };
-  const preview = await report(["dry", "--record", JSON.stringify(plan)], "", root);
-  expect(preview).toContain("B | CHECK BEHAVIOR | unknown | duplicate A");
-  expect(preview).toContain("Gap smoke priority");
-  expect(readRun(db, "dry")).toEqual([]);
-});
 test("prerequisite visits require a verified current example before issuing an ID", () => {
   const { root, db } = workspace();
   startRun(db, "trial", start, root);
@@ -1189,7 +1167,7 @@ test.each([
     expect(completedCases(db, "trial", root)).toEqual(passed);
   },
 );
-test("a report from before pictures were optional keeps its verdict", () => {
+test("historical pictures without a digest cannot earn a verdict", () => {
   const { db, root } = workspace();
   startRun(db, "trial", start, root);
   const append = (data: unknown) => record(db, "trial", data, { workspace: root });
@@ -1208,8 +1186,8 @@ test("a report from before pictures were optional keeps its verdict", () => {
   importRun(copy.db, "trial", older);
   const history = evidenceSource(copy.db, copy.root);
   const original = history.read(id);
-  expect(original?.verdict).toBe("PASS");
-  expect(completedCases(copy.db, "trial", copy.root)).toEqual(["C1"]);
+  expect(original?.verdict).toBe("BLOCKED");
+  expect(completedCases(copy.db, "trial", copy.root)).toEqual([]);
   writeFileSync(join(copy.root, previous), "missing previous sample");
   expect(history.read(id)).toMatchObject({ verdict: "BLOCKED", digest: "" });
   writeFileSync(join(copy.root, previous), png);

@@ -93,7 +93,6 @@ export function startRun(
 ) {
   identifier(run);
   const start = validateStart(data);
-  checkHuntScope(start);
   start.started_ms = now();
   start.scoped = true;
   start.configured_revision = configRevision(workspace);
@@ -119,7 +118,6 @@ import {
   active,
   type Began,
   checkFaults,
-  checkHuntScope,
   decode,
   type Entry,
   exact,

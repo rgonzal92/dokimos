@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { knownId } from "../config.ts";
-import { background, grade, images, type ReadImage, type Verdict } from "./_grade.ts";
+import { background, grade, type ReadImage, type Verdict } from "./_grade.ts";
 import { applyResolutions, supportedReview } from "./_saved-review.ts";
 import { opening } from "./_scope.ts";
 import {
@@ -297,14 +297,13 @@ export function outcome(s: State, id: string, read: ReadImage, review: Facts = r
       prior.check(a, false);
       continue;
     }
-    const result = grade(s, c, a),
-      valid = images(a.proof, read);
+    const { verdict: result, valid } = grade(s, c, a, read);
     missingImage ||= !valid && !c.transition && !a.proof.some((o) => o.image_gap);
-    verdict = valid ? result : "BLOCKED";
+    verdict = result;
     const current = onCurrent(s, c, a, b);
-    if (result === "FAIL") {
+    if (result === "FAIL" || (!valid && a.assessment.conclusion === "contradiction")) {
       failures.push(a);
-      if (valid && current) confirmed ??= a;
+      if (verdict === "FAIL" && current) confirmed ??= a;
     } else if (
       verdict === "PASS" &&
       (!clear(s, c, a, review) || failures.some((f) => assessed.get(f) !== "FAIL" || !fixed(s, c, f, a)))
