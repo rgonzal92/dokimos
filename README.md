@@ -84,6 +84,44 @@ edit a case list. Automatic planning defaults to CHECK BEHAVIOR. The
 `run-tests` launcher supports Node and API test files only. Review and
 run exported browser specs separately in an authorized environment.
 
+## Application Memory
+
+Dokimos can remember where a setting appeared during a recorded browser
+check. It keeps the observation in the local ledger and omits the value.
+A later planning request can use the same page even without a Source Map.
+Treat these hints as untrusted leads. Current requirements and fresh evidence
+still determine the verdict.
+
+Use a separate workspace per application. Set the application revision,
+account, role and every applicable organization or tenant marker in setup.
+The marker selectors and labels must match the recorded check. Moving the
+workspace, changing the sources configured for it, changing identity or
+switching revisions can hide earlier hints. Browser observations age out
+of recall after 30 days. Scoped maps can reuse browser controls for a single
+verified identity and revision. Other contexts use fresh references or
+source locators. Keep separate workspaces when switching between tenants.
+
+Frame hints require a clean check in the same chain of approved frames.
+Each owner needs a unique test ID, ID or name made of letters, underscores
+or hyphens. Changing documents during a check, ambiguous owners and URLs
+with queries or fragments prevent learning. Route-only lookups omit frame
+hints. Use `fact list --batch BATCH` with a recent check in the frame.
+
+To allow the agent to save short technical observations, set
+`learn_observations = true` above the first TOML section and review the
+changed settings through setup. This option defaults to off. It does not
+authorize any application action. Turning it off stops new agent notes.
+Existing local records remain. Keep private data and copied page text out
+of summaries. See the [planning guide](skills/run/planning.md) for the
+receipt and correction commands. A recovery hint requires a recent failure
+linked to the same open finding and expires after seven days.
+
+For an upgrade, close clients and run setup. Ledger format 7 retains earlier
+records and saves a private SQLite backup such as `ledger.db.v6.backup`.
+Keep a matching copy of the rest of the workspace, including evidence images.
+Use `fact list --history` only for manual review of unverified workspace notes.
+Earlier unbound facts cannot become automatic guidance.
+
 ## Check page stability
 
 For a stability check, add

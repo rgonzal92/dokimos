@@ -352,27 +352,46 @@ test("a second opener waits for WAL recovery after an interrupted writer", () =>
   }
 });
 
-test("upgrading a version 3 ledger preserves every original observation byte", () => {
+test.each([3, 6])("upgrading a version %i ledger preserves every original observation byte", (version) => {
   const path = join(dir, "ledger.db");
   const old = new Database(path, { nativeBinding: verifyRuntime() });
   chmodSync(path, 0o600);
   const event = '{"kind":"observation", "screenshot":null}';
   try {
-    const files = ["001-ledger.sql", "002-findings.sql", "003-import.sql"];
+    const files = [
+      "001-ledger.sql",
+      "002-findings.sql",
+      "003-import.sql",
+      "004-visual.sql",
+      "005-records-facts.sql",
+      "006-drop-write-only.sql",
+    ].slice(0, version);
     for (const [i, name] of files.entries()) {
       const sql = readFileSync(join("src/store/migrations", name), "utf8");
       old.exec(sql);
       old.prepare("INSERT INTO schema_migrations VALUES(?,?)").run(i + 1, hash("sha256", sql));
     }
-    old.pragma("user_version=3");
+    old.pragma(`user_version=${version}`);
     old.exec("INSERT INTO runs(run_id,started_ms) VALUES('prior',1)");
     old.prepare("INSERT INTO run_events VALUES('prior',1,?)").run(event);
   } finally {
     old.close();
   }
-  const upgraded = connectLedger(path);
+  expect(() => connectLedger(path)).toThrow("setup");
+  const upgraded = connectLedger(path, { upgrade: true });
   try {
-    expect(upgraded.pragma("user_version", { simple: true })).toBeGreaterThanOrEqual(4);
+    expect(upgraded.pragma("user_version", { simple: true })).toBe(7);
+    if (version === 6) {
+      const backup = new Database(join(dir, "ledger.db.v6.backup"), {
+        readonly: true,
+        nativeBinding: verifyRuntime(),
+      });
+      try {
+        expect(backup.prepare("SELECT event FROM run_events").pluck().all()).toEqual([event]);
+      } finally {
+        backup.close();
+      }
+    }
     expect(upgraded.prepare("SELECT event FROM run_events").pluck().all()).toEqual([event]);
   } finally {
     upgraded.close();

@@ -471,7 +471,7 @@ async function embedded(mode = "", action = "") {
   const host = `127.0.0.1:${address.port}`;
   const sandbox = mode === "opaque" ? 'sandbox="allow-scripts allow-forms"' : "";
   const path = ["sign-in", "nested"].includes(mode) ? mode : "devices";
-  const { page, shot, run } = await live(
+  const { page, shot, run, view } = await live(
     `<input autofocus aria-label=Street onkeydown="document.title+='wrong'">
     <iframe ${sandbox} src="http://${host}/${path}"></iframe>
     <script>onmessage = () => history.pushState(null,"","/changed")</script>`,
@@ -483,7 +483,7 @@ async function embedded(mode = "", action = "") {
   expect(target).toMatch(/^s1:f\d+e\d+$/);
   const fill = { op: "fill", target, value: "North" } as const;
   const press = { op: "press", value: "Enter" } as const;
-  return { page, frame, run, fill, press };
+  return { page, frame, run, fill, press, view };
 }
 test.each([
   ["first fill", "edit"],
@@ -593,7 +593,8 @@ test("typing verifies edits at the caret including deletion", async () => {
   expect(await page.locator("input").inputValue()).toBe("adb");
 });
 test("unapproved frames reject gestures through the frame, its owner and its controls", async () => {
-  const { run, fill, frame } = await embedded("unapproved");
+  const { run, fill, frame, view } = await embedded("unapproved");
+  await expect(view.memoryFrame(frame.locator("body"))).rejects.toThrow(/allowed_hosts/);
   const scope = fill.target.replace(/e\d+$/, "");
   const steps: v.InferInput<typeof act>["steps"] = [
     { op: "hover", target: fill.target },
@@ -1263,4 +1264,38 @@ role=["#role","Viewer"]`,
   } finally {
     await session.close();
   }
+});
+
+test("memory binds the approved nested document and unique owners across visits", async () => {
+  const { page, view } = await live(
+    '<iframe id="left" src="/panel"></iframe><iframe id="right" src="/panel"></iframe>',
+  );
+  const panel = page.frameLocator("#left");
+  const nested = panel.frameLocator("iframe").locator("body");
+  const mount = async () => {
+    for (const id of ["left", "right"]) {
+      await page
+        .frameLocator(`#${id}`)
+        .locator("body")
+        .evaluate((el) => {
+          el.innerHTML = '<iframe id="options" src="/list"></iframe>';
+        });
+    }
+    await nested.waitFor();
+  };
+  await mount();
+  const first = await view.memoryFrame(nested);
+  expect(first?.key).toMatch(/^[a-f0-9]{64}$/);
+  expect(
+    (await view.memoryFrame(page.frameLocator("#right").frameLocator("#options").locator("body")))?.key,
+  ).not.toBe(first?.key);
+  await Promise.all([page.waitForEvent("framenavigated"), nested.evaluate(() => location.reload())]);
+  expect(first?.current()).toBe(false);
+  expect((await view.memoryFrame(nested))?.key).toBe(first?.key);
+  await panel
+    .locator("body")
+    .evaluate((el) => el.insertAdjacentHTML("beforeend", '<div id="options"></div>'));
+  expect(await view.memoryFrame(nested)).toBeUndefined();
+  await page.locator("#left").evaluate((el) => el.removeAttribute("id"));
+  expect(await view.memoryFrame(page.frameLocator("iframe").first().locator("body"))).toBeUndefined();
 });

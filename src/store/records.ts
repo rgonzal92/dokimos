@@ -1,7 +1,6 @@
 import type { Database } from "better-sqlite3";
 import { activity, type Decision, type Observation } from "../core/report/index.ts";
 import { write } from "./db.ts";
-import { rememberLocations } from "./facts.ts";
 
 type CreatedRecord = {
   run_id: string;
@@ -87,7 +86,7 @@ export function applyObservation(
   live: NonNullable<Decision["live"]>,
 ) {
   const endpoint = live.route;
-  if (!receipt.ownership) return rememberLocations(db, live, receipt, !activity(receipt).length);
+  if (!receipt.ownership) return;
   const proof = receipt.ownership;
   if (
     !receipt.live_checked ||

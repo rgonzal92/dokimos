@@ -3,9 +3,11 @@ import { join } from "node:path";
 import * as v from "valibot";
 import { expect, onTestFinished, test } from "vitest";
 import { Browser, control } from "../src/browser/hosts/index.ts";
+import { workspaceConfig } from "../src/core/config.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { render } from "../src/core/report/index.ts";
 import { evaluateRun, finishRun, readRun, record, startRun } from "../src/store/report.ts";
+import { discoveryCommand } from "./discovery-command.ts";
 import { type Input, idOf, recordedRun } from "./run-client.ts";
 
 const settings = `[start_check]
@@ -367,4 +369,97 @@ test("a held case accepts application addresses without indexed routes and requi
   };
   record(db, "trial", decision(2, { authorized: false, resume: long }), { workspace });
   expect(readRun(db, "trial")).toHaveLength(3);
+});
+
+test("a recorded check teaches a later request without a source generation and only for its organization", async () => {
+  const { workspace, send, reset, batch, decision, client } = await recordedRun(
+    (_req, res) => {
+      res
+        .writeHead(200, { "content-type": "text/html" })
+        .end(`${bar()}<h1>Items</h1><b id=limit>Enabled</b><button>Delete</button>`);
+    },
+    { pages: ["/items"], application: 'revision="abc"', settings },
+  );
+  const opened = await send(await reset(), goto, [decision(), batch()]);
+  expect(opened.ok, opened.error ?? "").toBe(true);
+  const live = {
+    account: ['[data-testid="account"]', "Sandbox"],
+    role: ["#role", "Viewer"],
+    context: { agency: [".agency", "North"] },
+    route: "/items",
+    ready: ["h1", "Items"],
+    settings: [["#limit", "Enabled"]],
+  };
+  const checked = await send(idOf(opened.snapshot), present, [
+    decision(2, { live }),
+    { ...batch(2), snapshot_id: idOf(opened.snapshot) },
+  ]);
+  expect(checked.ok, checked.error ?? "").toBe(true);
+  await client.close();
+  const brief = (name: string) =>
+    discoveryCommand(
+      workspace,
+      ["context", "--request", "Check the items", "--page", "/items", "--seed", name],
+      {},
+    );
+  const same = brief("same");
+  expect(same.status, same.stderr).toBe(0);
+  expect(same.stdout).toContain("Setting control limit was visible");
+  const file = join(workspace, ".dokimos/config.toml");
+  writeFileSync(file, readFileSync(file, "utf8").replace("North", "South"));
+  const other = brief("other");
+  expect(other.status, other.stderr).toBe(0);
+  expect(other.stdout).not.toContain("Setting control");
+});
+
+test("a recorded nested check teaches only that frame and a later matching check recalls it", async () => {
+  const { send, reset, decision, batch, workspace, db } = await recordedRun(
+    (req, res) => {
+      const content =
+        req.url === "/panel"
+          ? '<iframe id="options" src="/choices"></iframe>'
+          : req.url === "/choices"
+            ? "<h1>Choices</h1><b id=limit>Enabled</b><button>Delete</button>"
+            : `${bar()}<iframe id="panel" src="/panel"></iframe>`;
+      res.writeHead(200, { "content-type": "text/html" }).end(content);
+    },
+    { pages: ["/items"], application: 'revision="abc"', settings },
+  );
+  const opened = await send(await reset(), goto, [decision(), batch()]);
+  const live = {
+    account: ['[data-testid="account"]', "Sandbox"],
+    role: ["#role", "Viewer"],
+    context: { agency: [".agency", "North"] },
+    route: "/items",
+    ready: ["h1", "Choices"],
+    frame_origin: workspaceConfig(workspace).app.base_url,
+  };
+  async function check(snapshot: string | undefined, run_id: string) {
+    const attempt = 2;
+    const id = idOf(snapshot);
+    const scope = snapshot?.match(/(f\d+)e\d+ button Delete/)?.[1];
+    expect(scope, snapshot).toBeTruthy();
+    const result = await send(
+      id,
+      [{ op: "check", scope, target: "role:button:Delete", value: "visible" }],
+      [
+        decision(attempt, { live: { ...live, settings: run_id === "trial" ? [["#limit", "Enabled"]] : [] } }),
+        { ...batch(attempt), snapshot_id: id, frame: `${id}:${scope}` },
+      ],
+      { run_id },
+    );
+    expect(result.ok, result.error ?? "").toBe(true);
+    return result;
+  }
+  await check(opened.snapshot, "trial");
+  expect(readRun(db, "trial").at(-1)).toMatchObject({
+    frame_key: expect.any(String),
+    memory_scope: expect.any(String),
+  });
+  finishRun(db, "trial");
+  const [opening] = readRun(db, "trial");
+  startRun(db, "second", { ...opening, started_ms: undefined }, workspace);
+  const again = await send(await reset(), goto, [decision(), batch()], { run_id: "second" });
+  const next = await check(again.snapshot, "second");
+  expect(next.cached_observation).toContain("Setting control limit was visible");
 });

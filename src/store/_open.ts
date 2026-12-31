@@ -57,8 +57,13 @@ export function backupDatabase(db: Database.Database, path: string, target: stri
       db.prepare("VACUUM INTO ?").run(at(draft));
       const copy = new Database(at(draft), { readonly: true, nativeBinding: verifiedBinding() });
       const saved = copy.pragma("user_version", { simple: true });
-      copy.close();
-      if (saved === version) renameSync(at(draft), at(target));
+      try {
+        if (saved !== version || copy.pragma("quick_check", { simple: true }) !== "ok")
+          throw new Error("Backup verification failed.");
+      } finally {
+        copy.close();
+      }
+      renameSync(at(draft), at(target));
     } finally {
       rmSync(at(draft), { force: true });
     }

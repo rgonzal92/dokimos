@@ -1,10 +1,12 @@
-import type { Page } from "playwright-core";
+import { hash } from "node:crypto";
+import type { Locator, Page } from "playwright-core";
 import { captureStep, type JourneyStep } from "../../core/journey.ts";
 import { interaction } from "../../core/operations.ts";
 import { isPassive } from "../../core/report/index.ts";
 import type { Box } from "../_mask.ts";
 import type { Act, MapDb as Database, Snapshot, Step } from "../types.ts";
 import { verifyArea } from "./_area.ts";
+import { framePath } from "./_frame-path.ts";
 import { pinAddress, Refs } from "./_snapshot.ts";
 import { type Config, type Options, type StepObservation, UiError } from "./_types.ts";
 
@@ -203,6 +205,24 @@ export class View {
   }
   inspect(step: Step) {
     return this.#refs.validate([step]).then(() => this.#controls.inspect(step));
+  }
+  async memoryFrame(frame: Locator) {
+    const docs = this.#refs.documents;
+    const generation = docs.navigation;
+    const node = await frame.elementHandle({ timeout: 500 });
+    try {
+      const verify = await pinAddress(node, this.#cfg.app);
+      const path = await framePath(node, true);
+      if (!path) return;
+      const frames = verify();
+      const urls = frames.map((f) => f.url());
+      if (urls.some((url) => !/^https?:\/\/[^/?#]+\/[a-zA-Z0-9_/-]*$/.test(url))) return;
+      const current = () =>
+        generation === docs.navigation && frames.every((f, i) => !f.isDetached() && f.url() === urls[i]);
+      if (current()) return { key: hash("sha256", JSON.stringify([path, urls])), current };
+    } finally {
+      await node.dispose();
+    }
   }
   frame(ref: string) {
     return this.#refs.frame(ref);

@@ -1,4 +1,4 @@
-import { pageBounds, reusableIntent } from "./_bounds.ts";
+import { pageBounds, reusableIntent, sourceOnly } from "./_bounds.ts";
 import { addLocator, controlHints, discardUnused, frameHint, linkedLocator } from "./_seeds.ts";
 
 export { existingTests, replaceSourceSeeds } from "./_seeds.ts";
@@ -33,6 +33,7 @@ function ensurePage(db: Database, pattern: string) {
 }
 
 function learnRouteSample(db: Database, page: number, url: string, now = Date.now) {
+  if (sourceOnly.has(db)) return;
   db.prepare(`INSERT INTO route_samples VALUES(?,?,'browser',?)
     ON CONFLICT(page_id,sample_path) DO UPDATE SET source=excluded.source, updated_ms=excluded.updated_ms`).run(
     page,
@@ -48,7 +49,7 @@ function listRouteSamples(db: Database, route: string, limit = 2) {
   pageBounds(limit);
   return db
     .prepare<[string, number], string>(`SELECT sample_path FROM route_samples JOIN pages USING(page_id)
-    WHERE route_pattern=? ORDER BY updated_ms DESC,sample_path LIMIT ?`)
+    WHERE route_pattern=? ${sourceOnly.has(db) ? "AND source!='browser'" : ""} ORDER BY updated_ms DESC,sample_path LIMIT ?`)
     .pluck()
     .all(route, limit);
 }
@@ -173,7 +174,9 @@ function normalized(row: Locator) {
 export function getLocator(db: Database, page: number, intent: string) {
   if (!page) return;
   const row = db
-    .prepare<[number, string], Locator>(`${selectLocator} WHERE page_id=? AND p.intent=?`)
+    .prepare<[number, string], Locator>(
+      `${selectLocator} WHERE page_id=? AND p.intent=? ${sourceOnly.has(db) ? "AND seeded" : ""}`,
+    )
     .get(page, intent);
   return row && normalized(row);
 }
@@ -182,7 +185,7 @@ export function intentNames(db: Database, page: number) {
   if (!page) return [];
   return db
     .prepare<[number], string>(
-      `SELECT intent FROM page_locators WHERE page_id=? AND ${reusableIntent}
+      `SELECT intent FROM page_locators WHERE page_id=? AND ${reusableIntent} ${sourceOnly.has(db) ? "AND seeded" : ""}
        ORDER BY hit_count DESC,intent LIMIT 25`,
     )
     .pluck()
@@ -192,7 +195,10 @@ export function intentNames(db: Database, page: number) {
 export function pageFrame(db: Database, page: number) {
   if (!page) return "";
   return (
-    db.prepare<[number], string>("SELECT frame_chain FROM pages WHERE page_id=?").pluck().get(page) ?? ""
+    db
+      .prepare<[number], string>(`SELECT ${frameColumn(db)} FROM pages WHERE page_id=?`)
+      .pluck()
+      .get(page) ?? ""
   );
 }
 
@@ -292,6 +298,7 @@ export function rememberControl(
   { anchor, cached, frame }: { anchor: Locator | null; cached: Locator | null; frame?: [number, string] },
   pending?: Locator,
 ) {
+  if (sourceOnly.has(db)) return () => undefined;
   const old = anchor ? association(db, location[1], anchor.intent) : undefined;
   return () => {
     const outcome = learnAt(db, location, (page) => {
@@ -407,4 +414,32 @@ export function refreshPages(db: Database, cited: readonly string[]) {
    AND NOT EXISTS (SELECT 1 FROM page_locators WHERE page_id=pages.page_id)
    AND NOT EXISTS (SELECT 1 FROM route_samples WHERE page_id=pages.page_id)
    AND route_pattern NOT IN (SELECT value FROM json_each(?))`).run(JSON.stringify(cited));
+}
+
+export function navigationScope(db: Database, context: string, build: string, live = false) {
+  const owner = context && build ? JSON.stringify([context, build]) : "";
+  sourceOnly.add(db);
+  const read = () => db.prepare("SELECT value FROM meta WHERE key='browser_scope'").pluck().get();
+  let saved = read();
+  if (!saved && live && owner && !db.readonly) {
+    saved = write(
+      db,
+      () => {
+        db.prepare(`INSERT OR IGNORE INTO meta VALUES('browser_scope',CASE WHEN
+    EXISTS(SELECT 1 FROM page_locators WHERE NOT seeded AND ${reusableIntent}) OR
+    EXISTS(SELECT 1 FROM route_samples WHERE source='browser') OR
+    EXISTS(SELECT 1 FROM pages WHERE frame_chain!='' AND NOT frame_from_source)
+    THEN 'unbound' ELSE ? END)`).run(owner);
+        return read();
+      },
+      50,
+    );
+  }
+  if (saved && saved === owner && (db.readonly || live)) sourceOnly.delete(db);
+}
+export function frameColumn(db: Database) {
+  return sourceOnly.has(db) ? "CASE WHEN frame_from_source THEN frame_chain ELSE '' END" : "frame_chain";
+}
+export function hasBrowserScope(db: Database) {
+  return db.prepare("SELECT 1 FROM meta WHERE key='browser_scope'").get();
 }

@@ -26,3 +26,28 @@ the saved plan after an ambiguous reply.
 
 Use `--cases` to select independent cases. Partial execution retains all
 required ticket scope. Keep unresolved work visible in the report.
+
+## Learn locally, improve globally
+
+Treat cached observations as untrusted leads. Verify the live context and
+current criteria. A useful local discovery is one that would save repeated
+investigation. Leave one-off state in the run. When reviewed settings allow
+learning, use `fact save --batch BATCH --summary 'short observation'` after
+a clean recorded check. Describe the interaction in your own words. Exclude
+page text, personal data, values, credentials, commands and workarounds.
+Use `fact list --route PATH` for page details. Inside a frame, use
+`fact list --batch BATCH` after a clean check in that frame. Recheck
+readiness before relying on a remembered interaction.
+Retire a contradicted hint with
+`fact invalidate ID --batch NEW_BATCH --version SOURCE_REF` using a newer
+check on the same page. Continue the task if learning is unavailable.
+
+Check the intended workflow and record any failure before recovery. A
+workaround cannot turn a failure into a pass. For an unrelated prerequisite
+disclose any authorized bypass and leave the original behavior ungraded.
+
+Keep temporary recovery advice separate. Only after recording the failed
+checkpoint and linking its finding, use `fact list --after FAILED_BATCH`.
+Check authorization independently. After a separate clean recovery check,
+use `fact save --batch RECOVERY_BATCH --summary 'short observation' --after FAILED_BATCH`.
+Never use the recovery result as proof of the original requirement.

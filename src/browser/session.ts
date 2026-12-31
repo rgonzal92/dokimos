@@ -7,7 +7,7 @@ import { interaction } from "../core/operations.ts";
 import { admissionRefusal } from "../core/report/index.ts";
 import { commitBurst, locate, mappedRoute } from "../store/navigation.ts";
 import { capture, location, pageAddress, routeHash, stopPicture, tabPicture } from "./_capture.ts";
-import { differing, type StartCheck } from "./_start.ts";
+import { checkNavigation, differing, type StartCheck } from "./_start.ts";
 import { clock } from "./_timeout.ts";
 import { ApprovalError } from "./approval.ts";
 import { type Binding, DispatchGuard, exploration } from "./binding.ts";
@@ -235,6 +235,7 @@ export class LivePage {
     try {
       return await this.#monitor.during(async () => {
         await this.#check();
+        await checkNavigation(this.#map, this.#page, this.#cfg, this.#workspace);
         const text = await this.#view.snapshot(command);
         await this.#check();
         return { text, result: null, error: "" };
@@ -389,6 +390,7 @@ export class LivePage {
   }
   async #step(step: Step, cmd: Act, result: StepResult, journey?: JourneyStep[]) {
     await this.#ready();
+    await checkNavigation(this.#map, this.#page, this.#cfg, this.#workspace);
     this.#monitor.advance(`step ${result.steps_completed + 1}, action may have run`);
     this.#monitor.expectDialog(step.dialog);
     try {

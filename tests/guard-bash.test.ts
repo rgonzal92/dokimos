@@ -259,6 +259,8 @@ it.each([
   'report trial --record \'{"reference":"checked console-raw.jsonl"}\'',
   "records run1",
   "fact list --route /orders",
+  "fact save --batch b.0123456789ab.run --summary 'Options appear after scrolling'",
+  "fact invalidate abc --batch b.0123456789ab.run --version browser:b.1123456789ab.run",
 ])("allows one verified Dokimos launcher call for %s", async (subcommand) => {
   expect(await bash(prefix + subcommand)).toEqual(["allow", "Safe Dokimos launcher command."]);
 });
@@ -280,6 +282,7 @@ it.each([
   ["{prefix}records run1 --cleanup id1 --version v1", ""],
   ["{prefix}fact save --route /x --summary ok", ""],
   ["{prefix}fact invalidate abc", ""],
+  ["{prefix}fact list --history", ""],
   ["{prefix}unknown-cmd", ""],
   ["{prefix}doctor && echo ok", ""],
   ["{prefix}doctor; echo ok", ""],

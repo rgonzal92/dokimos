@@ -255,3 +255,26 @@ test("a new fixed declaration cannot redirect pending learning to another Page",
   expect(nav.pageId(db, "/orders/:id")).toBe(0);
   expect(nav.intentNames(db, nav.pageId(db, "/orders/42"))).toEqual([]);
 });
+
+test("a browser partition cannot leak controls, frame chains or paths to a different role or build", () => {
+  const id = ensure(db, "/settings");
+  const anchor = v.parse(locator, { page_id: id, intent: "open", test_id: "admin" });
+  nav.navigationScope(db, "admin", "r1", true);
+  save(db, "https://app.test/settings", anchor, null, [id, "#inner"]);
+  expect(nav.getLocator(db, id, "open")).toEqual(anchor);
+  expect(nav.pageFrame(db, id)).toBe("#inner");
+  expect(samples(db, "/settings")).toEqual(["/settings"]);
+  for (const [owner, build] of [
+    ["reader", "r1"],
+    ["admin", "r2"],
+    ["", ""],
+  ] as const) {
+    nav.navigationScope(db, owner, build, true);
+    expect(nav.intentNames(db, id)).toEqual([]);
+    expect(nav.getLocator(db, id, "open")).toBeUndefined();
+    expect(nav.pageMemories(db, "/settings")[0]).toEqual([]);
+    save(db, "https://app.test/settings", { ...anchor, test_id: "other" }, null);
+  }
+  nav.navigationScope(db, "admin", "r1", true);
+  expect(nav.getLocator(db, id, "open")).toEqual(anchor);
+});

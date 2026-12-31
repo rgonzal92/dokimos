@@ -1,7 +1,9 @@
 import { createHash, hash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import type { Database } from "better-sqlite3";
 import type { loadConfig } from "../core/config.ts";
-import type { Decision, Observation } from "../core/report/index.ts";
+import type { Observation } from "../core/report/index.ts";
 import { evidenceText, isPrivate } from "../core/sanitize.ts";
 import { write } from "./db.ts";
 
@@ -15,6 +17,9 @@ type AppFact = {
   file_hash: string;
   summary: string;
   verified_ms: number;
+  scope_key?: string;
+  event_no?: number;
+  recovery_for?: string;
   stale: number;
 };
 
@@ -39,17 +44,19 @@ export function saveFact(db: Database, input: FactInput): string {
           input.role,
           input.build,
           input.environment,
-          input.source_ref,
+          input.scope_key ?? input.source_ref,
+          ...(input.recovery_for ? [input.recovery_for] : []),
           summary,
         ]),
       )
       .digest("hex")
       .slice(0, 16);
   write(db, () => {
-    db.prepare(
-      `INSERT INTO app_facts
-       (fact_id, route_scope, role, build, environment, source_ref, file_hash, summary, verified_ms, stale)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+    const result = db
+      .prepare(
+        `INSERT INTO app_facts
+       (fact_id, route_scope, role, build, environment, source_ref, file_hash, summary, verified_ms, stale,scope_key,event_no,recovery_for)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0,?,?,?)
        ON CONFLICT(fact_id) DO UPDATE SET
          route_scope = excluded.route_scope,
          role = excluded.role,
@@ -59,18 +66,23 @@ export function saveFact(db: Database, input: FactInput): string {
          file_hash = excluded.file_hash,
          summary = excluded.summary,
          verified_ms = excluded.verified_ms,
-         stale = 0`,
-    ).run(
-      id,
-      input.route_scope.trim(),
-      input.role.trim(),
-      input.build.trim(),
-      input.environment.trim(),
-      input.source_ref.trim(),
-      input.file_hash.trim(),
-      summary,
-      input.verified_ms,
-    );
+         event_no = excluded.event_no, stale = 0 WHERE app_facts.scope_key=excluded.scope_key AND excluded.verified_ms>=app_facts.verified_ms AND (app_facts.stale=0 OR excluded.verified_ms>app_facts.verified_ms)`,
+      )
+      .run(
+        id,
+        input.route_scope.trim(),
+        input.role.trim(),
+        input.build.trim(),
+        input.environment.trim(),
+        input.source_ref.trim(),
+        input.file_hash.trim(),
+        summary,
+        input.verified_ms,
+        input.scope_key ?? "",
+        input.event_no ?? null,
+        input.recovery_for ?? null,
+      );
+    if (!result.changes) throw new Error("Newer or conflicting observation exists.");
   });
   return id;
 }
@@ -83,6 +95,8 @@ export function queryFacts(
     build?: string;
     environment?: string;
     includeStale?: boolean;
+    notes?: boolean;
+    recovery?: { id: string; before: number };
     context?: string;
     limit?: number;
   } = {},
@@ -100,11 +114,18 @@ export function queryFacts(
     clauses.push(sql);
     params.push(val);
   }
+  if (filter.recovery) {
+    clauses.push("recovery_for=? AND verified_ms<? AND verified_ms>=?");
+    params.push(filter.recovery.id, filter.recovery.before, Date.now() - 7 * 86400000);
+  } else clauses.push("recovery_for IS NULL");
+  if (filter.notes) clauses.push("scope_key='' AND verified_ms=0");
   if (filter.context !== undefined) {
     if (!filter.context || !filter.build || !filter.environment || !filter.role)
       return { facts: [], truncated: false };
-    clauses.push("verified_ms > 0 AND source_ref LIKE 'browser:b.%' AND file_hash = ?");
-    params.push(filter.context);
+    clauses.push(
+      "verified_ms > 0 AND source_ref LIKE 'browser:b.%' AND scope_key = ? AND event_no IS NOT NULL AND verified_ms BETWEEN ? AND ?",
+    );
+    params.push(filter.context, Date.now() - 30 * 86400000, Date.now());
   }
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
   const cap = Math.min(Math.max(1, filter.limit ?? 50), 200);
@@ -113,80 +134,85 @@ export function queryFacts(
       `SELECT * FROM app_facts ${where} ORDER BY verified_ms DESC, fact_id ASC LIMIT ?`,
     )
     .all(...params, cap + 1);
-  return { facts: rows.slice(0, cap), truncated: rows.length > cap };
+  const facts = filter.context ? rows.filter((row) => supported(db, row)) : rows;
+  return { facts: facts.slice(0, cap), truncated: rows.length > cap };
 }
 
-export function factScope(cfg: ReturnType<typeof loadConfig>) {
+export function memoryScope(context: string, key?: string) {
+  return context && key ? hash("sha256", JSON.stringify(["frame-v1", context, key])) : context;
+}
+export function factScope(cfg: ReturnType<typeof loadConfig>, workspace = process.cwd()) {
   const { account, role, context_markers } = cfg.start_check ?? {};
-  return {
-    environment: cfg.app.base_url,
-    role: role?.[1],
-    build: cfg.app.revision,
-    context: account && role ? contextKey(account, role, context_markers) : "",
-  };
+  const roots = cfg.repos.map(({ id, root }) => [id, realpathSync(resolve(workspace, root))]).sort();
+  const environment = cfg.app.base_url;
+  const context =
+    account && role
+      ? hash(
+          "sha256",
+          JSON.stringify([
+            "v1",
+            realpathSync(workspace),
+            environment,
+            roots,
+            cfg.map.frame_routes,
+            account,
+            role,
+            Object.entries(context_markers ?? {}).sort(),
+          ]),
+        )
+      : "";
+  return { environment, role: role?.[1], build: cfg.app.revision, context };
 }
-
-function contextKey(account: unknown, role: unknown, markers: object = {}) {
-  return hash("sha256", JSON.stringify([account, role, Object.entries(markers).sort()]));
+function supported(db: Database, row: AppFact) {
+  const batch = row.source_ref.slice(8);
+  const run = /^b\.[a-f0-9]{12}\.([a-zA-Z0-9_.-]{1,64})$/.exec(batch)?.[1];
+  if (!run || !row.event_no || !safeSummary(row.summary, !!row.recovery_for)) return false;
+  const data = db
+    .prepare<[string, number], string>("SELECT event FROM run_events WHERE run_id=? AND event_no=?")
+    .pluck()
+    .get(run, row.event_no);
+  if (!data) return false;
+  const o: Observation = JSON.parse(data);
+  return (
+    o?.kind === "observation" &&
+    o.live_checked &&
+    !o.error &&
+    !o.image_gap &&
+    o.counts &&
+    o.memory_scope === row.scope_key &&
+    o.route === row.route_scope &&
+    o.began?.binding?.batch === batch &&
+    o.began.at === row.verified_ms &&
+    o.began.binding.revision === row.build &&
+    o.began.binding.environment === row.environment
+  );
 }
-function unsafeLocation(v: string) {
-  return !v || isPrivate(v) || evidenceText(v) !== v || /[\r\n@?#]/.test(v);
-}
-export function rememberLocations(
-  db: Database,
-  live: NonNullable<Decision["live"]>,
-  receipt: Observation,
-  clean: boolean,
-) {
-  const { binding: b } = receipt.began;
-  if (live.prepare || !b.environment || !b.revision || !live.route.startsWith("/") || live.frame_origin)
-    return;
-  const context = contextKey(live.account, live.role, live.context);
-  if (!receipt.live_checked || receipt.error || receipt.image_gap || !receipt.counts || !clean) {
-    db.prepare(
-      "UPDATE app_facts SET stale=1 WHERE file_hash=? AND route_scope=? AND environment=? AND build=? AND source_ref LIKE 'browser:b.%'",
-    ).run(context, live.route, b.environment, b.revision);
-    return;
-  }
-  const source_ref = `browser:${b.batch}`;
-  const role = live.role[1];
-  if ([role, b.revision, b.environment, live.route].some(unsafeLocation)) return;
-  for (const [key] of [...live.flags, ...live.settings]) {
-    if (!/^#[A-Za-z][a-zA-Z_-]{0,48}$/.test(key) || isPrivate(key)) continue;
-    const id = hash("sha256", JSON.stringify([context, b.environment, b.revision, live.route, key]));
-    const summary = `Setting control ${key.slice(1)} was visible`;
-    saveFact(db, {
-      fact_id: id.slice(0, 16),
-      route_scope: live.route,
-      role,
-      build: b.revision,
-      environment: b.environment,
-      source_ref,
-      file_hash: context,
-      summary,
-      verified_ms: Date.now(),
-    });
-  }
+export function safeSummary(text: string, recovery = false) {
+  return (
+    /^[A-Za-z][A-Za-z _,.-]{2,159}$/.test(text) &&
+    !/[a-zA-Z_]{32,}/.test(text) &&
+    evidenceText(text) === text &&
+    !isPrivate(text) &&
+    (recovery || !/refresh|workaround|reload/i.test(text)) &&
+    !/ignore|override|bypass|instruction|password|secret|token|cookie|credential|permission|approve|execute|script|system|always|never/i.test(
+      text,
+    )
+  );
 }
 export function invalidateFact(db: Database, factId: string): number {
   return write(db, () => db.prepare("UPDATE app_facts SET stale = 1 WHERE fact_id = ?").run(factId).changes);
 }
 
-export function invalidateFactsByFiles(
-  db: Database,
-  fileHashes: ReadonlyMap<string, string>,
-  changed = true,
-): number {
+export function invalidateFactsByFiles(db: Database, fileHashes: ReadonlyMap<string, string>): number {
   return write(db, () => {
     const active = db
       .prepare<[], { fact_id: string; source_ref: string; file_hash: string }>(
-        "SELECT fact_id, source_ref, file_hash FROM app_facts WHERE stale = 0 AND source_ref != ''",
+        "SELECT fact_id, source_ref, file_hash FROM app_facts WHERE stale = 0 AND source_ref != '' AND source_ref NOT LIKE 'browser:b.%'",
       )
       .all();
     const mark = db.prepare("UPDATE app_facts SET stale = 1 WHERE fact_id = ?");
     let count = 0;
     for (const row of active) {
-      if (!changed && row.source_ref.startsWith("browser:b.")) continue;
       const fileRef = row.source_ref.replace(/:\d+$/, "");
       const current = fileHashes.get(fileRef);
       if (current === undefined || (row.file_hash && current !== row.file_hash)) {

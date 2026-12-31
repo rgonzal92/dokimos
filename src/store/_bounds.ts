@@ -19,3 +19,5 @@ export function complete<T>(rows: T[]) {
     throw new Error("The saved data exceeds the lookup limit. Results are incomplete.");
   return rows;
 }
+
+export const sourceOnly = new WeakSet<object>();

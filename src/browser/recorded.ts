@@ -2,7 +2,9 @@ import * as v from "valibot";
 import { workspaceConfig } from "../core/config.ts";
 import { snapshot } from "../core/models.ts";
 import { AdmissionStop, admissionRefusal, isRead, type Observation, sampleId } from "../core/report/index.ts";
+import { fence } from "../core/sanitize.ts";
 import { type connectLedger, runLedger } from "../store/db.ts";
+import { factScope, memoryScope, queryFacts } from "../store/facts.ts";
 import { requireUpgrade } from "../store/migrate.ts";
 import { isOwnedRecord } from "../store/records.ts";
 import {
@@ -137,13 +139,16 @@ async function perform(db: Ledger, live: LivePage, request: Request, workspace: 
   const { live: markers, intermittent, offset } = p.decision;
   if ((markers || p.batch.visit) && (r.ok || r.check_failed) && bound.checks?.verified) {
     extras.live_checked = true;
+    extras.frame_key = bound.frameKey;
     extras.ownership = bound.change?.ownership;
     if (intermittent) extras.sample_id = sampleId(intermittent, offset);
     extras.setting_result = settingResult(bound, markers);
   }
   if (safety) extras.safety = true;
   extras.interrupted = bound.interrupted;
-  return { out, item: p.observe(r, extras, capture) };
+  const item = p.observe(r, extras, capture);
+  if (item.memory_scope && !request.many) hint(db, workspace, live, item, r);
+  return { out, item };
 }
 type Ledger = ReturnType<typeof connectLedger>;
 function checkRequest(live: LivePage, cmd: Act, p: Pending, index = 0) {
@@ -331,5 +336,26 @@ export async function execute(
     return refusal(
       "Check setup and the active Run Report. An open run needs plan with its steps. Never replay an action.",
     );
+  }
+}
+
+const delivered = new WeakMap<LivePage, string>();
+function hint(db: Ledger, workspace: string, live: LivePage, item: Observation, result: StepResult) {
+  try {
+    const scope = factScope(workspaceConfig(workspace), workspace);
+    scope.context = memoryScope(scope.context, item.frame_key);
+    if (scope.context !== item.memory_scope || !item.route || !result.ok) return;
+    const fact = queryFacts(db, { ...scope, route_scope: item.route, limit: 3 }).facts.find(
+      (f) => f.source_ref !== `browser:${item.began.binding.batch}`,
+    );
+    if (!fact) return;
+    const version = fact.fact_id + fact.source_ref;
+    if (delivered.get(live) === version) return;
+    const text = fence(fact.summary);
+    if (Buffer.byteLength(text) > 240) return;
+    result.cached_observation = text;
+    delivered.set(live, version);
+  } catch {
+    // Optional hints follow the committed result (ADR-0031).
   }
 }

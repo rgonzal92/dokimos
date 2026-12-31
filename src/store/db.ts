@@ -2,12 +2,12 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import type { Database } from "better-sqlite3";
 import { runLock } from "../core/private.ts";
-import { backupDatabase, openDatabase } from "./_open.ts";
+import { backupDatabase, openDatabase, verifiedSnapshot } from "./_open.ts";
 import type { ReadRequest } from "./_reader.ts";
-import { initialize } from "./_schema.ts";
+import { initialize, ledgerSchema, ledgerVersion } from "./_schema.ts";
 import { runReader } from "./read-process.ts";
 
-type Wait = { clock?: () => number; sleep?: (milliseconds: number) => void };
+type Wait = { upgrade?: boolean; clock?: () => number; sleep?: (milliseconds: number) => void };
 
 function pause(milliseconds: number) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
@@ -42,6 +42,10 @@ function connect(path: string, kind: "map" | "ledger", wait?: Wait) {
     const version = db.pragma("user_version", { simple: true });
     if (kind === "map" && (version === 1 || version === 2 || version === 3))
       backupDatabase(db, path, `map-v${version}.db`, version);
+    if (kind === "ledger" && typeof version === "number" && version > 0 && version < ledgerVersion) {
+      if (!wait?.upgrade) throw new Error("Run setup to update the ledger.");
+      backupDatabase(db, path, `ledger.db.v${version}.backup`, version);
+    }
     initialize(db, kind);
     return db;
   } catch (error) {
@@ -80,10 +84,10 @@ export function write<T>(db: Database, save: () => T, busyMs?: number): T {
   }
 }
 
-export function runLedger(workspace: string) {
+export function runLedger(workspace: string, upgrade = false) {
   const release = runLock(workspace);
   try {
-    const db = connectLedger(join(workspace, ".dokimos/ledger.db"));
+    const db = connectLedger(join(workspace, ".dokimos/ledger.db"), { upgrade });
     return {
       db,
       close() {
@@ -98,4 +102,8 @@ export function runLedger(workspace: string) {
     release();
     throw e;
   }
+}
+
+export function readLedger(workspace: string) {
+  return verifiedSnapshot(join(workspace, ".dokimos/ledger.db"), ledgerSchema);
 }

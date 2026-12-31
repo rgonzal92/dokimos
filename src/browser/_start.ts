@@ -13,3 +13,35 @@ export async function differing(page: Page, { fields }: StartCheck, limit: numbe
     await sleep(100);
   }
 }
+
+import type { workspaceConfig } from "../core/config.ts";
+import { factScope } from "../store/facts.ts";
+import { hasBrowserScope, navigationScope } from "../store/navigation.ts";
+import type { MapDb } from "./types.ts";
+
+export async function checkNavigation(
+  db: MapDb,
+  page: Page,
+  cfg: ReturnType<typeof workspaceConfig>,
+  workspace: string,
+) {
+  if (!cfg.start_check && !hasBrowserScope(db)) return;
+  navigationScope(db, "", "");
+  const { account, role, context_markers } = cfg.start_check ?? {};
+  if (
+    !account ||
+    !role ||
+    !cfg.app.revision ||
+    URL.parse(page.url())?.origin !== new URL(cfg.app.base_url).origin
+  )
+    return;
+  try {
+    const markers = [account, role, ...Object.values(context_markers ?? {})];
+    const seen = await matching(page.locator("body"), markers);
+    if (seen.length !== markers.length || !seen.every(Boolean)) return;
+    const scope = factScope(cfg, workspace);
+    navigationScope(db, scope.context, scope.build, true);
+  } catch {
+    // Continue with source locators and fresh references only.
+  }
+}
