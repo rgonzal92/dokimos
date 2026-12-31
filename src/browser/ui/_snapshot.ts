@@ -368,8 +368,10 @@ export class Refs {
     const query = cmd.find?.trim().toLowerCase() ?? "";
     this.#rows = render(tree, query);
     if (!query) this.#addHints(intents());
-    const hidden = await privateText(this.page, this.#exclude);
-    this.#rows = this.#rows.filter((row) => !hidden.some((part) => row.text.includes(part)));
+    const hidden = await bounded(750, privateText(this.page, this.#exclude)).catch(() => null);
+    this.#rows = hidden
+      ? this.#rows.filter((row) => !hidden.some((part) => row.text.includes(part)))
+      : [{ text: "[withheld] Private fields could not be checked." }];
     this.#full = !query && !scope;
     if (this.#full) this.#dirty = false;
     await this.documents.check();
