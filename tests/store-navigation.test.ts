@@ -278,3 +278,29 @@ test("a browser partition cannot leak controls, frame chains or paths to a diffe
   nav.navigationScope(db, "admin", "r1", true);
   expect(nav.getLocator(db, id, "open")).toEqual(anchor);
 });
+
+test("only the reviewed build can replace its cache and old writers cannot contaminate it", () => {
+  const id = ensure(db, "/settings");
+  const other = connectMap(path);
+  try {
+    const url = "https://app.test/settings";
+    const anchor = v.parse(locator, { page_id: id, intent: "old", test_id: "admin" });
+    nav.navigationScope(db, "admin", "r1", true);
+    save(db, url, anchor, null, [id, "#inner"]);
+    const later = nav.rememberControl(db, nav.visit(db, url), {
+      anchor: { ...anchor, intent: "pending" },
+      cached: null,
+    });
+    nav.navigationScope(other, "admin", "r2", true, () => false);
+    nav.navigationScope(other, "reader", "r2", true, () => true);
+    expect(nav.getLocator(db, id, "old")).toEqual(anchor);
+    nav.navigationScope(other, "admin", "r2", true, () => true);
+    expect(nav.pageMemories(other, "/settings")[0]).toEqual([]);
+    save(other, url, { ...anchor, intent: "current" }, null);
+    later();
+    expect(nav.intentNames(other, id)).toEqual(["current"]);
+    expect(nav.intentNames(db, id)).toEqual([]);
+  } finally {
+    other.close();
+  }
+});

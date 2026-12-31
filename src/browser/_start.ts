@@ -14,7 +14,7 @@ export async function differing(page: Page, { fields }: StartCheck, limit: numbe
   }
 }
 
-import type { workspaceConfig } from "../core/config.ts";
+import { reviewedConfig, type workspaceConfig } from "../core/config.ts";
 import { factScope } from "../store/facts.ts";
 import { hasBrowserScope, navigationScope } from "../store/navigation.ts";
 import type { MapDb } from "./types.ts";
@@ -40,7 +40,7 @@ export async function checkNavigation(
     const seen = await matching(page.locator("body"), markers);
     if (seen.length !== markers.length || !seen.every(Boolean)) return;
     const scope = factScope(cfg, workspace);
-    navigationScope(db, scope.context, scope.build, true);
+    navigationScope(db, scope.context, scope.build, true, () => reviewedConfig(workspace, cfg));
   } catch {
     // Continue with source locators and fresh references only.
   }

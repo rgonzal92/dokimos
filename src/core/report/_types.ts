@@ -1,7 +1,7 @@
 import * as v from "valibot";
-import { accessibilityRule, savedScan } from "../accessibility.ts";
+import { accessibilityCheck, savedScan } from "../accessibility.ts";
 import { journeyStep } from "../journey.ts";
-import { caseChecks } from "../models.ts";
+import { apiOptions, caseChecks, intent } from "../models.ts";
 import { stabilityResult } from "../stability.ts";
 
 const text = v.string(),
@@ -14,15 +14,6 @@ const num = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const positive = v.pipe(num, v.minValue(1)),
   zero = v.optional(num, 0);
 const marker = v.strictTuple([text, text]);
-const checks = accessibilityRule;
-const api = v.strictObject({
-  method: v.picklist(["POST", "PATCH", "PUT", "DELETE"]),
-  path: text,
-  status: v.pipe(num, v.minValue(100), v.maxValue(599)),
-  requires: v.optional(v.picklist(["status", "json", "graphql", "readback"]), "status"),
-});
-const accessibility = v.strictObject({ required: v.nullish(checks), region: blank, frames: list });
-const intent = v.picklist(["REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR", "UNCONFIRMED"]);
 const testCase = v.strictObject({
   id: text,
   intent,
@@ -48,8 +39,15 @@ const testCase = v.strictObject({
   blocked: flag,
   ...caseChecks,
   visual: v.optional(v.boolean()),
-  api: v.nullish(api),
-  accessibility: v.nullish(accessibility),
+  api: v.nullish(
+    v.strictObject({
+      method: apiOptions.method,
+      path: text,
+      status: v.pipe(num, v.minValue(100), v.maxValue(599)),
+      requires: apiOptions.requires,
+    }),
+  ),
+  accessibility: accessibilityCheck,
 });
 const claim = v.strictObject({ status: text, source: text, expected: text });
 const jira = v.strictObject({
@@ -72,6 +70,8 @@ const start = v.strictObject({
   command: v.picklist(["test", "run", "bug-hunt"]),
   ticket: text,
   request: blank,
+  request_parts: v.optional(array),
+  evidence_version: v.optional(v.literal(2)),
   criteria: array,
   pages: array,
   cases: v.array(testCase),
@@ -323,6 +323,12 @@ const fingerprint = v.optional(v.pipe(text, v.regex(/^[a-f0-9]{64}$/)));
 const observation = v.strictObject({
   kind: v.literal("observation"),
   frame_key: fingerprint,
+  field: v.optional(
+    v.strictObject({
+      key: v.pipe(text, v.regex(/^[a-f0-9]{64}$/)),
+      phase: v.picklist(["changed", "match", "different"]),
+    }),
+  ),
   memory_scope: fingerprint,
   ownership: v.optional(
     v.strictObject({

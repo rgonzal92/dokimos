@@ -1,3 +1,4 @@
+import type { Database } from "better-sqlite3";
 import { observedPrefix } from "../core/operations.ts";
 export const reusableIntent = `intent NOT GLOB '${observedPrefix}*'`;
 export const rowLimit = 10_000;
@@ -20,4 +21,11 @@ export function complete<T>(rows: T[]) {
   return rows;
 }
 
-export const sourceOnly = new WeakSet<object>();
+export const owners = new WeakMap<Database, string>();
+export function savedOwner(db: Database) {
+  return db.prepare<[], string>("SELECT value FROM meta WHERE key='browser_scope'").pluck().get();
+}
+export function sourceOnly(db: Database) {
+  const expected = owners.get(db);
+  return expected === "" || expected !== savedOwner(db);
+}

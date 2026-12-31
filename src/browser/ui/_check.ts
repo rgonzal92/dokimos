@@ -3,6 +3,7 @@ import type { JourneyStep } from "../../core/journey.ts";
 import type { Step } from "../types.ts";
 import { type Controls, fields } from "./_control.ts";
 import type { Edits } from "./_edit.ts";
+import { fieldCheck } from "./_field.ts";
 import { buttonState, checked, interactive } from "./_probes.ts";
 import { read } from "./_script.ts";
 import { type StepObservation, UiError } from "./_types.ts";
@@ -117,6 +118,7 @@ export async function check(
   try {
     if (count === 1 && value.startsWith("text=") && (await controls.masked(element)))
       throw new UiError("UI check unavailable for a private field.");
+    if (value === "persisted") return (await fieldCheck(controls, step, element, hold)) ? {} : failed(value);
     const location = journey && controls.location();
     if (journey && count !== 1 && value.startsWith("count=") && location?.[0]) {
       journey.push({ op: "check", route: location[0], value });

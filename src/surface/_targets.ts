@@ -20,7 +20,6 @@ function clue(token: string, cfg: Config) {
     .replace(/^(?:[`'"([]|<(?!\/))+|[`'")>\],;!]+$/g, "")
     .replace(/(?<![./])\.$/, "");
   if (value.startsWith("/") || /^https?:/i.test(value)) return route(value, cfg);
-  if (/^[A-Z][a-z]+[A-Z]\w+$/.test(value)) return value;
   const path = value.replace(/^\.\//, "").replace(/:\d+(?::\d+)?$/, "");
   if (
     !sourceExtension.test(path) ||
@@ -39,19 +38,11 @@ function* tokens(text: string) {
     else yield* token.split(/[,;]/);
   }
 }
-function ticketTargets(ticket: Ticket, cfg: Config) {
-  const sources = new Map<string, string>(),
-    guesses = new Map<string, string>();
-  for (const field of ["summary", "description", "criteria", "comments"] as const) {
-    for (const raw of tokens(ticket[field])) {
-      const target = clue(raw, cfg);
-      if (!target) continue;
-      const bucket = target.startsWith("/") || sourceExtension.test(target) ? sources : guesses;
-      if (!bucket.has(target)) bucket.set(target, field);
-    }
+function addClues(sources: Map<string, string>, text: string, cfg: Config, field: string) {
+  for (const raw of tokens(text)) {
+    const target = clue(raw, cfg);
+    if (target && !sources.has(target)) sources.set(target, field);
   }
-  for (const [target, field] of guesses) sources.set(target, field);
-  return sources;
 }
 function diffTargets(cfg: Config, base: string, gaps: string[]) {
   const sources = new Map<string, string>();
@@ -66,22 +57,21 @@ export function targets(
   o: { target: string; base?: string; request?: string; pages?: string[] },
   cfg: Config,
   ticket?: Ticket,
-  search = true,
 ): Selection {
   const gaps: string[] = [];
   if (ticket?.failed || ticket?.partial) gaps.push("Gap: ticket unavailable or incomplete.");
-  if (!search) return { items: [], gaps };
   let sources = new Map<string, string>();
   if (o.base) {
     sources = diffTargets(cfg, o.base, gaps);
-  } else if (o.request) {
-    if (ticket) sources = ticketTargets(ticket, cfg);
+  } else if (o.request || ticket) {
     for (const p of o.pages ?? []) {
       sources.set(p, "request");
       for (const mod of moduleRoutesForShell(p, cfg.map.frame_routes)) sources.set(mod, "request");
     }
-  } else if (ticket) {
-    sources = ticketTargets(ticket, cfg);
+    if (o.request) addClues(sources, o.request, cfg, "request");
+    if (ticket)
+      for (const field of ["summary", "description", "criteria", "comments"] as const)
+        addClues(sources, ticket[field], cfg, field);
   } else sources.set(o.target, "direct");
   return select(sources, gaps);
 }
@@ -94,7 +84,6 @@ function select(sources: Map<string, string>, gaps: string[]) {
     else break;
   }
   const unchecked = sources.size - limit;
-  if (!items.length) gaps.push("Gap: no specific source target found.");
   if (unchecked > 0) {
     const more = unchecked > sample.length ? ` and ${unchecked - sample.length} more` : "";
     gaps.push(`Gap: ${unchecked} additional targets unchecked. ${sample.join(", ")}${more}.`);

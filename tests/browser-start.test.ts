@@ -463,3 +463,95 @@ test("a recorded nested check teaches only that frame and a later matching check
   const next = await check(again.snapshot, "second");
   expect(next.cached_observation).toContain("Setting control limit was visible");
 });
+
+test.each([
+  ["fill", "PASS"],
+  ["select", "PASS"],
+  ["select", "FAIL"],
+  ["fill", "BLOCKED"],
+] as const)(
+  "protected %s must change the same field before native readback (%s)",
+  async (op, verdict) => {
+    const target = "testid:priority";
+    const control =
+      op === "fill"
+        ? "<input type=text data-testid=priority value=Low>"
+        : "<select data-testid=priority><option>Low</option><option>High</option></select>";
+    const { workspace, send, db, reset, batch, decision } = await recordedRun(
+      (_req, res) => {
+        res
+          .writeHead(200, { "content-type": "text/html" })
+          .end(
+            bar() +
+              "<h1>Items</h1>" +
+              control +
+              `<script>const field=document.querySelector("[data-testid=priority]");field.value=localStorage.getItem("saved")||"${verdict === "BLOCKED" ? "High" : "Low"}";if(${verdict === "PASS"})field.oninput=()=>localStorage.setItem("saved",field.value)</script>`,
+          );
+      },
+      {
+        pages: ["/items"],
+        settings,
+        start: {
+          cases: [
+            {
+              id: "C1",
+              intent: "CHECK BEHAVIOR",
+              criteria: ["Shown"],
+              pages: ["/items"],
+              prerequisites: [],
+              protected: true,
+              persistence: true,
+              persistence_target: target,
+              persistence_value: "High",
+            },
+          ],
+        },
+      },
+    );
+    const live = {
+      account: ['[data-testid="account"]', "Sandbox"],
+      role: ["#role", "Viewer"],
+      context: { agency: [".agency", "North"] },
+      route: "/items",
+      ready: ["h1", "Items"],
+    };
+    let result = await send(await reset(), goto, [decision(1, { rule: "Prerequisite" }), batch()]);
+    expect(result.ok, result.error ?? "").toBe(true);
+    for (const step of [
+      { op, target, value: "High" },
+      { op: "reload" as const },
+      { op: "check" as const, target, value: "persisted" },
+    ]) {
+      const snapshot_id = idOf(result.snapshot);
+      const b = { ...batch(2), snapshot_id };
+      result = await send(snapshot_id, [step], step.op === op ? [decision(2, { live }), b] : b, {
+        screenshot: step.op === "check",
+      });
+      if (verdict === "BLOCKED") {
+        expect(result.ok).toBe(false);
+        expect(evaluateRun(db, "trial", workspace).results[0]?.verdict).toBe("BLOCKED");
+        expect(readRun(db, "trial").at(-1)).not.toHaveProperty("field");
+        return;
+      }
+      if (verdict === "FAIL" && step.op === "check") expect(result.check_failed).toBe(true);
+      else expect(result.ok, result.error ?? "").toBe(true);
+    }
+    record(
+      db,
+      "trial",
+      {
+        kind: "assessment",
+        case: "C1",
+        attempt: 2,
+        actual: verdict === "PASS" ? "Priority survived reload" : "Priority reverted",
+        batch: result.batch,
+        conclusion: verdict === "PASS" ? "match" : "contradiction",
+        decisive: true,
+        viewed: true,
+      },
+      { workspace },
+    );
+    expect(evaluateRun(db, "trial", workspace).results[0]?.verdict).toBe(verdict);
+  },
+  30000,
+);

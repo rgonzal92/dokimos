@@ -24,7 +24,11 @@ export {
   searchFindings,
 } from "./_records.ts";
 
-type Request = Action & { run: string; environment: string };
+type Request = Action & {
+  run: string;
+  environment: string;
+  equivalent?: (old: CaseEvidence, check: CaseEvidence) => boolean;
+};
 type Source = { read: LoadBatch; loadRun: (run: string, key: string) => readonly CaseEvidence[] };
 type Groups = Map<string, CaseEvidence[]>;
 
@@ -114,10 +118,12 @@ function deployedChange(old: CaseEvidence, check: CaseEvidence) {
   return old.revision !== check.revision;
 }
 
-function verifies(old: CaseEvidence, check: CaseEvidence) {
+function verifies(old: CaseEvidence, check: CaseEvidence, request: Request) {
   const [main, ...others] = old.components ?? [];
   const [primary, ...rest] = check.components ?? [];
   return (
+    !old.insufficient &&
+    !check.insufficient &&
     deployedChange(old, check) &&
     old.conditions === check.conditions &&
     old.checkpoint === check.checkpoint &&
@@ -127,7 +133,9 @@ function verifies(old: CaseEvidence, check: CaseEvidence) {
     isDeepStrictEqual(others.sort(), rest.sort()) &&
     (!old.api || old.api === check.api) &&
     (!old.accessibility || old.accessibility === check.accessibility) &&
-    (old.samples ?? 0) <= (check.samples ?? 0)
+    (old.samples ?? 0) <= (check.samples ?? 0) &&
+    ((old.expected === check.expected && old.source === check.source && old.ticket === check.ticket) ||
+      request.equivalent?.(old, check) === true)
   );
 }
 
@@ -176,7 +184,7 @@ function coverage(failures: Groups, checks: readonly CaseEvidence[], request: Re
       deployment ??= version;
       return isDeepStrictEqual(version, deployment);
     });
-    const matched = valid && originals.every((old) => group.some((check) => verifies(old, check)));
+    const matched = valid && originals.every((old) => group.some((check) => verifies(old, check, request)));
     if (matched) covered.push(route);
     else missing.push(route);
   }

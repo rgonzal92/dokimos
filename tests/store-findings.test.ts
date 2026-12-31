@@ -164,12 +164,12 @@ function correction(key: string, batch: string, change: Partial<findings.CaseEvi
   });
 }
 
-function verify(key: string, checks: findings.CaseEvidence[]) {
+function verify(key: string, checks: findings.CaseEvidence[], equivalent?: () => boolean) {
   for (const check of checks) saved.set(check.batch, check);
   return findings.verifyFinding(
     store,
     key,
-    { ...action, run: "fixed", environment: "staging" },
+    { ...action, run: "fixed", environment: "staging", equivalent },
     { read, loadRun: () => checks },
   );
 }
@@ -182,7 +182,11 @@ test("fixes can use a new record and revised wording but cannot replay after rec
     source: "Updated ticket",
     expected: "Keeps the saved value",
   });
-  expect(verify(key, [fixed])).toMatchObject({ status: "VERIFIED FIXED", covered: ["/items/:id"] });
+  expect(verify(key, [fixed]).status).toBe("OPEN");
+  expect(verify(key, [fixed], () => true)).toMatchObject({
+    status: "VERIFIED FIXED",
+    covered: ["/items/:id"],
+  });
   expect(findings.openFindingsForPage(store, "/items/1")).toEqual([]);
   expect(() => record(makeProof("late", { finding: key }))).toThrow(/fresh Case Evidence/);
   expect(findings.findingDetail(store, key, read)?.fields.status).toBe("VERIFIED FIXED");
@@ -218,6 +222,8 @@ test("a changed report rolls back all saved sightings and the status transition"
 test.each([
   { revision: "A" },
   { revision: "A " },
+  { expected: "Button visible" },
+  { source: "Different authority" },
   { checkpoint: "Other" },
   { trigger: "Discard" },
   { conditions: "Viewer" },

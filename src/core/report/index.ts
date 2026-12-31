@@ -1,8 +1,8 @@
 export { actions, admit } from "./_admission.ts";
 export { continuation, group, inputs, verifyChecks } from "./_checks.ts";
 export { approvedClaim, checkAuthority, checkBoundRevision, checkDecision } from "./_evidence.ts";
-export { imageDigest, type ReadImage } from "./_grade.ts";
-export { type Evaluation, evaluate, scope } from "./_outcomes.ts";
+export { hasCounts, imageDigest, type ReadImage } from "./_grade.ts";
+export { type Evaluation, evaluate, scope, uncertainFrame } from "./_outcomes.ts";
 export { render } from "./_render.ts";
 export { pendingResume, resumes, validateResume } from "./_resume.ts";
 export { dependent, review } from "./_review.ts";

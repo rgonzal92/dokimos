@@ -103,7 +103,10 @@ function advance(s: State, e: Entry) {
   if (e.kind === "finish") s.closed = true;
   if (e.kind === "deployment") s.deployments.push(e);
   if (e.kind === "decision") s.current = addDecision(s.attempts, e, s.current, s.deployments.length);
-  else collect(s, e);
+  else if (e.kind === "fault") {
+    const target = s.attempts.get(e.case)?.find((a) => same(a.decision, e));
+    if (target) target.fault = e;
+  } else collect(s, e);
 }
 function collect(s: State, e: Entry) {
   const current = s.current;
@@ -127,7 +130,6 @@ function collect(s: State, e: Entry) {
     if (s.start.scoped && (!same(attempt.decision, e) || attempt.assessment)) attempt.disordered = true;
     attempt.assessment = e;
   }
-  if (e.kind === "fault" && current) current.fault = e;
 }
 export function active(events: Entry[], run = "") {
   const s: State = initial(events, run);
@@ -252,7 +254,9 @@ export function checkFaults(s: State, c?: Case) {
   if (s.events.some((e) => e.kind === "fault" && e.category === "safety"))
     throw new AdmissionStop(`A safety fault stops the run. ${inspect}`);
   if (c && s.attempts.get(c.id)?.some((a) => a.fault?.category === "unknown"))
-    throw new AdmissionStop(`Unknown fault blocks this case. ${inspect}`);
+    throw new AdmissionStop(
+      `Unknown fault blocks this case. Supply a fault correction with the original case, attempt and independent evidence. ${inspect}`,
+    );
 }
 export function validateSaved(events: Entry[], run: string) {
   const first = events[0];

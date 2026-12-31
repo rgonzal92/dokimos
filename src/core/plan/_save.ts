@@ -8,6 +8,7 @@ import {
   type RouteMapping,
   supportedApi,
 } from "../endpoints.ts";
+import { exactParts } from "../models.ts";
 import {
   answers,
   clean,
@@ -49,6 +50,8 @@ export function blocked(c: Planned) {
   if (c.status === "BLOCKED") return c.reason || "Blocked";
   if (!c.steps.trim() || !c.source.trim() || !c.expected.trim())
     return "Add steps, source and expected result.";
+  if (c.persistence && (!c.persistence_target?.trim() || !c.persistence_value?.trim()))
+    return "Supply the persistence field and expected value.";
   const { api, accessibility } = publicProof(c);
   if (c.api && (!api || !supportedApi(api))) return "Unsupported API proof.";
   if (c.accessibility && !accessibility) return "Unsupported accessibility scope.";
@@ -246,6 +249,29 @@ function settle(plan: Plan, changes: Edits, proof?: Proof, prior?: Set<string>) 
   if (plan.final) defaultUncovered(plan.obligations);
   insist(!decisions.size, "Unknown obligation ID in dispositions.ids.");
 }
+function splitRequest(plan: Plan, parts: string[]) {
+  const row = plan.obligations.find((o) => o.id === "REQ1" && o.origin === "user");
+  if (plan.request_parts && digest(plan.request_parts) === digest(parts)) return;
+  insist(
+    row &&
+      row.text === plan.request &&
+      !plan.cases.length &&
+      !plan.run_ids.length &&
+      !plan.request_parts &&
+      exactParts(plan.request, parts),
+    "Supply distinct, complete request excerpts in order before adding cases.",
+  );
+  plan.request_parts = parts;
+  plan.obligations = plan.obligations.flatMap((o) =>
+    o !== row
+      ? [o]
+      : parts.map((text, i) => ({ ...row, id: `REQ1.${i + 1}`, text, digest: digest(["user", text]) })),
+  );
+  insist(
+    new Set(plan.obligations.map((o) => o.id)).size === plan.obligations.length,
+    "Request ID already used.",
+  );
+}
 export function update(
   original: Plan,
   input: unknown,
@@ -256,6 +282,7 @@ export function update(
   const changes = clean(edit, Array.isArray(input) ? { cases: input, final: true } : input),
     plan = structuredClone(original),
     frameRoutes = opts?.frameRoutes ?? [];
+  if (changes.request_parts) splitRequest(plan, changes.request_parts);
   const rows = new Map(plan.obligations.map((o) => [o.id, o]));
   for (const item of changes.obligations) {
     const mapped = item.page ? canonicalPageRoute(item.page, frameRoutes) : undefined;

@@ -21,7 +21,7 @@ export { checked, confirm, type Merges, type PageDiff, update } from "./_save.ts
 type Choice = {
   mode?: "smoke" | "regression" | "comprehensive";
   size?: number;
-  command?: "test" | "run";
+  command?: Start["command"];
   named?: string[];
   done?: Set<string>;
   link?: string;
@@ -39,7 +39,10 @@ function expectation(plan: Plan, c: Planned): NonNullable<Case["expectation"]> {
   const { expected, source, obligation_ids: obligations } = c;
   if (c.clarification) return { origin: "user", expected, source, obligations };
   const linked = plan.obligations.filter((o) => obligations.includes(o.id));
-  if (expected === plan.request && linked.some((o) => o.origin === "user" && o.text === expected))
+  if (
+    (expected === plan.request || plan.request_parts?.includes(expected)) &&
+    linked.some((o) => o.origin === "user" && o.text === expected)
+  )
     return { origin: "request", expected, source, obligations };
   if (plan.ticket && !plan.pasted && linked.some((o) => o.origin === "jira" && o.text === expected))
     return { origin: "jira", expected, source, obligations };
@@ -117,23 +120,15 @@ function choose(plan: Plan, { mode = "regression", size = 0, named, done, comman
         );
       }
     }
-    return named;
+    return named.slice(0, size || named.length);
   }
-  if (ticketCases) return ticketCases;
+  if (ticketCases) return ticketCases.slice(0, size || ticketCases.length);
   const eligible = plan.cases.filter((c) => !blocked(c));
   const linked = ticketLinks(plan);
   const required = (c: Planned) => Number(c.required || linked(c));
-  const automated = new Set(plan.obligations.filter((o) => o.disposition === "automated").map((o) => o.id));
-  const fullyAutomated = (c: Planned) =>
-    Number(c.obligation_ids.length > 0 && c.obligation_ids.every((id) => automated.has(id)));
   const all = eligible
     .filter((c) => !done?.has(c.id) && (required(c) || c.priority <= lowest[mode]))
-    .sort(
-      (a, b) =>
-        a.priority.localeCompare(b.priority) ||
-        required(b) - required(a) ||
-        fullyAutomated(a) - fullyAutomated(b),
-    );
+    .sort((a, b) => a.priority.localeCompare(b.priority) || required(b) - required(a));
   const limit = size || all.length;
   insist(all.length, "No eligible case remains in this mode.");
   return all.slice(0, limit).map((c) => c.id);
@@ -175,15 +170,16 @@ export function completeSelection(start: ReturnType<typeof prepareSelection>, re
 export function prepareSelection(plan: Plan, opts: Choice) {
   insist(plan.final, "Finalize this plan before starting a run.");
   const selected = choose(plan, opts);
+  const chosen = new Set(selected);
   const cases = plan.cases
-    .filter((c) => opts.command !== "test" || selected.includes(c.id))
-    .map((c) => forRun(plan, c, selected.includes(c.id)));
+    .filter((c) => opts.command !== "test" || chosen.has(c.id))
+    .map((c) => forRun(plan, c, chosen.has(c.id)));
   const claims = opts.command === "test" ? plan.obligations.filter(ticketClaim) : [];
   return {
     kind: "start",
     command: opts.command ?? "run",
     ticket: plan.ticket,
-    ...(plan.request ? { request: plan.request } : {}),
+    ...(plan.request ? { request: plan.request, request_parts: plan.request_parts } : {}),
     selected,
     cases,
     plan_link: opts.link ?? "",
@@ -312,7 +308,7 @@ function proofs(c: Planned) {
       checks.push({
         kind: "blocked",
         label,
-        reason: ` requires ${api.requires}. Only 2xx status checks are supported.`,
+        reason: ` requires ${api.requires}. Only 2xx, 4xx and 5xx status checks are supported.`,
       });
   }
   if (c.accessibility && !accessibility) checks.push({ kind: "blocked", label: "Accessibility [withheld]" });

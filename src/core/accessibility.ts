@@ -3,9 +3,16 @@ import * as v from "valibot";
 import { isPrivate } from "./sanitize.ts";
 
 const known = new Set(axe.getRules().map((rule) => rule.ruleId));
-export const accessibilityRule = v.pipe(
+const accessibilityRule = v.pipe(
   v.string(),
   v.check((id) => known.has(id)),
+);
+export const accessibilityCheck = v.nullish(
+  v.strictObject({
+    region: v.optional(v.string(), ""),
+    frames: v.optional(v.array(v.string()), () => []),
+    required: v.nullish(accessibilityRule),
+  }),
 );
 export const accessibilityRules = ["button-name", "label", "image-alt", "color-contrast"] as const;
 export type AccessibilityCheck = {

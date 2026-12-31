@@ -61,7 +61,7 @@ function recorded(o: Observation) {
 
 function resolve(map: Database, step: JourneyStep) {
   const { route, intent } = step;
-  const anchor = intent ? getLocator(map, pageId(map, route), intent) : undefined;
+  const anchor = intent ? getLocator(map, pageId(map, route), intent, true) : undefined;
   ensure(!intent || (anchor && !isSource(map, anchor) && canRepair(map, anchor)), stale);
   ensure(isDeepStrictEqual(captureStep(step, route, anchor), step), stale);
   return { step, anchor };

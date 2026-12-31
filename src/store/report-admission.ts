@@ -176,7 +176,7 @@ function provenance(start: Start, b: Batch, d: Decision, known: boolean, now: nu
       !start.configured_revision &&
       !start.versions.length &&
       !Object.keys(start.unrecorded).length;
-  } else if ((d.live ?? b.visit?.live)?.release?.[1] === b.revision) b.revision_source = "observed";
+  } else if (d.live?.release?.[1] === b.revision) b.revision_source = "observed";
   else if (start.versions.some((p) => p.revision === b.revision && fresh(p, b, start.started_ms, now)))
     b.revision_source = "history";
   else {
@@ -223,6 +223,7 @@ function basis(s: State, e: Decision, workspace: string) {
 }
 export function supply(run: string, s: State, e: Entry, o: Options, continuing = false) {
   if (e.kind === "batch") {
+    requireAdmission(!e.visit, "Use a goto step to visit the application page.");
     identifier(e.record);
     e.build = (o.build ?? buildHash)();
     e.batch = `b.${o.token?.() ?? randomBytes(6).toString("hex")}.${run}`;
@@ -248,7 +249,6 @@ export function supply(run: string, s: State, e: Entry, o: Options, continuing =
       settings(s, selected(s.start, e.case), d, e),
       "Verify the required shared setting before dependent actions.",
     );
-    requireAdmission(!e.visit, "Use a goto step to visit the application page.");
   }
   return decode(e);
 }

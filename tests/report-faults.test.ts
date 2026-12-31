@@ -483,3 +483,14 @@ test.each([true, false])("a retry supports an opening answer only on the same re
   renameSync(path, `${path}.moved`);
   expect(pending.claim(["check"])).toBe(true);
 });
+
+test("a later independent diagnosis reopens only the original unknown attempt", () => {
+  const t = trial();
+  t.fault("A", "unknown");
+  t.fault("B", "unknown");
+  expect(() => t.append({ ...classification("A", "automation"), independent_evidence: "" })).toThrow();
+  t.append(classification("A", "automation"));
+  expect(() => t.append(decision("B", 2))).toThrow(/Unknown fault/);
+  expect(() => t.append(decision("A", 2))).not.toThrow();
+  expect(() => t.append(classification("A", "independent"))).toThrow();
+});

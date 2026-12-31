@@ -3,6 +3,7 @@ import type { ElementHandle, FrameLocator, Locator, Page } from "playwright-core
 import { captureStep, type JourneyStep, safeLabel } from "../../core/journey.ts";
 import type { Locator as Saved } from "../../core/models.ts";
 import { observedPrefix } from "../../core/operations.ts";
+import type { Observation } from "../../core/report/index.ts";
 import { mask, sourceLocator } from "../../core/sanitize.ts";
 import * as nav from "../../store/navigation.ts";
 import { pageAddress } from "../_capture.ts";
@@ -171,6 +172,13 @@ async function verifies(page: Page, node: ElementHandle, saved: Saved, value?: s
 }
 
 export class Controls {
+  field?: {
+    target?: string;
+    expected?: string;
+    changed?: string;
+    framed?: boolean;
+    save: (result: NonNullable<Observation["field"]>, url: string) => void;
+  };
   readonly #page: Page;
   readonly #refs: Refs;
   readonly #db: Database;

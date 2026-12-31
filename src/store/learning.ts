@@ -1,6 +1,13 @@
 import type { Database } from "better-sqlite3";
 import { reviewedConfig, workspaceConfig } from "../core/config.ts";
-import { activity, batchRun, type Decision, decode, type Observation } from "../core/report/index.ts";
+import {
+  activity,
+  batchRun,
+  type Decision,
+  decode,
+  hasCounts,
+  type Observation,
+} from "../core/report/index.ts";
 import { evidenceText, isPrivate } from "../core/sanitize.ts";
 import { write } from "./db.ts";
 import { factScope, memoryScope, queryFacts, safeSummary, saveFact } from "./facts.ts";
@@ -20,7 +27,7 @@ export function learn(
   return write(
     db,
     () => {
-      const { row, o, route, context } = proof(db, run, batch, scope);
+      const { row, o, route, context } = proof(db, run, batch, scope, "id" in change);
       if ("id" in change) {
         const result = db
           .prepare(
@@ -72,11 +79,18 @@ function eventFor(db: Database, run: string, batch: string) {
     throw new Error("Use a recent clean browser observation in this scope.");
   return { row, o };
 }
-function proof(db: Database, run: string, batch: string, scope: ReturnType<typeof factScope>) {
+function proof(
+  db: Database,
+  run: string,
+  batch: string,
+  scope: ReturnType<typeof factScope>,
+  correction = false,
+) {
   const { row, o } = eventFor(db, run, batch);
   const context = memoryScope(scope.context, o.frame_key);
   if (
-    !clean(o) ||
+    o.field ||
+    !clean(o, correction) ||
     !o.route ||
     o.memory_scope !== context ||
     o.began.binding.revision !== scope.build ||
@@ -89,12 +103,21 @@ function proof(db: Database, run: string, batch: string, scope: ReturnType<typeo
 }
 
 type Live = NonNullable<Decision["live"]>;
-function clean(o: Observation) {
-  return o.live_checked && !o.error && !o.image_gap && o.counts && !o.ownership && !activity(o).length;
+function clean(o: Observation, correction = false) {
+  if (!o.live_checked || o.image_gap || !o.counts || o.ownership || activity(o).length) return false;
+  if (!o.error) return o.completed === o.began.ops.length;
+  return (
+    correction &&
+    o.error === "check_failed" &&
+    hasCounts(o) &&
+    o.began.ops.join() === "check" &&
+    o.completed === 0
+  );
 }
 export function captureScope(workspace: string, live: Live, o: Observation) {
   if (
     live.prepare ||
+    o.began.ops.some((op) => op === "goto" || op === "reload") ||
     Boolean(live.frame_origin) !== Boolean(o.frame_key) ||
     !(clean(o) || (o.error === "check_failed" && o.live_checked && o.counts)) ||
     o.route !== live.route ||
@@ -130,7 +153,7 @@ export function rememberLocations(db: Database, live: Live, o: Observation, even
     memory_scope: context,
     began: { binding: b },
   } = o;
-  if (!context || !clean(o) || !(live.flags.length || live.settings.length)) return;
+  if (!context || o.field || !clean(o) || !(live.flags.length || live.settings.length)) return;
   try {
     write(
       db,

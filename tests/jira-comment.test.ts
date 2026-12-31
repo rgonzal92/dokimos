@@ -74,7 +74,7 @@ function makeCase(id: string, route: string, overrides: Record<string, unknown> 
   return {
     id,
     intent: "CHECK BEHAVIOR",
-    criteria: [`Verify ${id}`],
+    criteria: [`Expected on ${route}`],
     pages: [route],
     prerequisites: ["SupportAgent"],
     ...overrides,
@@ -161,10 +161,10 @@ function runAttempt(
 test("report.md, jira-comment.md, and summary-only share reconciled counts without double-counting retries", async () => {
   const ctx = setup();
   const cases = [
-    makeCase("C1", "/tickets/new", { intent: "VERIFY FIX" }),
-    makeCase("C2", "/tickets/:id", { intent: "VERIFY FIX" }),
-    makeCase("C3", "/dashboard/queue"),
-    makeCase("C4", "/rules/automation", { intent: "VERIFY FIX" }),
+    makeCase("C1", "/tickets/new", { criteria: ["Priority shows Critical"], intent: "VERIFY FIX" }),
+    makeCase("C2", "/tickets/:id", { criteria: ["Legacy selection shows Critical"], intent: "VERIFY FIX" }),
+    makeCase("C3", "/dashboard/queue", { criteria: ["Queue filter matches Urgent records"] }),
+    makeCase("C4", "/rules/automation", { criteria: ["Dropdown shows Critical"], intent: "VERIFY FIX" }),
     makeCase("C5", "/admin/sla", { prerequisites: ["Admin role"] }),
   ];
   startRun(

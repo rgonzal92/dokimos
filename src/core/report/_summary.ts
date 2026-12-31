@@ -93,6 +93,14 @@ export function applicationRevision(b: Batch) {
 export function blockerReason({ c, attempts, missingImage }: CaseResult) {
   const a = attempts.at(-1);
   if (!a) return "No attempt recorded.";
+  if (a.fault?.category === "unknown")
+    return (
+      "Unknown fault. Reclassify case " +
+      c.id +
+      " attempt " +
+      a.decision.attempt +
+      " with independent evidence."
+    );
   const claim = a.claims.at(-1);
   if (claim && claim.binding.batch !== a.proof.at(-1)?.began.binding.batch)
     return "Interrupted record. Never replay.";

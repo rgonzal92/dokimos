@@ -134,6 +134,9 @@ function show(plan: Plan, context?: Awaited<ReturnType<typeof gather>>, brief = 
     throw saved(plan.plan_id, "Could not format the reply.");
   }
 }
+function receipt(plan: Plan) {
+  return `${publish(plan)}\n${identity(plan)}`;
+}
 function fresh(target: string) {
   const slug = target
     .replace(/[^\w]+/g, "-")
@@ -282,7 +285,7 @@ function options(args: string[]) {
   check(!runs.length || v["next-batch"]);
   check(!v.run || !runs.includes(v.run), "Use a different run name from each --prior-runs reference.");
   check(mode === "smoke" || mode === "regression" || mode === "comprehensive");
-  check(command === "test" || command === "run");
+  check(command === "test" || command === "run" || command === "bug-hunt");
   return {
     run: v.run,
     runs,
@@ -342,7 +345,7 @@ function start(db: Database, plan: Plan, args: string[], services: Services) {
       cases: compactCases(cases),
       jira_notice: jiraNotice(evidence, draft, plan),
     };
-    return [show(linked), ...Object.values(context.versions?.notes ?? {}), fenceJson(reply)].join("\n");
+    return [receipt(linked), ...Object.values(context.versions?.notes ?? {}), fenceJson(reply)].join("\n");
   } catch {
     throw new Error(
       `Run ${run} already started. Could not confirm the plan copy or reply. Check report ${run}. Do not restart. Republish with plans ${plan.plan_id}.`,
@@ -391,7 +394,7 @@ function editReply(base: string, merges: Merges, warnings: string[], pageDiffs: 
   if (merges.length) {
     const merged = merges.slice(0, 30);
     parts.push(
-      `Read the current Markdown above for surviving IDs and links.\n${fenceJson({ merged, omitted: merges.length - merged.length })}`,
+      `Read the current Markdown file for surviving IDs and links.\n${fenceJson({ merged, omitted: merges.length - merged.length })}`,
     );
   }
   return parts.join("\n");
@@ -424,7 +427,7 @@ function existing(db: Database, [op, ...args]: string[], services: Services) {
       ? update(plan, data, proof, merges, saveOpts)
       : confirm(plan, data, merges, proof, saveOpts);
   savePlan(db, edited, plan);
-  return editReply(show(edited), merges, warnings, pageDiffs);
+  return editReply(receipt(edited), merges, warnings, pageDiffs);
 }
 export async function plans(cmd: string, args: string[], services: Services = {}) {
   if (cmd === "context") return create(args, true, services);

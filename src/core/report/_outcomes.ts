@@ -151,7 +151,7 @@ function linked(r: Rollout, c: Case, fix: string) {
     r.components.some((p) => p.component === name && (p.correction === fix || p.links.includes(fix))),
   );
 }
-export function scope(c: Case, { decision: d, proof }: Attempt) {
+export function scope(c: Case, { decision: d, proof }: Attempt, strict = true) {
   const measured = proof.filter((o) => o.began.binding.stability).map((o) => o.began.ops);
   const { general: g, live: l } = d;
   return [
@@ -162,11 +162,32 @@ export function scope(c: Case, { decision: d, proof }: Attempt) {
     g && [g.application, g.role, g.prerequisites],
     l && [l.account, l.context, l.role, l.identity, l.state, l.flags, l.settings, l.comparison],
     ...(measured.length ? [{ stability: measured }] : []),
+    ...(strict
+      ? [
+          [
+            l?.frame_origin || "",
+            [...new Set(proof.map((o) => o.frame_key).filter(Boolean))].sort(),
+            !!c.persistence,
+            c.persistence_target,
+            c.persistence_value,
+            !!c.visual,
+            c.expected_http,
+            c.expected_http_method,
+            c.expected_http_path,
+          ],
+        ]
+      : []),
   ];
 }
-function identity(c: Case, a: Attempt) {
+export function uncertainFrame(a: Attempt) {
+  return (
+    !!a.decision.live?.frame_origin &&
+    (!a.proof.length || a.proof.some((o) => !o.frame_key || o.frame_key !== a.proof[0]?.frame_key))
+  );
+}
+function identity(c: Case, a: Attempt, strict = true) {
   const { expected, source, conditions, checkpoint } = a.decision;
-  return [expected, source, conditions, checkpoint, scope(c, a)];
+  return [expected, source, conditions, checkpoint, scope(c, a, strict)];
 }
 function fixed(s: State, c: Case, old: Attempt, now: Attempt) {
   const failed = old.proof.at(-1)?.began,
@@ -182,7 +203,9 @@ function fixed(s: State, c: Case, old: Attempt, now: Attempt) {
     before.revision_source === "unknown"
   )
     return false;
-  if (!isDeepStrictEqual(identity(c, old), identity(c, now))) return false;
+  const strict = !!s.start.evidence_version;
+  if (strict && (uncertainFrame(old) || uncertainFrame(now))) return false;
+  if (!isDeepStrictEqual(identity(c, old, strict), identity(c, now, strict))) return false;
   const release = s.deployments[now.epoch - 1];
   if (release)
     return (

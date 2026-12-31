@@ -121,6 +121,24 @@ records and saves a private SQLite backup such as `ledger.db.v6.backup`.
 Keep a matching copy of the rest of the workspace, including evidence images.
 Use `fact list --history` only for manual review of unverified workspace notes.
 Earlier unbound facts cannot become automatic guidance.
+A newly reviewed revision with the same verified identity can replace the
+browser cache. Other identities cannot take it over. Context limits scoped
+finding history to matching evidence. Review the ledger directly for history.
+
+### Compatibility and verification
+
+Use `plans --help`, `report --help` or `fact --help` for examples.
+The redundant `run-tests --runner node`, `records --cleanup` and manual
+`fact save --route` forms are deprecated. Omit the runner, use recorded
+browser deletion receipts for cleanup and use `fact save --batch` to learn.
+Manual notes remain available through `fact list --history`.
+
+A verified fix needs the original expectation and authority. If only wording
+or citation changed, the user can compare both batches and personally add
+the printed digest to `~/.local/share/dokimos/requirements.allow` (owner
+only, mode 0600). Each digest covers one workspace, finding and pair of
+evidence records. It grants no action permission. Keep genuine requirement
+changes open for separate disposition. Never let the agent edit this file.
 
 ## Check page stability
 
@@ -145,6 +163,9 @@ before enabling it in an authorized test environment.
   and configuration. Set `policy.environment` to `isolated` for disposable
   systems, `read_only` for a server-enforced read-only account with visible
   account and role markers, or `live` for specifically approved effects.
+  In `live`, reviewed `allow_writes` grants cover listed routine effects with
+  verified account, role, scope and state. Shared changes, dialog answers,
+  sends and non-owned deletion require separate approval.
   Run `trust` after reviewing changes. Use `scope` as the exact marker key
   for `policy.scope`. Only isolated workspaces support mutating test runs.
 - **Keep local files private**: `.dokimos/` stores plans, reports and full-page

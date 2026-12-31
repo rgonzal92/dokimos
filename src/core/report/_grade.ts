@@ -217,8 +217,42 @@ function modified(c: Case, o: Observation) {
     )
   );
 }
-function persisted(c: Case, proof: Observation[], a: Assessment) {
+function verifiedField(c: Case, proof: Observation[], a: Assessment) {
+  const last = proof.at(-1);
+  const i = proof.findLastIndex((o) => o.began.ops.some((op) => op === "fill" || op === "select"));
+  const edit = proof[i];
+  if (
+    !edit ||
+    !last ||
+    !edit.route ||
+    edit.error ||
+    edit.field?.phase !== "changed" ||
+    edit.began.ops.length !== 1 ||
+    last.field?.key !== edit.field.key ||
+    last.route !== edit.route ||
+    last.began.ops.length !== 1 ||
+    last.began.ops[0] !== "check" ||
+    !sameTarget(edit.began.binding, last.began.binding)
+  )
+    return false;
+  if (c.pages.length && !c.pages.some((p) => pageRoute(p) === pageRoute(edit.route ?? ""))) return false;
+  if (edit.route.split("/").includes(":id") && (!edit.record_match || !last.record_match)) return false;
+  if ((edit.began.binding.frame && !edit.frame_key) || edit.frame_key !== last.frame_key) return false;
+  const reopened = proof.slice(i + 1, -1).findLast((o) => !read(o));
+  if (
+    !reopened ||
+    reopened.error ||
+    reopened.route !== edit.route ||
+    !["goto", "reload"].includes(reopened.began.ops.join())
+  )
+    return false;
+  return a.conclusion === "contradiction"
+    ? last.error === "check_failed" && last.field.phase === "different"
+    : !last.error && last.field.phase === "match";
+}
+function persisted(c: Case, proof: Observation[], a: Assessment, strict: boolean) {
   if (!c.persistence) return true;
+  if (strict) return verifiedField(c, proof, a);
   const changed = proof.findIndex((o) => modified(c, o));
   const last = proof.at(-1);
   if (changed < 0 || !last || !read(last) || !checked(last)) return false;
@@ -295,7 +329,7 @@ function assess(s: State, c: Case, attempt: Attempt): Verdict {
     !imageDigest(last) ||
     a.batch !== last.began.binding.batch ||
     !decisive(c, d, proof, a) ||
-    !persisted(c, proof, a) ||
+    !persisted(c, proof, a, !!s.start.evidence_version) ||
     !expectedHttpVerified(c, proof, a) ||
     !supported(c, d, a, proof) ||
     !independent(d, proof, a) ||

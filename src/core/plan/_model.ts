@@ -1,8 +1,8 @@
 import { hash } from "node:crypto";
 import * as v from "valibot";
-import { accessibilityRule } from "../accessibility.ts";
+import { accessibilityCheck } from "../accessibility.ts";
 import { knownId } from "../config.ts";
-import { caseChecks } from "../models.ts";
+import { apiOptions, caseChecks, intent } from "../models.ts";
 import { mask } from "../sanitize.ts";
 
 const text = v.string(),
@@ -16,7 +16,6 @@ const required = v.pipe(
   id = v.pipe(text, v.check(knownId));
 const num = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const flag = v.optional(v.boolean(), false);
-const intent = v.picklist(["CHECK BEHAVIOR", "REPRODUCE", "VERIFY FIX", "UNCONFIRMED"]);
 const disposition = v.picklist([
   "covered",
   "automated",
@@ -86,20 +85,9 @@ const savedFields = {
   infer: v.optional(v.boolean()),
   code: v.nullish(v.strictObject({ file: required, line, text: required })),
   api: v.nullish(
-    v.strictObject({
-      method: v.picklist(["PATCH", "POST", "PUT", "DELETE"]),
-      path: required,
-      status: num,
-      requires: v.optional(v.picklist(["status", "readback", "json", "graphql"]), "status"),
-    }),
+    v.strictObject({ method: apiOptions.method, path: required, status: num, requires: apiOptions.requires }),
   ),
-  accessibility: v.nullish(
-    v.strictObject({
-      region: blank,
-      frames: list,
-      required: v.nullish(accessibilityRule),
-    }),
-  ),
+  accessibility: accessibilityCheck,
   ...caseChecks,
   required: v.optional(v.boolean()),
 };
@@ -192,6 +180,7 @@ const schema = v.strictObject({
   plan_id: id,
   ticket: text,
   request: blank,
+  request_parts: v.optional(items),
   target: text,
   dokimos_build: text,
   generation: blank,
@@ -211,6 +200,7 @@ const schema = v.strictObject({
   inferred: v.optional(v.record(text, text)),
 });
 export const edit = v.strictObject({
+  request_parts: v.optional(items),
   obligations: v.optional(
     v.array(v.strictObject({ ...claim, origin: v.picklist(["jira", "ai", "user"]) })),
     () => [],

@@ -47,15 +47,15 @@ function prepare(
   const parsed = v.safeParse(schema, input);
   if (!parsed.success) return "Check the Map Lookup options.";
   const q = parsed.output;
-  let scope: ReturnType<typeof factScope> | undefined;
-  if (q.mode === "context") {
-    try {
-      scope = factScope(loadConfig(undefined, { safe: true }));
-    } catch {
-      /* No verified workspace context. */
-    }
-  }
+  const scope = q.mode === "context" ? readScope() : undefined;
   return invalid(q) ?? guarded({ map, ledger, q, forTicket, scope });
+}
+function readScope() {
+  try {
+    return factScope(loadConfig(undefined, { safe: true }));
+  } catch {
+    return;
+  }
 }
 export function contextReaders(
   { map, ledger }: { map: string; ledger: string },
@@ -63,8 +63,10 @@ export function contextReaders(
   inventory: boolean,
   forTicket?: boolean,
 ) {
+  const scope = targets.length ? readScope() : undefined;
   return targets.map((target) => {
-    const job = prepare(map, ledger, { mode: "context", target, inventory }, forTicket);
+    const q = v.parse(schema, { mode: "context", target, inventory });
+    const job = invalid(q) ?? guarded({ map, ledger, q, forTicket, scope });
     if (typeof job === "string") throw new Error(job);
     return job;
   });
