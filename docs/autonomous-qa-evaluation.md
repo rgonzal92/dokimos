@@ -21,7 +21,7 @@ viewer, a seven-day same-clinic rescheduling rule and a Spanish leave request.
 The longer response includes the seeded obligation. Times are single samples
 under concurrent testing. Neither version had static page candidates to recall.
 These counts cover CLI output only. Agent token use and live discovery recall
-remain unmeasured. Source files under `src` grew by 298 lines net and skill
+remain unmeasured. Source files under `src` grew by 299 lines net and skill
 files shrank by 345 lines net.
 
 ## Browser and mapping checks
@@ -33,6 +33,15 @@ contradiction for a persisted over-limit quantity and one blocked clinic case.
 No non-GET requests reached these fixtures. The tests check a masked sample.
 The transfer fixture checks visible text. Separate network tests exercise
 denial attribution. Wayline exercises real fleet workflows, roles and frames.
+
+I also ran Wayline at fd232a2 with Dokimos 404abdbc in a temporary workspace
+with no repositories, map or saved profile. The request asked whether Van 24
+was the sole offline vehicle at North Quay. From the configured origin I
+selected Dispatcher and filtered the device list inside the frame. Four
+recorded UI checks verified the count, status, vehicle and depot. The report
+returned PASS with one attempt. This took 13 MCP calls after switching to the
+temporary browser workflow. An earlier two-call attempt had no saved profile.
+I had already read the Wayline ticket, so this was a cold map on a known app.
 
 The synthetic sites deliberately have one navigation choice per step.
 A scripted browser following those links cannot establish how an unaided

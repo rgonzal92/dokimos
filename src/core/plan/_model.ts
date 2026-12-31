@@ -59,7 +59,8 @@ const obligation = v.strictObject({
   parent: blank,
   manual_partial: v.optional(v.literal(true)),
 });
-const fields = {
+// Keep historical field order for saved case digests.
+const savedFields = {
   id,
   obligation_ids: list,
   status: v.picklist(["PLANNED", "UNCONFIRMED", "BLOCKED"]),
@@ -76,10 +77,13 @@ const fields = {
   protected: flag,
   visual: v.optional(v.boolean()),
   transition: flag,
+  retain_screen: v.optional(v.boolean()),
   shared: list,
   dependencies: list,
   fix_components: list,
   intent_basis: blank,
+  infer: v.optional(v.boolean()),
+  code: v.nullish(v.strictObject({ file: required, line, text: required })),
   api: v.nullish(
     v.strictObject({
       method: v.picklist(["PATCH", "POST", "PUT", "DELETE"]),
@@ -103,12 +107,9 @@ const fields = {
   expected_http_path: v.optional(v.pipe(text, v.regex(/^\/[^?#\s]*$/))),
   required: v.optional(v.boolean()),
 };
+const { retain_screen, infer, code, ...fields } = savedFields;
 const planned = v.strictObject({
-  // Historical saved plans only.
-  retain_screen: v.optional(v.boolean()),
-  infer: v.optional(v.boolean()),
-  code: v.nullish(v.strictObject({ file: required, line, text: required })),
-  ...fields,
+  ...savedFields,
   rule_confirmed: v.optional(v.boolean()),
   clarification: v.optional(v.literal(true)),
   requested: flag,
