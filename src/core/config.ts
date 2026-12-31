@@ -193,6 +193,7 @@ export function pageLabel(value: string) {
     printable(value) &&
     value.trim() === value &&
     !/[<>\r\n]/.test(value) &&
+    !/\S+@\S+/.test(value) &&
     value.length <= 80 &&
     mask(value) === value
   );
