@@ -10,7 +10,7 @@ const pages = ["/items"];
 const live = {
   route: "/items",
   account: ["#account", "Sandbox"],
-  agency: ["#agency", "South"],
+  context: { scope: ["#agency", "South"] },
   role: ["#role", "Manager"],
   ready: ["h1", "Items"],
 };

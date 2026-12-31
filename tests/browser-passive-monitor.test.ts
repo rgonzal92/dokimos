@@ -550,7 +550,7 @@ test.each([true, false])("binds an opaque API path after admission traffic, same
 test.each([
   ["fetch('/api/orders/17',{method:'PATCH'})", 200],
   ["fetch('/api/orders/17',{method:'PATCH'});fetch('/api/orders/17',{method:'PATCH'})", "ambiguous"],
-  ["fetch('/api/orders/17?detail=1',{method:'PATCH'})", "unattributed"],
+  ["fetch('/api/orders/17?detail=1',{method:'PATCH'})", 200],
   ["fetch('/api/orders/19',{method:'PATCH'})", "incomplete"],
   ["setTimeout(()=>fetch('/api/orders/17',{method:'PATCH'}),150)", 200],
 ] as const)("attribute only one completed fetch following a trusted click (%s)", async (script, expected) => {

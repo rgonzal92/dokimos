@@ -320,7 +320,7 @@ test("continuing an intermittent check rechecks missing proof before issuing the
     checkpoint: "Items visible",
     live: {
       account: ["#account", "Someone"],
-      agency: ["#agency", "Agency"],
+      context: { scope: ["#agency", "Agency"] },
       role: ["#role", "Viewer"],
       ready: ["h1", "Items"],
       route: "/items",

@@ -158,7 +158,7 @@ test.each([
 
 const markers = {
   account: ["#who", "Viewer"],
-  agency: ["#agency", "Sample"],
+  context: { scope: ["#agency", "Sample"] },
   role: ["#role", "Viewer"],
   route: "/items",
   ready: ["h1", "Items"],
@@ -196,7 +196,7 @@ const api = { method: "POST", path: "/api/items", status: 200 };
 test.each([
   { last: { blocked: true }, hint: /blocked/ },
   { last: { api: { ...api, requires: "json" } }, hint: /API Gap/ },
-  { last: { api: { ...api, status: 404 } }, hint: /API Gap/ },
+  { last: { api: { ...api, status: 404, requires: "readback" } }, hint: /API Gap/ },
 ])("a hunt refuses the entire group before an ineligible $last", ({ last, hint }) => {
   for (const criteria of [
     [rule.expected, "Details"],

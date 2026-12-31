@@ -88,7 +88,6 @@ function prerequisites(live: Live) {
   const markers = [
     live.account,
     live.role,
-    ...(live.agency ? [live.agency] : []),
     ...Object.values(live.context ?? {}),
     live.ready,
     ...live.flags,

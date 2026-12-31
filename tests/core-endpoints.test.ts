@@ -1,12 +1,13 @@
 import { expect, test } from "vitest";
 import {
+  bindApiPath,
   declaredPageRoute,
   matches,
   matchesCasePage,
   normalizeRoute,
   pageRoute,
-  recordId,
   sameAddress,
+  supportedApi,
   unfilled,
   urlPath,
 } from "../src/core/endpoints.ts";
@@ -20,13 +21,24 @@ test("only unrestricted parameters share a declared Page, including the Page in 
   const uuid = "4fcd2d11-a9c1-4444-a75a-88407421fa0f";
   for (const id of ["42", uuid]) {
     expect(normalizeRoute(`https://example.test//orders/${id}/?a=3#tabs`)).toBe("/orders/:id#tabs");
-    expect(recordId("/orders/:id", `/orders/${id}`)).toBe(id);
+    expect(bindApiPath("/orders/:id", `/orders/${id}`, "/:id")).toBe(`/${id}`);
   }
   expect(normalizeRoute("/orders/:order")).toBe("/orders/:id");
   expect(normalizeRoute("/orders/abc/")).toBe("/orders/abc");
-  expect(recordId("/orders/:id", "/people/12")).toBe("");
-  expect(recordId("/orders/:id", "/orders/name")).toBe("name");
-  expect(recordId("/:id/:id", "/2/3")).toBe("");
+  expect(bindApiPath("/orders/:id", "/people/12", "/:id")).toBeUndefined();
+  expect(bindApiPath("/:id/:id", "/2/3", "/:id")).toBeUndefined();
+  expect(
+    bindApiPath("/shops/:shop/orders/:order", "/shops/blue-door/orders/ord_42", "/v2/:shop/orders/:order"),
+  ).toBe("/v2/blue-door/orders/ord_42");
+  for (const status of [401, 403, 422, 503])
+    expect(
+      supportedApi({
+        method: "POST",
+        status,
+        path: "https://api.example.test/v1.2/:shop/orders/:id",
+        requires: "status",
+      }),
+    ).toBe(true);
 });
 
 test.each([

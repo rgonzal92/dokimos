@@ -57,9 +57,6 @@ function ensure(
 ): asserts valid {
   if (!valid) throw new ApprovalError(message);
 }
-function liveContext(live: Pick<Live, "agency" | "context">): Marker[] {
-  return [...(live.agency ? [live.agency] : []), ...Object.values(live.context ?? {})];
-}
 async function verify(
   root: Locator,
   markers: Marker[],
@@ -174,13 +171,13 @@ export class DispatchGuard {
     ensure(p.batch === cmd.run_id && !cmd.burst && cmd.steps.length === 1 && step?.op === "click");
     ensure(
       step.scope === row &&
-        step.target === `role:button:${c.button}` &&
+        step.target === `role:${c.control_role ?? "button"}:${c.button}` &&
         !step.save_as &&
         cmd.snapshot_id === p.snapshot_id,
     );
     ensure(this.#route() === live.route && authority.appliesTo(this.#page.url()));
     const body = this.#page.locator("body");
-    await verify(body, [live.account, live.role, ...liveContext(live)]);
+    await verify(body, [live.account, live.role, ...Object.values(live.context ?? {})]);
     const frame = p.frame ? await this.#view.frame(p.frame) : body;
     ensure(!!live.frame_origin === !!p.frame && (!p.frame || /^s\d+:f\d+$/.test(p.frame)));
     await verifyOrigin(frame, live.frame_origin);
@@ -191,7 +188,8 @@ export class DispatchGuard {
     if (after && c.shared) change.observedVersion = await readSharedVersion(root, c.shared);
     await verify(root, authority.markers(p, after, change.observedVersion), { row: true });
     if (!after) {
-      ensure((await this.#view.inspect(step)).name === c.button);
+      const control = await this.#view.inspect(step);
+      ensure(control.name === c.button && control.role === (c.control_role ?? "button"));
       sameGrants(change);
     }
   }
@@ -210,7 +208,6 @@ export class DispatchGuard {
       ensure(step && new URL(this.#page.url()).pathname === b.navigation.path);
       const info = await this.#view.inspect(step);
       ensure(info.main && `role:${info.role}:${info.name}` === b.navigation.target);
-      ensure(await this.#view.nonWriting(step), "Use a single verified navigation outside a form.");
     }
     if (d.live && !binding.change) await this.#bound(cmd, binding, admission ? "admit" : "dispatch");
   }
@@ -221,7 +218,7 @@ export class DispatchGuard {
     const live = d.live;
     ensure(live && live.route === this.#route());
     const body = this.#page.locator("body");
-    await verify(body, [live.account, live.role, ...liveContext(live)], { session: binding });
+    await verify(body, [live.account, live.role, ...Object.values(live.context ?? {})], { session: binding });
     ensure(cmd.steps.every((s) => !s.save_as && (s.scope ?? "") === (b.row || b.frame)));
     const frame = b.frame ? await this.#view.frame(b.frame) : body;
     await verifyOrigin(frame, live.frame_origin);

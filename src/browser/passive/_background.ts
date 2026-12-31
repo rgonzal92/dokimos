@@ -2,7 +2,7 @@ import { hash } from "node:crypto";
 import { matchesGlob } from "node:path";
 import type { Frame, Page, Request, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
-import { matchesRoute, pageRoute, passiveApiPath, recordId } from "../../core/endpoints.ts";
+import { bindApiPath, matchesRoute, pageRoute, passiveApiPath } from "../../core/endpoints.ts";
 import { bounded, type clock } from "../_timeout.ts";
 import type { PointerGate } from "../types.ts";
 import { evaluate, observe, world } from "./_observe.ts";
@@ -140,8 +140,13 @@ export function restriction(check: ApiCheck) {
     return "Independent API reads are disabled. The saved value remains unverified.";
   if (check.requires === "json" || check.requires === "graphql")
     return "Body values require a separate check. Only HTTP status can be verified here.";
-  if (!Number.isSafeInteger(check.status) || check.status < 200 || check.status >= 300)
-    return "Only a successful HTTP status can earn credit.";
+  if (
+    !Number.isSafeInteger(check.status) ||
+    check.status < 200 ||
+    (check.status >= 300 && check.status < 400) ||
+    check.status > 599
+  )
+    return "Use a 2xx, 4xx or 5xx status.";
   if (
     !["PATCH", "POST", "PUT", "DELETE"].includes(check.method) ||
     (check.requires && check.requires !== "status")
@@ -150,15 +155,16 @@ export function restriction(check: ApiCheck) {
 }
 function target(cfg: Config, url: string, path: string, selected?: string) {
   if (!allowed(cfg.app, url, true) || signInUrl(cfg.app, url)) return;
-  if (selected !== undefined && !matchesRoute(pageRoute(selected), new URL(url).pathname)) return;
-  if (!passiveApiPath(path) || signInUrl(cfg.app, new URL(path, url).href)) return;
-  if (selected !== undefined && path.includes(":id")) {
-    const id = recordId(pageRoute(selected), new URL(url).pathname);
-    if (!id) return;
-    path = path.replace(":id", id);
-    if (signInUrl(cfg.app, new URL(path, url).href)) return;
+  if (!passiveApiPath(path)) return;
+  const endpoint = new URL(path, url);
+  if (!allowed(cfg.app, endpoint.href)) return;
+  if (selected !== undefined) {
+    const bound = bindApiPath(pageRoute(selected), new URL(url).pathname, endpoint.pathname);
+    if (!bound) return;
+    endpoint.pathname = bound;
   }
-  if (!cfg.app.graphql_paths.includes(path)) return new URL(path, url);
+  if (!signInUrl(cfg.app, endpoint.href) && !cfg.app.graphql_paths.includes(endpoint.pathname))
+    return endpoint;
 }
 
 export class LiveRequests {
@@ -277,8 +283,7 @@ class ApiTraffic {
       return { gap: "incomplete" };
     if (req.redirectedFrom() || req.redirectedTo() || (status >= 300 && status < 400))
       return { gap: "redirect" };
-    if (!attributed || req.frame() !== page.mainFrame() || req.url() !== this.#url.href)
-      return { gap: "unattributed" };
+    if (!attributed || req.frame() !== page.mainFrame()) return { gap: "unattributed" };
     return { status };
   }
 }

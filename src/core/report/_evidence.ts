@@ -46,7 +46,7 @@ export function checkCase({ blocked, api }: Case, d: Decision) {
   if (api)
     requireAdmission(
       supportedApi(api),
-      "API Gap. Only a 2xx status can be checked. Body values and independent reads remain unverified.",
+      "API Gap. Use a 2xx, 4xx or 5xx status. Body values and independent reads remain unverified.",
     );
 }
 

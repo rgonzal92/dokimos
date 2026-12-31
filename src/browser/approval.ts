@@ -21,6 +21,7 @@ type Change = {
   record: string;
   effects: Effect[];
   button: string;
+  control_role?: string;
   after: string;
   cleanup: "restore" | "none" | "manual";
   restore?: string;
@@ -38,7 +39,6 @@ export type Preparation = {
   live: {
     route: string;
     account: Marker;
-    agency?: Marker;
     context?: Record<string, Marker>;
     role: Marker;
     ready: Marker;
@@ -57,11 +57,6 @@ type Prior = {
   verified: boolean;
   observedVersion?: string;
 };
-function liveScope(live: Pick<Preparation["live"], "agency" | "context">) {
-  if (live.context?.scope) return live.context.scope[1];
-  const markers = Object.values(live.context ?? {});
-  return live.agency?.[1] ?? (markers.length === 1 ? markers[0]?.[1] : "") ?? "";
-}
 function reverse(prior: Preparation, current: Preparation, observedVersion?: string) {
   const { prepare: a, ...before } = prior.live;
   const { prepare: b, ...now } = current.live;
@@ -154,7 +149,11 @@ function policyAllows(
   if (cfg.browser.shared || c.shared) return false;
   const { allow_writes: writes, scope, role } = cfg.policy;
   if (!writes.length) return false;
-  if (scope && scope !== liveScope(live)) return false;
+  const markers = Object.values(live.context ?? {});
+  if (scope && scope !== (live.context?.scope ?? (markers.length === 1 ? markers[0] : undefined))?.[1])
+    return false;
+  for (const [name, marker] of Object.entries(cfg.start_check?.context_markers ?? {}))
+    if (!isDeepStrictEqual(live.context?.[name], marker)) return false;
   if (role && role !== live.role[1]) return false;
   const permitted =
     effect === "delete"
@@ -219,8 +218,7 @@ export class Approvals {
       const { identity, prepare: before } = target.live;
       if (
         target.record !== p.record &&
-        (identity[1] !== p.live.identity[1] ||
-          !isDeepStrictEqual([target.live.agency, target.live.context], [p.live.agency, p.live.context]))
+        (identity[1] !== p.live.identity[1] || !isDeepStrictEqual(target.live.context, p.live.context))
       )
         continue;
       if (!verified) throw new ApprovalError("Uncertain preparation. Never replay.");

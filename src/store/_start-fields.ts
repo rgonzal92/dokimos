@@ -5,7 +5,7 @@ type Config = ReturnType<typeof loadConfig>;
 type Wanted = NonNullable<ReturnType<typeof validateStart>["start_check"]>;
 
 export function startFields({ start_check }: Config, wanted: Wanted = {}) {
-  const builtin = (["account", "role", "agency"] as const).flatMap((name) => {
+  const builtin = (["account", "role"] as const).flatMap((name) => {
     const marker = start_check?.[name],
       label = name === "account" ? undefined : wanted[name];
     ensure(
@@ -31,4 +31,19 @@ export function startFields({ start_check }: Config, wanted: Wanted = {}) {
       marker: [marker[0], overrides[name] ?? marker[1]] as [string, string],
     })),
   ];
+}
+
+export function historicalMarkers(key: string, value: unknown) {
+  if (
+    (key !== "live" && key !== "start_check") ||
+    !value ||
+    typeof value !== "object" ||
+    !("agency" in value)
+  )
+    return value;
+  const { agency, ...rest } = value;
+  const field = key === "live" ? "context" : "context_markers";
+  const markers = Reflect.get(rest, field) ?? {};
+  ensure(!Object.hasOwn(markers, "scope"), "Conflicting historical context markers. Preserve the journal.");
+  return { ...rest, [field]: { ...markers, scope: agency } };
 }

@@ -244,7 +244,7 @@ test("isProductionUrl and publicApi handle non-prod production-domain names and 
   expect(publicApi({ method: "POST", path: "/api/v1/orders/:id", status: 201, requires: "status" })).toBe(
     true,
   );
-  expect(publicApi({ method: "POST", path: "/orders/12345", status: 200, requires: "status" })).toBe(false);
+  expect(publicApi({ method: "POST", path: "/orders/12345", status: 200, requires: "status" })).toBe(true);
 });
 
 test("[policy] supports explicit scope and role constraints", () => {

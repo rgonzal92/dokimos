@@ -12,6 +12,7 @@ const settings = `[start_check]
 path="/home"
 account=["[data-testid=\\"account\\"]","Sandbox"]
 role=["#role","Viewer"]
+[start_check.context_markers]
 agency=[".agency","North"]
 `;
 const bar = (role = "Viewer", agency = "North") =>
@@ -194,7 +195,7 @@ test("start names only a configured role or Agency, and never the account", asyn
   const { db, workspace } = await site(bar());
   const [opening] = readRun(db, "trial");
   let attempt = 0;
-  const start = (start_check: Record<string, string>) =>
+  const start = (start_check: Record<string, unknown>) =>
     startRun(db, `other-${++attempt}`, { ...opening, start_check }, workspace);
   expect(() => start({ account: "Jane Doe" })).toThrow(/Invalid report fields/);
   expect(() => start({ role: "Gérant" })).not.toThrow();
@@ -203,7 +204,7 @@ test("start names only a configured role or Agency, and never the account", asyn
     join(workspace, ".dokimos/config.toml"),
     '[app]\nbase_url="http://127.0.0.1:1"\n[start_check]\nrole=["#role","Viewer"]\n',
   );
-  expect(() => start({ agency: "North" })).toThrow(/Configure agency in \[start_check\]/);
+  expect(() => start({ context_markers: { agency: "North" } })).toThrow(/Configure each context marker/);
 });
 test("a run can name another role, and labels may appear late", async () => {
   const late = `<div id=top></div><script>setTimeout(()=>{top.document.getElementById("top").innerHTML=\`${bar("Dispatcher")}\`},1200)</script>`;
@@ -345,16 +346,6 @@ test("a held case accepts application addresses without indexed routes and requi
     [{ path: "/orders/17", needs_record: true }, /needs_record only with a pattern/],
     [{ path: "/orders?assignee=jane.doe@example.test" }, /private record ID or email/],
     [{ path: "/orders?assignee=jane.doe%40example.test" }, /private record ID or email/],
-    [{ path: "/orders/a8f3k2q9" }, /private record ID/],
-    [{ path: "/orders/KJHgfRtYuIoPlMnBvCx7Z" }, /private record ID/],
-    [{ path: "/orders/V1StGXR8_Z5jdHi6B-myT" }, /private record ID/],
-    [{ path: "/orders/cus_NffrFeUfNVTHib" }, /private record ID/],
-    [{ path: "/orders/deadbe3f" }, /private record ID/],
-    [{ path: "/orders/qwertzuiopasdfghjklyx7" }, /private record ID/],
-    [{ path: "/orders/aB3_dE5-gH" }, /private record ID/],
-    [{ path: "/orders?customer=cus_NffrFeUfNV2Hib" }, /private record ID/],
-    [{ path: `/orders/${secret}` }, /private record ID/],
-    [{ path: "/orders/3f2b8c1e-abcd-4fab-8cde-fabcdeabcdef" }, /private record ID/],
     [{ path: "/login" }, /application address/],
     ...["e24", "f1", "f1e2", "s12:e24", "s12"].map(
       (target) => [{ path: "/orders", steps: [{ op: "click", target }] }, /lasting targets/] as const,
@@ -366,7 +357,10 @@ test("a held case accepts application addresses without indexed routes and requi
   ] as const)
     expect(() => hold(resume), JSON.stringify(resume)).toThrow(reason);
   expect(() => hold({ path: "/orders" }, { authorized: true })).toThrow(/only on a held decision/);
-  hold({ path: "/orders/review", steps: [{ op: "click", target: "open_first" }] });
+  hold({
+    path: "/orders/3f2b8c1e-abcd-4fab-8cde-fabcdeabcdef",
+    steps: [{ op: "click", target: "open_first" }],
+  });
   const long = {
     path: "/orders?view=equipment-inspection-history-2024&next=level2support&step=q4report2024&tab=Report2024&view=orderHistoryDetails&from=api-keys-overview",
   };

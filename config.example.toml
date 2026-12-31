@@ -1,5 +1,5 @@
 # Keep this file in the local workspace. Never enter passwords or tokens here.
-# target_scope = "Acme East"  # Preferred visible scope only (alias: target_agency). Grants no permissions.
+# target_scope = "Acme East"  # Preferred visible scope only. Grants no permissions.
 
 [app]
 base_url = "https://app.example.test"

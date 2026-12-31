@@ -208,7 +208,7 @@ async function preparation() {
     live: {
       account: ["#account", "Sandbox"],
       role: ["#role", "Manager"],
-      agency: ["#agency", "South"],
+      context: { scope: ["#agency", "South"] },
       route: "/orders",
       ready: ["h1", "Orders"],
       identity: ["#sample", "Sample"],
@@ -252,10 +252,10 @@ test("a change verifies the selected row, Agency and resulting state on screen",
   const execute = () => perform(() => ++attempts === 1);
   expect((await execute()).result?.ok).toBe(false);
   expect(attempts).toBe(0);
-  target.live.agency = [".agency", "North"];
+  target.live.context = { scope: [".agency", "North"] };
   expect((await execute()).result?.ok).toBe(false);
   expect(attempts).toBe(0);
-  target.live.agency = ["#agency", "North"];
+  target.live.context = { scope: ["#agency", "North"] };
   const result = await execute();
   expect(result.result?.ok, JSON.stringify(result)).toBe(true);
   expect(attempts).toBe(1);
@@ -265,7 +265,7 @@ test.each(["agency", "role", "sample", "grant", "unchanged"])(
   "a covered Save rechecks %s against its one original approval",
   async (which) => {
     const { target, execute } = await preparation();
-    target.live.agency = ["#agency", "North"];
+    target.live.context = { scope: ["#agency", "North"] };
     await page.evaluate(() => {
       const cover = document.createElement("div");
       cover.style.cssText = "position:fixed;inset:0";
@@ -308,7 +308,7 @@ test.each(["route", "form", "Agency", "unchanged"])(
         if (which === "route") history.pushState(null, "", "/elsewhere");
         if (which === "form") button.setAttribute("form", "send");
         const agency = document.getElementById("agency");
-        if (which === "Agency" && agency) agency.textContent = "Other";
+        if (which === "agency" && agency) agency.textContent = "Other";
       };
       document.body.append(button, form);
     }, which);
@@ -329,7 +329,7 @@ test.each(["route", "form", "Agency", "unchanged"])(
     const markers = {
       route: "/orders",
       account: ["#account", "Sandbox"],
-      agency: ["#agency", "North"],
+      context: { scope: ["#agency", "North"] },
       role: ["#role", "Manager"],
       ready: ["h1", "Orders"],
     };
@@ -338,7 +338,7 @@ test.each(["route", "form", "Agency", "unchanged"])(
       ...current,
       rule: navigation ? "Suggestion" : "Current",
       note: "Confirmed",
-      live: which === "Agency" ? markers : undefined,
+      live: which === "agency" ? markers : undefined,
     });
     if (batch.kind !== "batch" || decision.kind !== "decision") throw Error();
     const action = await live.executeRecorded(
@@ -537,7 +537,7 @@ test("version-cas shared setting dispatches Save threshold cleanly and blocks on
     live: {
       route: "/orders",
       account: ["#account", "Sandbox"],
-      agency: ["#agency", "North"],
+      context: { scope: ["#agency", "North"] },
       role: ["#role", "Manager"],
       ready: ["h1", "Orders Staging"],
       identity: ["#setting", "Offline threshold"],
