@@ -2,6 +2,7 @@ import { hash } from "node:crypto";
 import * as v from "valibot";
 import { accessibilityRule } from "../accessibility.ts";
 import { knownId } from "../config.ts";
+import { caseChecks } from "../models.ts";
 import { mask } from "../sanitize.ts";
 
 const text = v.string(),
@@ -99,12 +100,7 @@ const savedFields = {
       required: v.nullish(accessibilityRule),
     }),
   ),
-  persistence: v.optional(v.boolean()),
-  persistence_target: v.optional(v.pipe(text, v.maxLength(200))),
-  persistence_value: v.optional(v.pipe(text, v.maxLength(200))),
-  expected_http: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(400), v.maxValue(599))),
-  expected_http_method: v.optional(v.pipe(text, v.regex(/^[A-Z]{1,16}$/))),
-  expected_http_path: v.optional(v.pipe(text, v.regex(/^\/[^?#\s]*$/))),
+  ...caseChecks,
   required: v.optional(v.boolean()),
 };
 const { retain_screen, infer, code, ...fields } = savedFields;

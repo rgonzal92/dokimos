@@ -2,7 +2,7 @@ import { hash } from "node:crypto";
 import { closeSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Database } from "better-sqlite3";
-import { loadConfig } from "../core/config.ts";
+import { workspaceConfig } from "../core/config.ts";
 import { pageRoute } from "../core/endpoints.ts";
 import { openDirectory, openRegular, readRegular } from "../core/files.ts";
 import type { Citation } from "../core/plan/index.ts";
@@ -92,9 +92,7 @@ function current(workspace: string, db: Database, c: Citation, diagnose: boolean
   const [repo, path, ...extra] = c.file.split(":");
   if (!repo || !path || extra.length || !/^(?:[\w.-]+\/)*[\w.-]+\.[mc]?[tj]sx?$/.test(path)) return;
   if (path.split("/").includes("..")) return;
-  const root = loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true }).repos.find(
-    (r) => r.id === repo,
-  )?.root;
+  const root = workspaceConfig(workspace).repos.find((r) => r.id === repo)?.root;
   const row = db
     .prepare<[string, string], { root: string; digest: string | null }>(
       "SELECT root,blake3_hash digest FROM repos LEFT JOIN indexed_files ON repos.repo_id=indexed_files.repo_id AND rel_path=? WHERE repos.repo_id=?",

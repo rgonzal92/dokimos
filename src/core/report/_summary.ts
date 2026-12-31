@@ -46,15 +46,14 @@ export function computeCounts(
     failed = 0,
     blocked = 0,
     attempts = 0;
-  const unique = uniqueResults(results);
-  for (const item of unique) {
+  for (const item of results) {
     attempts += item.attempts.length;
     if (item.verdict === "PASS") passed++;
     else if (item.verdict === "FAIL") failed++;
     else blocked++;
   }
   return {
-    total: unique.length,
+    total: results.length,
     passed,
     failed,
     blocked,
@@ -67,8 +66,7 @@ export function computeCounts(
 
 export function isInconclusive({ results }: Evaluation, counts: ReportCounts) {
   if (counts.failed || !counts.blocked) return false;
-  const unique = uniqueResults(results);
-  return unique.some((r) => {
+  return results.some((r) => {
     if (r.verdict !== "BLOCKED") return false;
     const latest = r.attempts.at(-1);
     return latest?.assessment?.conclusion === "uncertain" || latest?.assessment?.decisive === false;

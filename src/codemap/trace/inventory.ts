@@ -3,7 +3,7 @@ import type { Fact } from "./facts.ts";
 
 export const identityConflict = "Plan comparison unavailable. Conflicting rule identities need review.";
 const kinds = ["declaration", "rule", "prerequisite", "request", "effect", "condition", "display"];
-function fingerprint(...parts: unknown[]) {
+export function fingerprint(...parts: unknown[]) {
   return hash("sha256", JSON.stringify(parts)).slice(0, 16);
 }
 

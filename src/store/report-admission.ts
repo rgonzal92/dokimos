@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
 import type * as v from "valibot";
 import { buildHash } from "../core/build.ts";
-import { allowed, knownId, loadConfig, signInUrl } from "../core/config.ts";
+import { allowed, knownId, signInUrl, workspaceConfig } from "../core/config.ts";
 import type { Evidence } from "../core/jira-notice.ts";
 import type { act } from "../core/models.ts";
 import {
@@ -43,9 +42,7 @@ export type Options = {
   history?: { components: Deployment[]; unrecorded: Record<string, string> };
 };
 type Command = v.InferOutput<typeof act>;
-export function environment(workspace: string) {
-  return loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
-}
+export const environment = workspaceConfig;
 function source(s: State, e: Entry) {
   if (e.kind !== "decision" && e.kind !== "batch" && e.kind !== "assessment") return;
   const d = e.kind === "decision" ? e : s.attempts.get(e.case)?.at(-1)?.decision;

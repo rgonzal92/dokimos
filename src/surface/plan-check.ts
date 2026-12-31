@@ -1,5 +1,5 @@
 import { citation, uniqueClaim } from "../core/jira-claims.ts";
-import { compareInventory, type Plan } from "../core/plan/index.ts";
+import { checkPlan, type Plan } from "../core/plan/index.ts";
 import { approvedClaim } from "../core/report/index.ts";
 import { fence } from "../core/sanitize.ts";
 import type { Ticket } from "../jira/client.ts";
@@ -31,7 +31,7 @@ function jiraStatus(plan: Plan, ticket: Ticket | undefined) {
       return sources.every((source) => approvedClaim(snapshot, plan.ticket, [o.text], o.text, source))
         ? "current"
         : "changed";
-    if (claim || ticket.claims.some((c) => c.expected.includes(o.text))) return "unchecked";
+    if (claim || ticket.claims.some((c) => `\n${c.expected}\n`.includes(`\n${o.text}\n`))) return "unchecked";
     const sameField = ticket.claims.some(
       (c) =>
         c.status === "Approved" &&
@@ -42,30 +42,19 @@ function jiraStatus(plan: Plan, ticket: Ticket | undefined) {
 }
 export function freshness(plan: Plan, { data, ticket, lookupFailed }: Awaited<ReturnType<typeof gather>>) {
   const incomplete = !ticket || ticket.failed || ticket.partial;
-  const { changed, unchecked, affected, added, gaps } = compareInventory(
+  const { changed, unchecked, stale, uncheckedCases, added, gaps } = checkPlan(
     plan,
     data,
     lookupFailed || (!!plan.ticket && incomplete),
+    citationStatus(process.cwd()),
+    jiraStatus(plan, ticket),
   );
-  const jira = jiraStatus(plan, ticket);
-  const proof = citationStatus(process.cwd());
-  for (const o of plan.obligations) {
-    if (o.disposition === "automated") {
-      const status = o.citation ? proof(o.citation) : "unchecked";
-      if (status === "unchecked") unchecked.add(o.id);
-      if (status === "changed") changed.add(o.id);
-    }
-    if (o.origin !== "jira") continue;
-    const status = jira(o);
-    if (status === "changed") changed.add(o.id);
-    if (status === "unchecked") unchecked.add(o.id);
-  }
   return report(plan.plan_id, {
-    "Stale Cases": affected(changed),
-    Changed: [...changed],
+    "Stale Cases": stale,
+    Changed: changed,
     New: added,
-    Unchecked: [...unchecked],
-    "Unchecked Cases": affected(unchecked),
+    Unchecked: unchecked,
+    "Unchecked Cases": uncheckedCases,
     Gaps: gaps.map((g) => g.text),
   });
 }

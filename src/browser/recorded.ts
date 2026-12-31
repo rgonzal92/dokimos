@@ -1,6 +1,5 @@
-import { join } from "node:path";
 import * as v from "valibot";
-import { loadConfig } from "../core/config.ts";
+import { workspaceConfig } from "../core/config.ts";
 import { snapshot } from "../core/models.ts";
 import { AdmissionStop, admissionRefusal, isRead, type Observation, sampleId } from "../core/report/index.ts";
 import { type connectLedger, runLedger } from "../store/db.ts";
@@ -23,7 +22,7 @@ import type { Act, Outcome, StepResult } from "./types.ts";
 import { refusal } from "./validation.ts";
 
 type Pending = ReturnType<typeof prepareBatch>;
-const settings = (workspace: string) => loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
+
 function binding(
   db: Ledger,
   workspace: string,
@@ -35,7 +34,7 @@ function binding(
   const { batch: b, decision, history, preparation, pages } = p;
   const authority = new Approvals(
     workspace,
-    () => settings(workspace),
+    () => workspaceConfig(workspace),
     () => history,
     (runId, recordId) => isOwnedRecord(db, runId, recordId),
   );
@@ -266,7 +265,7 @@ async function planned(
 ) {
   let request: Request, start: Awaited<ReturnType<typeof started>>;
   try {
-    const check = startCheck(db, cmd.run_id, settings(workspace));
+    const check = startCheck(db, cmd.run_id, workspaceConfig(workspace));
     request = ready(db, workspace, live, cmd, plan);
     start = await started(db, live, cmd, request.p, check);
     if (start?.stopped) return start.stopped;
@@ -287,7 +286,7 @@ function ready(db: Ledger, workspace: string, live: LivePage, cmd: Act, plan: un
     turn,
     authorize: authorizer(
       workspace,
-      () => settings(workspace),
+      () => workspaceConfig(workspace),
       (runId, recordId) => isOwnedRecord(db, runId, recordId),
     ),
   });
@@ -312,7 +311,7 @@ export async function execute(
         try {
           const p = prepareBatch(db, workspace, cmd.run_id);
           const run = p.batch.batch.slice(15),
-            check = startCheck(db, run, settings(workspace));
+            check = startCheck(db, run, workspaceConfig(workspace));
           if (check && !live.started(run, check))
             return refusal("Send a new Attempt as plan, so the Start Check can run first. Nothing was sent.");
           request = checkRequest(live, cmd, p);

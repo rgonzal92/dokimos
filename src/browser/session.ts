@@ -1,7 +1,6 @@
-import { join } from "node:path";
 import type { Page } from "playwright-core";
 import * as v from "valibot";
-import { allowed, loadConfig } from "../core/config.ts";
+import { allowed, workspaceConfig } from "../core/config.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import { snapshot } from "../core/models.ts";
 import { interaction } from "../core/operations.ts";
@@ -17,7 +16,7 @@ import type { Act, MapDb, Outcome, Snapshot, Step, StepResult } from "./types.ts
 import { StaleError, type StepObservation, UiError, View } from "./ui/index.ts";
 import { initial, refusal, validateAct } from "./validation.ts";
 
-type Config = ReturnType<typeof loadConfig>;
+type Config = ReturnType<typeof workspaceConfig>;
 class ClientDisconnected extends HealthError {}
 function known(error: unknown): error is Error {
   return error instanceof ApprovalError || error instanceof UiError || error instanceof HealthError;
@@ -112,7 +111,7 @@ export class LivePage {
       settle: () => this.#monitor.settle(),
       check: () => this.#ready(),
       gesture: (state) => this.#monitor.gesture(state),
-      config: () => loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true }),
+      config: () => workspaceConfig(workspace),
       expectedHttp: (reply) => this.#monitor.isExpectedHttp(reply),
       expire: (reason) => {
         this.#expiry = reason;

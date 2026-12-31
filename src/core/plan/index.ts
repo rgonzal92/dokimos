@@ -6,7 +6,7 @@ import { fence, mask, shown, specText } from "../sanitize.ts";
 import { digest, type Item, insist, type Plan, type Planned } from "./_model.ts";
 import { blocked, publicProof } from "./_save.ts";
 
-export { checkPlan, compareInventory, seed } from "./_inventory.ts";
+export { checkPlan, seed } from "./_inventory.ts";
 export {
   activeFindings,
   type Citation,

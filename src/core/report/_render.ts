@@ -15,6 +15,7 @@ import {
   priorFailures,
   type ReportCounts,
   type ReportSummary,
+  uniqueResults,
 } from "./_summary.ts";
 import type { Entry, Observation, Session } from "./_types.ts";
 
@@ -253,8 +254,9 @@ function scopeBlock(report: Evaluation, scope: ReturnType<typeof coverage>, coun
 export function render(run: string, report: Evaluation) {
   const { s, results } = report;
   const scope = coverage(report);
-  const counts = computeCounts(report, scope.missing.length);
-  const summary = status(report, counts);
+  const normalized = { ...report, results: uniqueResults(results) };
+  const counts = computeCounts(normalized, scope.missing.length);
+  const summary = status(normalized, counts);
   const lines = [
     `# Run Report ${run}`,
     summary.label,
@@ -268,6 +270,6 @@ export function render(run: string, report: Evaluation) {
   return {
     text: `${lines.join("\n\n").slice(0, MAX_RUN * 3)}\n`,
     summary,
-    jiraComment: renderJiraComment(run, report, summary, scope.missing),
+    jiraComment: renderJiraComment(run, normalized, summary, scope.missing),
   };
 }

@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { checked, digest, type Item, inventory, type Plan, type Proof } from "./_model.ts";
+import { type Citation, checked, digest, type Item, inventory, type Plan } from "./_model.ts";
 
 type Inventory = v.InferOutput<typeof inventory>;
 type Options = {
@@ -19,9 +19,6 @@ function entries(data: Inventory) {
     page.obligations.map((item) => ({ ...item, page: page.route, origin: "map" })),
   );
 }
-export function seed(name: string, target: string, input: unknown, opts: Options) {
-  return fromInventory(name, target, input, opts);
-}
 function requestObligation(opts: Options) {
   if (!opts.request) return [];
   return [
@@ -37,7 +34,7 @@ function requestObligation(opts: Options) {
     },
   ];
 }
-function fromInventory(name: string, target: string, input: unknown, opts: Options) {
+export function seed(name: string, target: string, input: unknown, opts: Options) {
   const data = v.parse(inventory, input);
   const gaps = data.gaps.map((text) => ({ text }));
   for (const [key, value] of Object.entries(data.omitted)) {
@@ -50,7 +47,7 @@ function fromInventory(name: string, target: string, input: unknown, opts: Optio
             : `Inventory omitted ${count} occurrences (${key}).`,
       });
   }
-  const plan = checked({
+  return checked({
     schema_version: 1,
     plan_id: name,
     target,
@@ -74,13 +71,12 @@ function fromInventory(name: string, target: string, input: unknown, opts: Optio
       })),
     ],
   });
-  return plan;
 }
 function routes(item: Item) {
   return new Set([item.page, ...item.also].filter(Boolean));
 }
-export function compareInventory(plan: Plan, input: unknown, incomplete: boolean) {
-  const current = fromInventory(plan.plan_id, plan.target, input, {
+function compareInventory(plan: Plan, input: unknown, incomplete: boolean) {
+  const current = seed(plan.plan_id, plan.target, input, {
     build: plan.dokimos_build,
     now: plan.created_ms,
   });
@@ -98,13 +94,33 @@ export function compareInventory(plan: Plan, input: unknown, incomplete: boolean
     else if (!found || before.size !== after.length) (incomplete ? unchecked : changed).add(row.id);
   }
   for (const row of plan.obligations) if (row.parent && changed.has(row.parent)) changed.add(row.id);
+  return { changed, unchecked, added: [...remaining.keys()], gaps: current.gaps };
+}
+type Status = "changed" | "unchecked" | "current";
+export function checkPlan(
+  plan: Plan,
+  input: unknown,
+  incomplete = false,
+  proof?: (c: Citation) => Status,
+  jira?: (row: Item) => Status,
+) {
+  const { changed, unchecked, added, gaps } = compareInventory(plan, input, incomplete);
   const affected = (ids: Set<string>) =>
     plan.cases.filter((c) => c.obligation_ids.some((k) => ids.has(k))).map((c) => c.id);
-  return { changed, unchecked, affected, added: [...remaining.keys()], gaps: current.gaps };
-}
-export function checkPlan(plan: Plan, input: unknown, proof: Proof = () => false) {
-  const { changed, affected, added, gaps } = compareInventory(plan, input, false);
-  for (const row of plan.obligations)
-    if (row.disposition === "automated" && (!row.citation || !proof(row.citation))) changed.add(row.id);
-  return { changed: [...changed], stale: affected(changed), added, gaps };
+  function mark(id: string, status: Status = "unchecked") {
+    if (status === "changed") changed.add(id);
+    if (status === "unchecked") unchecked.add(id);
+  }
+  for (const row of plan.obligations) {
+    if (row.disposition === "automated") mark(row.id, row.citation ? proof?.(row.citation) : undefined);
+    if (row.origin === "jira") mark(row.id, jira?.(row));
+  }
+  return {
+    changed: [...changed],
+    stale: affected(changed),
+    unchecked: [...unchecked],
+    uncheckedCases: affected(unchecked),
+    added,
+    gaps,
+  };
 }

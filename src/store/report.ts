@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
 import { join } from "node:path";
 import type { Database } from "better-sqlite3";
-import { InvalidApplicationRevision, loadConfig } from "../core/config.ts";
+import { InvalidApplicationRevision, loadConfig, workspaceConfig } from "../core/config.ts";
 import { MAX_ENTRY, MAX_RUN } from "../core/files.ts";
 import { emptyTicket, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
 import { runImage } from "../core/visual.ts";
@@ -74,7 +74,7 @@ export function allowUnrecorded(db: Database) {
 }
 function configRevision(workspace: string) {
   try {
-    return loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true }).app.revision;
+    return workspaceConfig(workspace).app.revision;
   } catch (e) {
     if (e instanceof InvalidApplicationRevision) throw e;
     return "";

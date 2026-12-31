@@ -277,6 +277,9 @@ function signature(fd: number) {
   return [dev, ino, mtimeNs, ctimeNs, size, mode, uid, nlink].join(":");
 }
 let cached: { key: string; cfg: WorkspaceConfig } | undefined;
+export function workspaceConfig(workspace: string) {
+  return loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
+}
 export function loadConfig(
   path = ".dokimos/config.toml",
   options: { safe?: boolean; diagnose?: boolean } = {},

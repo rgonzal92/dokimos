@@ -1,17 +1,13 @@
-import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import type * as v from "valibot";
 import { trace } from "../codemap/trace/index.ts";
+import { fingerprint } from "../codemap/trace/inventory.ts";
 import type { mapQuery } from "../core/models.ts";
 import { capLines, evidenceText, fence, fenceJson, isPrivate, shown } from "../core/sanitize.ts";
 import { type Lookup, MapUnavailable, readMap } from "../store/codemap/lookup.ts";
 import type { Warning } from "../store/codemap/types.ts";
 import { impactData, impactJson, pageRow, sections } from "./impact-report.ts";
-
-function fingerprint(...parts: unknown[]) {
-  return hash("sha256", JSON.stringify(parts)).slice(0, 16);
-}
 
 function continuation(scope: string, generation: string, rows: unknown[], after: string | null) {
   const [gen, signature, position] = after?.split(".") ?? [];

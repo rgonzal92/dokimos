@@ -2,6 +2,14 @@ import * as v from "valibot";
 import { modes, operations } from "./operations.ts";
 
 const text = v.string();
+export const caseChecks = {
+  persistence: v.optional(v.boolean()),
+  persistence_target: v.optional(v.pipe(text, v.maxLength(200))),
+  persistence_value: v.optional(v.pipe(text, v.maxLength(200))),
+  expected_http: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(400), v.maxValue(599))),
+  expected_http_method: v.optional(v.pipe(text, v.regex(/^[A-Z]{1,16}$/))),
+  expected_http_path: v.optional(v.pipe(text, v.regex(/^\/[^?#\s]*$/))),
+};
 const optionalText = v.nullish(text, null);
 const int = v.pipe(v.number(), v.integer());
 export const locator = v.object({

@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import { accessibilityRule, savedScan } from "../accessibility.ts";
 import { journeyStep } from "../journey.ts";
+import { caseChecks } from "../models.ts";
 import { stabilityResult } from "../stability.ts";
 
 const text = v.string(),
@@ -45,12 +46,7 @@ const testCase = v.strictObject({
     }),
   ),
   blocked: flag,
-  persistence: v.optional(v.boolean()),
-  persistence_target: v.optional(v.pipe(text, v.maxLength(200))),
-  persistence_value: v.optional(v.pipe(text, v.maxLength(200))),
-  expected_http: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(400), v.maxValue(599))),
-  expected_http_method: v.optional(v.pipe(text, v.regex(/^[A-Z]{1,16}$/))),
-  expected_http_path: v.optional(v.pipe(text, v.regex(/^\/[^?#\s]*$/))),
+  ...caseChecks,
   visual: v.optional(v.boolean()),
   api: v.nullish(api),
   accessibility: v.nullish(accessibility),

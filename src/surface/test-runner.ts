@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { loadConfig, trustedEnvironment } from "../core/config.ts";
+import { trustedEnvironment, workspaceConfig } from "../core/config.ts";
 import { bubblewrap } from "../core/sandbox.ts";
 import { fence, sanitizeDiagnostic } from "../core/sanitize.ts";
 
@@ -38,7 +38,7 @@ const preloadScript = [
 ].join("\n");
 
 function buildPolicy(workspace: string, allowWrites: boolean): IsolationPolicy {
-  const cfg = loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
+  const cfg = workspaceConfig(workspace);
   if (
     allowWrites &&
     (trustedEnvironment(workspace, cfg) !== "isolated" || new URL(cfg.app.base_url).pathname !== "/")

@@ -1,6 +1,5 @@
-import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { knownId, loadConfig } from "../core/config.ts";
+import { knownId, workspaceConfig } from "../core/config.ts";
 import { trustWorkspace } from "../core/files.ts";
 import { readbackCheck } from "../core/readback.ts";
 import { fence } from "../core/sanitize.ts";
@@ -21,7 +20,7 @@ async function readbackOp(args: string[], workspace: string) {
   const method = (values.method ?? "GET").toUpperCase();
   if (!url || extra.length || (method !== "GET" && method !== "HEAD"))
     throw new Error("Use readback <url> [--method GET|HEAD] [--expect <context>].");
-  const { app } = loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
+  const { app } = workspaceConfig(workspace);
   const res = await readbackCheck(url, app, { method, expectedContext: values.expect });
   if (!res.ok) process.exitCode = 1;
   const head = `readback ${res.ok ? "OK" : "FAILED"} status=${res.status}${res.truncated ? " truncated=true" : ""}${res.error ? ` (${res.error})` : ""}`;
