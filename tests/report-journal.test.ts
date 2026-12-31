@@ -1644,6 +1644,10 @@ import { connectMap } from "../src/store/db.ts";
 import { pageWriter, rememberControl, visit } from "../src/store/navigation.ts";
 import { exportSpec } from "../src/surface/spec.ts";
 
+test.each(["count=5", "valid", "invalid", "retained"])("journeys retain %s", (value) => {
+  const { root } = workspace();
+  expect(captureStep({ op: "check", value }, "/items", control(root))?.value).toBe(value);
+});
 function control(root: string, name = "Submit") {
   const db = connectMap(join(root, ".dokimos/map.db"));
   const anchor = {

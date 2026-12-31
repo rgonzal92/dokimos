@@ -189,23 +189,36 @@ function examined(c: Case, d: Decision, proof: Observation[], a: Assessment) {
   return needed.every((o) => (a.viewed && o.covered !== "proof") || (!c.visual && !series && checked(o)));
 }
 function persistenceMatched(c: Case, last: Observation) {
-  if (!c.persistence_target && !c.persistence_value) return true;
-  const checks = (last.journey ?? []).filter((step) => step.op === "check");
-  if (!checks.length) return false;
-  const wantTarget = c.persistence_target?.trim().toLowerCase();
-  const wantValue = c.persistence_value?.trim().toLowerCase();
-  return checks.some((step) => {
-    const targetOk =
-      !wantTarget ||
-      (step.intent?.toLowerCase().includes(wantTarget) ?? false) ||
-      (step.signature?.toLowerCase().includes(wantTarget) ?? false);
-    const valueOk = !wantValue || (step.value?.toLowerCase().includes(wantValue) ?? false);
-    return targetOk && valueOk;
-  });
+  const target = c.persistence_target;
+  const expected = c.persistence_value;
+  return (
+    !!target &&
+    expected !== undefined &&
+    last.journey?.some(
+      (step) =>
+        step.op === "check" &&
+        step.route === last.route &&
+        step.intent === target &&
+        step.value === `text=${expected}`,
+    )
+  );
+}
+function modified(c: Case, o: Observation) {
+  return (
+    !o.error &&
+    o.journey?.some(
+      (step) =>
+        step.intent === c.persistence_target &&
+        step.route === o.route &&
+        (["fill", "select"].includes(step.op) ||
+          (step.op === "click" && Object.keys(o.began.binding.grants).length > 0)) &&
+        o.began.ops.includes(step.op),
+    )
+  );
 }
 function persisted(c: Case, proof: Observation[], a: Assessment) {
-  if (!c.persistence || a.conclusion !== "match") return true;
-  const changed = proof.findIndex((o) => o.began.ops.some(interaction));
+  if (!c.persistence) return true;
+  const changed = proof.findIndex((o) => modified(c, o));
   const last = proof.at(-1);
   if (changed < 0 || !last || !read(last) || !checked(last)) return false;
   const reloaded = proof
@@ -214,7 +227,12 @@ function persisted(c: Case, proof: Observation[], a: Assessment) {
   if (!reloaded) return false;
   const pages = c.pages.map(pageRoute);
   if (pages.length && !pages.includes(pageRoute(last.route ?? ""))) return false;
-  return persistenceMatched(c, last);
+  const first = proof[changed];
+  if (!first || !sameTarget(first.began.binding, last.began.binding)) return false;
+  if ([first, last].some((o) => o.route?.split("/").includes(":id") && !o.record_match)) return false;
+  return a.conclusion === "contradiction"
+    ? last.error === "check_failed" && persistenceMatched(c, last)
+    : persistenceMatched(c, last);
 }
 function expectedHttpVerified(c: Case, proof: Observation[], a: Assessment) {
   if (!c.expected_http || a.conclusion !== "match") return true;

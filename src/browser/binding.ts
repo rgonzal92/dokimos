@@ -48,7 +48,7 @@ export type Binding = Observed & {
   claimed?: boolean;
   interrupted?: boolean;
   sessionMismatch?: boolean;
-  recorded?: (journey: JourneyStep[]) => void;
+  recorded?: (journey: JourneyStep[], url: string) => void;
   diagnostics?: (observed: Pick<ReturnType<Monitor["take"]>, "details" | "dropped" | "raw">) => void;
 };
 function ensure(
@@ -279,7 +279,15 @@ export class DispatchGuard {
     ensure(
       route &&
         (binding.checks?.transitionRead ||
-          binding.pages.some((p) => matchesCasePage(p, route, allowChild, this.#frameRoutes))),
+          binding.pages.some((p) =>
+            matchesCasePage(
+              p,
+              route,
+              allowChild,
+              this.#frameRoutes,
+              binding.checks?.decision.live?.frame_origin || binding.change?.target.live.frame_origin,
+            ),
+          )),
       "Verify this check on a Page from its case.",
     );
     if (binding.accessibility || binding.api) {

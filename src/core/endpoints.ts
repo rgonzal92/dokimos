@@ -28,14 +28,20 @@ export function pageRoute(page: string) {
 }
 
 export type RouteMapping = {
+  origin?: string;
   paths: readonly string[];
   routes?: Readonly<Record<string, string>>;
 };
 function routeMatch(route: string, base: string) {
   return route === base || (base !== "/" && route.startsWith(`${base}/`));
 }
-export function canonicalPageRoute(page: string, frameRoutes: readonly RouteMapping[] = []) {
+export function canonicalPageRoute(page: string, mappings: readonly RouteMapping[] = [], origin?: string) {
   const normalized = pageRoute(page);
+  const frameRoutes = origin ? mappings.filter((m) => m.origin === origin) : mappings;
+  const owners = new Set(
+    frameRoutes.filter((m) => m.paths.some((p) => routeMatch(normalized, pageRoute(p)))).map((m) => m.origin),
+  );
+  if (owners.size > 1) return { route: normalized, mapped: false, unmappedModule: true };
   if (!normalized) return { route: "", mapped: false, unmappedModule: false };
   for (const fr of frameRoutes) {
     for (const [shell, mod] of Object.entries(fr.routes ?? {})) {
@@ -68,9 +74,10 @@ export function matchesCasePage(
   actualRoute: string,
   allowChild: boolean,
   frameRoutes: readonly RouteMapping[] = [],
+  origin?: string,
 ) {
-  const listed = canonicalPageRoute(casePage, frameRoutes).route;
-  const actual = canonicalPageRoute(actualRoute, frameRoutes).route;
+  const listed = canonicalPageRoute(casePage, frameRoutes, origin).route;
+  const actual = canonicalPageRoute(actualRoute, frameRoutes, origin).route;
   if (!listed || !actual) return false;
   return (
     matchesRoute(listed, actual) ||

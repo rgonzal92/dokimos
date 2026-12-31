@@ -40,11 +40,11 @@ export function safeLabel(s: string) {
   );
 }
 
-function predicate(op: string, value: string) {
+export function predicate(op: string, value: string) {
   if (op === "press")
     return /^(Tab|Enter|Space|Escape|Backspace|Delete|Home|End|Arrow(Left|Right|Up|Down))$/.test(value);
   if (value.startsWith("text=")) return safeLabel(value.slice(5));
-  return /^(visible|hidden|enabled|disabled|checked|unchecked|pressed|expanded|editable|readonly|count=1)$/.test(
+  return /^(visible|hidden|enabled|disabled|checked|unchecked|pressed|expanded|editable|readonly|valid|invalid|retained|count=\d{1,9})$/.test(
     value,
   );
 }

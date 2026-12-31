@@ -1,6 +1,6 @@
 import type { ElementHandle, Frame, JSHandle } from "playwright-core";
 import { mask } from "../../core/sanitize.ts";
-import { personalSelectors } from "../_mask.ts";
+import { exclusions } from "../_mask.ts";
 import { clock, dispatchWindow } from "../_timeout.ts";
 import {
   askProbes,
@@ -343,7 +343,7 @@ export class Edits {
   #run = "";
   readonly #excluded: string;
   constructor(maskSelectors: readonly string[]) {
-    this.#excluded = [...personalSelectors, "[data-private]", "[data-sensitive]", ...maskSelectors].join(",");
+    this.#excluded = exclusions(maskSelectors);
   }
   readonly #probes: Probe[] = [];
   async begin(run: string) {

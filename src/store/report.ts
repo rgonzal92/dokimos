@@ -219,6 +219,7 @@ function failure(result: Result, b: Began) {
 function observation(began: Began, r: Result, extras: Record<string, unknown>, category?: string) {
   const item = decode({
     journey: extras.journey,
+    record_match: extras.record_match,
     diagnostics: extras.diagnostics,
     dropped: extras.dropped,
     raw_console: extras.raw_console,

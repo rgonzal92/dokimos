@@ -4,6 +4,7 @@ import { SHORT_REF } from "../../core/models.ts";
 import { isPassive } from "../../core/report/index.ts";
 import { capLines, evidenceText, fence } from "../../core/sanitize.ts";
 import { routeHash } from "../_capture.ts";
+import { exclusions } from "../_mask.ts";
 import type { Act, Snapshot, Step } from "../types.ts";
 import { Documents } from "./_documents.ts";
 import { bounded } from "./_script.ts";
@@ -74,6 +75,34 @@ function qualifyScope(cmd: Snapshot) {
   if (id && !scope.startsWith(`${id}:`)) throw new UiError("Use one snapshot per call.");
   return scope;
 }
+async function privateText(page: Page, selector: string) {
+  const hidden = new Set<string>();
+  for (const frame of page.frames()) {
+    const parts = await frame.locator(selector).evaluateAll((elements) => {
+      const texts: string[] = [];
+      for (const root of elements) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+        do {
+          const node = walker.currentNode;
+          if (node instanceof Element)
+            texts.push(
+              node.getAttribute("aria-label") ?? "",
+              node.getAttribute("title") ?? "",
+              node.getAttribute("alt") ?? "",
+            );
+          else texts.push(node.textContent ?? "");
+          if (texts.length > 2000) throw new Error("Private region too large");
+        } while (walker.nextNode());
+      }
+      return texts;
+    });
+    for (const part of parts) {
+      const text = part.replace(/\s+/g, " ").trim();
+      if (text) hidden.add(text.slice(0, 100));
+    }
+  }
+  return [...hidden];
+}
 export class Refs {
   readonly page: Page;
   readonly documents: Documents;
@@ -94,7 +123,9 @@ export class Refs {
   #full = false;
   #navigation = -1;
   #preview?: { text: string; limit: number };
-  constructor(page: Page, next: () => number, forget: () => Promise<void>) {
+  readonly #exclude: string;
+  constructor(page: Page, next: () => number, forget: () => Promise<void>, masks: readonly string[] = []) {
+    this.#exclude = exclusions(masks);
     this.page = page;
     this.#nextId = next;
     this.documents = new Documents(page, () => {
@@ -337,6 +368,8 @@ export class Refs {
     const query = cmd.find?.trim().toLowerCase() ?? "";
     this.#rows = render(tree, query);
     if (!query) this.#addHints(intents());
+    const hidden = await privateText(this.page, this.#exclude);
+    this.#rows = this.#rows.filter((row) => !hidden.some((part) => row.text.includes(part)));
     this.#full = !query && !scope;
     if (this.#full) this.#dirty = false;
     await this.documents.check();

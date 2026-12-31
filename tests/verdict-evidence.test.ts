@@ -133,6 +133,8 @@ test("persistence cases reject a standalone read-only UI check and pass only aft
     pages: ["/tickets/1"],
     prerequisites: ["SupportAgent"],
     persistence: true,
+    persistence_target: "priority",
+    persistence_value: "Critical",
   };
   startRun(
     db,
@@ -233,8 +235,10 @@ test("persistence cases reject a standalone read-only UI check and pass only aft
     { kind: "batch", case: "C1", attempt: 3, revision: "r-300", record: "rec1" },
   ]).batch;
   const p3a = prepareBatch(db, root, b3a);
-  p3a.claim(["click"]);
-  p3a.observe(obs(shot(root, "persist-run", "saved3"), "/tickets/1"));
+  p3a.claim(["select"]);
+  p3a.observe(obs(shot(root, "persist-run", "saved3"), "/tickets/1"), {
+    journey: [{ op: "select", route: "/tickets/1", intent: "priority" }],
+  });
   const b3b = append({ kind: "batch", case: "C1", attempt: 3, revision: "r-300", record: "rec1" }).batch;
   const p3b = prepareBatch(db, root, b3b);
   p3b.claim(["reload"]);
@@ -242,7 +246,9 @@ test("persistence cases reject a standalone read-only UI check and pass only aft
   const b3c = append({ kind: "batch", case: "C1", attempt: 3, revision: "r-300", record: "rec1" }).batch;
   const p3c = prepareBatch(db, root, b3c);
   p3c.claim(["check"]);
-  p3c.observe(obs(shot(root, "persist-run", "verified3"), "/tickets/1"));
+  p3c.observe(obs(shot(root, "persist-run", "verified3"), "/tickets/1"), {
+    journey: [{ op: "check", route: "/tickets/1", intent: "priority", value: "text=Critical" }],
+  });
 
   append({
     kind: "assessment",
@@ -418,7 +424,7 @@ test("plans propagate persistence and expected_http fields and reject wrong-fiel
   const plan = seed("p1-prop", "PROJ-35", { pages: [] }, { build: "release", now: 100, ticket: "PROJ-35" });
   const updated = update(plan, {
     obligations: [
-      { id: "o1", text: "Priority persists", page: "/tickets/1", origin: "jira" },
+      { id: "o1", text: "Priority persists", page: "/tickets/:id", origin: "jira" },
       { id: "o2", text: "Admin denied", page: "/admin/sla", origin: "jira" },
     ],
     cases: [
@@ -428,7 +434,7 @@ test("plans propagate persistence and expected_http fields and reject wrong-fiel
         status: "PLANNED",
         intent: "CHECK BEHAVIOR",
         priority: "P0",
-        pages: ["/tickets/1"],
+        pages: ["/tickets/:id"],
         source: "Jira AC1",
         steps: "Save and reload",
         expected: "Priority persists as Critical",
@@ -476,7 +482,13 @@ test("plans propagate persistence and expected_http fields and reject wrong-fiel
   const { root, db } = setup();
   startRun(db, "persist-target", { ...started, selected: ["C1"] }, root);
   const append = (data: unknown) => record(db, "persist-target", data, { workspace: root });
-  const runPersistenceAttempt = (attempt: number, checkIntent: string, checkValue: string) => {
+  const runPersistenceAttempt = (
+    attempt: number,
+    checkIntent: string,
+    checkValue: string,
+    op = "select",
+    matches = true,
+  ) => {
     const b1 = append([
       {
         kind: "decision",
@@ -492,17 +504,21 @@ test("plans propagate persistence and expected_http fields and reject wrong-fiel
       { kind: "batch", case: "C1", attempt, revision: "r-300", record: "rec1" },
     ]).batch;
     const p1 = prepareBatch(db, root, b1);
-    p1.claim(["click"]);
-    p1.observe(obs(shot(root, "persist-target", `s-${attempt}`), "/tickets/1"));
+    p1.claim([op]);
+    p1.observe(obs(shot(root, "persist-target", `s-${attempt}`), "/tickets/:id"), {
+      record_match: true,
+      journey: [{ op, intent: "priority", route: "/tickets/:id" }],
+    });
     const b2 = append({ kind: "batch", case: "C1", attempt, revision: "r-300", record: "rec1" }).batch;
     const p2 = prepareBatch(db, root, b2);
     p2.claim(["reload"]);
-    p2.observe(obs(shot(root, "persist-target", `r-${attempt}`), "/tickets/1"));
+    p2.observe(obs(shot(root, "persist-target", `r-${attempt}`), "/tickets/:id"));
     const b3 = append({ kind: "batch", case: "C1", attempt, revision: "r-300", record: "rec1" }).batch;
     const p3 = prepareBatch(db, root, b3);
     p3.claim(["check"]);
-    p3.observe(obs(shot(root, "persist-target", `c-${attempt}`), "/tickets/1"), {
-      journey: [{ op: "check", route: "/tickets/1", intent: checkIntent, value: checkValue }],
+    p3.observe(obs(shot(root, "persist-target", `c-${attempt}`), "/tickets/:id"), {
+      record_match: matches,
+      journey: [{ op: "check", route: "/tickets/:id", intent: checkIntent, value: checkValue }],
     });
     append({
       kind: "assessment",
@@ -519,6 +535,14 @@ test("plans propagate persistence and expected_http fields and reject wrong-fiel
   runPersistenceAttempt(1, "footer_banner", "text=Copyright");
   expect(evaluateRun(db, "persist-target", root).results[0]?.verdict).toBe("BLOCKED");
   runPersistenceAttempt(2, "priority_select", "text=Critical");
+  expect(evaluateRun(db, "persist-target", root).results[0]?.verdict).toBe("BLOCKED");
+  runPersistenceAttempt(3, "priority", "text=Critical extra");
+  expect(evaluateRun(db, "persist-target", root).results[0]?.verdict).toBe("BLOCKED");
+  runPersistenceAttempt(4, "priority", "text=Critical", "hover");
+  expect(evaluateRun(db, "persist-target", root).results[0]?.verdict).toBe("BLOCKED");
+  runPersistenceAttempt(5, "priority", "text=Critical", "select", false);
+  expect(evaluateRun(db, "persist-target", root).results[0]?.verdict).toBe("BLOCKED");
+  runPersistenceAttempt(6, "priority", "text=Critical");
   expect(evaluateRun(db, "persist-target", root).results[0]?.verdict).toBe("PASS");
 });
 

@@ -3,7 +3,16 @@ import { PNG } from "pngjs";
 import { placed, type Remaining, readFrame } from "./_frames.ts";
 import { type clock, timeLeft } from "./_timeout.ts";
 
-export const personalSelectors = ["input[type=password]", "[data-pii]", '[autocomplete*="cc-" i]'];
+const personalSelectors = [
+  "[data-private]",
+  "[data-sensitive]",
+  "input[type=password]",
+  "[data-pii]",
+  '[autocomplete*="cc-" i]',
+];
+export function exclusions(extra: readonly string[]) {
+  return [...personalSelectors, ...extra].join(",");
+}
 const inputs = ["input", "textarea", "select", "[contenteditable]"];
 export type Box = { left: number; top: number; right: number; bottom: number };
 type Deadline = { remaining: Remaining; signal: AbortSignal };

@@ -313,6 +313,7 @@ const summary = v.record(text, num);
 const fingerprint = v.optional(v.pipe(text, v.regex(/^[a-f0-9]{64}$/)));
 const observation = v.strictObject({
   kind: v.literal("observation"),
+  record_match: v.optional(v.boolean()),
   journey: v.optional(v.pipe(v.array(journeyStep), v.maxLength(20))),
   began,
   duration_ms: num,

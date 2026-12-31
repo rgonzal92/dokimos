@@ -123,9 +123,9 @@ export class LivePage {
       this.#view,
       this.#monitor,
       (value = page.url()) => {
-        const url = pageAddress(cfg, value);
+        const url = pageAddress(cfg, value, true);
         const route = url ? mappedRoute(map, url) : null;
-        return route && route + routeHash(new URL(value).hash);
+        return route && (route.includes("#") ? route : route + routeHash(new URL(value).hash));
       },
       cfg.map.frame_routes,
       (step, dest) => exploration(page, workspace, cfg, step, dest),
@@ -384,7 +384,8 @@ export class LivePage {
     if (!this.#unsafe && !binding?.sessionMismatch && !this.undrained) {
       const { details, dropped, raw } = data;
       binding?.diagnostics?.({ details, dropped, raw });
-      if (journey?.length === count && (!result.error || result.check_failed)) binding?.recorded?.(journey);
+      if (journey?.length === count && (!result.error || result.check_failed))
+        binding?.recorded?.(journey, this.#page.url());
     }
   }
   async #step(step: Step, cmd: Act, result: StepResult, journey?: JourneyStep[]) {
@@ -395,7 +396,7 @@ export class LivePage {
       const obs = await this.#dispatch(step, cmd, journey);
       record(result, obs);
       if (!result.error && ["goto", "back", "reload"].includes(step.op)) {
-        const address = pageAddress(this.#cfg, this.#page);
+        const address = pageAddress(this.#cfg, this.#page, true);
         return () => {
           if (address) locate(this.#map, address);
           return {};

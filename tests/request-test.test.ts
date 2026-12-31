@@ -232,6 +232,14 @@ test("--request with no --page returns candidate Pages from the saved map and ne
 test("shell/module frame_routes normalize case pages, warn on unmapped modules, and allow child-route reads", () => {
   const cfg = loadConfig(join(cwd, ".dokimos/config.toml"));
   const routes = cfg.map.frame_routes;
+  const other = {
+    origin: "https://other.test",
+    paths: ["/module/orders"],
+    routes: { "/other": "/module/orders" },
+  };
+  const both = [...routes, other];
+  expect(canonicalPageRoute("/module/orders", both).mapped).toBe(false);
+  expect(canonicalPageRoute("/module/orders", both, other.origin).route).toBe("/other");
   expect(canonicalPageRoute("/module/orders", routes)).toEqual({
     route: "/area/orders",
     mapped: true,

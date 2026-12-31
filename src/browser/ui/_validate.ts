@@ -1,4 +1,5 @@
 import type { Locator } from "playwright-core";
+import { predicate } from "../../core/journey.ts";
 import { roles, SHORT_REF } from "../../core/models.ts";
 import { dialogRule } from "../../core/operations.ts";
 import { mask } from "../../core/sanitize.ts";
@@ -41,12 +42,7 @@ function check(step: Step) {
       throw new UiError("Use short non-sensitive text.");
     return;
   }
-  if (
-    !/^(visible|hidden|enabled|disabled|checked|unchecked|pressed|expanded|editable|readonly|valid|invalid|retained|count=\d{1,9})$/.test(
-      value,
-    )
-  )
-    throw new UiError("Use a supported UI check.");
+  if (!predicate("check", value)) throw new UiError("Use a supported UI check.");
 }
 function validateTarget(step: Step) {
   const { op, value, scope } = step;

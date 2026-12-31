@@ -33,7 +33,7 @@ export class View {
   constructor(page: Page, cfg: Config, map: Database, nextId: () => number, options: Options) {
     this.#cfg = cfg;
     this.#options = options;
-    this.#refs = new Refs(page, nextId, () => this.#guard.edits.reset());
+    this.#refs = new Refs(page, nextId, () => this.#guard.edits.reset(), cfg.browser.mask_selectors);
     this.#controls = new Controls(this.#refs, map, cfg, () => this.#steps);
     this.#guard = new Guard(this.#refs, this.#controls, options, cfg);
   }

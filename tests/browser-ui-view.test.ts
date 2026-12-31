@@ -92,6 +92,16 @@ function token(text: string, label: string) {
   if (!raw) throw new Error("Missing control");
   return raw;
 }
+test("private subtrees and configured masks stay out of snapshots and search", async () => {
+  const { shot } = await live(
+    '<section data-private><button>Payroll marker</button></section><div id="concealed">Clinic detail</div><button>Next</button>',
+    '[browser]\nmask_selectors=["#concealed"]',
+  );
+  const full = await shot();
+  expect(full).toContain("button Next");
+  expect(full).not.toMatch(/Payroll marker|Clinic detail/);
+  expect(await shot({ find: "Clinic" })).not.toContain("Clinic detail");
+});
 test("a Snapshot lists frame and control Refs with one ID, paginates and omits field values", async () => {
   const { shot } = await live(
     `<input aria-label="Owner" value="private-value"><iframe srcdoc="<button>Accept</button>"></iframe>${"<button>Next</button>".repeat(130)}`,

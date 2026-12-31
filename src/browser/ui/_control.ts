@@ -6,6 +6,7 @@ import { observedPrefix } from "../../core/operations.ts";
 import { mask, sourceLocator } from "../../core/sanitize.ts";
 import * as nav from "../../store/navigation.ts";
 import { pageAddress } from "../_capture.ts";
+import { exclusions } from "../_mask.ts";
 import type { MapDb as Database, Step } from "../types.ts";
 import { area, dialogOpen, verifyArea } from "./_area.ts";
 import { framePath, ownerChain } from "./_frame-path.ts";
@@ -184,7 +185,7 @@ export class Controls {
     this.#page = refs.page;
   }
   location() {
-    return nav.visit(this.#db, pageAddress(this.#cfg, this.#page));
+    return nav.visit(this.#db, pageAddress(this.#cfg, this.#page, true));
   }
   intents() {
     return nav.intentNames(this.#db, this.location()[1]);
@@ -298,10 +299,16 @@ export class Controls {
       }
     }
   }
+  masked(node: ElementHandle<Element> | Locator) {
+    const selector = exclusions(this.#cfg.browser.mask_selectors);
+    const masked = (el: Element, selector: string) => !!el.closest(selector) || !!el.querySelector(selector);
+    return "elementHandle" in node ? node.evaluate(masked, selector) : node.evaluate(masked, selector);
+  }
   async #prepare(step: Step, location: ReturnType<Controls["location"]>): Promise<Control> {
     const { element, chain, cached, info, exact } = await this.resolve(step, false, location);
     const [route, id, url] = location;
-    if (url !== pageAddress(this.#cfg, this.#page)) throw new UiError("Page changed. Take a fresh Snapshot.");
+    if (url !== pageAddress(this.#cfg, this.#page, true))
+      throw new UiError("Page changed. Take a fresh Snapshot.");
     const frame: [number, string] | undefined = chain && route && identity(chain) ? [id, chain] : undefined;
     const missing = () => {
       if (cached || step.save_as)
@@ -310,6 +317,7 @@ export class Controls {
     };
     const learning = info && ["click", "fill", "select"].includes(step.op);
     if (chain == null || !route || !(cached || step.save_as || learning)) return missing();
+    if (await this.masked(element)) return missing();
     const actual = await element.evaluate(attributes, rows);
     if (actual.row) return missing();
     const chosen = cached?.intent ?? step.save_as;
@@ -385,6 +393,7 @@ export class Controls {
         (nav.isSource(this.#db, saved) || !nav.canRepair(this.#db, saved))
       )
         return;
+      if (await this.masked(node)) return;
       const anchor = saved ?? (await this.#observed(step, node, page));
       if (!anchor || anchor.page_id !== page) return;
       const entry = captureStep(step, route, anchor, this.#steps());

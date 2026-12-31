@@ -59,8 +59,11 @@ function binding(
     },
     recorded: b.stability
       ? undefined
-      : (steps) => {
+      : (steps, url) => {
           extras.journey = steps;
+          const route = steps.at(-1)?.route.split("/");
+          const index = route?.lastIndexOf(":id") ?? -1;
+          if (index >= 0) extras.record_match = URL.parse(url)?.pathname.split("/")[index] === b.record;
         },
   };
 }

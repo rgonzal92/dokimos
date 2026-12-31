@@ -189,7 +189,10 @@ const optLabel = v.optional(
 const sensitiveFile = /secret|credential|password|token|private|keyfile|auth|environment/i;
 export function pageLabel(value: string) {
   return (
-    /^[\p{L}\p{M}\p{N}_.:/-]+(?: [\p{L}\p{M}\p{N}_.:/-]+)*$/u.test(value) &&
+    !!value &&
+    printable(value) &&
+    value.trim() === value &&
+    !/[<>\r\n]/.test(value) &&
     value.length <= 80 &&
     mask(value) === value
   );
