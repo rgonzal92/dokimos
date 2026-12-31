@@ -102,6 +102,27 @@ test("an explicit request can start from a live route without an indexed source"
   }
 });
 
+test("a pasted ticket starts a case without a source map or discovery gaps", () => {
+  rmSync(join(cwd, ".dokimos/map.db"));
+  writeFileSync(
+    join(cwd, ".dokimos/config.toml"),
+    '[app]\nbase_url="https://staging.example.test"\n[jira]\nproject_key="DEMO"\n',
+  );
+  const page = "/stock/north/items/ord_124";
+  writeFileSync(join(cwd, "ticket.txt"), `Check quantity on ${page}`);
+  const seeded = run(["context", "DEMO-7", "--paste", "@ticket.txt", "--seed", "item"]);
+  expect(seeded.status, seeded.stderr).toBe(0);
+  expect(seeded.stdout).not.toContain("Gap:");
+  const cases = [
+    { id: "stock", pages: [page], steps: "Open the item", expected: "Quantity 12", source: "DEMO-7" },
+  ];
+  const saved = run(["plans", "save", "item", "--record", JSON.stringify(cases)]);
+  expect(saved.status, saved.stderr).toBe(0);
+  const started = run(["plans", "start", "item", "--command", "test", "--run", "count"]);
+  expect(started.status, started.stderr).toBe(0);
+  expect(started.stdout).toContain("stock");
+});
+
 test.each([
   [undefined, ["CHECK BEHAVIOR", "user request, no ticket"]],
   ["auto", ["CHECK BEHAVIOR", "user request, no ticket"]],
