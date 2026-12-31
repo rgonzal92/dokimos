@@ -100,7 +100,8 @@ export async function gather(
   const ticket = key
     ? readTicket(key, cfg.jira, o.paste, { run: jira, workspace: process.cwd() })
     : undefined;
-  const scope = targets(o, cfg, ticket);
+  const search = plain || cfg.repos.length > 0 || (!!o["no-sync"] && !req);
+  const scope = targets(o, cfg, ticket, search);
   const synced = !o["no-sync"] && cfg.repos.length ? await refresh() : undefined;
   if (synced?.lines) scope.gaps.push(...synced.lines.slice(1));
   const input = { cfg, key, ticket, ...scope, synced: synced?.generation };
@@ -124,7 +125,7 @@ export async function gather(
     return displayOnly(() => text);
   }
   if (plain && !o.inventory) return displayOnly(() => plainContext(input, run));
-  const jobs = req && !cfg.repos.length ? [] : inventoryJobs(input);
+  const jobs = inventoryJobs(input);
   const rows = jobs.length > 1 ? await readInventories(jobs, read) : serial(jobs, run);
   return { ...lookup(input, rows, run), request: req };
 }

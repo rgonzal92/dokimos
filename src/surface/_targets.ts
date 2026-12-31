@@ -53,19 +53,27 @@ function ticketTargets(ticket: Ticket, cfg: Config) {
   for (const [target, field] of guesses) sources.set(target, field);
   return sources;
 }
+function diffTargets(cfg: Config, base: string, gaps: string[]) {
+  const sources = new Map<string, string>();
+  for (const repo of cfg.repos) {
+    const files = changedFiles(repo.root, base);
+    if (!files) gaps.push(`Gap: could not read branch changes for ${repo.id}`);
+    else for (const path of files) sources.set(`${repo.id}:${path}`, "diff");
+  }
+  return sources;
+}
 export function targets(
   o: { target: string; base?: string; request?: string; pages?: string[] },
   cfg: Config,
   ticket?: Ticket,
+  search = true,
 ): Selection {
   const gaps: string[] = [];
+  if (ticket?.failed || ticket?.partial) gaps.push("Gap: ticket unavailable or incomplete.");
+  if (!search) return { items: [], gaps };
   let sources = new Map<string, string>();
   if (o.base) {
-    for (const repo of cfg.repos) {
-      const files = changedFiles(repo.root, o.base);
-      if (!files) gaps.push(`Gap: could not read branch changes for ${repo.id}`);
-      else for (const path of files) sources.set(`${repo.id}:${path}`, "diff");
-    }
+    sources = diffTargets(cfg, o.base, gaps);
   } else if (o.request) {
     for (const p of o.pages ?? []) {
       sources.set(p, "request");
@@ -73,7 +81,6 @@ export function targets(
     }
   } else if (ticket) {
     sources = ticketTargets(ticket, cfg);
-    if (ticket.failed || ticket.partial) gaps.push("Gap: ticket unavailable or incomplete.");
   } else sources.set(o.target, "direct");
   return select(sources, gaps);
 }
