@@ -10,7 +10,7 @@ Sign-in, live verification and release run only while it is idle.
 
 The private socket limits access to the same operating-system user and project.
 It cannot protect against hostile code under that account. Later clients can see
-earlier drafts, history and Agency choices. They do not inherit live control
+earlier drafts, history and scope selections. They do not inherit live control
 references or task approvals. WSL is not qualified. Actual Claude Code exit and
 `/clear` behavior remain unverified.
 

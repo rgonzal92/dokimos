@@ -10,7 +10,9 @@ automatic frame traversal and frame messaging. Replacing the default messenger
 removes its message listener. Return only bounded rule summaries to Dokimos.
 Treat missing or altered code, timeouts and unavailable scopes as incomplete.
 
-Start with button-name, label, image-alt and color-contrast. These cover a
+Run button-name, label, image-alt and color-contrast by default. A scan
+can also request a rule from the installed axe inventory. Validate its
+ID and pin the live DOM root for a scoped scan. These checks cover a
 subset of automated WCAG A and AA checks. A clean result describes only those
 rules in the examined state. Keep manual review, keyboard and screen reader
 tasks visible.
@@ -57,7 +59,7 @@ and use nearest-rank p95. These small samples set no performance threshold.
 ## TypeScript scanner (0.2.2)
 
 Load the locked axe-core 4.14.1 script after verifying SHA-256 digests
-for the script, notice and licenses. Run the four accepted rules in
+for the script, notice and licenses. Run the default rules and any additional requested rule in
 the isolated world with messaging disabled. A failed page check, changed
 document or incomplete frame inventory leaves a Gap. Save only verified
 results linked to the triggering case.

@@ -1,15 +1,19 @@
-# 22. Keep independent API reads disabled
-
-> Independent browser API readback remains disabled. Verify status from passive evidence and use supported readback for independently confirmed saved values.
+# 22. Keep independent reads out of passive browser checks
 
 Status: Accepted
 
 ## Decision
 
-An API expectation requiring `readback` records a Gap before dispatch.
-Do not issue a request on either browser host, even with user approval.
-Never repeat the save or substitute its HTTP status for independent proof.
-Offline replay shows the same Gap without contacting the application.
+A browser API expectation requiring `readback` records a Gap without
+dispatching a request. Neither browser host may repeat the save or treat
+an HTTP status as proof of persistence. Offline replay contacts no service.
+
+The separate CLI `readback` command supports GET and HEAD on approved
+application destinations. It rejects sign-in paths and redirects, limits
+time and bytes, and can check an expected context. It returns bounded,
+redacted output. This separate client does not inherit the signed-in
+browser session. Its response alone cannot establish that a particular
+browser action persisted a value.
 
 ## Evidence
 
@@ -27,7 +31,7 @@ The trial refused a redirect without following it. A 4 KiB limit plus one
 overflow byte caught a compressed response expanding to 1 MiB. This limits
 the bytes taken by the reader, without proving a bound on browser buffering.
 
-## Conditions for reconsideration
+## Conditions for reconsidering browser readback
 
 - Prove one request at most, with no retries or redirect follow-up. Bind
   separate, unexpired approval to the active session, account, record,
