@@ -33,15 +33,17 @@ function approved(s: State, reference: string) {
     ? assessment
     : undefined;
 }
+export function validPosition(e: Review, run: string, position: number, text: string) {
+  if (e.source === "correction")
+    return position > 0 && !e.after && !e.resolved.length && e.reference === `${run}:${position}`;
+  return position <= 0 && e.after === -position && e.resolved.length === 1 && e.resolved[0] === text;
+}
 function answer(s: State, e: Review, i: number, book: Book) {
   const position = book.answers.get(e.item) ?? 0,
     text = book.items.get(e.item);
   if (!e.reference.trim() || !text || e.acknowledged.length) return false;
-  if (e.source === "correction")
-    return position > 0 && e.reference === `${s.run}:${position}` && !e.after && !e.resolved.length;
-  if (position > 0 || e.after !== -position || e.resolved.length !== 1 || e.resolved[0] !== text)
-    return false;
-  if (e.source === "user") return true;
+  if (!validPosition(e, s.run, position, text)) return false;
+  if (e.source === "correction" || e.source === "user") return true;
   const id = s.start.requirements[e.item];
   if (e.source === "rule" && id) return !!authority(book.before(i), e, id);
   const bound = s.start.observations[e.item];
@@ -107,8 +109,11 @@ function explanation(s: State, e: Review, o: Observation, read?: ReadImage) {
     a.batch !== e.reference ||
     !a.decisive ||
     a.conclusion !== "match" ||
-    a.independent_evidence !== e.evidence ||
-    !namesActivity(e) ||
+    !a.independent_evidence.trim() ||
+    !(
+      a.incidentals.includes(e.resolved[0] ?? "") ||
+      (!read && a.independent_evidence === e.evidence && namesActivity(e))
+    ) ||
     (!s.start.scoped && s.events.indexOf(check) >= s.events.indexOf(a))
   )
     return "Cite the exact independent evidence.";
@@ -179,6 +184,9 @@ function reset(e: Review, book: Book, counts: [string, number][]) {
   if (!counts.length || e.item || e.resolved.length || e.source || e.after || book.resets.has(e.reset_id))
     return false;
   if (e.reset_id) book.resets.add(e.reset_id);
+  return validCounts(counts);
+}
+export function validCounts(counts: [string, number][]) {
   return counts.every(([kind, n]) => kind.startsWith("unassigned_") && n > 0);
 }
 export function supportedReview(s: State, e: Review, i: number, book: Book) {

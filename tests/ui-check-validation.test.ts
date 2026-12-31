@@ -162,14 +162,15 @@ test.each([
     const { shot, run } = await live(html);
     const viewText = await shot();
     expect(viewText).not.toContain(secret);
-    const target = `s1:${token(viewText, label)}`;
+    expect(viewText).not.toContain(label);
+    const target = `role:textbox:${label.slice(8)}`;
     let caught = "";
     try {
       await run([{ op: "check", target, value: "invalid" }]);
     } catch (error) {
       caught = error instanceof Error ? error.message : String(error);
     }
-    expect(caught).toContain("UI check unavailable");
+    expect(caught).toMatch(/UI check unavailable|Control not yet shown/);
     expect(caught).not.toContain(secret);
   },
   20000,

@@ -33,8 +33,11 @@ test("a ticket criterion takes the only slot ahead of a same-priority suggestion
 test("omitting required on replacement retains the flag and prior run credit until explicitly cleared", () => {
   const one = entry("one");
   const legacy = update(plan, { obligations: [risk], cases: [one], final: true });
-  const digest = "dda8ba9eb8cb43faeaab6be382e5f983";
-  expect(select(legacy).cases[0]?.plan_digest).toBe(digest);
+  const historical = checked({ ...legacy, cases: legacy.cases.map((c) => ({ ...c, infer: false })) });
+  expect(select(historical).cases[0]?.plan_digest).toBe("dda8ba9eb8cb43faeaab6be382e5f983");
+  expect(legacy.cases[0]).not.toHaveProperty("infer");
+  const digest = select(legacy).cases[0]?.plan_digest;
+  expect(digest).toBeDefined();
   const optional = checked({ ...legacy, cases: legacy.cases.map((c) => ({ ...c, required: false })) });
   expect(select(optional).cases[0]?.plan_digest).toBe(digest);
   const saved = update(plan, { obligations: [risk], cases: [{ ...one, required: true }], final: true });
@@ -113,13 +116,14 @@ test.each([9, 25])("all modes include %i eligible critical checks by default", (
   expect(select(saved, { size: 1, done: new Set(first.selected) }).selected).toEqual(["C1"]);
 });
 
-test("a required minor risk waits for comprehensive mode or a named batch", () => {
+test("required minor risks are eligible in every mode", () => {
   const saved = update(plan, {
     obligations: [risk],
     cases: [entry("ordinary"), { ...entry("minor"), required: true, priority: "P3" }],
     final: true,
   });
-  expect(select(saved).selected).toEqual(["ordinary"]);
+  expect(select(saved).selected).toEqual(["ordinary", "minor"]);
+  expect(select(saved, { mode: "smoke" }).selected).toContain("minor");
   expect(select(saved, { mode: "comprehensive" }).selected).toEqual(["ordinary", "minor"]);
   expect(select(saved, { named: ["minor", "ordinary"] }).selected).toEqual(["minor", "ordinary"]);
 });

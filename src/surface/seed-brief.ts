@@ -5,7 +5,7 @@ import { changedLimits } from "../core/config.ts";
 import type { existingTests, Plan } from "../core/plan/index.ts";
 import { evidenceText, fenceJson } from "../core/sanitize.ts";
 import { runLedger } from "../store/db.ts";
-import { queryFacts } from "../store/facts.ts";
+import { factScope, queryFacts } from "../store/facts.ts";
 import { VERSION } from "../version.ts";
 import { requireOption as check } from "./map-cli.ts";
 import { generationLabel } from "./map-lookup.ts";
@@ -121,6 +121,7 @@ function evidence(plan: Plan, ticket: Context["ticket"]) {
   const missing: string[] = [];
   put(body, missing, "goal", plan.default_goal?.join(" · "), 1200);
   put(body, missing, "summary", ticket?.summary || plan.request || plan.target, 2100, true);
+  if (ticket && plan.request) put(body, missing, "request", plan.request, 2100, true);
   put(body, missing, "criteria", ticket?.cited_criteria, 5000, true);
   put(body, missing, "gaps", plan.gaps.map((g) => g.text).join("\n"), 1800, true);
   const first = leads[0];
@@ -148,9 +149,7 @@ function cachedObservations(plan: Plan, { cfg }: Context) {
       return plan.pages.slice(0, 20).flatMap(({ route }) =>
         queryFacts(db, {
           route_scope: route,
-          role: cfg.start_check?.role?.[1],
-          build: cfg.app.revision,
-          environment: cfg.app.base_url,
+          ...factScope(cfg),
           limit: 5,
         }).facts.map(({ summary, role, build }) => {
           const scope = [role, build].filter(Boolean).join(", ");

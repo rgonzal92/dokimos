@@ -5,20 +5,7 @@ import { apiExpectation } from "../endpoints.ts";
 import { interaction, snapshotId } from "../operations.ts";
 import { mask, printable } from "../sanitize.ts";
 import { checkDecision, confirmedExpectation, passiveBatch } from "./_evidence.ts";
-import type { ReadImage } from "./_grade.ts";
-import { outcome } from "./_outcomes.ts";
-import {
-  type Attempt,
-  active,
-  exact,
-  isRead,
-  isSetup,
-  recovery,
-  type State,
-  same,
-  selected,
-  stops,
-} from "./_state.ts";
+import { checkFaults, exact, isRead, isSetup, recovery, type State, same, selected } from "./_state.ts";
 import {
   AdmissionStop,
   type Assessment,
@@ -31,6 +18,7 @@ import {
   type Fault,
   type Live,
   requireAdmission,
+  sampleId,
 } from "./_types.ts";
 
 const supplied: Record<string, string> = {
@@ -56,6 +44,12 @@ function fields(data: unknown) {
   );
   for (const key of supplied[field]?.split(" ") ?? [])
     requireAdmission(!Object.hasOwn(o, key), "Omit fields supplied by Dokimos.");
+  requireAdmission(
+    !o.general &&
+      o.rule !== "Ticket + Code" &&
+      !(o.navigation && typeof o.navigation === "object" && "code" in o.navigation),
+    "Historical evidence cannot authorize a new action.",
+  );
   if (o.confirmation && typeof o.confirmation === "object")
     requireAdmission(!Object.hasOwn(o.confirmation, "build"), "Omit confirmation.build.");
   if (o.visit && typeof o.visit === "object")
@@ -111,7 +105,12 @@ function prerequisites(live: Live) {
 }
 function validateSeries(plan: NonNullable<Decision["intermittent"]>) {
   requireAdmission(
-    /^[1-9]\d{0,5}$/.test(plan.generation[1]) &&
+    (plan.samples
+      ? plan.samples.length === plan.threshold &&
+        plan.samples[0] === plan.generation[1] &&
+        new Set(plan.samples).size === plan.threshold &&
+        plan.samples.every((id) => /^[\p{L}\p{N}_-]{1,80}$/u.test(id))
+      : /^[1-9]\d{0,5}$/.test(plan.generation[1])) &&
       [
         plan.target,
         plan.value,
@@ -138,8 +137,6 @@ function sampling(s: State, c: Case, d: Decision) {
     d.live &&
       c.pages.includes(d.live.route) &&
       !c.transition &&
-      !d.general &&
-      ["VERIFY FIX", "REPRODUCE"].includes(d.confirmed_intent ?? c.intent) &&
       d.rule === "Current" &&
       d.checkpoint &&
       d.conditions &&
@@ -147,14 +144,19 @@ function sampling(s: State, c: Case, d: Decision) {
     "Check intermittent intent, route, revision and conditions.",
   );
   validateSeries(plan);
+  const ids = new Set(Array.from({ length: plan.threshold }, (_, i) => sampleId(plan, i)));
   if (prior)
     requireAdmission(
-      isDeepStrictEqual(plan, { ...prior, generation: [prior.generation[0], plan.generation[1]] }),
+      isDeepStrictEqual(plan, {
+        ...prior,
+        ...(plan.samples ? { samples: plan.samples } : {}),
+        generation: [prior.generation[0], plan.generation[1]],
+      }),
       "Keep the original intermittent sampling plan.",
     );
   for (const o of s.observed.values())
     if (o.began.binding.case === c.id && o.began.binding.revision === d.revision)
-      requireAdmission(o.generation < Number(plan.generation[1]), "Use a fresh independent generation.");
+      requireAdmission(!ids.has(o.sample_id ?? String(o.generation)), "Use a fresh independent generation.");
 }
 function decide(s: State, c: Case, d: Decision) {
   requireAdmission(
@@ -169,13 +171,12 @@ function decide(s: State, c: Case, d: Decision) {
   if (d.live) prerequisites(d.live);
   sampling(s, c, d);
 }
-function single(d: Decision, b: Batch, label: string) {
-  requireAdmission(confirmedExpectation(d, b, label), "Confirm this exact expectation with the user.");
+function single(c: Case, d: Decision, b: Batch, label: string) {
+  requireAdmission(confirmedExpectation(c, d, b, label), "Confirm this exact expectation with the user.");
 }
 function stability(d: Decision, b: Batch) {
   requireAdmission(
-    (d.rule === "Current" || d.rule === "Suggestion") &&
-      (!d.general || ["Render", "Interact"].includes(d.expected)),
+    d.rule === "Current" || d.rule === "Suggestion",
     "Stability requires a Current or Suggestion check.",
   );
   requireAdmission(
@@ -196,11 +197,11 @@ function special(c: Case, d: Decision, b: Batch) {
     requireAdmission(passiveBatch(d, b), "Use one current Snapshot for a passive check.");
   if (b.verify_api) {
     requireAdmission(api, "Declare the API expectation first.");
-    single(d, b, apiExpectation(api));
+    single(c, d, b, apiExpectation(api));
   }
   if (b.scan) {
     requireAdmission(scan && !isSetup(d), "Declare an accessibility check first.");
-    if (scan.required) single(d, b, scanExpectation(scan));
+    if (scan.required) single(c, d, b, scanExpectation(scan));
   }
 }
 function liveBinding(c: Case, d: Decision, b: Batch) {
@@ -259,7 +260,6 @@ function assess(s: State, c: Case, a: Assessment) {
   );
   ensure(!a.cause || a.independent_evidence.trim(), "Provide independent evidence for the cause.");
   ensure(a.relevance !== "unrelated" || a.exclusion.trim(), "Explain unrelated activity.");
-  if (!isDeepStrictEqual(a.general, current.decision.general)) a.decisive = false;
   a.viewed ??= false;
 }
 function fault(s: State, f: Fault) {
@@ -282,37 +282,12 @@ function fault(s: State, f: Fault) {
       "Provide independent evidence or use unknown.",
     );
 }
-function supportedResult(s: State, a: Attempt, read: ReadImage) {
-  if (!a.assessment || !same(a.assessment, a.decision)) return false;
-  if (isSetup(a.decision)) return false;
-  let end = s.events.indexOf(a.assessment) + 1;
-  if (!end) return false;
-  while (end < s.events.length) {
-    const e = s.events[end];
-    if (e?.kind !== "review" || e.source === "correction") break;
-    end++;
-  }
-  const prefix = active(s.events.slice(0, end), s.run);
-  const { attempts, assessed } = outcome(prefix, a.decision.case, read);
-  const attempt = attempts.at(-1);
-  if (attempt?.decision !== a.decision) return false;
-  const result = assessed.get(attempt);
-  return result === "PASS" || result === "FAIL";
-}
-export function checkFaults(s: State, read: ReadImage, c?: Case) {
-  const checked = new Map<Attempt, boolean>();
-  const reset = (a: Attempt) => {
-    if (!checked.has(a)) checked.set(a, supportedResult(s, a, read));
-    return checked.get(a) === true;
-  };
-  stops(s, reset, c);
-}
-export function admit(s: State, e: Entry, read: ReadImage = () => false) {
+export function admit(s: State, e: Entry) {
   requireAdmission(!s.closed, "Run is closed. Never replay.");
   if (e.kind === "fault") return fault(s, e);
-  if (!("case" in e)) return checkFaults(s, read);
+  if (!("case" in e)) return checkFaults(s);
   const c = selected(s.start, e.case);
-  checkFaults(s, read, c);
+  checkFaults(s, c);
   if (e.kind === "decision") decide(s, c, e);
   if (e.kind === "batch") issue(s, c, e);
   if (e.kind === "assessment") assess(s, c, e);
@@ -328,8 +303,9 @@ function oneMeasurement(d: Decision, ops: string[]) {
 
 export function actions(s: State, b: Batch, ops: string[], accepting = false) {
   const d = exact(s, b).decision;
+  const { prepare: change } = d.live ?? {};
   requireAdmission(
-    !accepting || d.rule === "Current" || d.rule === "Preparation",
+    !accepting || d.rule === "Current" || (d.rule === "Preparation" && !!change?.dialog),
     "This rule allows no accepted dialog. Use a Current decision with approval for its effect.",
   );
   requireAdmission(ops.length > 0 && ops.length <= 20, "Supply 1 to 20 operations.");
@@ -346,15 +322,10 @@ export function actions(s: State, b: Batch, ops: string[], accepting = false) {
   if (isRead(ops) && !b.navigation) return;
   if (recovery(s, b)) throw new AdmissionStop("Use a read-only attempt after an interrupted read.");
   if (!b.navigation)
-    requireAdmission(
-      !["Suggestion", "Ticket + Code", "Prerequisite"].includes(d.rule),
-      "Read-only action required.",
-    );
-  const saved = d.general && d.expected === "Persist";
-  if (saved) requireAdmission(ops.length === 1 && ops[0] === "click", "Allow only one Save click.");
-  writes(s, b, !!saved);
+    requireAdmission(!["Suggestion", "Prerequisite"].includes(d.rule), "Read-only action required.");
+  writes(s, b);
 }
-function writes(s: State, b: Batch, saved: boolean) {
+function writes(s: State, b: Batch) {
   let changed = false;
   for (const e of s.events.toReversed()) {
     if (e.kind === "deployment") changed = true;
@@ -363,8 +334,6 @@ function writes(s: State, b: Batch, saved: boolean) {
       o = s.observed.get(prior.batch);
     if (o?.error === "preflight") continue;
     const sent = o?.error === "halted" ? e.ops.slice(0, o.completed) : e.ops;
-    if (saved && prior.case === b.case)
-      requireAdmission(!sent.includes("click"), "A save may already have run. Never replay.");
     if (prior.record !== b.record && prior.case !== b.case) continue;
     if (changed || prior.revision !== b.revision)
       requireAdmission(

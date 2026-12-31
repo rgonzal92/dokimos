@@ -39,7 +39,7 @@ test.each(orders)("merges keep $first and the newer edit with links $links", ({ 
   const input = { obligations: obligations.slice(0, union.length), cases, final: true };
   const run = { run_ids: ["one"], run_links: ["link"] };
   const merged = [{ id: first, obligation_ids: union, after_runs: 1, edited: true }];
-  const edited = confirm({ ...update(plan, input), ...run }, [answer]);
+  const edited = confirm({ ...update(plan, input), ...run }, [{ ...answer, id: "C1" }, answer]);
   expect(edited.cases).toMatchObject(merged);
   const second = { ...entry, id: "C2", obligation_ids: links };
   const distinct = cases.map((c) => (c.id === "C2" ? { ...second, steps: "Open catalog" } : c));
@@ -136,6 +136,30 @@ const ticket = {
   selected: ["C1"],
 };
 
+test("a partial ticket selection keeps required claims and omits unrelated investigation", () => {
+  const initial = seed("orders", "ABC-1", {}, { build: "demo", now: 1, ticket: "ABC-1" });
+  const plan = update(initial, {
+    obligations: [
+      { id: "A", origin: "jira", text: entry.expected, page: "/items" },
+      { id: "B", origin: "jira", text: "Visible on return", page: "/returns" },
+      { id: "C", origin: "ai", text: "Investigate navigation" },
+    ],
+    cases: [
+      entry,
+      { ...entry, id: "C2", obligation_ids: ["B"], expected: "Visible on return", pages: ["/returns"] },
+      { ...entry, id: "C3", obligation_ids: ["C"], expected: "Shortcut visible", pages: ["/settings"] },
+    ],
+    final: true,
+  });
+  const partial = select(plan, { command: "test", named: ["C1"] });
+  expect(partial.selected).toEqual(["C1"]);
+  const outstanding = partial.gaps.indexOf("C2 verification outstanding");
+  expect(outstanding).toBeGreaterThanOrEqual(0);
+  expect(partial.advisories[`g${outstanding + 1}`]).toBeUndefined();
+  expect(partial.criteria).toEqual([entry.expected, "Visible on return"]);
+  expect(partial.pages).toEqual(["/items", "/returns"]);
+  expect(select(plan, { command: "test" }).selected).toEqual(["C1", "C2"]);
+});
 test("one passing case covers equivalent Page names in the ticket and concise finish", async () => {
   const env = workspace();
   startRun(env.db, "trial", { ...ticket, outside_browser: ["Check API", "Inspect logs"] }, env.cwd);
@@ -147,8 +171,8 @@ test("one passing case covers equivalent Page names in the ticket and concise fi
   expect(text).toContain('"pages":{"catalog:/items/:name/":["C1"]}');
   expect(text).toContain('"Uncovered":[]');
   expect(summary).toMatchObject({
-    verdict: "PASS",
-    label: "Ticket verdict PASS · 2 outside-browser checks remaining",
+    verdict: "BLOCKED",
+    label: "Ticket verdict BLOCKED · 2 outside-browser checks remaining",
   });
   expect(text).toContain(summary.label);
   expect(readRun(env.db, "trial")[0]).toMatchObject(ticket);
@@ -197,6 +221,7 @@ test("a completed case reappears in the next batch after a matching suggestion i
   const { cli } = env;
   const cases = [entry, suggestion];
   cli("save", "--record", JSON.stringify({ obligations: obligations.slice(0, 1), cases, final: true }));
+  cli("confirm", "--record", JSON.stringify([{ ...answer, id: "C1" }]));
   cli("start", "--run", "trial", "--cases", "C1");
   complete(env);
   const next = () => JSON.parse(cli("start", "--next-batch", "--emit-only").split("\n")[1] ?? "").selected;
@@ -257,10 +282,14 @@ test.each([
     ];
     const input = { obligations: obligations.slice(0, 1), cases, final: true, ...extra };
     env.cli("save", "--record", JSON.stringify(input));
+    if (status === "PLANNED") env.cli("confirm", "--record", JSON.stringify([{ ...answer, id: "C1" }]));
     env.cli("start", "--run", "trial", ...args);
-    complete(env);
+    if (status === "PLANNED") complete(env);
+    else expect(() => complete(env)).toThrow(/authority/);
     const result = evaluateRun(env.db, "trial", env.cwd);
-    expect(result.results.map((r) => [r.c.id, r.verdict])).toEqual([["C1", "PASS"]]);
+    expect(result.results.map((r) => [r.c.id, r.verdict])).toEqual([
+      ["C1", status === "PLANNED" ? "PASS" : "BLOCKED"],
+    ]);
     expect(result.review.unresolved.map(([, text]) => text)).toEqual(open);
     const report = render("trial", result);
     expect(report.summary.verdict).toBe(verdict);

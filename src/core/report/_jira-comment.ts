@@ -8,7 +8,6 @@ import {
   priorFailures,
   type ReportSummary,
   safeSummaryText as safe,
-  uniqueResults,
 } from "./_summary.ts";
 import type { Start } from "./_types.ts";
 
@@ -86,15 +85,14 @@ function caseBullet(item: CaseResult) {
 }
 
 function caseSections(results: CaseResult[]) {
-  const unique = uniqueResults(results);
   const groups: [title: string, verdict: CaseResult["verdict"]][] = [
-    ["Confirmed Defects", "FAIL"],
+    ["Failed Checks", "FAIL"],
     ["Blocked Cases", "BLOCKED"],
     ["Passed Cases", "PASS"],
   ];
   const sections: string[] = [];
   for (const [title, verdict] of groups) {
-    const items = unique.filter((r) => r.verdict === verdict);
+    const items = results.filter((r) => r.verdict === verdict);
     if (!items.length) continue;
     sections.push(`### ${title} (${items.length})\n${items.map(caseBullet).join("\n")}`);
   }

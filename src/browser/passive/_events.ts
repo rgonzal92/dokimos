@@ -76,6 +76,11 @@ export class Events {
     if (this.errors.length === 30) this.errors.shift();
     this.errors.push(fence(text, { maxLines: 3, maxChars: 300 }));
   }
+  poll(state: State, request: Request, dispatched: boolean) {
+    if (state.status < 400) return;
+    this.background("failed");
+    if (state.assigned && dispatched) this.add("http", `HTTP ${state.status} ${endpoint(request)}`);
+  }
   #keep(kind: string, at_ms: number, phase: string, other: Detail) {
     const row: Detail = { kind, at_ms, phase, ...other };
     if (kind.startsWith("unassigned_")) row.window_start_ms = this.#since;

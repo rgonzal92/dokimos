@@ -20,7 +20,7 @@ import * as v from "valibot";
 import { beforeEach, expect, test } from "vitest";
 import { Browser, control } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
-import { personalStorage } from "../src/core/files.ts";
+import { personalStorage, trustWorkspace } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { browserPath } from "./browser-path.ts";
 import { profileId } from "./browser-profile.ts";
@@ -30,9 +30,10 @@ let workspace: string, settings: string;
 function setup(browser = "", url = "https://app.test") {
   writeFileSync(
     settings,
-    `[app]\nbase_url="${url}"\n[browser]\nexecutable_path="${browserPath}"\n${browser}`,
+    `[policy]\nenvironment="isolated"\n[app]\nbase_url="${url}"\n[browser]\nexecutable_path="${browserPath}"\n${browser}`,
     { mode: 0o600 },
   );
+  trustWorkspace(workspace);
   return loadConfig(settings);
 }
 beforeEach(() => {

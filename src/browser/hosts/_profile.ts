@@ -2,7 +2,7 @@ import { hash } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, readlinkSync, realpathSync, type Stats } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { loadConfig } from "../../core/config.ts";
+import { workspaceConfig } from "../../core/config.ts";
 import { openDirectory, personalStorage } from "../../core/files.ts";
 import { createDirectoryAt, flock } from "../../core/linux.ts";
 
@@ -26,12 +26,10 @@ export const STOP =
   "Shared page stopped. Ask before browser_reset closes all managed tabs and discards drafts.";
 export const UNRESOLVED = "Shared Browser cleanup unresolved. Do not remove locks. Use /dokimos:setup.";
 const unsafe = "Unsafe ownership, type or permissions on the Saved Profile.";
-export type Config = ReturnType<typeof loadConfig>;
+export type Config = ReturnType<typeof workspaceConfig>;
 export const message = (e: unknown, fallback = SETUP) => (e instanceof HostError ? e.message : fallback);
 export const code = (e: unknown) => (e as NodeJS.ErrnoException).code;
-export function config(workspace: string) {
-  return loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
-}
+export const config = workspaceConfig;
 export function storage(workspace: string, create = true) {
   const folder = personalStorage(create);
   if (!relative(workspace, folder).startsWith("../")) throw new HostError(SETUP);

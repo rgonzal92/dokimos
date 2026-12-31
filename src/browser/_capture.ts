@@ -58,11 +58,11 @@ function save(workspace: string, run: string, bytes: Buffer, prefix = "") {
 export function routeHash(hash: string) {
   return hash.startsWith("#/") ? hash : "";
 }
-export function pageAddress(cfg: ReturnType<typeof loadConfig>, page: Page | string) {
+export function pageAddress(cfg: ReturnType<typeof loadConfig>, page: Page | string, variants = false) {
   const value = typeof page === "string" ? page : page.url();
   if (!allowed(cfg.app, value)) return "";
   const url = new URL(value);
-  return mask(url.origin + url.pathname);
+  return mask(url.origin + url.pathname) + (variants ? url.search + url.hash : "");
 }
 export function location(cfg: ReturnType<typeof loadConfig>, map: MapDb, page: Page, result: StepResult) {
   const address = pageAddress(cfg, page);
@@ -75,7 +75,7 @@ export function location(cfg: ReturnType<typeof loadConfig>, map: MapDb, page: P
     }
   if (keys.size) result.query_keys = [...keys].sort();
   result.current_url = address;
-  const { route, declared } = browserRoute(map, address);
+  const { route, declared } = browserRoute(map, pageAddress(cfg, page, true));
   result.matched_route = route;
   result.route_status = declared ? undefined : "unmapped";
 }

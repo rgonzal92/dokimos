@@ -68,10 +68,6 @@ function configured(item: CaseEvidence) {
 }
 
 function fresh(item: CaseEvidence, latest: number) {
-  if (configured(item)) {
-    const at = item.run_started_ms;
-    return at !== undefined && at >= latest && at <= item.started_ms;
-  }
   const proof = item.deployment;
   return (
     item.revision_source !== "config" &&

@@ -7,6 +7,7 @@ import { confirmedExpectation, hasEvidence, passiveBatch, suggestionRevision } f
 import { isIdentifier } from "./_scope.ts";
 import { type Attempt, activity, isPassive, mismatched, type State, same, sameTarget } from "./_state.ts";
 import type { Assessment, Batch, Case, Decision, Observation, Start } from "./_types.ts";
+import { sampleId } from "./_types.ts";
 
 export type Verdict = "PASS" | "FAIL" | "BLOCKED";
 export type ReadImage = (path: string, expected?: string) => boolean;
@@ -39,7 +40,7 @@ function independent(d: Decision, proof: Observation[], a: Assessment) {
     const b = o.began.binding;
     if (
       !o.live_checked ||
-      o.generation !== Number(plan.generation[1]) + i ||
+      (o.sample_id ?? String(o.generation)) !== sampleId(plan, i) ||
       o.route !== d.live.route ||
       o.began.ops.join() !== "check" ||
       b.attempt !== d.attempt - d.offset + i ||
@@ -93,7 +94,7 @@ function supported(c: Case, d: Decision, a: Assessment, proof: Observation[]) {
     return false;
   if (d.general) return general(c, d, a, proof);
   const routes = new Set(c.pages.map(pageRoute));
-  return routes.size !== 1 || routes.has(pageRoute(proof.at(-1)?.route ?? ""));
+  return !routes.size || routes.has(pageRoute(proof.at(-1)?.route ?? ""));
 }
 function passive(c: Case, attempt: Attempt): Verdict {
   let gap = false;
@@ -106,13 +107,13 @@ function passive(c: Case, attempt: Attempt): Verdict {
   }
   return accessible(c, attempt, gap, inside);
 }
-function eligibleScan(o: Observation, decision: Decision, label: string) {
+function eligibleScan(c: Case, o: Observation, decision: Decision, label: string) {
   const { binding: b, ops } = o.began;
   const { live } = decision;
   return (
     same(b, decision) &&
     passiveBatch(decision, b) &&
-    confirmedExpectation(decision, b, label) &&
+    confirmedExpectation(c, decision, b, label) &&
     !!b.build.trim() &&
     isIdentifier(b.record) &&
     !!applicationBase(b.environment) &&
@@ -139,7 +140,7 @@ function accessible(
     const label = scanExpectation(check),
       scope = scanScope(check);
     for (const o of scans) {
-      if (!eligibleScan(o, decision, label) || !inside(o) || o.scan?.scope !== scope || o.scan.gap) {
+      if (!eligibleScan(c, o, decision, label) || !inside(o) || o.scan?.scope !== scope || o.scan.gap) {
         gap = true;
         continue;
       }
@@ -189,23 +190,36 @@ function examined(c: Case, d: Decision, proof: Observation[], a: Assessment) {
   return needed.every((o) => (a.viewed && o.covered !== "proof") || (!c.visual && !series && checked(o)));
 }
 function persistenceMatched(c: Case, last: Observation) {
-  if (!c.persistence_target && !c.persistence_value) return true;
-  const checks = (last.journey ?? []).filter((step) => step.op === "check");
-  if (!checks.length) return false;
-  const wantTarget = c.persistence_target?.trim().toLowerCase();
-  const wantValue = c.persistence_value?.trim().toLowerCase();
-  return checks.some((step) => {
-    const targetOk =
-      !wantTarget ||
-      (step.intent?.toLowerCase().includes(wantTarget) ?? false) ||
-      (step.signature?.toLowerCase().includes(wantTarget) ?? false);
-    const valueOk = !wantValue || (step.value?.toLowerCase().includes(wantValue) ?? false);
-    return targetOk && valueOk;
-  });
+  const target = c.persistence_target;
+  const expected = c.persistence_value;
+  return (
+    !!target &&
+    expected !== undefined &&
+    last.journey?.some(
+      (step) =>
+        step.op === "check" &&
+        step.route === last.route &&
+        step.intent === target &&
+        step.value === `text=${expected}`,
+    )
+  );
+}
+function modified(c: Case, o: Observation) {
+  return (
+    !o.error &&
+    o.journey?.some(
+      (step) =>
+        step.intent === c.persistence_target &&
+        step.route === o.route &&
+        (["fill", "select"].includes(step.op) ||
+          (step.op === "click" && Object.keys(o.began.binding.grants).length > 0)) &&
+        o.began.ops.includes(step.op),
+    )
+  );
 }
 function persisted(c: Case, proof: Observation[], a: Assessment) {
-  if (!c.persistence || a.conclusion !== "match") return true;
-  const changed = proof.findIndex((o) => o.began.ops.some(interaction));
+  if (!c.persistence) return true;
+  const changed = proof.findIndex((o) => modified(c, o));
   const last = proof.at(-1);
   if (changed < 0 || !last || !read(last) || !checked(last)) return false;
   const reloaded = proof
@@ -214,13 +228,24 @@ function persisted(c: Case, proof: Observation[], a: Assessment) {
   if (!reloaded) return false;
   const pages = c.pages.map(pageRoute);
   if (pages.length && !pages.includes(pageRoute(last.route ?? ""))) return false;
-  return persistenceMatched(c, last);
+  const first = proof[changed];
+  if (!first || !sameTarget(first.began.binding, last.began.binding)) return false;
+  if ([first, last].some((o) => o.route?.split("/").includes(":id") && !o.record_match)) return false;
+  return a.conclusion === "contradiction"
+    ? last.error === "check_failed" && persistenceMatched(c, last)
+    : persistenceMatched(c, last);
 }
 function expectedHttpVerified(c: Case, proof: Observation[], a: Assessment) {
   if (!c.expected_http || a.conclusion !== "match") return true;
   const pages = c.pages.map(pageRoute);
-  return proof.some(
-    (o) => (o.counts?.http_expected ?? 0) > 0 && (!pages.length || pages.includes(pageRoute(o.route ?? ""))),
+  const hits = proof.filter((o) => o.counts?.http_expected);
+  const [hit] = hits;
+  return (
+    hits.length === 1 &&
+    hit?.counts?.http_expected === 1 &&
+    hit.began.ops.length === 1 &&
+    !isPassive(hit.began.ops) &&
+    (!pages.length || pages.includes(pageRoute(hit.route ?? "")))
   );
 }
 function decisive(c: Case, d: Decision, proof: Observation[], a: Assessment) {

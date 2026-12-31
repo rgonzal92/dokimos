@@ -1125,7 +1125,7 @@ test.each([false, true])(
   },
 );
 
-test("listed operations and subscriptions never block, even unfinished, failed or in a required batch", async () => {
+test("listed operations do not delay settlement but a failure during dispatch remains visible", async () => {
   const { send } = await polling('background_operations=["Audit*"]');
   monitor.begin("orders", "orders", true);
   await send({ query: "mutation AuditView{log}" }, { act: true, hang: true });
@@ -1146,9 +1146,9 @@ test("listed operations and subscriptions never block, even unfinished, failed o
     background_incomplete: 2,
     background_failed: 1,
     graphql_incomplete: 0,
-    http: 0,
+    http: 1,
   });
-  expect(errors).toEqual([]);
+  expect(errors.join(" ")).toContain("HTTP 500");
 });
 test("a slow response is awaited to its end, and a stuck one only once", async () => {
   await monitor.close();
@@ -1526,9 +1526,11 @@ test.each([401, 403, 422])("expected HTTP %s matches a scoped endpoint and metho
   monitor.begin("access", "access", false, {
     status,
     routes: ["/home"],
-    path: "/v1/orgs/:org/orders/:id",
+    path: "/v1/orgs/north/orders/:id",
+    record: "ord_123",
     method: "POST",
   });
+  monitor.gesture("start");
   await page.evaluate(async (route) => {
     await fetch(route, { method: "POST" });
     await fetch(route);
@@ -1553,9 +1555,41 @@ test("expected_http only matches responses for the case route or declared endpoi
   expect(unrelated.http_expected ?? 0).toBe(0);
 
   monitor.begin("target-403", "target-403", false, { status: 403, routes: ["/admin/sla"] });
+  monitor.gesture("start");
   await page.goto(`${base}/admin/sla`);
   await monitor.settle();
   const expected = monitor.take().counts;
   expect(expected.http_expected).toBe(1);
   expect(expected.http).toBe(0);
 });
+
+test.each(["early", "duplicate", "other record", "noise"] as const)(
+  "a denial cannot be credited for %s traffic",
+  async (kind) => {
+    await page.goto(base);
+    const path = kind === "noise" ? "/noise/42" : "/orders/42";
+    serve(path, "denied", 403);
+    monitor.begin("trial", "trial", false, {
+      path: path.replace("42", ":id"),
+      routes: ["/"],
+      method: "GET",
+      record: kind === "other record" ? "41" : "42",
+      status: 403,
+    });
+    if (kind !== "early") monitor.gesture("start");
+    await page.evaluate(
+      async ({ path, kind }) => {
+        await fetch(path);
+        if (kind === "duplicate") await fetch(path);
+      },
+      { path, kind },
+    );
+    await monitor.settle();
+    const counts = monitor.take().counts;
+    if (kind === "noise") expect(counts.http_expected).toBe(1);
+    else {
+      expect(counts.http_expected ?? 0).toBe(0);
+      expect(counts.http).toBeGreaterThan(0);
+    }
+  },
+);

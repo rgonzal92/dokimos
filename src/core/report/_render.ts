@@ -15,6 +15,7 @@ import {
   priorFailures,
   type ReportCounts,
   type ReportSummary,
+  uniqueResults,
 } from "./_summary.ts";
 import type { Entry, Observation, Session } from "./_types.ts";
 
@@ -25,8 +26,16 @@ function huntPage(page: string) {
 
 function coverage({ results, s: { start } }: Evaluation) {
   const page = start.command === "bug-hunt" ? huntPage : pageRoute;
-  const checked = new Set(results.filter((r) => r.verdict !== "BLOCKED").map((r) => r.c.id));
+  const checked = new Map(results.filter((r) => r.verdict !== "BLOCKED").map((r) => [r.c.id, r]));
   const missing: string[] = [];
+  function credited(id: string, field: "criteria" | "pages", text: string) {
+    const result = checked.get(id);
+    if (!result) return false;
+    const attempt = result.confirmed ?? result.attempts.at(-1);
+    if (field === "criteria") return result.c.criteria.length === 1 || attempt?.decision.expected === text;
+    const route = attempt?.proof.at(-1)?.route;
+    return !!route && page(route) === page(text);
+  }
   function links(field: "criteria" | "pages") {
     const key = (text: string) => (field === "pages" ? page(text) : text);
     const rows = new Map<string, [label: string, ids: string[]]>();
@@ -38,7 +47,7 @@ function coverage({ results, s: { start } }: Evaluation) {
       for (const name of new Set(c[field].map(key))) rows.get(name)?.[1].push(c.id);
     const linked = [...rows.values()].filter(([, ids]) => ids.length || start.command !== "run");
     for (const [text, ids] of linked)
-      if (!ids.some((id) => checked.has(id))) missing.push(`${text} uncovered`);
+      if (!ids.some((id) => credited(id, field, text))) missing.push(`${text} uncovered`);
     return Object.fromEntries(linked);
   }
   return { criteria: links("criteria"), pages: links("pages"), missing };
@@ -48,6 +57,7 @@ function status(report: Evaluation, counts: ReportCounts): ReportSummary {
   const causes = counts.open_gaps ? [`${counts.open_gaps} open gap(s)`] : [];
   if (start.command === "test") {
     if (counts.uncovered) causes.push(`${counts.uncovered} uncovered`);
+    if (counts.outside_browser) causes.push(`${counts.outside_browser} outside-browser checks remaining`);
     if (!start.criteria.length) causes.push("no criteria");
   }
   const verdict = counts.failed ? "FAIL" : counts.blocked || causes.length ? "BLOCKED" : "PASS";
@@ -65,20 +75,14 @@ function label(
     const labels = {
       PASS: "No confirmed defects found",
       BLOCKED: "Exploration blocked",
-      FAIL: "Confirmed defects found",
+      FAIL: "Failed checks",
     };
     return `Hunt Result ${labels[verdict]}${detail}`;
   }
   if (start.command === "run") return `Execution Scope ${verdict} · Ticket Not reassessed${detail}`;
-  const count = start.outside_browser.length;
   const displayed = inconclusive ? "INCONCLUSIVE (stored: BLOCKED)" : verdict;
   const heading = !start.ticket && start.request ? "Request verdict " : "Ticket verdict ";
-  return (
-    heading +
-    displayed +
-    detail +
-    (verdict === "PASS" && count ? ` · ${count} outside-browser checks remaining` : "")
-  );
+  return heading + displayed + detail;
 }
 function describeStability(o: Observation) {
   const result = o.stability;
@@ -250,8 +254,9 @@ function scopeBlock(report: Evaluation, scope: ReturnType<typeof coverage>, coun
 export function render(run: string, report: Evaluation) {
   const { s, results } = report;
   const scope = coverage(report);
-  const counts = computeCounts(report, scope.missing.length);
-  const summary = status(report, counts);
+  const normalized = { ...report, results: uniqueResults(results) };
+  const counts = computeCounts(normalized, scope.missing.length);
+  const summary = status(normalized, counts);
   const lines = [
     `# Run Report ${run}`,
     summary.label,
@@ -265,6 +270,6 @@ export function render(run: string, report: Evaluation) {
   return {
     text: `${lines.join("\n\n").slice(0, MAX_RUN * 3)}\n`,
     summary,
-    jiraComment: renderJiraComment(run, report, summary, scope.missing),
+    jiraComment: renderJiraComment(run, normalized, summary, scope.missing),
   };
 }

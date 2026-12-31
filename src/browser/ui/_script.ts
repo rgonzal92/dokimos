@@ -21,16 +21,3 @@ export async function read<T = unknown>(node: ElementHandle, source: string, val
 export function bounded<T>(time: number, task: Promise<T>) {
   return timed(task, time, () => new UiError("Browser check timed out."));
 }
-
-import type { Page } from "playwright-core";
-import { fence } from "../../core/sanitize.ts";
-
-async function result(root: Page | ElementHandle, source: string) {
-  const fn = /^(?:async\s*)?(?:function\b|(?:\([^)]*\)|[\w$]+)\s*=>)/.test(source.trim());
-  if (!("ownerFrame" in root)) return root.evaluate(fn ? `(${source})()` : source);
-  return fn ? read(root, source) : root.evaluate(source);
-}
-export async function evaluate(root: Page | ElementHandle, source: string) {
-  const value = await bounded(5000, result(root, source));
-  return { evaluation: fence(JSON.stringify(value ?? null), { maxChars: 1000, maxLines: 10 }) };
-}

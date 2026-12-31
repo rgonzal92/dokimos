@@ -14,7 +14,6 @@ const allowed = new Set([
   "doctor",
   "finding",
   "plans",
-  "readback",
 ]);
 
 function safe(sub: string, rest: string[]) {

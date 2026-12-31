@@ -26,7 +26,9 @@ export function checked(value: unknown) {
   let reconsider = false;
   for (const c of plan.cases) {
     if (c.required === false) c.required = undefined;
-    if (c.status === "PLANNED" && (!c.rule_confirmed || c.intent === "UNCONFIRMED")) {
+    const legacy = c.rule_confirmed === undefined;
+    c.rule_confirmed = !!c.clarification;
+    if (c.status === "PLANNED" && (legacy || c.intent === "UNCONFIRMED")) {
       c.requested = true;
       c.status = "UNCONFIRMED";
       reconsider = true;
@@ -105,13 +107,13 @@ function requirementLinks(item: Edits["cases"][number], rows: Map<string, Item>,
     )
     .map((row) => row.id);
 }
-function keepsAnswer(item: Edits["cases"][number], intent: string, known?: Planned) {
+function keepsAnswer(item: Edits["cases"][number], known?: Planned) {
   return (
-    item.status === "UNCONFIRMED" &&
-    intent === "UNCONFIRMED" &&
-    !!known?.rule_confirmed &&
+    !!known?.clarification &&
     known.expected === item.expected &&
-    known.source === item.source
+    known.source === item.source &&
+    digest([known.obligation_ids, known.api, known.accessibility]) ===
+      digest([item.obligation_ids, item.api, item.accessibility])
   );
 }
 function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>, opts?: SaveOptions) {
@@ -130,13 +132,15 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>, opts?: S
       if (known && intent === known.intent) item.intent_basis = known.intent_basis;
       else if (intent === plan.default_goal?.[0]) item.intent_basis = plan.default_goal[1];
     }
+    const confirmed = keepsAnswer(item, known);
     const c = {
       ...item,
       intent,
       pages,
       obligation_ids: requirementLinks(item, rows, pages),
       required: (item.required ?? known?.required) || undefined,
-      rule_confirmed: item.status === "PLANNED" || keepsAnswer(item, intent, known),
+      rule_confirmed: confirmed,
+      ...(confirmed ? { clarification: true as const } : {}),
       requested:
         item.status === "UNCONFIRMED" && !!known && (known.requested || known.status !== "UNCONFIRMED"),
       after_runs: plan.run_ids.length,
@@ -155,8 +159,8 @@ export type Merges = { discarded: string; retained: string }[];
 function merge(cases: Iterable<Planned>, merges?: Merges) {
   const unique = new Map<string, Planned>();
   for (const c of cases) {
-    const { id, obligation_ids, after_runs, edited, ...key } = c;
-    const match = digest(key);
+    const { id, obligation_ids, after_runs, edited, clarification, ...key } = c;
+    const match = digest([key, clarification]);
     const prior = unique.get(match);
     if (!prior) unique.set(match, c);
     else {
@@ -296,6 +300,18 @@ function applyPageEdit(plan: Plan, rows: Map<string, Item>, c: Planned, pages: s
   c.edited = true;
   opts?.pageDiffs?.push({ id: c.id, before, after });
 }
+function applyAnswer(c: Planned, answer: v.InferOutput<typeof answers>[number]) {
+  if (answer.intent) {
+    c.intent = answer.intent;
+    c.intent_basis = answer.source;
+  }
+  if (answer.expected.trim()) {
+    c.expected = answer.expected;
+    c.source = answer.source;
+    c.rule_confirmed = true;
+    c.clarification = true;
+  }
+}
 export function confirm(
   original: Plan,
   input: unknown,
@@ -314,24 +330,20 @@ export function confirm(
       checkPages(c, rows, frameRoutes);
       continue;
     }
-    insist(c?.status === "UNCONFIRMED", "Confirm an unconfirmed case once.");
+    insist(
+      c &&
+        (c.status === "UNCONFIRMED" ||
+          (c.status === "PLANNED" && !c.rule_confirmed && answer.expected.trim())),
+      "Confirm an unconfirmed case once.",
+    );
     insist(
       answer.intent !== "UNCONFIRMED" && (answer.intent || answer.expected.trim() || answer.pages),
       "Supply an intent, expected result or pages.",
     );
     if (answer.pages) applyPageEdit(plan, rows, c, answer.pages, opts);
-    if (answer.intent) {
-      c.intent = answer.intent;
-      c.intent_basis = answer.source;
-    }
-    if (answer.expected.trim()) {
-      c.expected = answer.expected;
-      c.source = answer.source;
-      c.rule_confirmed = true;
-    }
+    applyAnswer(c, answer);
     c.after_runs = plan.run_ids.length;
     c.edited = true;
-    c.infer = false;
     if (c.intent === "UNCONFIRMED" || !c.rule_confirmed) continue;
     insist(!blocked(c), blocked(c));
     checkPages(c, rows, frameRoutes);
@@ -351,7 +363,8 @@ function coverage(row: Item, linked: Planned[], release: boolean, wasLinked?: bo
     const ready = linked.filter((c) => c.status === "PLANNED" && !blocked(c));
     const pages = new Set(ready.flatMap((c) => c.pages.map(pageRoute)));
     const checked = ready.length > 0;
-    const complete = [row.page, ...row.also].every((p) => !p || pages.has(pageRoute(p)));
+    const complete =
+      row.origin === "map" || [row.page, ...row.also].every((p) => !p || pages.has(pageRoute(p)));
     row.disposition = checked
       ? complete
         ? "covered"
@@ -376,7 +389,7 @@ function checkPages(c: Planned, rows: Map<string, Item>, frameRoutes: readonly R
   const listed = c.pages.map((p) => canonicalPageRoute(p, frameRoutes).route);
   for (const key of c.obligation_ids) {
     const row = rows.get(key);
-    if (row?.page)
+    if (row?.page && row.origin !== "map")
       insist(
         [row.page, ...row.also].some((route) =>
           listed.includes(canonicalPageRoute(route, frameRoutes).route),

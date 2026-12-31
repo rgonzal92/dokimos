@@ -56,10 +56,14 @@ const fields: Record<string, object> = {
   timeout: { type: "number" },
   ...repeat("burst screenshot snapshot info_only reload_auth files details", "boolean"),
 };
-const ask = "Per user /dokimos:test or /dokimos:bug-hunt.";
-function tool(name: string, keys: string, required?: string) {
-  const plan = name === "browser_act" ? " Send plan with steps." : " Record prerequisites.";
-  const description = name === "browser_reset" || name === "map_query" ? ask : ask + plan;
+const descriptions = {
+  browser_act: "Authorized steps. Bind plan or run_id for receipts.",
+  browser_snapshot: "Read controls. Scope by fresh snapshot_id.",
+  browser_reset: "Reset browser. Never replay uncertain writes.",
+  map_query: "Find source leads by mode and target. Page for more.",
+};
+function tool(name: keyof typeof descriptions, keys: string, required?: string) {
+  const description = descriptions[name];
   const properties = Object.fromEntries(
     keys.split(" ").map((key) => [key, fields[key] ?? { type: "string" }]),
   );

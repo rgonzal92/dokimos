@@ -15,15 +15,29 @@ import { isOwnedRecord } from "../../store/records.ts";
 import { evaluateRun, finishRun, record, startRun } from "../../store/report.ts";
 import { environment, type Options } from "../../store/report-admission.ts";
 
+function citedLines(criteria: string[], ticket: ReturnType<typeof readTicket>) {
+  const sources = ticket.claims.filter((c) => c.status !== "Lead");
+  return [...new Set(criteria)].flatMap((expected) => {
+    if (!expected.trim()) return [];
+    const exact = sources.filter((c) => c.expected === expected);
+    if (exact.length) return exact;
+    const excerpt = `\n${expected}\n`;
+    const matches = sources.filter((c) => {
+      const field = `\n${c.expected}\n`;
+      const start = field.indexOf(excerpt);
+      return start !== -1 && start === field.lastIndexOf(excerpt);
+    });
+    return matches.map((c) => ({ ...c, expected }));
+  });
+}
 export function ticketSnapshot(criteria: string[], ticket: ReturnType<typeof readTicket>): Evidence {
   if (ticket.failed) return emptyTicket("unavailable");
-  if (ticket.partial) return emptyTicket("partial");
+  if (ticket.partial && !ticket.claims.length) return emptyTicket("partial");
   if (!ticket.site) return emptyTicket("unverifiable");
   return {
     snapshot: {
       site: ticket.site,
-      claims: ticket.claims.filter((c) => c.status !== "Lead" && criteria.includes(c.expected)),
-      inferred: {},
+      claims: citedLines(criteria, ticket),
     },
   };
 }
@@ -93,6 +107,17 @@ export function startPlan(data: unknown, context: ReturnType<typeof startContext
   const start = validateStart(data);
   const { workspace, at, versions } = context;
   const evidence = fresh ?? snapshot(workspace, start, context.services.jira);
+  if (!fresh)
+    for (const c of start.cases) {
+      if (!start.selected.includes(c.id)) continue;
+      c.expectation ??= { origin: "pending", expected: "", source: "", obligations: [] };
+      const ref = c.expectation;
+      if (ref.origin !== "pending")
+        ensure(
+          c.criteria.length === 1 && c.criteria[0] === ref.expected,
+          "Confirm differing expectations through plans start.",
+        );
+    }
   start.jira = evidence.snapshot;
   start.versions = versions?.components ?? [];
   start.unrecorded = versions?.unrecorded ?? {};
@@ -121,7 +146,7 @@ function options(db: Database, workspace: string, rollout: boolean): Options {
     authorize: authorizer(
       workspace,
       () => environment(workspace),
-      (runId, recordId) => !!isOwnedRecord(db, runId, recordId),
+      (runId, recordId) => isOwnedRecord(db, runId, recordId),
     ),
   };
 }
@@ -137,15 +162,11 @@ function explain(notice?: JiraNotice) {
     no_match: "No applicable trusted Jira criterion matched.",
     citation_changed: "The Jira citation changed.",
   };
-  const { retired, ...issues } = notice;
-  const reasons = Object.keys(issues) as (keyof typeof messages)[];
+  const reasons = Object.keys(notice) as (keyof typeof messages)[];
   const warning = reasons.length
     ? ` ${reasons.map((reason) => messages[reason]).join(" ")} Confirm the expected result.`
     : "";
-  return retired
-    ? warning +
-        ` Retired ${retired} Ticket + Code expectation${retired === 1 ? "" : "s"}. Start a new test to recompute.`
-    : warning;
+  return warning;
 }
 function append(db: Database, run: string, data: unknown, workspace: string, services: StartServices) {
   const first = Array.isArray(data) ? data[0] : data;

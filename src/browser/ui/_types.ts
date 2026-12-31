@@ -18,9 +18,8 @@ export type StepObservation = {
   commit?: () => StepObservation;
   healed?: string;
   cache?: [number, string, string];
-  evaluation?: string;
   check_failed?: boolean;
   error?: string;
 };
 
-export const moved = "Control changed. Take a fresh Snapshot.";
+export const moved = "Control or records changed. Take a fresh Snapshot.";

@@ -50,7 +50,7 @@ test("a saved Suggestion refuses a write before looking for its control and stil
 }, 30000);
 
 const item = { id: "C1", intent: "CHECK BEHAVIOR", criteria: ["Shown"], pages, prerequisites: [] };
-test("withdrawn proof returns the automation stop at the final claim and leaves the saved batch intact", async () => {
+test("withdrawn proof on another case allows the independent saved batch once", async () => {
   const selected = ["A", "B", "proof", "C", "C1"];
   const { db, workspace, decision, batch, reset, send, hits } = await hunt({
     selected,
@@ -91,12 +91,13 @@ test("withdrawn proof returns the automation stop at the final claim and leaves 
   const path = join(workspace, ".dokimos/runs/trial/proof.png");
   renameSync(path, `${path}.held`);
   const id = await reset();
-  for (const refused of [await send(id, goto, undefined, { run_id }), await send(id, goto, plan("C1"))]) {
-    expect(refused.error).toMatch(/automation faults.*Page.*report RUN/);
-    expect(refused.error).not.toMatch(/send it again|Nothing was sent or saved/);
-  }
-  expect(hits).toEqual([]);
-  expect(readRun(db, "trial")).toEqual(saved);
+  expect(await send(id, goto, undefined, { run_id })).toMatchObject({ ok: true });
+  expect(hits).toEqual(pages);
+  expect(
+    readRun(db, "trial")
+      .slice(saved.length)
+      .map((e) => e.kind),
+  ).toEqual(["began", "observation"]);
 }, 30000);
 
 test("a held hunt goal requires a confirmed intent, and a used snapshot never invites a replay", async () => {
@@ -158,7 +159,7 @@ const markers = {
   route: "/items",
 };
 const page = `<h1>Items</h1><b id=who>Tester</b><b id=agency>North</b><b id=role>Viewer</b><b id=build>abc</b>
-  <b id=cycle>2</b><table><tr><td id=identity>Sample</td><td id=state>Ready</td><td id=detail>Details</td></tr></table>`;
+  <b id=cycle>feed-B</b><table><tr><td id=identity>Sample</td><td id=state>Ready</td><td id=detail>Details</td></tr></table>`;
 function rowTrial(start: object) {
   return recordedRun((_, res) => void res.writeHead(200, { "content-type": "text/html" }).end(page), {
     pages,
@@ -193,8 +194,6 @@ async function group(saved: boolean, partial: boolean, stop?: Scenario) {
     case: c.id,
     attempt: i ? 1 : attempt,
     expected: c.criteria[0],
-    authorized: true,
-    independent: true,
     target: i ? (partial ? "css:td" : "css:#detail") : "css:#state",
     value: stop === "mismatch" && !i ? "hidden" : "visible",
   }));
@@ -321,7 +320,8 @@ test.each(["threshold", "mismatch", "deadline"] as const)(
       independence: "New item",
       threshold: 2,
       rationale: "Two samples",
-      generation: ["#cycle", stop === "threshold" ? "1" : "2"],
+      generation: ["#cycle", stop === "threshold" ? "1" : "feed-B"],
+      samples: stop === "threshold" ? ["1", "feed-B"] : ["feed-B", "feed-C"],
       revision: "#build",
       target,
       value,

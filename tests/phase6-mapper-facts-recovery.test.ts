@@ -246,6 +246,17 @@ test("recovering on attempt 2 preserves attempt 1 failure evidence in both repor
     return parsed;
   };
 
+  const correction = {
+    deployment_fix: "dropdown",
+    deployment: {
+      source: "user",
+      component: "web",
+      revision: "r-600",
+      observed_ms: Date.now(),
+      environment: "https://staging.example.test",
+      correction: "dropdown",
+    },
+  };
   const b1 = append([
     {
       kind: "decision",
@@ -253,6 +264,7 @@ test("recovering on attempt 2 preserves attempt 1 failure evidence in both repor
       attempt: 1,
       rule: "Current",
       note: "Initial attempt with stale locator",
+      ...correction,
       expected: "Dropdown displays Critical",
       source: "User this run",
       authorized: true,
@@ -282,6 +294,7 @@ test("recovering on attempt 2 preserves attempt 1 failure evidence in both repor
       attempt: 2,
       rule: "Current",
       note: "Recovered with fresh Snapshot Ref matching Critical",
+      ...correction,
       expected: "Dropdown displays Critical",
       source: "User this run",
       authorized: true,

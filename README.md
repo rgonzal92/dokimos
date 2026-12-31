@@ -39,8 +39,9 @@ records, imports them once into `.dokimos/ledger.db` and preserves the
 original files. Keep those files if setup stops. After correcting the
 reported problem, run setup again. Finish any open earlier runs before
 starting new browser work. If you configured sources, refresh the Source
-Map in `.dokimos/map.db` with `/dokimos:map`. The first write upgrades the map to format 3 and
-keeps the original as `.dokimos/map-v2.db` (or `map-v1.db` for format 1).
+Map in `.dokimos/map.db` with `/dokimos:map`. The first write upgrades the map to format 4 and
+backs up the original in `.dokimos/` as `map-v1.db`, `map-v2.db` or `map-v3.db`
+according to its original format.
 To go back, close all clients and restore the matching backup as `map.db`
 without the newer WAL and SHM files. Later map changes will be lost.
 
@@ -71,10 +72,11 @@ Type these in Claude Code:
 `<target>` accepts a ticket key, `--diff <base>`, route or symbol (and a
 feature phrase for planners).
 
-To test a known page without a ticket, use an explicit request.
+Start with an objective, a ticket or both. Page hints are optional. The agent can investigate without a saved map.
 
 ```text
-/dokimos:test --request "Check the stock count" --page /stock/north/items/ord_124
+/dokimos:test --request "Verify that a viewer cannot change a pending request"
+/dokimos:test QA-123 --request "Include the viewer role"
 ```
 
 The [planning guide](skills/run/planning.md) explains how to save and
@@ -101,12 +103,12 @@ before enabling it in an authorized test environment.
 
 ## Safety and privacy
 
-- **Staging only and explicit approval**: Jira access is read-only. Runs finish
-  every safe check first and ask once at the end for unconfirmed expectations
-  or staging changes. Configure `[policy].allow_writes` and trust the workspace
-  in `/dokimos:setup` to allow routine staging changes. For older configurations,
-  move `allow` to `allow_writes` and `agency` to `scope` in `[policy]`, then
-  remove the `[standing_approval]` section and confirm the updated settings.
+- **Browser authorization** requires personal review of the exact workspace
+  and configuration. Set `policy.environment` to `isolated` for disposable
+  systems, `read_only` for a server-enforced read-only account with visible
+  account and role markers, or `live` for specifically approved effects.
+  Run `trust` after reviewing changes. Use `scope` as the exact marker key
+  for `policy.scope`. Only isolated workspaces support mutating test runs.
 - **Keep local files private**: `.dokimos/` stores plans, reports and full-page
   screenshots (including visible form values). Use fictional data and review
   screenshots before sharing.

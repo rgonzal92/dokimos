@@ -17,7 +17,8 @@ export function identifier(value: string) {
 }
 function unique(items: string[], name: string) {
   ensure(
-    items.length === new Set(items).size && items.every((x) => x.trim() && !/[\r\n]/.test(x)),
+    items.length === new Set(items).size &&
+      items.every((x) => x.trim() && (name.endsWith("criteria") || !/[\r\n]/.test(x))),
     `Use unique nonblank entries for ${name}.`,
   );
   return new Set(items);

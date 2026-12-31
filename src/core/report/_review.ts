@@ -1,5 +1,12 @@
 import { observationProblem, reviews } from "./_outcomes.ts";
-import { type Authority, activityProblem, authority, resolutionProblem } from "./_saved-review.ts";
+import {
+  type Authority,
+  activityProblem,
+  authority,
+  resolutionProblem,
+  validCounts,
+  validPosition,
+} from "./_saved-review.ts";
 import type { State } from "./_state.ts";
 import { type Decision, ensure, type Review, requireAdmission } from "./_types.ts";
 
@@ -11,18 +18,15 @@ function item(s: State, e: Review, auth: Authority, run: string) {
     text !== undefined && e.evidence.trim() && e.reference.trim() && !e.acknowledged.length,
     "Identify one open gap with evidence and reference.",
   );
-  if (e.source === "correction") {
-    ensure(
-      position > 0 && !e.after && !e.resolved.length && e.reference === `${run}:${position}`,
-      "Use the current resolution in review.reference as RUN:ENTRY.",
-    );
-    return;
-  }
+  const correction = e.source === "correction";
+  if (!correction && !e.resolved.length) e.resolved.push(text);
   ensure(
-    position <= 0 && e.after === -position && e.resolved.length === 1 && e.resolved[0] === text,
-    "Copy one unresolved item exactly, with review.after for a reopened item.",
+    validPosition(e, run, position, text),
+    correction
+      ? "Use the current resolution in review.reference as RUN:ENTRY."
+      : "Use the open item ID and review.after for a reopened item.",
   );
-  if (e.source === "user") return;
+  if (correction || e.source === "user") return;
   const key = s.start.requirements[e.item];
   if (e.source === "rule" && key)
     return ensure(
@@ -44,8 +48,7 @@ function reset(s: State, e: Review) {
       Object.keys(e.counts).length,
     "Copy the reset ID and unassigned counts separately.",
   );
-  for (const [k, n] of Object.entries(e.counts))
-    ensure(k.startsWith("unassigned_") && n > 0, "Copy only unassigned reset counts.");
+  ensure(validCounts(Object.entries(e.counts)), "Copy only unassigned reset counts.");
   ensure(!s.events.some((x) => x.kind === "review" && x.reset_id === e.reset_id), "Reset already recorded.");
 }
 export function review(run: string, s: State, e: Review, auth: Authority) {

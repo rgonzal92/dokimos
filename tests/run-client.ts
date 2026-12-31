@@ -7,7 +7,7 @@ import * as v from "valibot";
 import { onTestFinished } from "vitest";
 import { Browser } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
-import { personalStorage } from "../src/core/files.ts";
+import { personalStorage, trustWorkspace } from "../src/core/files.ts";
 import { act } from "../src/core/models.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
 import { pageWriter } from "../src/store/navigation.ts";
@@ -42,9 +42,10 @@ export async function recordedRun(
   const file = join(workspace, ".dokimos/config.toml");
   writeFileSync(
     file,
-    `[app]\nbase_url="http://127.0.0.1:${address.port}"\n${application}\n[browser]\nexecutable_path="${browserPath}"\n${settings}`,
+    `[policy]\nenvironment="isolated"\n[app]\nbase_url="http://127.0.0.1:${address.port}"\n${application}\n[browser]\nexecutable_path="${browserPath}"\n${settings}`,
     { mode: 0o600 },
   );
+  trustWorkspace(workspace);
   const profile = profileId(loadConfig(file), workspace);
   mkdirSync(join(personalStorage(true), "profiles", profile), { recursive: true, mode: 0o700 });
   const map = connectMap(join(workspace, ".dokimos/map.db"));

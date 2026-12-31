@@ -54,7 +54,7 @@ function watchVerification(page: Page, cfg: Config, stop: AbortController) {
   };
   const onResponse = (reply: Response) => {
     const req = reply.request();
-    if (top(page, reply) && allowed(cfg.app, reply.url()) && reply.status() === 401) expire();
+    if (allowed(cfg.app, reply.url()) && reply.status() === 401) expire();
     if (req.isNavigationRequest() && pending.has(req)) {
       if (blocked(cfg, reply.url()) || unsafe(page, cfg, reply, true)) expire();
       pending.set(req, reply);
@@ -153,6 +153,7 @@ export async function verifyPage(page: Page, cfg: Config, clock = time): Promise
 }
 
 export class Health {
+  static readonly idle: string = "idle, no action started";
   readonly #page: Page;
   readonly #cfg: Config;
   readonly #now: () => number;
@@ -160,7 +161,7 @@ export class Health {
   readonly children: Children;
   #login = "";
   #tabs?: Page[];
-  phase = "idle, no action started";
+  phase = Health.idle;
   #stopped: boolean;
   constructor(page: Page, cfg: Config, now: () => number, options: ChildOptions) {
     this.#page = page;
@@ -209,14 +210,16 @@ export class Health {
     return `${event} during ${this.phase} at ${at} UTC`;
   }
   #navigate = (frame: Frame) => {
-    if (frame === this.#page.mainFrame() && signingIn(this.#cfg.app, frame.url()))
+    if (frame === this.#page.mainFrame() && signInUrl(this.#cfg.app, frame.url()))
       this.#login ||= this.#signal("login navigation");
   };
   response(reply: Response, expected: boolean, signal: () => void) {
     const { app } = this.#cfg;
     if (
       top(this.#page, reply) &&
-      (signingIn(app, reply.url()) || unsafe(this.#page, this.#cfg, reply, false))
+      (signingIn(app, reply.url()) ||
+        ((this.phase === Health.idle || reply.request().redirectedFrom()) && signInUrl(app, reply.url())) ||
+        unsafe(this.#page, this.#cfg, reply, false))
     )
       this.#login ||= this.#signal("login redirect");
     if (!expected && top(this.#page, reply) && allowed(app, reply.url()) && reply.status() === 401)
@@ -225,7 +228,7 @@ export class Health {
   }
   #require() {
     const page = this.#page;
-    if (signingIn(this.#cfg.app, page.url())) this.#login ||= this.#signal("login page");
+    if (signInUrl(this.#cfg.app, page.url())) this.#login ||= this.#signal("login page");
     if (this.#login)
       throw new HealthError(
         `Saved sign-in unverified. Check auth status --live. First signal: ${this.#login}. Never replay.`,

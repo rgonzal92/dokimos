@@ -404,3 +404,24 @@ test("readTicket handles auth failure, network failure, nonzero exit with valid 
     expect(failedOut.summary).not.toContain("authorization failed");
   }
 });
+
+import { ticketSnapshot } from "../src/surface/report/index.ts";
+
+test("description grants verify independent complete lines even when unrelated comments are incomplete", () => {
+  const criteria = ["Límite: cinco", "Guardar\nsin salir"];
+  const description = criteria.join("\n");
+  const read = (value: string) =>
+    readTicket(key, { ...jira, trusted_criteria: ["description"] }, null, {
+      workspace: trustedRoot,
+      run: () => JSON.stringify(issue(value, "", { comment: { comments: [], total: 1 } })),
+    });
+  expect(live(description).claims).toEqual([]);
+  const ticket = read(description);
+  expect(ticket.partial).toBe(true);
+  const fresh = ticketSnapshot([...criteria, "cinco", "diez"], ticket).snapshot;
+  expect(fresh.claims.map((c) => c.expected)).toEqual(criteria);
+  expect(fresh.claims[0]?.source).toMatch(/description [a-f0-9]{16}$/);
+  const changed = ticketSnapshot(criteria, read("Límite: diez\nGuardar\nsin salir")).snapshot;
+  expect(changed.claims.map((c) => c.expected)).toEqual([criteria[1]]);
+  expect(changed.claims[0]?.source).not.toBe(fresh.claims[1]?.source);
+});

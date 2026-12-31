@@ -48,6 +48,13 @@ function declare(...patterns: string[]) {
   for (const route of patterns) insert.run(ensure(db, route));
 }
 
+test("absolute browser URLs preserve declared view variants without learning private query data", () => {
+  declare("/reports/2026", "/reports/:id", "/reports/2026?view=month", "/reports/2026#week");
+  for (const suffix of ["", "?view=month", "#week"]) {
+    expect(nav.mappedRoute(db, `https://app.test/reports/2026${suffix}`)).toBe(`/reports/2026${suffix}`);
+  }
+  expect(nav.mappedRoute(db, "https://app.test/reports/2026?token=secret")).toBe("/reports/2026");
+});
 test("prefer fixed and optional declarations and decline competing patterns", () => {
   declare("/step/:step", "/step/1", "/area/:zone/2", "/area/1/:record", "/step/:file?/*");
   expect(nav.locate(db, "/step/1")[0]).toBe("/step/1");

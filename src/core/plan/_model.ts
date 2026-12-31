@@ -2,6 +2,7 @@ import { hash } from "node:crypto";
 import * as v from "valibot";
 import { accessibilityRule } from "../accessibility.ts";
 import { knownId } from "../config.ts";
+import { caseChecks } from "../models.ts";
 import { mask } from "../sanitize.ts";
 
 const text = v.string(),
@@ -59,7 +60,8 @@ const obligation = v.strictObject({
   parent: blank,
   manual_partial: v.optional(v.literal(true)),
 });
-const fields = {
+// Keep historical field order for saved case digests.
+const savedFields = {
   id,
   obligation_ids: list,
   status: v.picklist(["PLANNED", "UNCONFIRMED", "BLOCKED"]),
@@ -81,7 +83,7 @@ const fields = {
   dependencies: list,
   fix_components: list,
   intent_basis: blank,
-  infer: flag,
+  infer: v.optional(v.boolean()),
   code: v.nullish(v.strictObject({ file: required, line, text: required })),
   api: v.nullish(
     v.strictObject({
@@ -98,26 +100,17 @@ const fields = {
       required: v.nullish(accessibilityRule),
     }),
   ),
-  persistence: v.optional(v.boolean()),
-  persistence_target: v.optional(v.pipe(text, v.maxLength(200))),
-  persistence_value: v.optional(v.pipe(text, v.maxLength(200))),
-  expected_http: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(400), v.maxValue(599))),
-  expected_http_method: v.optional(v.pipe(text, v.regex(/^[A-Z]{1,16}$/))),
-  expected_http_path: v.optional(v.pipe(text, v.regex(/^\/[^?#\s]*$/))),
+  ...caseChecks,
   required: v.optional(v.boolean()),
 };
+const { retain_screen, infer, code, ...fields } = savedFields;
 const planned = v.strictObject({
-  ...fields,
-  rule_confirmed: flag,
+  ...savedFields,
+  rule_confirmed: v.optional(v.boolean()),
+  clarification: v.optional(v.literal(true)),
   requested: flag,
   after_runs: v.optional(num, 0),
   edited: flag,
-});
-const proposed = v.strictObject({
-  case: required,
-  value: blank,
-  measure: blank,
-  status: v.optional(v.literal("UNCONFIRMED")),
 });
 const fact = v.object({
   id: required,
@@ -126,7 +119,6 @@ const fact = v.object({
   digest: required,
   source: blank,
   also: list,
-  seeds: v.optional(v.array(proposed), () => []),
 });
 const page = v.object({
   route: required,
@@ -153,7 +145,6 @@ const detailsFacts = v.array(
     ...fact.entries,
     source: text,
     also: v.optional(items),
-    seeds: v.optional(v.array(proposed)),
   }),
 );
 export const existingTests = v.array(
@@ -217,7 +208,7 @@ const schema = v.strictObject({
   run_links: list,
   default_goal: v.nullish(v.strictTuple([intent, text])),
   explicit_goal: flag,
-  inferred: v.optional(v.record(text, text), () => ({})),
+  inferred: v.optional(v.record(text, text)),
 });
 export const edit = v.strictObject({
   obligations: v.optional(

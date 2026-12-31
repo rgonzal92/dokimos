@@ -11,22 +11,23 @@ import { expect, test } from "vitest";
 import { control } from "../src/browser/hosts/index.ts";
 import { syncMap } from "../src/codemap/sync.ts";
 import { loadConfig } from "../src/core/config.ts";
-import { personalStorage } from "../src/core/files.ts";
+import { personalStorage, trustWorkspace } from "../src/core/files.ts";
 import { connectMap } from "../src/store/db.ts";
 import { pageWriter } from "../src/store/navigation.ts";
 import { browserPath } from "./browser-path.ts";
 import { profileId } from "./browser-profile.ts";
 
-function project(shared: boolean, url: string) {
+function project(shared: boolean, url: string, environment = "isolated") {
   const root = mkdtempSync(join(tmpdir(), "mcp-host-"));
   const dir = join(root, ".dokimos");
   mkdirSync(dir, { mode: 0o700 });
   const settings = join(dir, "config.toml");
   writeFileSync(
     settings,
-    `[app]\nbase_url="${url}"\n[browser]\nexecutable_path="${browserPath}"\nshared=${shared}\nheadless=${!shared}`,
+    `[policy]\nenvironment="${environment}"\n[app]\nbase_url="${url}"\n[browser]\nexecutable_path="${browserPath}"\nshared=${shared}\nheadless=${!shared}`,
     { mode: 0o600 },
   );
+  trustWorkspace(root);
   mkdirSync(join(personalStorage(true), "profiles", profileId(loadConfig(settings), root)), {
     recursive: true,
     mode: 0o700,
@@ -192,6 +193,7 @@ test("a browser-learned shell stays unmapped while a declared module reports its
       ok: true,
       route_status: "unmapped",
       current_url: expect.stringContaining("/portal/plans/day"),
+      observed_route: "/portal/plans/day",
     });
     expect(shell).not.toHaveProperty("matched_route");
     const module = await go("/module/plans/day");
@@ -203,3 +205,47 @@ test("a browser-learned shell stays unmapped while a declared module reports its
     rmSync(root, { recursive: true, force: true });
   }
 }, 30000);
+
+test.each([false, true])(
+  "live gestures cannot reach the server, shared=%s",
+  async (shared) => {
+    const writes: string[] = [];
+    const server = createServer((request, response) => {
+      if (request.method === "POST") writes.push(request.url ?? "");
+      response
+        .writeHead(200, { "content-type": "text/html" })
+        .end(`<button onclick="if(confirm('Save?'))send()">Save</button>
+      <input aria-label="Amount" oninput="send()">
+      <select aria-label="Choice" onchange="send()"><option>A</option><option>B</option></select>
+      <script>function send(){fetch('/save',{method:'POST'})}</script>`);
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const root = project(shared, `http://127.0.0.1:${(server.address() as AddressInfo).port}`, "live");
+    const client = connect(root);
+    try {
+      await client.call("browser_reset", { reload_auth: true });
+      const act = async (step: object) => JSON.parse(await client.call("browser_act", { steps: [step] }));
+      expect((await act({ op: "goto", target: "/" })).ok).toBe(true);
+      for (const step of [
+        { op: "click", target: "role:button:Save" },
+        { op: "click", target: "role:button:Save", dialog: "accept=Save?" },
+        { op: "fill", target: "role:textbox:Amount", value: "5" },
+        { op: "select", target: "role:combobox:Choice", value: "B" },
+        { op: "goto", target: "/save" },
+      ])
+        expect(await act(step)).toMatchObject({
+          ok: false,
+          steps_completed: 0,
+          error: expect.stringMatching(/Gesture held|Accepting a dialog/),
+        });
+      expect(writes).toEqual([]);
+    } finally {
+      await client.close();
+      if (shared) await control("release", root);
+      server.close();
+      rmSync(root, { recursive: true });
+    }
+  },
+  30000,
+);

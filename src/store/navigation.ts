@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Database } from "better-sqlite3";
 import { declaredPageRoute, normalizeRoute, urlPath } from "../core/endpoints.ts";
 import type { Locator } from "../core/models.ts";
-import { evidenceText, shown } from "../core/sanitize.ts";
+import { evidenceText, isPrivate, shown } from "../core/sanitize.ts";
 import { write } from "./db.ts";
 
 function lookupPage(db: Database) {
@@ -124,19 +124,29 @@ function matchPattern(db: Database, path: string, ignoreCase: boolean) {
   return selected;
 }
 
+function variants(url: string, path: string) {
+  const parsed = URL.parse(url, "https://local.invalid");
+  const alternatives = new Set<string>();
+  if (url.startsWith("/") && url.includes("?") && !isPrivate(url)) alternatives.add(declaredPageRoute(url));
+  if (parsed) {
+    const { search, hash } = parsed;
+    for (const suffix of [search + hash, search, hash]) {
+      if (suffix && suffix.length <= 256 && !isPrivate(suffix) && /^[?#][\w.:/=&?#-]+$/.test(suffix))
+        alternatives.add(path + suffix);
+    }
+  }
+  return alternatives.add(path);
+}
 export function browserRoute(db: Database, url: string, ignoreCase = false) {
   const path = declaredPageRoute(urlPath(url));
-  const alternatives = new Set([
-    url.startsWith("/") && url.includes("?") ? declaredPageRoute(url) : path,
-    path,
-  ]);
+  const alternatives = variants(url, path);
   for (const route of alternatives) {
     const found = literal(db, route, true, ignoreCase);
     if (found !== undefined) return { route: found, declared: found !== null };
   }
   const pattern = matchPattern(db, path, ignoreCase);
   if (pattern !== undefined) return { route: pattern, declared: pattern !== null };
-  const saved = normalizeRoute(url);
+  const saved = normalizeRoute(URL.canParse(url) ? urlPath(url) : url);
   if (ignoreCase) {
     if (saved.includes("#")) alternatives.clear();
     for (const route of alternatives.add(saved)) {

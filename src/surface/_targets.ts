@@ -75,6 +75,7 @@ export function targets(
   if (o.base) {
     sources = diffTargets(cfg, o.base, gaps);
   } else if (o.request) {
+    if (ticket) sources = ticketTargets(ticket, cfg);
     for (const p of o.pages ?? []) {
       sources.set(p, "request");
       for (const mod of moduleRoutesForShell(p, cfg.map.frame_routes)) sources.set(mod, "request");
@@ -93,7 +94,7 @@ function select(sources: Map<string, string>, gaps: string[]) {
     else break;
   }
   const unchecked = sources.size - limit;
-  if (!items.length) gaps.push("Gap: no specific source target. Verify Pages with Find and Trace.");
+  if (!items.length) gaps.push("Gap: no specific source target found.");
   if (unchecked > 0) {
     const more = unchecked > sample.length ? ` and ${unchecked - sample.length} more` : "";
     gaps.push(`Gap: ${unchecked} additional targets unchecked. ${sample.join(", ")}${more}.`);

@@ -257,7 +257,6 @@ it.each([
   "auth status",
   "auth status --live",
   'report trial --record \'{"reference":"checked console-raw.jsonl"}\'',
-  "readback https://app.example.test/api/health",
   "records run1",
   "fact list --route /orders",
 ])("allows one verified Dokimos launcher call for %s", async (subcommand) => {
@@ -277,6 +276,7 @@ it.each([
   ["{prefix}audit", ""],
   ["{prefix}run-tests", ""],
   ["{prefix}trust", ""],
+  ["{prefix}readback https://app.example.test/api/health", "ask"],
   ["{prefix}records run1 --cleanup id1 --version v1", ""],
   ["{prefix}fact save --route /x --summary ok", ""],
   ["{prefix}fact invalidate abc", ""],

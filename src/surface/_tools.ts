@@ -38,6 +38,7 @@ function compact(result: StepResult) {
     Object.entries({
       ...result,
       cache,
+      observed_route: result.route_status ? result.matched_route : null,
       matched_route: result.route_status ? null : result.matched_route,
     }).filter(([k, v]) => keep.has(k) || (v != null && v !== false && (!Array.isArray(v) || v.length))),
   );

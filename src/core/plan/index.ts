@@ -6,7 +6,7 @@ import { fence, mask, shown, specText } from "../sanitize.ts";
 import { digest, type Item, insist, type Plan, type Planned } from "./_model.ts";
 import { blocked, publicProof } from "./_save.ts";
 
-export { checkPlan, compareInventory, seed, trialId } from "./_inventory.ts";
+export { checkPlan, seed } from "./_inventory.ts";
 export {
   activeFindings,
   type Citation,
@@ -35,20 +35,36 @@ function caseDigest(plan: Plan, c: Planned) {
       .map((o) => [o.id, o.digest, o.text, o.source]),
   ]);
 }
-function forRun(plan: Plan, c: Planned) {
-  const { id, intent } = c;
+function expectation(plan: Plan, c: Planned): NonNullable<Case["expectation"]> {
+  const { expected, source, obligation_ids: obligations } = c;
+  if (c.clarification) return { origin: "user", expected, source, obligations };
+  const linked = plan.obligations.filter((o) => obligations.includes(o.id));
+  if (expected === plan.request && linked.some((o) => o.origin === "user" && o.text === expected))
+    return { origin: "request", expected, source, obligations };
+  if (plan.ticket && !plan.pasted && linked.some((o) => o.origin === "jira" && o.text === expected))
+    return { origin: "jira", expected, source, obligations };
+  return { origin: "pending", expected, source, obligations };
+}
+function requirements(plan: Plan, c: Planned, active: boolean) {
   const claims = plan.obligations
     .filter((o) => (o.origin === "jira" || o.origin === "user") && c.obligation_ids.includes(o.id))
     .map((o) => o.text);
   const criteria = claims.length ? claims : c.status === "PLANNED" ? [c.expected] : [];
   return {
-    id,
-    intent,
     criteria: [...new Set(criteria)],
+    ...(active && !blocked(c) && (claims.length || c.clarification)
+      ? { expectation: expectation(plan, c) }
+      : {}),
+  };
+}
+function forRun(plan: Plan, c: Planned, active = true) {
+  return {
+    id: c.id,
+    intent: c.intent,
+    ...requirements(plan, c, active),
     pages: c.pages,
     prerequisites: c.prerequisites,
     transition: c.transition,
-    ...(c.retain_screen !== undefined ? { retain_screen: c.retain_screen } : {}),
     protected: c.protected,
     visual: c.visual,
     shared: c.shared,
@@ -81,7 +97,7 @@ export function priorCaseMatch(plan: Plan, run: string, start: Start) {
 const lowest = { smoke: "P1", regression: "P2", comprehensive: "P3" };
 function choose(plan: Plan, { mode = "regression", size = 0, named, done, command }: Choice) {
   insist(Number.isSafeInteger(size) && size >= 0 && size <= 1000);
-  if (command === "test") return scope(plan, named, done);
+  const ticketCases = command === "test" ? scope(plan, done) : undefined;
   if (named) {
     const cases = new Map(plan.cases.map((c) => [c.id, c]));
     const requested = named.map((id) => cases.get(id));
@@ -103,6 +119,7 @@ function choose(plan: Plan, { mode = "regression", size = 0, named, done, comman
     }
     return named;
   }
+  if (ticketCases) return ticketCases;
   const eligible = plan.cases.filter((c) => !blocked(c));
   const linked = ticketLinks(plan);
   const required = (c: Planned) => Number(c.required || linked(c));
@@ -110,7 +127,7 @@ function choose(plan: Plan, { mode = "regression", size = 0, named, done, comman
   const fullyAutomated = (c: Planned) =>
     Number(c.obligation_ids.length > 0 && c.obligation_ids.every((id) => automated.has(id)));
   const all = eligible
-    .filter((c) => !done?.has(c.id) && c.priority <= lowest[mode])
+    .filter((c) => !done?.has(c.id) && (required(c) || c.priority <= lowest[mode]))
     .sort(
       (a, b) =>
         a.priority.localeCompare(b.priority) ||
@@ -160,7 +177,7 @@ export function prepareSelection(plan: Plan, opts: Choice) {
   const selected = choose(plan, opts);
   const cases = plan.cases
     .filter((c) => opts.command !== "test" || selected.includes(c.id))
-    .map((c) => forRun(plan, c));
+    .map((c) => forRun(plan, c, selected.includes(c.id)));
   const claims = opts.command === "test" ? plan.obligations.filter(ticketClaim) : [];
   return {
     kind: "start",
@@ -172,7 +189,12 @@ export function prepareSelection(plan: Plan, opts: Choice) {
     plan_link: opts.link ?? "",
     ...notices(plan, selected, opts),
     criteria: [...new Set([...claims.map((o) => o.text), ...cases.flatMap((c) => c.criteria)])],
-    pages: [...new Set([...claims.map((o) => o.page).filter(Boolean), ...cases.flatMap((c) => c.pages)])],
+    pages: [
+      ...new Set([
+        ...claims.flatMap((o) => [o.page, ...o.also]).filter(Boolean),
+        ...cases.flatMap((c) => c.pages),
+      ]),
+    ],
   };
 }
 export function render(plan: Plan) {
@@ -229,8 +251,8 @@ export function describe(plan: Plan) {
   return `${plan.obligations.length} Obligations: ${Array.from(totals, ([k, n]) => `${k} ${n}`).join(", ")}\n${fence(rows.join("\n"), { maxLines: 100 })}`;
 }
 
-function scope(plan: Plan, named?: string[], done?: Set<string>) {
-  insist(!named && !done && (plan.ticket || plan.request), "Use the full ticket scope.");
+function scope(plan: Plan, done?: Set<string>) {
+  insist(!done && (plan.ticket || plan.request), "Use a ticket or request for verification.");
   const linked = ticketLinks(plan);
   insist(
     plan.cases.some(linked) ||
@@ -239,9 +261,8 @@ function scope(plan: Plan, named?: string[], done?: Set<string>) {
         plan.cases.some((c) => !c.obligation_ids.length && c.status === "PLANNED" && !blocked(c))),
     plan.request ? "Include at least one request claim." : "Include at least one ticket claim.",
   );
-  return plan.cases
-    .filter((c) => c.status !== "UNCONFIRMED" || c.required || c.requested || c.rule_confirmed || linked(c))
-    .map((c) => c.id);
+  const required = plan.cases.filter((c) => c.required || c.requested || linked(c));
+  return (required.length ? required : plan.cases.filter((c) => c.status === "PLANNED")).map((c) => c.id);
 }
 
 function notices(plan: Plan, selected: string[], opts: Choice) {
@@ -260,8 +281,10 @@ function notices(plan: Plan, selected: string[], opts: Choice) {
   for (const o of plan.obligations) {
     const note = `${o.id} ${o.text} (${o.disposition}) ${o.reason}`.trim();
     if (o.disposition === "excluded") exclusions.push(note);
-    else if (o.disposition === "outside_browser") outside_browser.push(note);
-    else if (o.disposition === "partial") gaps.push(note);
+    else if (o.disposition === "outside_browser") {
+      if (o.origin === "user" || o.origin === "jira") outside_browser.push(note);
+      else lead(note);
+    } else if (o.disposition === "partial") gaps.push(note);
     else if (!linked.has(o.id) && !["covered", "automated"].includes(o.disposition)) {
       if (o.origin === "map") pending++;
       else if (opts.command === "test" && o.origin === "ai" && o.disposition !== "blocked") lead(note);
@@ -273,7 +296,7 @@ function notices(plan: Plan, selected: string[], opts: Choice) {
   const questions = prompts(plan, selected, opts, lead, (text) => {
     const position = gaps.push(text);
     if (opts.named || opts.command === "test") caseNotices.push(position);
-    if (opts.named) advisories[`g${position}`] = "lead";
+    if (opts.named && opts.command !== "test") advisories[`g${position}`] = "lead";
   });
   return { exclusions, outside_browser, questions, advisories, gaps, caseNotices };
 }
@@ -307,9 +330,11 @@ function prompts(
   notice: (s: string) => void,
 ) {
   const result: { id: string; kind: "intent" | "expected" | "proof"; prompt: string }[] = [];
+  const linked = ticketLinks(plan);
   for (const c of plan.cases) {
     if (!selected.includes(c.id)) {
-      if (opts.command === "test") lead(`${c.id} Candidate Rule: ${c.expected} (basis: ${c.source})`);
+      if (opts.command === "test" && (c.required || linked(c))) notice(`${c.id} verification outstanding`);
+      else if (opts.command === "test") lead(`${c.id} Candidate Rule: ${c.expected} (basis: ${c.source})`);
       else if (!opts.done?.has(c.id))
         notice(`${c.id} deferred: ${blocked(c) || "outside the selected batch"}`);
       continue;
@@ -318,15 +343,8 @@ function prompts(
     if (opts.command === "test" && reason) notice(`${c.id} is BLOCKED: ${reason}`);
     if (c.intent === "UNCONFIRMED")
       result.push({ id: c.id, kind: "intent", prompt: `Confirm the intent for ${c.id}` });
-    if (c.status === "UNCONFIRMED" && !c.rule_confirmed)
+    if (!c.clarification && !reason && expectation(plan, c).origin !== "request")
       result.push({ id: c.id, kind: "expected", prompt: `Confirm the expected result for ${c.id}` });
-    for (const { kind, label } of proofs(c))
-      if (kind === "required")
-        result.push({
-          id: c.id,
-          kind: "proof",
-          prompt: `${c.id}: confirm ${label} for this run. Approve Live Effects separately.`,
-        });
   }
   return result;
 }

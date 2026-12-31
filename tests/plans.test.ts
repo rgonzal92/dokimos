@@ -24,8 +24,7 @@ const example = (value = "3", measure = "characters", unit = "days", choices = [
           id: "limit",
           text: `less than ${value} ${unit}`,
           source: "web:page.ts:1",
-          digest: value + unit,
-          seeds: [{ case: "below", value, measure }],
+          digest: JSON.stringify([value, unit, measure]),
         },
         {
           kind: "rule",
@@ -33,8 +32,8 @@ const example = (value = "3", measure = "characters", unit = "days", choices = [
           text: "allowed",
           digest: choices.join(","),
           source: "web:page.ts:4",
-          seeds: choices.map((value) => ({ case: `valid:${value}`, value })),
         },
+        { kind: "rule", id: "available", text: "availability", digest: "available" },
       ],
     },
   ],
@@ -44,7 +43,7 @@ const entry = {
   id: "C1",
   priority: "P1",
   intent: "CHECK BEHAVIOR",
-  obligation_ids: ["limit:below"],
+  obligation_ids: ["limit"],
   status: "PLANNED",
   pages: ["/orders"],
   source: "User this run",
@@ -54,12 +53,18 @@ const entry = {
 };
 const final = () =>
   update(plan(), {
-    cases: [
-      entry,
-      { ...entry, id: "C2", steps: "Check status", priority: "P0", obligation_ids: ["status:valid:A"] },
-    ],
+    cases: [entry, { ...entry, id: "C2", steps: "Check status", priority: "P0", obligation_ids: ["status"] }],
     final: true,
   });
+test("map omissions are advisory while unavailable ticket authority remains required", () => {
+  const p = seed(
+    "case",
+    "QA-1",
+    { gaps: ["Unmapped dependency"], omitted: { pages: 2 } },
+    { build: "test", now: 42, ticket: "QA-1", missingTicket: true },
+  );
+  expect(p.gaps.map((g) => g.advisory)).toEqual(["mapping", "mapping", ""]);
+});
 test("a saved plan records uncovered rules and rejects invented coverage", () => {
   expect(
     update(plan(), { final: true }).obligations.every(
@@ -75,17 +80,17 @@ test("a saved plan records uncovered rules and rejects invented coverage", () =>
   expect(() => update(plan(), { dispositions: [{ ids: ["limit"], disposition: "covered" }] })).toThrow();
   expect(() => update(plan(), { cases: [{ ...entry, obligation_ids: ["missing"] }] })).toThrow();
   const next = final();
-  expect(next.obligations.find((x) => x.id === "limit:below")?.disposition).toBe("covered");
+  expect(next.obligations.find((x) => x.id === "limit")?.disposition).toBe("covered");
   expect(render(next)).toContain("Result image");
   expect(select(next, { size: 1 }).selected).toEqual(["C2"]);
   expect(select(next, { done: new Set(["C2"]) }).selected).toEqual(["C1"]);
 });
-test("saved case digests preserve units, whitespace and the particular enum option", () => {
+test("saved case digests preserve units, whitespace and changes to enum choices", () => {
   const saved = final();
   expect(checkPlan(saved, example()).stale).toEqual([]);
   for (const next of [example("3", "days"), example("3", "characters", "hours"), example(" 3")])
     expect(checkPlan(saved, next).stale).toEqual(["C1"]);
-  expect(checkPlan(saved, example("3", "characters", "days", ["B", "A", "C"])).stale).toEqual([]);
+  expect(checkPlan(saved, example("3", "characters", "days", ["B", "A", "C"])).stale).toEqual(["C2"]);
   expect(checkPlan(saved, example("3", "characters", "days", ["B", "C"])).stale).toEqual(["C2"]);
 });
 test("confirmation updates one unconfirmed case without trusting other edits", () => {
@@ -95,16 +100,16 @@ test("confirmation updates one unconfirmed case without trusting other edits", (
   );
   expect(() => confirm(draft, [{ id: "C1", source: "User", edited: true }])).toThrow();
 });
-test("a blocked page cannot complete coverage and partial decisions persist", () => {
+test("mapped consumers are leads and explicit partial decisions persist", () => {
   const p = plan();
-  const row = p.obligations.find((o) => o.id === "limit:below");
+  const row = p.obligations.find((o) => o.id === "limit");
   if (!row) throw Error("seed missing");
   row.also.push("/copy");
   const blocked = { ...entry, id: "C2", pages: ["/copy"], reason: "No access", status: "BLOCKED" };
   expect(update(p, { cases: [entry, blocked] }).obligations.find((o) => o.id === row.id)?.disposition).toBe(
-    "partial",
+    "covered",
   );
-  expect(() => update(p, { cases: [{ ...entry, pages: ["/other"] }] })).toThrow(/Page/);
+  expect(() => update(p, { cases: [{ ...entry, pages: ["/other"] }] })).not.toThrow();
   const partial = update(plan(), {
     cases: [entry],
     dispositions: [{ ids: [row.id], disposition: "partial", reason: "Pending second role" }],
@@ -117,7 +122,7 @@ test("ticket scope retains uncovered criteria while map guesses are advisory", (
   const p = final();
   p.ticket = "ABC-4";
   const saved = update(p, {
-    cases: [{ ...entry, obligation_ids: ["limit:below", "AC"] }],
+    cases: [{ ...entry, obligation_ids: ["limit", "AC"] }],
     obligations: [claim, { id: "AC1", text: "Additional behavior", page: "/details", origin: "jira" }],
     dispositions: [{ ids: ["AC1"], disposition: "uncovered", reason: "Needs review" }],
     final: true,
@@ -146,11 +151,7 @@ test("the plan shows advisory scopes but asks only about required checks in sele
     final: true,
   });
   const start = select(p, { size: 5 });
-  expect(start.questions).toEqual([
-    "C2: confirm API POST /submit 201 for this run. Approve Live Effects separately.",
-    "C3: confirm Accessibility image-alt in document for this run. Approve Live Effects separately.",
-    "C5: confirm API POST /submit 201 for this run. Approve Live Effects separately.",
-  ]);
+  expect(start.questions).toEqual(start.selected.map((id) => `Confirm the expected result for ${id}`));
   const markdown = render(p);
   expect(markdown).toContain("**Advisory** `Accessibility scan in document`");
   expect(markdown).toContain("**Advisory** `Accessibility scan in #orders > #total`");
@@ -173,7 +174,7 @@ test.each([
       final: true,
     });
     const start = validateStart(select(p, { command: "test" }));
-    expect(start.questions).toEqual(["Confirm the expected result for C1"]);
+    expect(start.questions).toEqual([]);
     expect(start.gaps).toContain("C1 is BLOCKED: Unsupported API proof.");
     expect(start.cases[0]?.blocked).toBe(true);
     expect(render(p)).toContain(`**BLOCKED** \`API PUT /orders/:id ${status}\` requires ${requires}.`);
@@ -221,9 +222,7 @@ test.each(invalidProof)("a new or confirmed case cannot promise $value as proof"
 test("mixed-case API segments keep their exact spelling and one lowercase :id", () => {
   const saved = update(plan(), { cases: [{ ...entry, api: apiProof }], final: true });
   const start = validateStart(select(saved));
-  expect(start.questions).toEqual([
-    "C1: confirm API POST /Items/:id/Update 200 for this run. Approve Live Effects separately.",
-  ]);
+  expect(start.questions).toEqual(["Confirm the expected result for C1"]);
   expect(start.cases[0]).toMatchObject({ api: apiProof, blocked: false });
 });
 
@@ -232,7 +231,7 @@ function withBlockedProof(fields: object) {
     obligations: [claim],
     cases: [
       { ...entry, status: "UNCONFIRMED", obligation_ids: ["AC"], ...fields },
-      { ...entry, id: "C2", steps: "Check status" },
+      { ...entry, id: "C2", required: true, steps: "Check status" },
     ],
     final: true,
   });
@@ -249,10 +248,7 @@ test.each(invalidProof)(
     expect(markdown).not.toContain(value);
     const start = validateStart(select(p, { command: "test" }));
     expect(start.selected).toEqual(["C1", "C2"]);
-    expect(start.questions).toEqual([
-      "Confirm the expected result for C1",
-      `C1: confirm ${visible} for this run. Approve Live Effects separately.`,
-    ]);
+    expect(start.questions).toEqual(["Confirm the expected result for C2"]);
     expect(start.cases[0]).toMatchObject({ id: "C1", blocked: true });
     expect(start.cases[0]?.[field === "API" ? "api" : "accessibility"]).toBeUndefined();
     expect(start.cases[0]).toMatchObject(field === "API" ? { accessibility: scanProof } : { api: apiProof });
@@ -281,7 +277,7 @@ test.each(["PLANNED", "UNCONFIRMED"])(
     });
     const automatic = validateStart(select(saved));
     expect(automatic.selected).toEqual(["C2"]);
-    expect(automatic.questions).toEqual([]);
+    expect(automatic.questions).toEqual(["Confirm the expected result for C2"]);
     expect(automatic.cases[0]).toMatchObject({ id: "C1", blocked: true });
     expect(automatic.gaps).toContain("C1 deferred: Unsupported API proof.");
     expect(() => select(saved, { named: ["C1"] })).toThrow(/C1 is BLOCKED: Unsupported API proof/);
@@ -339,7 +335,7 @@ test("a blocked ticket still reports while linked and unlinked guesses remain ad
     obligations: [risk, claim, { ...risk, id: "R2", text: "Unlinked risk" }],
     dispositions: [{ ids: ["R2"], disposition: "needs_confirmation", reason: "Uncertain" }],
     cases: [
-      { ...entry, status: "BLOCKED", reason: "Missing role", obligation_ids: ["AC", "limit:below"] },
+      { ...entry, status: "BLOCKED", reason: "Missing role", obligation_ids: ["AC", "limit"] },
       { ...entry, id: "C2", status: "UNCONFIRMED", expected: "Check quantity", obligation_ids: ["R1"] },
       { ...entry, id: "C3", status: "UNCONFIRMED", expected: "Maybe allowed" },
     ],
@@ -393,7 +389,7 @@ test("replacing repeated links clears old coverage and preserves automated decis
     revision: "abc",
     check: "A",
   };
-  const obligation_ids = ["limit:below", "status", "limit:below"];
+  const obligation_ids = ["limit", "status", "limit"];
   const saved = update(
     plan(),
     {
@@ -403,21 +399,22 @@ test("replacing repeated links clears old coverage and preserves automated decis
     () => true,
   );
   expect(saved.cases[0]?.obligation_ids).toEqual(obligation_ids);
-  expect(saved.obligations.find((o) => o.id === "limit:below")?.disposition).toBe("covered");
-  const next = update(saved, { cases: [{ ...entry, obligation_ids: ["status", "status:valid:A"] }] });
-  expect(next.obligations.find((o) => o.id === "limit:below")?.disposition).toBe("unknown");
+  expect(saved.obligations.find((o) => o.id === "limit")?.disposition).toBe("covered");
+  const next = update(saved, { cases: [{ ...entry, obligation_ids: ["status", "available"] }] });
+  expect(next.obligations.find((o) => o.id === "limit")?.disposition).toBe("unknown");
   expect(next.obligations.find((o) => o.id === "status")).toMatchObject({
     disposition: "automated",
     citation,
   });
-  expect(next.obligations.find((o) => o.id === "status:valid:A")?.disposition).toBe("covered");
+  expect(next.obligations.find((o) => o.id === "available")?.disposition).toBe("covered");
 });
 
 test("batch confirmation checks each Page before completing shared coverage", () => {
   const p = plan();
-  const row = p.obligations.find((o) => o.id === "limit:below");
+  const row = p.obligations.find((o) => o.id === "limit");
   if (!row) throw Error("seed missing");
   row.also.push("/copy");
+  for (const item of p.obligations) item.origin = "user";
   const pending = { ...entry, status: "UNCONFIRMED" };
   const copy = { ...pending, id: "C2", pages: ["/copy"] };
   const other = { ...pending, id: "C3", obligation_ids: ["status"] };
@@ -461,7 +458,7 @@ test.each(["Gap", "Advisory", "criterion", "Page", "question", "unselected Prere
       final: true,
     });
     const draft = prepareSelection(p, { named: ["C1"] });
-    draft.questions = draft.questions.map((q) => ({ ...q, prompt: prior }));
+    if (source === "question") draft.questions = draft.questions.map((q) => ({ ...q, prompt: prior }));
     const start = validateStart(completeSelection(draft));
     expect(start.advisories).toEqual(source === "Advisory" ? { g1: "mapping" } : {});
     const open = evaluate(active([start]), () => false).review.unresolved;
@@ -572,7 +569,7 @@ test("a case list runs and can change intent directly without static obligations
   expect(update(plan(), [item]).obligations).toEqual([]);
   const revised = update(saved, [{ ...item, expected: "Hidden", intent: "REPRODUCE" }]);
   expect(select(revised).cases[0]).toMatchObject({ intent: "REPRODUCE", criteria: ["Hidden"] });
-  expect(select(revised).questions).toEqual([]);
+  expect(select(revised).questions).toEqual(["Confirm the expected result for one"]);
 });
 
 test("a ticket can run a concrete case list with no map or ledger entries", () => {

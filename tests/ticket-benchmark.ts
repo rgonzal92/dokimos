@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/core/config.ts";
-import { personalStorage } from "../src/core/files.ts";
+import { personalStorage, trustWorkspace } from "../src/core/files.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { readPlan } from "../src/store/plans.ts";
 import { readRun } from "../src/store/report.ts";
@@ -38,7 +38,7 @@ function plan(kind: Journey) {
         priority: "P1",
         intent: "CHECK BEHAVIOR",
         pages: [page],
-        obligation_ids: ["AC1"],
+        obligation_ids: blocked ? ["AC1"] : ["AC1", "REQ1"],
         source: blocked ? "Suggestion" : sourceName,
         status: blocked ? "UNCONFIRMED" : "PLANNED",
         expected: blocked ? "A proposed quantity" : expected,
@@ -77,7 +77,7 @@ function setup(root: string, base: string, kind: Journey) {
   mkdirSync(join(root, ".dokimos"), { mode: 0o700 });
   writeFileSync(
     config,
-    `[app]
+    `[policy]\nenvironment="isolated"\n[app]
 base_url="${base}"
 revision="abc"
 [browser]
@@ -90,6 +90,7 @@ root="."
 `,
     { mode: 0o600 },
   );
+  trustWorkspace(root);
   mkdirSync(join(personalStorage(true), "profiles", profileId(loadConfig(config), root)), {
     recursive: true,
     mode: 0o700,
@@ -194,7 +195,17 @@ async function journey(kind: Journey, mode: string) {
   try {
     setup(root, `http://127.0.0.1:${address.port}`, kind);
     const start = performance.now();
-    cli("context", "context", "DEMO-7", "--paste", "@issue.txt", "--seed", "demo", "--goal=auto");
+    cli(
+      "context",
+      "context",
+      "DEMO-7",
+      "--paste",
+      "@issue.txt",
+      "--seed",
+      "demo",
+      "--goal=auto",
+      ...(kind === "blocked" ? [] : ["--request", claims[kind]]),
+    );
     cli("save", "plans", "save", "demo", "--record", JSON.stringify(plan(kind)));
     if (kind !== "blocked") await tool("browser_snapshot", { info_only: true });
     cli("start", "plans", "start", "demo", "--run", "trial", "--command", "test");

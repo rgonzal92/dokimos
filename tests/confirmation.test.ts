@@ -126,3 +126,17 @@ test("merged suggestions keep both claim links and require the changed rule", ()
   expect(select(revised).questions).toEqual(["Confirm the expected result for A"]);
   expect(revised.obligations.map((o) => o.disposition)).toEqual(["needs_confirmation", "needs_confirmation"]);
 });
+
+test("planning a checkpoint from code cannot replace the requirement", () => {
+  const saved = update(seed("limits", "ABC-1", {}, { ticket: "ABC-1", now: 1, build: "dev" }), {
+    obligations: [{ origin: "jira", text: "Limit: five", id: "one" }],
+    cases: [
+      { ...idea, expected: "Limit: ten", intent: goal.intent, status: "PLANNED", source: "src/limit.ts:4" },
+    ],
+    final: true,
+  });
+  expect(saved.cases[0]?.rule_confirmed).toBe(false);
+  const opened = select(saved);
+  expect(opened.cases[0]?.criteria).toEqual(["Limit: five"]);
+  expect(opened.questions).toContain("Confirm the expected result for A");
+});

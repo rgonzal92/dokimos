@@ -10,7 +10,7 @@ export type { ApiCheck, ApiResult } from "./_background.ts";
 
 import type { ConsoleMessage, Frame, Page, Request, Response } from "playwright-core";
 import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
-import { Background, type ExpectedHttp, matchesExpectedHttp, noise } from "./_background.ts";
+import { Background, Denial, type ExpectedHttp, noise } from "./_background.ts";
 import { Health, HealthError } from "./_health.ts";
 import { saveRaw } from "./_raw.ts";
 
@@ -104,7 +104,8 @@ export class Monitor {
   readonly #polls: Background;
   readonly #overdue = new WeakSet<Request>();
   #required = false;
-  #expectedHttp?: ExpectedHttp;
+  #dispatched = false;
+  #denial?: Denial;
   readonly #expectedResponses = new WeakSet<Response>();
   isExpectedHttp(response: Response) {
     return this.#expectedResponses.has(response);
@@ -132,6 +133,7 @@ export class Monitor {
     if ((state === "start" || state === "waiting") && (this.pendingDialogs || this.dialogError))
       throw new Error("Dialog answer pending or failed.");
     if (state !== "end") this.#dialogs.arm(state === "start");
+    if (state === "start") this.#dispatched = true;
     this.#polls.gesture(state === "start" || state === "waiting");
   }
   checkpoint() {
@@ -212,14 +214,20 @@ export class Monitor {
   }
   begin(runId: string, batch = runId, required = false, expectedHttp?: ExpectedHttp) {
     this.#required = required;
-    this.#expectedHttp = expectedHttp;
+    this.#dispatched = false;
+    this.#denial = expectedHttp ? new Denial(expectedHttp, this.#cfg.app, this.#live) : undefined;
     this.#run = runId;
     this.#batch = batch;
     this.#sentRequest = false;
     this.#health.phase = "batch before actions";
   }
   take(allowRaw = true) {
-    this.#expectedHttp = undefined;
+    if (this.#denial?.ambiguous && this.#events.counts.http_expected) {
+      this.#events.add("http_expected", "", -1);
+      this.#events.add("http", "Ambiguous expected response");
+    }
+    this.#dispatched = false;
+    this.#denial = undefined;
     if (this.#frames.size || this.#documents.size) this.#events.add("frame_load_incomplete");
     this.#frames.clear();
     this.#documents.clear();
@@ -242,7 +250,7 @@ export class Monitor {
     this.#run = "";
     this.#required = false;
     this.#sentRequest = false;
-    this.#health.phase = "idle, no action started";
+    this.#health.phase = Health.idle;
     const tabs = this.#health.children.take();
     return { counts, errors, details, dropped, raw, dialogs, tabs };
   }
@@ -269,7 +277,8 @@ export class Monitor {
       this.#navigations.add(request);
       this.#loading ||= appDocument;
     }
-    if (noise(this.#cfg.app, request.url())) return;
+    this.#denial?.start(request, this.#dispatched);
+    if (!this.#dispatched && noise(this.#cfg.app, request.url())) return;
     const query = fetch ? this.#query(request) : undefined;
     const assigned = !!this.#run && (!before || this.#owned.has(before));
     const traffic = this.#polls.start(request, query, this.#waiting());
@@ -353,20 +362,16 @@ export class Monitor {
     const request = response.request(),
       state = this.#active.get(request);
     const status = response.status();
-    const expected =
-      !!state?.assigned &&
-      !state.traffic.quiet &&
-      allowed(this.#cfg.app, response.url()) &&
-      matchesExpectedHttp(this.#expectedHttp, status, response.url(), request.method());
+    const expected = !!state?.assigned && !state.traffic.quiet && !!this.#denial?.expected(response);
     this.#health.response(response, expected, () => this.#events.add("sign_in_path"));
 
-    if (!state) return;
-    state.status = status;
-    const owned = state.assigned;
-    if (state.traffic.quiet) {
-      if (state.status >= 400) this.#events.background("failed");
+    if (!state) {
+      if (status >= 400 && noise(this.#cfg.app, response.url())) this.#events.background("failed");
       return;
     }
+    state.status = status;
+    const owned = state.assigned;
+    if (state.traffic.quiet) return this.#events.poll(state, request, this.#dispatched);
     if (state.status >= 500 || (state.status >= 400 && allowed(this.#cfg.app, response.url()))) {
       if (expected) {
         this.#expectedResponses.add(response);

@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
+import { trustWorkspace } from "../src/core/files.ts";
 import { sanitizeDiagnostic } from "../src/core/sanitize.ts";
 import { runIsolatedTests } from "../src/surface/test-runner.ts";
 import { ticket } from "../src/surface/ticket.ts";
@@ -122,6 +123,7 @@ test("allowed read works, unauthorized host and DELETE are blocked, env stripped
     else process.env[envKey] = priorSecret;
   }
 
+  trustWorkspace(root);
   await expect(runIsolatedTests(["hostile.test.mjs", "--allow-writes"], root)).rejects.toThrow(
     /trusted workspace/,
   );

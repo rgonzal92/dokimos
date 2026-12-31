@@ -10,7 +10,9 @@ import { Approvals, type Preparation } from "../src/browser/approval.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { isWorkspaceTrusted, trustWorkspace } from "../src/core/files.ts";
 import { readbackCheck } from "../src/core/readback.ts";
+import { decode } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
+import { factScope, queryFacts, rememberLocations } from "../src/store/facts.ts";
 import { isOwnedRecord, markCleanedUp, ownedRecords, recordCreated } from "../src/store/records.ts";
 import { prepareBatch, record, startRun } from "../src/store/report.ts";
 import { runOp } from "../src/surface/ops.ts";
@@ -60,6 +62,72 @@ function makePrep(overrides: Partial<Preparation> = {}): Preparation {
   };
 }
 
+test("only verified setting locations match the same workspace context", async () => {
+  const { root, db, cfgPath } = setupWorkspace(`[app]
+base_url="https://app.test"
+revision="r1"
+[start_check]
+account=["#who","Support"]
+role=["#role","Agent"]
+[start_check.context_markers]
+scope=["#scope","Staging"]
+`);
+  const scope = factScope(loadConfig(cfgPath));
+  const { batch, live } = makePrep();
+  const obs = decode({
+    kind: "observation",
+    live_checked: true,
+    began: {
+      kind: "began",
+      ops: ["check"],
+      at: 1,
+      binding: {
+        kind: "batch",
+        batch,
+        case: "C1",
+        attempt: 1,
+        revision: "r1",
+        record: "test",
+        environment: "https://app.test",
+      },
+    },
+    duration_ms: 1,
+    completed: 1,
+    route: live.route,
+    counts: {},
+    screenshot: null,
+    error: null,
+  });
+  if (obs.kind !== "observation") throw Error();
+  const location = {
+    ...live,
+    frame_origin: "",
+    prepare: null,
+    flags: [],
+    settings: [["#limit", "Private value"] as [string, string]],
+  };
+  rememberLocations(db, location, obs, true);
+  const read = (extra = {}) => queryFacts(db, { ...scope, ...extra }).facts;
+  expect(read()).toMatchObject([
+    { source_ref: `browser:${batch}`, summary: "Setting control limit was visible" },
+  ]);
+  expect(JSON.stringify(read())).not.toContain("Private value");
+  for (const key of ["environment", "build", "role", "context"]) expect(read({ [key]: "other" })).toEqual([]);
+  await runOp("fact", ["save", "--route", live.route, "--summary", "Operator note"], root);
+  expect(queryFacts(db).facts.find((f) => f.summary === "Operator note")?.verified_ms).toBe(0);
+  expect(read()).toHaveLength(1);
+  for (const change of [{ revision: "r2" }, { environment: "https://other.test" }]) {
+    rememberLocations(
+      db,
+      location,
+      { ...obs, began: { ...obs.began, binding: { ...obs.began.binding, ...change } } },
+      false,
+    );
+    expect(read()).toHaveLength(1);
+  }
+  rememberLocations(db, location, obs, false);
+  expect(read()).toHaveLength(0);
+});
 test("readbackCheck enforces GET/HEAD, approved hosts, no redirects, gzip-bomb abort at 64 KiB, and secret masking", async () => {
   const bomb = gzipSync(Buffer.alloc(256 * 1024, "A"));
   const secretToken = ["Bearer ", "eyJ", "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"].join("");
@@ -115,8 +183,8 @@ test("readbackCheck enforces GET/HEAD, approved hosts, no redirects, gzip-bomb a
   expect(wrongCtx).toMatchObject({ ok: false, error: expect.stringMatching(/expected account or scope/) });
 });
 
-test("created_records tracks ownership and leaves a second user's concurrent modification intact on cleanup", () => {
-  const { db } = setupWorkspace('[app]\nbase_url="https://staging.example.test"\n');
+test("created_records tracks ownership and leaves a second user's concurrent modification intact on cleanup", async () => {
+  const { db, root } = setupWorkspace('[app]\nbase_url="https://staging.example.test"\n');
   recordCreated(db, {
     run_id: "run1",
     record_id: "tickets/9919",
@@ -175,7 +243,25 @@ test("created_records tracks ownership and leaves a second user's concurrent mod
     current_version: "v7",
     now: 3000,
   });
-  expect(matched).toEqual({ cleaned: true, conflict: false, reason: "" });
+  expect(matched.cleaned).toBe(false);
+  const previous = process.exitCode;
+  try {
+    expect(await runOp("records", ["run1", "--cleanup", "tickets/9919", "--version", "v7"], root)).toContain(
+      "verified deletion receipt",
+    );
+    expect(process.exitCode).toBe(1);
+  } finally {
+    process.exitCode = previous;
+  }
+  expect(isOwnedRecord(db, "run1", "tickets/9919")).toBeDefined();
+  expect(
+    markCleanedUp(db, {
+      run_id: "run1",
+      observed_operation: "removed-1",
+      record_id: "tickets/9919",
+      current_version: "v7",
+    }).cleaned,
+  ).toBe(true);
   expect(isOwnedRecord(db, "run1", "tickets/9919")).toBeUndefined();
 });
 
@@ -196,6 +282,7 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
     'trusted_criteria = ["section"]',
     "allow_attachment_metadata = true",
     "[policy]",
+    'environment = "isolated"',
     'allow_writes = ["create", "edit", "save", "cleanup_owned"]',
   ].join("\n");
   const { root, cfgPath, db, configText } = setupWorkspace(cfgText);
@@ -206,10 +293,10 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
     root,
     cfg,
     () => [],
-    (run, id) => !!isOwnedRecord(db, run, id),
+    (run, id) => isOwnedRecord(db, run, id),
   );
   expect(isWorkspaceTrusted(root, configText)).toBe(false);
-  expect(() => untrusted.authorize(makePrep())).toThrow(/Personal approval required/);
+  expect(() => untrusted.authorize(makePrep())).toThrow(/approval of the exact write environment/);
 
   const untrustedAttach = await ticket(
     ["QA-1", "--attachment", "42", "--site", "https://jira.example.test", "--question", "Check screenshot?"],
@@ -257,14 +344,14 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
   ).rejects.toThrow();
   expect(await runOp("records", ["run1"], root)).not.toContain("rec-cli");
   expect(await runOp("fact", ["save", "--route", "/x", "--summary", "Verified"], root)).toContain(
-    "Saved fact",
+    "Saved unverified note",
   );
   expect(await runOp("fact", ["list", "--route", "/x"], root)).toContain("Verified");
   const trusted = new Approvals(
     root,
     cfg,
     () => [],
-    (run, id) => !!isOwnedRecord(db, run, id),
+    (run, id) => isOwnedRecord(db, run, id),
   );
   expect(trusted.authorize(makePrep()).create).toMatch(/^policy [0-9a-f]{64}$/);
 
@@ -280,6 +367,18 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
     operation: "create",
     created_ms: 10,
   });
+  expect(() => trusted.authorize(nonOwnedDelete)).toThrow(/approval/);
+  nonOwnedDelete.live.route = "/api/tickets/9919";
+  nonOwnedDelete.live.identity[1] = "rec-9919";
+  nonOwnedDelete.live.prepare.cleanup = "none";
+  nonOwnedDelete.live.prepare.ownership = {
+    kind: "cleanup",
+    protection: "version-cas",
+    version: ["#version", "v2"],
+    receipt: ["#receipt", "deleted-9919"],
+  };
+  expect(() => trusted.authorize(nonOwnedDelete)).toThrow(/approval/);
+  nonOwnedDelete.live.prepare.ownership.version[1] = "v1";
   expect(trusted.authorize(nonOwnedDelete).delete).toMatch(/^policy [0-9a-f]{64}$/);
 
   const sendOp = makePrep();
@@ -352,7 +451,7 @@ test("report --record enforces ownership for cleanup_owned and 3-state interrupt
   const base = `http://127.0.0.1:${addr.port}`;
 
   const { root, cfgPath, db } = setupWorkspace(
-    `[app]\nbase_url="${base}"\nrevision="rev-1"\n[policy]\nallow_writes=["create","save","cleanup_owned"]\n`,
+    `[app]\nbase_url="${base}"\nrevision="rev-1"\n[policy]\nenvironment="isolated"\nallow_writes=["create","save","cleanup_owned"]\n`,
   );
   trustWorkspace(root);
 
@@ -384,11 +483,17 @@ test("report --record enforces ownership for cleanup_owned and 3-state interrupt
     context: { scope: ["#agency", "North"] },
     role: ["#role", "QA"],
     ready: ["h1", "Tickets"],
-    identity: ["#id", "Draft 99"],
+    identity: ["#id", "rec-own"],
     state: ["#state", "Active"],
     prepare: {
       designation: "user",
       record: "rec-own",
+      ownership: {
+        kind: "cleanup",
+        protection: "version-cas",
+        version: ["#version", "v1"],
+        receipt: ["#receipt", "deleted-own"],
+      },
       effects: ["delete"],
       button: "Delete",
       after: "Deleted",
@@ -500,7 +605,6 @@ test("report --record enforces ownership for cleanup_owned and 3-state interrupt
       evidence: {},
       errors_observed: [],
       screenshot_path: null,
-      eval_results: [],
       healed_locators: [],
       cache: [],
       auth_expired: false,

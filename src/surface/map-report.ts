@@ -1,17 +1,13 @@
-import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import type * as v from "valibot";
 import { trace } from "../codemap/trace/index.ts";
+import { fingerprint } from "../codemap/trace/inventory.ts";
 import type { mapQuery } from "../core/models.ts";
 import { capLines, evidenceText, fence, fenceJson, isPrivate, shown } from "../core/sanitize.ts";
 import { type Lookup, MapUnavailable, readMap } from "../store/codemap/lookup.ts";
 import type { Warning } from "../store/codemap/types.ts";
 import { impactData, impactJson, pageRow, sections } from "./impact-report.ts";
-
-function fingerprint(...parts: unknown[]) {
-  return hash("sha256", JSON.stringify(parts)).slice(0, 16);
-}
 
 function continuation(scope: string, generation: string, rows: unknown[], after: string | null) {
   const [gen, signature, position] = after?.split(".") ?? [];
@@ -209,6 +205,7 @@ export type Answer = {
 };
 
 type LookupRequest = {
+  scope?: ReturnType<typeof import("../store/facts.ts").factScope>;
   forTicket?: boolean;
   map: string;
   ledger: string;
@@ -240,6 +237,7 @@ if (import.meta.main) {
         ...(request.q ? render(map, request, context) : { outcome: "ok", text: "" }),
         generation: map.generation,
       }),
+      request.q ? request.scope : undefined,
     );
     process.stdout.write(JSON.stringify(result));
   } catch (error) {

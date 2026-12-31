@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
-import { loadConfig } from "../core/config.ts";
+import { basename, dirname, resolve } from "node:path";
+import { workspaceConfig } from "../core/config.ts";
 import { openDirectory, safeFile } from "../core/files.ts";
 import { flock, openAt } from "../core/linux.ts";
 import { privateDirectory } from "../core/private.ts";
@@ -15,7 +15,7 @@ function destination(workspace: string, path: string) {
   const folder = dirname(path);
   if (folder === resolve(workspace, ".dokimos/exports")) return privateDirectory(folder, true);
   if (path.includes("/.")) throw new Error("Choose a visible file and folder.");
-  const { repos } = loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
+  const { repos } = workspaceConfig(workspace);
   const inside = repos.some(({ root }) => {
     const base = root.replace(/^~(?=\/|$)/, () => homedir());
     return path.startsWith(`${resolve(workspace, base)}/`);

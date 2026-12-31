@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import { accessibilityRule, savedScan } from "../accessibility.ts";
 import { journeyStep } from "../journey.ts";
+import { caseChecks } from "../models.ts";
 import { stabilityResult } from "../stability.ts";
 
 const text = v.string(),
@@ -36,13 +37,16 @@ const testCase = v.strictObject({
   fix_components: list,
   intent_basis: blank,
   plan_digest: blank,
+  expectation: v.optional(
+    v.strictObject({
+      origin: v.picklist(["user", "jira", "request", "pending"]),
+      expected: text,
+      source: text,
+      obligations: array,
+    }),
+  ),
   blocked: flag,
-  persistence: v.optional(v.boolean()),
-  persistence_target: v.optional(v.pipe(text, v.maxLength(200))),
-  persistence_value: v.optional(v.pipe(text, v.maxLength(200))),
-  expected_http: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(400), v.maxValue(599))),
-  expected_http_method: v.optional(v.pipe(text, v.regex(/^[A-Z]{1,16}$/))),
-  expected_http_path: v.optional(v.pipe(text, v.regex(/^\/[^?#\s]*$/))),
+  ...caseChecks,
   visual: v.optional(v.boolean()),
   api: v.nullish(api),
   accessibility: v.nullish(accessibility),
@@ -51,7 +55,7 @@ const claim = v.strictObject({ status: text, source: text, expected: text });
 const jira = v.strictObject({
   site: blank,
   claims: v.optional(v.array(claim), () => []),
-  inferred: v.optional(v.record(text, marker), () => ({})),
+  inferred: v.optional(v.record(text, marker)),
 });
 const deployment = v.strictObject({
   source: v.picklist(["visible", "history", "user"]),
@@ -136,6 +140,18 @@ const change = v.strictObject({
   cleanup: v.picklist(["restore", "none", "manual"]),
   restore: v.optional(text),
   shared: v.optional(shared),
+  dialog: v.optional(text),
+  ownership: v.optional(
+    v.variant("kind", [
+      v.strictObject({ kind: v.literal("create"), identity: text, version: text, receipt: marker }),
+      v.strictObject({
+        kind: v.literal("cleanup"),
+        protection: v.literal("version-cas"),
+        version: marker,
+        receipt: marker,
+      }),
+    ]),
+  ),
 });
 const live = v.strictObject({
   route: text,
@@ -176,7 +192,8 @@ const series = v.strictObject({
   trigger: text,
   impact: text,
   independence: text,
-  threshold: v.pipe(positive, v.minValue(2), v.maxValue(100)),
+  threshold: v.pipe(positive, v.maxValue(100)),
+  samples: v.optional(v.pipe(v.array(text), v.maxLength(100))),
   rationale: text,
   generation: marker,
   revision: text,
@@ -305,6 +322,15 @@ const summary = v.record(text, num);
 const fingerprint = v.optional(v.pipe(text, v.regex(/^[a-f0-9]{64}$/)));
 const observation = v.strictObject({
   kind: v.literal("observation"),
+  ownership: v.optional(
+    v.strictObject({
+      record_id: text,
+      version: text,
+      operation: text,
+      kind: v.picklist(["create", "cleanup"]),
+    }),
+  ),
+  record_match: v.optional(v.boolean()),
   journey: v.optional(v.pipe(v.array(journeyStep), v.maxLength(20))),
   began,
   duration_ms: num,
@@ -329,6 +355,7 @@ const observation = v.strictObject({
   setting_result: v.optional(v.array(marker), () => []),
   last_clean: v.nullish(marker),
   generation: zero,
+  sample_id: v.optional(text),
   diagnostics: v.optional(v.array(v.record(text, v.union([text, v.number()]))), () => []),
   dropped: zero,
   raw_console: flag,
@@ -399,6 +426,9 @@ export function decode(data: unknown) {
   return parse(all, data);
 }
 export type Entry = v.InferOutput<typeof all>;
+export function sampleId(plan: NonNullable<Decision["intermittent"]>, index: number) {
+  return plan.samples?.[index] ?? String(Number(plan.generation[1]) + index);
+}
 export type Decision = v.InferOutput<typeof decision>;
 export type Batch = v.InferOutput<typeof batch>;
 export type Began = v.InferOutput<typeof began>;

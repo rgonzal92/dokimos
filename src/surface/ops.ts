@@ -1,6 +1,5 @@
-import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { knownId, loadConfig } from "../core/config.ts";
+import { knownId, workspaceConfig } from "../core/config.ts";
 import { trustWorkspace } from "../core/files.ts";
 import { readbackCheck } from "../core/readback.ts";
 import { fence } from "../core/sanitize.ts";
@@ -21,7 +20,7 @@ async function readbackOp(args: string[], workspace: string) {
   const method = (values.method ?? "GET").toUpperCase();
   if (!url || extra.length || (method !== "GET" && method !== "HEAD"))
     throw new Error("Use readback <url> [--method GET|HEAD] [--expect <context>].");
-  const { app } = loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
+  const { app } = workspaceConfig(workspace);
   const res = await readbackCheck(url, app, { method, expectedContext: values.expect });
   if (!res.ok) process.exitCode = 1;
   const head = `readback ${res.ok ? "OK" : "FAILED"} status=${res.status}${res.truncated ? " truncated=true" : ""}${res.error ? ` (${res.error})` : ""}`;
@@ -36,13 +35,13 @@ function recordsOp(args: string[], workspace: string) {
   });
   const [run, ...extra] = positionals;
   if (!run || extra.length || !knownId(run))
-    throw new Error("Use records <run> [--cleanup <id> --version <v>].");
+    throw new Error("Use records <run>. Cleanup requires a verified browser deletion receipt.");
   const { db, close } = runLedger(workspace);
   try {
     if (v.cleanup) {
       const res = markCleanedUp(db, { run_id: run, record_id: v.cleanup, current_version: v.version });
-      if (!res.cleaned) process.exitCode = 1;
-      return res.cleaned ? `Marked ${v.cleanup} cleaned up.` : `Cleanup skipped: ${res.reason}`;
+      process.exitCode = 1;
+      return `Cleanup skipped: ${res.reason}`;
     }
     return JSON.stringify({ run, ...ownedRecords(db, run) });
   } finally {
@@ -81,8 +80,10 @@ function factOp(args: string[], workspace: string) {
           }),
         ),
       );
+    if (action === "save" && v.hash && !/^[0-9a-f]{64}$/.test(v.hash))
+      throw new Error("Use the source file digest.");
     if (action === "save")
-      return `Saved fact ${saveFact(db, { route_scope: v.route ?? "", summary: v.summary ?? "", role: v.role ?? "", build: v.build ?? "", environment: v.env ?? "", source_ref: v.source ?? "", file_hash: v.hash ?? "", verified_ms: Date.now() })}.`;
+      return `Saved unverified note ${saveFact(db, { route_scope: v.route ?? "", summary: v.summary ?? "", role: v.role ?? "", build: v.build ?? "", environment: v.env ?? "", source_ref: v.source ?? "", file_hash: v.hash ?? "", verified_ms: 0 })}.`;
     throw new Error("Use fact list|save|invalidate.");
   } finally {
     close();

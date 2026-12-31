@@ -7,6 +7,7 @@ import * as v from "valibot";
 import { afterAll, beforeAll, expect, onTestFinished, test } from "vitest";
 import { View } from "../src/browser/ui/index.ts";
 import { loadConfig } from "../src/core/config.ts";
+import { trustWorkspace } from "../src/core/files.ts";
 import { act, qualify, snapshot } from "../src/core/models.ts";
 import { connectMap } from "../src/store/db.ts";
 import { intentNames, pageHints, pageId, rememberControl, visit } from "../src/store/navigation.ts";
@@ -46,7 +47,10 @@ async function live(
   const root = mkdtempSync(join(tmpdir(), "ui-view-"));
   mkdirSync(join(root, ".dokimos"), { mode: 0o700 });
   const path = join(root, ".dokimos", "config.toml");
-  writeFileSync(path, `[app]\nbase_url="${base}"\n${extra}`, { mode: 0o600 });
+  writeFileSync(path, `[policy]\nenvironment="isolated"\n[app]\nbase_url="${base}"\n${extra}`, {
+    mode: 0o600,
+  });
+  trustWorkspace(root);
   const config = () => loadConfig(path);
   const db = connectMap(join(root, "map.db"));
   const page = await browser.newPage();
@@ -88,6 +92,16 @@ function token(text: string, label: string) {
   if (!raw) throw new Error("Missing control");
   return raw;
 }
+test("private subtrees and configured masks stay out of snapshots and search", async () => {
+  const { shot } = await live(
+    '<section data-private><button>Payroll marker</button></section><div id="concealed">Clinic detail</div><button>Next</button>',
+    '[browser]\nmask_selectors=["#concealed"]',
+  );
+  const full = await shot();
+  expect(full).toContain("button Next");
+  expect(full).not.toMatch(/Payroll marker|Clinic detail/);
+  expect(await shot({ find: "Clinic" })).not.toContain("Clinic detail");
+});
 test("a Snapshot lists frame and control Refs with one ID, paginates and omits field values", async () => {
   const { shot } = await live(
     `<input aria-label="Owner" value="private-value"><iframe srcdoc="<button>Accept</button>"></iframe>${"<button>Next</button>".repeat(130)}`,
@@ -584,7 +598,6 @@ test("unapproved frames reject gestures through the frame, its owner and its con
   const steps: v.InferInput<typeof act>["steps"] = [
     { op: "hover", target: fill.target },
     { op: "click", target: "role:button:Go", scope },
-    { op: "eval", scope, value: "el=>document.title='ran'" },
     { op: "scroll", scope },
     { op: "click", target: "css:iframe" },
   ];
@@ -593,24 +606,18 @@ test("unapproved frames reject gestures through the frame, its owner and its con
 });
 test("a frame entering a sign-in path after admission receives no click", async () => {
   const { run, fill, frame } = await embedded("", `onclick="document.title='sent'"`);
-  await expect(
-    run([
-      { op: "eval", scope: fill.target, value: "()=>history.pushState(null,'','/login')" },
-      { op: "click", target: fill.target },
-    ]),
-  ).rejects.toThrow(/address changed|allowed_hosts/);
+  await frame.evaluate(() => history.pushState(null, "", "/login"));
+  await expect(run([{ op: "click", target: fill.target }])).rejects.toThrow(/address changed|allowed_hosts/);
   expect(await frame.title()).toBe("");
 });
-test("Ref operations use the correct frame and scoped evaluation masks private text", async () => {
-  const { view, shot, run } = await live('<iframe srcdoc="<button>Accept</button>"></iframe>');
+test("Ref operations use the correct frame", async () => {
+  const { view, shot } = await live('<iframe srcdoc="<button>Accept</button>"></iframe>');
   const target = `s1:${token(await shot(), "button Accept")}`;
   expect(await (await view.frame(target)).textContent()).toBe("Accept");
   expect((await view.inspect({ op: "click", target })).main).toBe(false);
-  const [out] = await run([
-    { op: "eval", scope: target, value: "e=>[e.textContent,'secret=private@example.com']" },
-  ]);
-  expect(out?.evaluation).toContain("Accept");
-  expect(out?.evaluation).not.toContain("private@example.com");
+  expect(
+    v.safeParse(act, { steps: [{ op: "eval", scope: target, value: "document.title='ran'" }] }).success,
+  ).toBe(false);
 });
 test("scroll moves only the named region, retires its refs and can reach content beyond five advances", async () => {
   const { shot, run } = await live(
@@ -1225,6 +1232,34 @@ test("a successful navigation keeps a query-free Route Sample without a locator"
     );
     expect(result?.ok).toBe(true);
     expect(pageHints(db, pageId(db, "/orders/:id"), "/orders/:id", "")[0]).toEqual(["/orders/42"]);
+  } finally {
+    await session.close();
+  }
+});
+
+test("read-only exploration rechecks the trusted identity after pointer movement", async () => {
+  const { page, root, db } = await live(`<span id="account">QA</span><span id="role">Viewer</span>
+    <button onmousemove="document.getElementById('role').textContent='Admin'" onclick="document.title='sent'">Open</button>`);
+  const path = join(root, ".dokimos/config.toml");
+  writeFileSync(
+    path,
+    `[app]
+base_url="${base}"
+[policy]
+environment="read_only"
+[start_check]
+account=["#account","QA"]
+role=["#role","Viewer"]`,
+  );
+  const session = new LivePage(page, loadConfig(path), db, () => 1, root);
+  try {
+    const cmd = v.parse(act, { steps: [{ op: "click", target: "role:button:Open" }] });
+    expect((await session.execute(cmd)).result?.error).toMatch(/held/);
+    expect(await page.locator("#role").textContent()).toBe("Viewer");
+    trustWorkspace(root);
+    expect((await session.execute(cmd)).result?.ok).toBe(false);
+    expect(await page.locator("#role").textContent()).toBe("Admin");
+    expect(await page.title()).toBe("");
   } finally {
     await session.close();
   }

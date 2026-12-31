@@ -306,10 +306,31 @@ test("interrupting the claim before dispatch rolls back the decision and batch",
   expect(readRun(db, "trial").map((e) => e.kind)).toEqual(["start"]);
 });
 
+test("a free-form source cannot turn a different implementation result into the requirement", async () => {
+  const { root, db } = workspace();
+  const append = (value: unknown) => report(["trial", "--record", JSON.stringify(value)], "", root);
+  const criteria = ["Limit 5"];
+  await append({ ...start, criteria, cases: [{ ...order, criteria }] });
+  await append({ ...decision, expected: "Limit 10" });
+  expect(readRun(db, "trial").at(-1)).toMatchObject({ rule: "Gap" });
+});
 test("ticket PASS needs a decisive screenshot on the target Page, still available at review", async () => {
   const { root, db } = workspace();
   const append = (value: unknown) => report(["trial", "--record", JSON.stringify(value)], "", root);
-  await append(start);
+  await append({
+    ...start,
+    cases: [
+      {
+        ...order,
+        expectation: {
+          origin: "user",
+          expected: decision.expected,
+          source: decision.source,
+          obligations: [],
+        },
+      },
+    ],
+  });
   const id = await append([decision, batch]);
   const live = prepareBatch(db, root, id);
   expect(live.claim(["check"])).toBe(true);
@@ -455,6 +476,7 @@ const sample = {
     threshold: 2,
     rationale: "Two items",
     generation: ["#cycle", "3"],
+    samples: ["3", "run-B"],
     revision: "#revision",
     target: "css:#status",
     value: "text=Ready",
@@ -475,6 +497,9 @@ test.each([
     startRun(db, "trial", { ...start, command, cases: [{ ...order, intent: "REPRODUCE" }] }, root);
     const append = (data: unknown) => record(db, "trial", data, { workspace: root });
     const plan = { ...sample, intermittent: { ...sample.intermittent, visual } };
+    expect(() => append({ ...plan, intermittent: { ...plan.intermittent, samples: ["3", "3"] } })).toThrow(
+      /independent generation/,
+    );
     const id = append([plan, { ...batch, snapshot_id: "s3" }]).batch;
     const cmd = v.parse(act, { steps: [{ op: "check", target: "css:#status", value: "text=Ready" }] });
     const trial = prepareBatch(db, root, id);
@@ -489,7 +514,7 @@ test.each([
     });
     if (!second) return;
     second.claim(["check"], cmd);
-    second.observe(result(shot(root, "trial", "step2")), { generation: 4, live_checked: true });
+    second.observe(result(shot(root, "trial", "step2")), { sample_id: "run-B", live_checked: true });
     expect(nextCheck(db, root, second.batch.batch)).toBeUndefined();
     append({ ...assess(second.batch.batch), attempt: 2, viewed });
     expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe(verdict);
@@ -573,7 +598,6 @@ test("a correction reopens exactly one requirement and requires a fresh dependen
     source: "user",
     evidence: "Allowed",
     reference: "Use this role",
-    resolved: ["Viewer policy"],
   };
   append(answer);
   append(decision);
@@ -886,7 +910,23 @@ test("a linked Finding stays OPEN until every affected Page passes one verificat
     for (const [i, route] of pages.entries()) {
       const c = `C${i}`;
       const id = append([
-        { ...decision, case: c, checkpoint: "Form", conditions: "Viewer" },
+        {
+          ...decision,
+          case: c,
+          checkpoint: "Form",
+          conditions: "Viewer",
+          ...(!failed && {
+            deployment_fix: "form-change",
+            deployment: {
+              component: "web",
+              revision,
+              environment: "https://app.test",
+              observed_ms: Date.now(),
+              source: "user",
+              correction: "form-change",
+            },
+          }),
+        },
         { ...batch, case: c, revision },
       ]).batch;
       const current = prepareBatch(db, root, id);
@@ -971,7 +1011,7 @@ test("an assessment from the wrong Page stays BLOCKED, and transitions require t
     expect(evaluateRun(db, run, root).results[0]?.verdict).toBe(run === "proper" ? "PASS" : "BLOCKED");
   }
 });
-test("one uncertain classification can be corrected, three automation faults block only their Page", () => {
+test("one uncertain classification can be corrected, automation faults leave other cases available", () => {
   const { db, root } = workspace();
   const cases = ["a", "b", "c", "d", "e"].map((id) => ({
     ...order,
@@ -992,7 +1032,8 @@ test("one uncertain classification can be corrected, three automation faults blo
     expect(() => append({ ...decision, case: item.id, attempt: 2 })).toThrow(/unknown/i);
     append({ ...fault, case: item.id, category: "automation", independent_evidence: "Browser log" });
   }
-  expect(() => append({ ...decision, case: "d" })).toThrow(/Page/);
+  append({ ...decision, case: "d" });
+  append({ ...fault, case: "d", category: "unknown" });
   expect(() => append({ ...decision, case: "e" })).not.toThrow();
   append({ ...fault, case: "e", category: "safety" });
   expect(() => append({ ...decision, case: "e", attempt: 2 })).toThrow(/safety/i);
@@ -1008,31 +1049,30 @@ test("a safety stop after dispatch closes admission before any further decision"
   expect(JSON.stringify(readRun(db, "trial"))).not.toContain("raw private error");
   expect(() => append({ ...decision, attempt: 2 })).toThrow(/safety/i);
 });
-test("ticket inference allows only the linked read, refresh removes that authority", () => {
+test("old inference is readable but cannot authorize a new run or submission", () => {
   const { db, root } = workspace();
   const inferred = { ...decision, rule: "Ticket + Code", source: "Ticket + Code ABC-1" };
-  startRun(db, "trial", { ...start, jira: { inferred: { C1: [inferred.expected, inferred.source] } } }, root);
+  const old = { ...start, jira: { inferred: { C1: [inferred.expected, inferred.source] } } };
+  expect(() => startRun(db, "trial", old, root)).toThrow(/historical/i);
+  startRun(db, "trial", start, root);
   const append = (data: unknown) => record(db, "trial", data, { workspace: root });
-  const id = append([inferred, batch]).batch;
-  const issued = prepareBatch(db, root, id);
-  expect(() => issued.claim(["click"])).toThrow(/read-only/i);
-  expect(issued.claim(["check"])).toBe(true);
-  issued.observe(result(shot(root)));
-  expect(append({ kind: "refresh-jira" }).jira_notice).toEqual({ skipped: ["C1"], retired: 1 });
-  expect(readRun(db, "trial").at(-1)).toEqual({
-    kind: "refresh-jira",
-    jira: { site: "", claims: [], inferred: {} },
-  });
-  append(assess(id));
-  expect(completedCases(db, "trial", root)).toEqual([]);
+  expect(() => append([inferred, batch])).toThrow(/historical/i);
   expect(() =>
-    append([
-      { ...inferred, attempt: 2 },
-      { ...batch, attempt: 2 },
-    ]),
-  ).toThrow();
+    append({
+      ...batch,
+      navigation: {
+        path: "/items",
+        target: "Tab",
+        op: "click",
+        code: { file: "page.ts", line: 1, text: "show()" },
+      },
+    }),
+  ).toThrow(/historical/i);
+  expect(readRun(db, "trial")).toHaveLength(1);
+  const history = workspace();
+  importRun(history.db, "past", [old, inferred]);
+  expect(readRun(history.db, "past")[1]).toMatchObject({ rule: "Ticket + Code" });
 });
-
 test("every batch in a recovery attempt stays read-only even after its first clean check", () => {
   const { root, db } = workspace();
   startRun(db, "trial", start, root);
@@ -1097,7 +1137,7 @@ test.each([
   else expect(claim).toThrow(/deployment changed/);
 });
 test.each([
-  [{ background_incomplete: 2, background_failed: 1 }, false, ["C1"]],
+  [{ background_incomplete: 2, background_failed: 1 }, false, []],
   [{ background_incomplete: 1 }, true, []],
   [{ graphql_incomplete: 1, incomplete_pending: 1 }, false, []],
   [{ incomplete_requests: 1 }, false, []],
@@ -1607,6 +1647,10 @@ import { connectMap } from "../src/store/db.ts";
 import { pageWriter, rememberControl, visit } from "../src/store/navigation.ts";
 import { exportSpec } from "../src/surface/spec.ts";
 
+test.each(["count=5", "valid", "invalid", "retained"])("journeys retain %s", (value) => {
+  const { root } = workspace();
+  expect(captureStep({ op: "check", value }, "/items", control(root))?.value).toBe(value);
+});
 function control(root: string, name = "Submit") {
   const db = connectMap(join(root, ".dokimos/map.db"));
   const anchor = {
@@ -1897,8 +1941,8 @@ test("a changed clean screenshot cannot support an independent activity explanat
   t.append(decision);
   const key = `console in ${t.observe(1, { console: 1 })}`;
   const reference = t.observe(1);
-  const evidence = `Independent check explains ${key}`;
-  t.append({ ...assess(reference), independent_evidence: evidence });
+  const evidence = "Follow-up verified the original control";
+  t.append({ ...assess(reference), incidentals: [key], independent_evidence: "Verified the same control" });
   const explanation = { kind: "review", resolved: [key], source: "observation", reference, evidence };
   const path = join(t.root, ".dokimos/runs/trial", `${reference}.png`);
   const substitute = readFileSync(join(t.root, white(t.root, "trial")));
@@ -1926,8 +1970,8 @@ test.each(["visual_gap", "dimension_mismatch"])(
       gap === "visual_gap" ? `.dokimos/runs/trial/${first}.png` : white(t.root, "trial", 2);
     const reference = t.observe(1, {}, ["check"], {}, { screenshot_path });
     expect(readRun(t.db, "trial").at(-1)).toMatchObject({ [gap]: true });
-    const evidence = `Independent check explains ${key}`;
-    t.append({ ...assess(reference), independent_evidence: evidence });
+    const evidence = "Independent check";
+    t.append({ ...assess(reference), incidentals: [key], independent_evidence: evidence });
     const explanation = { kind: "review", resolved: [key], source: "observation", reference, evidence };
     expect(() => t.append(explanation)).toThrow(/decisive clean check/);
   },
@@ -1995,7 +2039,7 @@ test.each([
   const t = retries({ cases: [order, { ...order, id: "C2" }], selected: ["C1", "C2"] });
   const key = `${kind} in ${t.check(1, { [kind]: 1 })}`;
   t.append({ ...decision, case: "C2" });
-  const other = t.observe(1, { unassigned_http: 1, background_failed: 1 }, ["check"], { case: "C2" });
+  const other = t.observe(1, { unassigned_http: 1, background_incomplete: 1 }, ["check"], { case: "C2" });
   t.append({ ...assess(other), case: "C2" });
   t.check(2);
   const grade = t.grade();
@@ -2483,8 +2527,7 @@ test.each([
     const t = retries({ ...requirement, criteria, pages, cases: [{ ...order, criteria, pages, intent }] });
     const rule = { ...decision, expected, general, source };
     const answer = { ...observationAnswer(source), source: "rule", evidence: expected };
-    t.append(rule);
-    expect(() => t.append(answer)).toThrow(/approved rule/);
+    expect(() => t.append(rule)).toThrow(/historical/i);
     const entries = readRun(t.db, "trial");
     const { review } = replay([...entries.slice(0, 1), rule, answer]);
     expect(review.unresolved).toEqual([["g1", "Visible?"]]);
@@ -2510,8 +2553,8 @@ test.each(["before", "corrected", "reaccepted", "after"])(
     t.append(decision);
     const key = `console in ${t.observe(1, { console: 1 })}`;
     const reference = t.observe(1);
-    const evidence = `Independent check explains ${key}`;
-    t.append({ ...assess(reference), independent_evidence: evidence });
+    const evidence = "Independent check";
+    t.append({ ...assess(reference), incidentals: [key], independent_evidence: evidence });
     const explanation = { kind: "review", resolved: [key], source: "observation", reference, evidence };
     const answer = observationAnswer(reference);
     if (timing !== "before") {

@@ -91,8 +91,7 @@ async function matches(
   try {
     visible = await node.isVisible();
     if (visible) await hold(element, node);
-    if (edit) return await edits.check(node, value);
-    const passed = simple ? test(visible) : await match(node, value);
+    const passed = edit ? await edits.check(node, value) : simple ? test(visible) : await match(node, value);
     await record?.(node);
     return passed;
   } finally {
@@ -116,7 +115,12 @@ export async function check(
     throw new UiError("Verify the row using a fresh Snapshot Ref.");
   if (cached && !absent(step) && !count) return failed(value);
   try {
+    if (count === 1 && value.startsWith("text=") && (await controls.masked(element)))
+      throw new UiError("UI check unavailable for a private field.");
     const location = journey && controls.location();
+    if (journey && count !== 1 && value.startsWith("count=") && location?.[0]) {
+      journey.push({ op: "check", route: location[0], value });
+    }
     const passed = await matches(
       element,
       value,

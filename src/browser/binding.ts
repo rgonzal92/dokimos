@@ -1,12 +1,12 @@
 import type { Locator, Page } from "playwright-core";
-import { pageLabel, safeMarkerSelector } from "../core/config.ts";
+import { type loadConfig, pageLabel, safeMarkerSelector, trustedEnvironment } from "../core/config.ts";
 import { matchesCasePage, type RouteMapping } from "../core/endpoints.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import { interaction } from "../core/operations.ts";
-import type { Batch, Decision, Live } from "../core/report/index.ts";
+import { type Batch, type Decision, type Live, type Observation, sampleId } from "../core/report/index.ts";
 import type { Stability } from "../core/stability.ts";
 import type { Capture } from "../store/report-images.ts";
-import { ApprovalError, type Approvals, type Preparation } from "./approval.ts";
+import { ApprovalError, type Approvals, type Preparation, withinEnvironment } from "./approval.ts";
 import {
   type AccessibilityCheck,
   type ApiCheck,
@@ -24,6 +24,7 @@ type Change = {
   authority: Approvals;
   grants: Record<string, string>;
   observedVersion?: string;
+  ownership?: Observation["ownership"];
 };
 export type Observed =
   | { api: ApiCheck; status: (result: ApiResult) => void; accessibility?: never; measured?: never }
@@ -48,7 +49,7 @@ export type Binding = Observed & {
   claimed?: boolean;
   interrupted?: boolean;
   sessionMismatch?: boolean;
-  recorded?: (journey: JourneyStep[]) => void;
+  recorded?: (journey: JourneyStep[], url: string) => void;
   diagnostics?: (observed: Pick<ReturnType<Monitor["take"]>, "details" | "dropped" | "raw">) => void;
 };
 function ensure(
@@ -128,6 +129,44 @@ function sameGrants(change: Change) {
   );
 }
 
+async function ownedResult(frame: Locator, change: Change) {
+  const { live, record } = change.target;
+  const {
+    prepare: { ownership, after },
+  } = live;
+  ensure(ownership);
+  const [selector, operation] = ownership.receipt;
+  await verify(frame, [ownership.receipt]);
+  if (ownership.kind === "cleanup") {
+    const [key, label] = live.identity;
+    ensure(
+      !(await frame
+        .locator(key)
+        .evaluateAll((nodes, value) => nodes.some((node) => node.textContent?.trim() === value), label)),
+    );
+    return { kind: ownership.kind, record_id: record, version: ownership.version[1], operation };
+  }
+  const result = frame.locator(selector).locator("xpath=..");
+  const read = async (key: string) => {
+    ensure(safeMarkerSelector.test(key));
+    const value = (await result.locator(key).innerText({ timeout: 500 })).trim();
+    ensure(pageLabel(value));
+    return value;
+  };
+  const record_id = await read(ownership.identity);
+  const version = await read(ownership.version);
+  await verify(
+    result,
+    [
+      [ownership.identity, record_id],
+      [ownership.version, version],
+      [live.state[0], after],
+      ownership.receipt,
+    ],
+    { row: true },
+  );
+  return { kind: ownership.kind, record_id, version, operation };
+}
 async function readSharedVersion(
   root: Locator,
   shared: NonNullable<Preparation["live"]["prepare"]["shared"]>,
@@ -144,24 +183,65 @@ async function readSharedVersion(
   return observed;
 }
 
+export async function exploration(
+  page: Page,
+  workspace: string,
+  cfg: ReturnType<typeof loadConfig>,
+  step: Step,
+  destination?: string,
+) {
+  if (step.op === "check" || step.op === "wait") return;
+  const mode = trustedEnvironment(workspace, cfg);
+  const base = new URL(cfg.app.base_url);
+  const current = new URL(page.url());
+  if (destination) ensure(withinEnvironment(base, new URL(destination)));
+  if (mode === "isolated") {
+    ensure(withinEnvironment(base, current) || current.href === "about:blank");
+    return;
+  }
+  const start = cfg.start_check;
+  if (
+    mode &&
+    current.href === "about:blank" &&
+    destination === new URL(start?.path ?? base.href, base).href &&
+    step.op === "goto" &&
+    !step.dialog
+  )
+    return;
+  ensure(
+    mode === "read_only" && start?.account && start.role && withinEnvironment(base, current),
+    "Gesture held. Verify a trusted isolated environment, read-only session or exact effect approval.",
+  );
+  ensure(!cfg.policy.scope || start.context_markers?.scope?.[1] === cfg.policy.scope);
+  ensure(!cfg.policy.role || start.role[1] === cfg.policy.role);
+  await verify(page.locator("body"), [
+    start.account,
+    start.role,
+    ...Object.values(start.context_markers ?? {}),
+  ]);
+}
+
 export class DispatchGuard {
   readonly #page: Page;
   readonly #view: View;
   readonly #monitor: Monitor;
   readonly #route: (url?: string) => string | null;
+  readonly explore: (step: Step, destination?: string) => Promise<void>;
   readonly #frameRoutes: readonly RouteMapping[];
   constructor(
     page: Page,
     view: View,
     monitor: Monitor,
     route: (url?: string) => string | null,
-    frameRoutes: readonly RouteMapping[] = [],
+    frameRoutes: readonly RouteMapping[],
+    explore: (step: Step, destination?: string) => Promise<void>,
   ) {
     this.#page = page;
     this.#view = view;
     this.#monitor = monitor;
     this.#route = route;
     this.#frameRoutes = frameRoutes;
+    this.explore = explore;
   }
   async #record(cmd: Act, change: Change, after: boolean) {
     const { target: p, authority } = change;
@@ -182,9 +262,18 @@ export class DispatchGuard {
     ensure(!!live.frame_origin === !!p.frame && (!p.frame || /^s\d+:f\d+$/.test(p.frame)));
     await verifyOrigin(frame, live.frame_origin);
     await verify(frame, [live.ready, ...(live.flags ?? []), ...(live.settings ?? [])]);
+    if (c.ownership) {
+      if (after) {
+        change.ownership = await ownedResult(frame, change);
+        return;
+      }
+      ensure(safeMarkerSelector.test(c.ownership.receipt[0]));
+      ensure((await frame.locator(c.ownership.receipt[0]).count()) === 0);
+    }
     if (!after) await this.#view.validate(row);
     const root = this.#view.root(row);
     await inFrame(frame, root);
+    if (c.ownership?.kind === "cleanup") await verify(root, [c.ownership.version]);
     if (after && c.shared) change.observedVersion = await readSharedVersion(root, c.shared);
     await verify(root, authority.markers(p, after, change.observedVersion), { row: true });
     if (!after) {
@@ -207,7 +296,7 @@ export class DispatchGuard {
     if (b.navigation) {
       ensure(step && new URL(this.#page.url()).pathname === b.navigation.path);
       const info = await this.#view.inspect(step);
-      ensure(info.main && `role:${info.role}:${info.name}` === b.navigation.target);
+      ensure(info.main && !info.submits && `role:${info.role}:${info.name}` === b.navigation.target);
     }
     if (d.live && !binding.change) await this.#bound(cmd, binding, admission ? "admit" : "dispatch");
   }
@@ -238,7 +327,15 @@ export class DispatchGuard {
     ensure(
       route &&
         (binding.checks?.transitionRead ||
-          binding.pages.some((p) => matchesCasePage(p, route, allowChild, this.#frameRoutes))),
+          binding.pages.some((p) =>
+            matchesCasePage(
+              p,
+              route,
+              allowChild,
+              this.#frameRoutes,
+              binding.checks?.decision.live?.frame_origin || binding.change?.target.live.frame_origin,
+            ),
+          )),
       "Verify this check on a Page from its case.",
     );
     if (binding.accessibility || binding.api) {
@@ -258,7 +355,13 @@ export class DispatchGuard {
       ensure((await this.#view.inspect(step)).main, "Use a current main-frame Ref.");
     }
     await this.#preflight(cmd, binding, step, admission);
-    if (binding.change) await this.#record(cmd, binding.change, false);
+    if (binding.change) {
+      const {
+        prepare: { dialog },
+      } = binding.change.target.live;
+      ensure((step.dialog ?? "") === (dialog ?? ""), "Use the approved dialog answer.");
+      await this.#record(cmd, binding.change, false);
+    } else await this.explore(step, destination ?? this.#view.address(step));
     return route;
   }
   async #admit(cmd: Act, binding: Binding) {
@@ -274,6 +377,7 @@ export class DispatchGuard {
       binding.expected_http
         ? {
             status: binding.expected_http,
+            record: binding.checks?.batch.record,
             routes: binding.pages,
             path: binding.expected_http_path,
             method: binding.expected_http_method,
@@ -349,8 +453,8 @@ async function verifyComponent(frame: Locator, live: Live, d: Decision, admissio
   const markers = [live.ready, ...live.settings, ...live.flags, ...(live.comparison ?? [])];
   if (live.release) markers.push(live.release);
   if (sample) {
-    const [sel, value] = sample.generation;
-    const generation = String(Number(value) + d.offset);
+    const [sel] = sample.generation;
+    const generation = sampleId(sample, d.offset);
     ensure(safeMarkerSelector.test(sel));
     if (admission)
       await frame

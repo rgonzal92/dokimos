@@ -13,9 +13,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import {
   allowed,
   changedLimits,
-  currentSourceLine,
   InvalidApplicationRevision,
-  isProductionUrl,
   loadConfig,
   signInUrl,
 } from "../src/core/config.ts";
@@ -184,8 +182,6 @@ test("reject unverified and private revisions without echoing the value", () => 
 
 test.each([
   ["map", "discovery_lookups", 1, 50],
-  ["map", "discovery_excerpts", 1, 30],
-  ["map", "discovery_excerpt_lines", 10, 500],
   ["browser", "settle_timeout_seconds", 2, 30],
   ["browser", "wait_timeout_seconds", 4, 15],
 ] as const)("%s.%s allows whole numbers in a fixed range", (section, name, low, high) => {
@@ -242,13 +238,7 @@ test("accept generic target_scope and start_check.context_markers aliases while 
   }
 });
 
-test("isProductionUrl and publicApi handle non-prod production-domain names and versioned API paths", () => {
-  expect(isProductionUrl("https://staging.film-production.test")).toBe(false);
-  expect(isProductionUrl("https://stage.example.test")).toBe(false);
-  expect(isProductionUrl("http://127.0.0.1:5173")).toBe(false);
-  expect(isProductionUrl("https://prod.example.test")).toBe(true);
-  expect(isProductionUrl("https://api-production.example.test")).toBe(true);
-  expect(isProductionUrl("https://app.example.test/production/orders")).toBe(true);
+test("publicApi handles versioned API paths", () => {
   expect(publicApi({ method: "POST", path: "/api/v1/orders/:id", status: 201, requires: "status" })).toBe(
     true,
   );
@@ -293,12 +283,13 @@ test("only trust a verified Jira project, site and known acceptance sources", ()
   const jira =
     '[jira]\nproject_key="APP"\nacceptance_criteria_field="customfield_22"\ntrusted_criteria_site="https://jira.example.test"\ntrusted_criteria=["section","customfield_22"]\nstrict_confirmation=true';
   expect(load(jira).jira.strict_confirmation).toBe(true);
+  expect(load(jira.replace("section", "description")).jira.trusted_criteria).toContain("description");
   expect(load("").jira.trusted_criteria).toEqual([]);
   for (const bad of [
     jira.replace("APP", "app"),
     jira.replace("https", "http"),
     jira.replace("customfield_22", "other"),
-    jira.replace("section", "description"),
+    jira.replace("section", "comment"),
   ]) {
     expect(() => load(bad)).toThrow(/jira/);
   }
@@ -325,16 +316,4 @@ test("accept one GitLab environment or release prefix for each unique component"
     target.replace("gitlab.example.test", "--help"),
   ])
     expect(() => load(bad)).toThrow(/Check settings in gitlab/);
-});
-
-test("a citation must match a current verified frontend line", () => {
-  const repos = load(repo.replace('root="."', `root="${workspace}"`)).repos;
-  const line = { file: "web:page.tsx", line: 2, text: "<p>Total</p>" };
-  writeFileSync(join(workspace, "page.tsx"), "// checkout\n   <p>Total</p>\n");
-  expect(currentSourceLine(line, repos)).toBe(true);
-  expect(currentSourceLine(line, repos, (source) => source.includes("pending"))).toBe(false);
-  expect(currentSourceLine({ ...line, line: 3 }, repos)).toBe(false);
-  for (const file of ["web:auth.tsx", "web:../page.tsx", "web:.page.tsx", "api:page.tsx"])
-    expect(currentSourceLine({ ...line, file }, repos)).toBeNull();
-  expect(currentSourceLine({ ...line, text: "password=oops" }, repos)).toBeNull();
 });

@@ -323,7 +323,7 @@ test("inventory recovery reads every saved obligation after sources disappear", 
   );
   const result = run("context", "/orders", "--seed", "start");
   expect(Buffer.byteLength(`${result}\n`)).toBeLessThanOrEqual(24000);
-  expect(result).toContain("plans .dokimos/plans/start.md --inventory");
+  expect(result).toContain("120 Obligations");
   rmSync(join(cwd, "Order.tsx"));
   const rows = [];
   let cursor = "";
@@ -341,7 +341,7 @@ test("inventory recovery reads every saved obligation after sources disappear", 
     rows.push(...JSON.parse(full.split("\n")[1] ?? ""));
     cursor = full.match(/^Cursor: (\S+)$/m)?.[1] ?? "";
   } while (cursor && rows.length < 1000);
-  expect(new Set(rows.map((row) => row.id)).size).toBeGreaterThan(300);
+  expect(new Set(rows.map((row) => row.id)).size).toBe(fields.length);
   expect(result).toContain(`${rows.length} Obligations`);
 }, 15000);
 

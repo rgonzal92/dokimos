@@ -51,7 +51,6 @@ const fact = (value: string, id = "base") => ({
   kind: "rule",
   text: `seats max ${value}`,
   digest: value,
-  seeds: [{ case: "max", value, measure: "value", status: "UNCONFIRMED" }],
 });
 const reply = (...obligations: unknown[]) => ({
   bases: { "04a9531bb0070554": "base" },
@@ -105,9 +104,7 @@ test.each([
     reply(fact("5")),
     { ...reply(fact("9"), fact("4", "04a9531bb0070554")), bases: {} },
   ],
-  ["parent collides with a child", reply(fact("5")), reply(fact("2", "base:max"))],
   ["same meaning has conflicting text", reply(fact("5")), reply({ ...fact("5"), text: "seats max 8" })],
-  ["same meaning has conflicting trials", reply(fact("5")), reply({ ...fact("5"), seeds: [] })],
 ])("%s makes comparison unavailable", (_, a, b) => {
   const { inventory } = scenario();
   expect(() => inventory(a, b)).toThrow(/comparison unavailable/i);
@@ -210,7 +207,7 @@ test("merging references from a second read still enforces the per-page caps", (
   expect(data).toMatchObject({ omitted: { tests: 1, findings: 1 } });
 });
 
-test("extracted limits preserve single-target IDs, share routes and keep independent boundary trials when reopened", () => {
+test("extracted limits preserve single-target IDs, share routes and retain distinct constraints when reopened", () => {
   const { run, args, file } = scenario();
   const order = (limits: number[]) =>
     file(
@@ -230,21 +227,15 @@ export const routes = [{path:"/one",component: Order},{path:"/two",component:Ord
   expect(combined).not.toContain('"bases"');
   const data = JSON.parse(combined.split("\n")[1] ?? "");
   expect(data.pages[0].obligations).toMatchObject([
-    { id: second, text: "seats max 9", also: ["/two"] },
-    { id: base, text: "seats max 5", also: ["/two"] },
+    { id: base, text: "seats max 9", also: ["/two"] },
+    { id: second, text: "seats max 5", also: ["/two"] },
   ]);
   expect(data.gaps).toEqual([]);
   run(undefined, "plans", "seed", ...args, "--name", "demo");
   const inventory = () => run(undefined, "plans", "demo", "--inventory");
   const rows = JSON.parse(inventory().split("\n")[1] ?? "");
-  expect(rows).toHaveLength(6);
-  expect(rows).toContainEqual(
-    expect.objectContaining({ id: `${base}:above`, text: expect.stringContaining("above 6") }),
-  );
-  expect(rows).toContainEqual(
-    expect.objectContaining({ id: `${second}:above`, text: expect.stringContaining("above 10") }),
-  );
-  const cases = [base, second, `${base}:above`, `${second}:above`].map((id, i) => ({
+  expect(rows).toHaveLength(2);
+  const cases = [base, second].map((id, i) => ({
     id: `C${i}`,
     obligation_ids: [id],
     pages: ["/one", "/two"],
@@ -260,8 +251,8 @@ export const routes = [{path:"/one",component: Order},{path:"/two",component:Ord
   const compare = () => run(undefined, "plans", "check", "demo", "--paste", "@ticket");
   file("ticket", "/two /one");
   expect(compare()).toContain("Stale Cases (0)");
-  order([9]);
-  expect(compare()).toContain("Stale Cases (4): C0, C1, C2, C3");
+  order([5]);
+  expect(compare()).toContain("Stale Cases (2): C0, C1");
   expect(inventory()).toEqual(before);
 }, 15000);
 
@@ -286,7 +277,6 @@ export const routes = [{path:"/one",component: Order},{path:"${other}",component
     steps: "Enter 6",
     source: "candidate",
     expected,
-    infer: true,
     pages: ["/one"],
     obligation_ids: ["A", rules[0].id],
   };
@@ -315,7 +305,7 @@ test("a reused parent with a different meaning makes a linked boundary stale eve
   run([reply(initial), reply()], "plans", "seed", ...args, "--name", "demo");
   const row = {
     id: "boundary",
-    obligation_ids: ["base:max"],
+    obligation_ids: ["base"],
     pages: ["/one"],
     status: "PLANNED",
     priority: "P1",
@@ -328,7 +318,6 @@ test("a reused parent with a different meaning makes a linked boundary stale eve
   const revised = {
     ...initial,
     digest: "new",
-    seeds: [...initial.seeds, { case: "above", value: "7", measure: "value" }],
   };
   const compare = (data: ReaderData[]) =>
     run(data, "plans", "check", "demo", "--no-sync", "--paste", "@ticket");
@@ -338,7 +327,7 @@ test("a reused parent with a different meaning makes a linked boundary stale eve
   );
 });
 
-test("two full selections keep all 300 parents and their trials when the saved plan is reopened", () => {
+test("two full selections keep all 300 constraints when the saved plan is reopened", () => {
   const { run, args, cwd } = scenario();
   const full = (prefix: string) => ({
     ...reply(...Array.from({ length: 150 }, (_, i) => fact(String(i), `${prefix}${i}`))),
@@ -348,11 +337,8 @@ test("two full selections keep all 300 parents and their trials when the saved p
   const db = connectLedger(join(cwd, ".dokimos/ledger.db"));
   try {
     const plan = readPlan(db, "demo");
-    expect(plan.obligations).toHaveLength(600);
-    expect(plan.obligations.find((o) => o.id === "b149:max")).toMatchObject({
-      parent: "b149",
-      disposition: "needs_confirmation",
-    });
+    expect(plan.obligations).toHaveLength(300);
+    expect(plan.obligations.find((o) => o.id === "b149")).toMatchObject({ disposition: "unknown" });
     expect(plan.gaps).toContainEqual(
       expect.objectContaining({ text: expect.stringMatching(/occurrences.*unique count unknown/i) }),
     );

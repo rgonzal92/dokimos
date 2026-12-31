@@ -1,20 +1,23 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { trustWorkspace } from "../src/core/files.ts";
 import { readAsync } from "../src/store/read-process.ts";
 import { main } from "../src/surface/commands.ts";
 
-type Fixture = { issue?: unknown; replies?: unknown[] };
+type Fixture = { trusted?: boolean; issue?: unknown; replies?: unknown[] };
 export function discoveryCommand(cwd: string, args: string[], fixture: Fixture) {
   return spawnSync(process.execPath, [import.meta.filename, ...args], {
     cwd,
     encoding: "utf8",
-    env: { HOME: cwd, PATH: process.env.PATH },
+    env: { HOME: fixture.trusted ? dirname(cwd) : cwd, PATH: process.env.PATH },
     input: JSON.stringify(fixture),
   });
 }
 
 if (import.meta.main) {
-  const { issue, replies }: Fixture = JSON.parse(readFileSync(0, "utf8"));
+  const { issue, replies, trusted }: Fixture = JSON.parse(readFileSync(0, "utf8"));
+  if (trusted) trustWorkspace(process.cwd());
   const response = () => ({
     pid: 1,
     output: [],

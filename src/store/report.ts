@@ -1,13 +1,13 @@
 import { hash } from "node:crypto";
 import { join } from "node:path";
 import type { Database } from "better-sqlite3";
-import { InvalidApplicationRevision, loadConfig } from "../core/config.ts";
+import { InvalidApplicationRevision, loadConfig, workspaceConfig } from "../core/config.ts";
 import { MAX_ENTRY, MAX_RUN } from "../core/files.ts";
 import { emptyTicket, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
-import { compactCases, ensure, identifier, validateEntry, validateStart } from "../core/report/index.ts";
 import { runImage } from "../core/visual.ts";
 import { historicalMarkers } from "./_start-fields.ts";
 import { write } from "./db.ts";
+import { applyObservation } from "./records.ts";
 import { bindImage, type Capture, fitsReceipt } from "./report-images.ts";
 
 function persist(db: Database, run: string, events: unknown[], legacy = false) {
@@ -74,7 +74,7 @@ export function allowUnrecorded(db: Database) {
 }
 function configRevision(workspace: string) {
   try {
-    return loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true }).app.revision;
+    return workspaceConfig(workspace).app.revision;
   } catch (e) {
     if (e instanceof InvalidApplicationRevision) throw e;
     return "";
@@ -93,6 +93,10 @@ export function startRun(
 ) {
   identifier(run);
   const start = validateStart(data);
+  ensure(
+    !start.jira?.inferred && start.cases.every((c) => c.retain_screen === undefined),
+    "Historical fields cannot start a new run.",
+  );
   start.started_ms = now();
   start.scoped = true;
   start.configured_revision = configRevision(workspace);
@@ -118,9 +122,12 @@ import {
   active,
   type Began,
   checkFaults,
+  compactCases,
   decode,
   type Entry,
+  ensure,
   exact,
+  identifier,
   isPassive,
   isRead,
   mismatched,
@@ -130,7 +137,9 @@ import {
   resumes,
   selected,
   sessionActivity,
+  validateEntry,
   validateSaved,
+  validateStart,
 } from "../core/report/index.ts";
 import { autoCarry, type Options, supply, verifyClaim } from "./report-admission.ts";
 
@@ -194,8 +203,6 @@ export function record(db: Database, run: string, data: unknown, o: Options) {
         const evidence = o.ticket?.(state.start) ?? emptyTicket("skipped");
         e.jira = evidence.snapshot;
         jira_notice = jiraNotice(evidence, state.start, state.jira);
-        const retired = Object.keys(state.jira?.inferred ?? {}).length;
-        if (retired) jira_notice = { ...jira_notice, retired };
       }
       events.push(supply(run, state, e, options));
       if (e.kind === "batch") batch = e.batch;
@@ -218,12 +225,15 @@ function failure(result: Result, b: Began) {
 }
 function observation(began: Began, r: Result, extras: Record<string, unknown>, category?: string) {
   const item = decode({
+    ownership: extras.ownership,
     journey: extras.journey,
+    record_match: extras.record_match,
     diagnostics: extras.diagnostics,
     dropped: extras.dropped,
     raw_console: extras.raw_console,
     live_checked: extras.live_checked,
     generation: extras.generation,
+    sample_id: extras.sample_id,
     setting_result: extras.setting_result,
     api: extras.api,
     scan: extras.scan,
@@ -293,7 +303,7 @@ function reservation(
     return write(db, () => {
       if (!atRunPosition(db, run, length)) return false;
       check(ops, cmd, address);
-      checkFaults(s, proofReader(workspace, run), c);
+      checkFaults(s, c);
       const item = { kind: "began" as const, binding: b, at: Date.now(), ops: [...ops] };
       persist(db, run, [...planned, item]);
       began = item;
@@ -318,10 +328,8 @@ function reservation(
   function observe(result: Result, extras: Record<string, unknown> = {}, capture?: Capture | null) {
     const current = currentClaim();
     const { safety, interrupted, ...proof } = extras;
-    const base = decision.general?.application.replace(/\/+$/, "");
-    const mismatch = base && !`${result.current_url}/`.startsWith(`${base}/`);
     const stop = safety ? "safety" : interrupted ? "execution" : undefined;
-    const reason = stop ?? (mismatch ? "application mismatch" : undefined);
+    const reason = stop;
     const { journey, ...rest } = proof;
     let item = observation(current, result, proof, reason);
     if (journey && (Buffer.byteLength(JSON.stringify(journey)) > 8192 || !fitsReceipt(item)))
@@ -330,6 +338,7 @@ function reservation(
     write(db, () => {
       currentClaim();
       persist(db, run, safety ? [receipt, safetyFault(current)] : [receipt]);
+      if (decision.live && "diagnostics" in receipt) applyObservation(db, run, receipt, decision.live);
     });
     return item;
   }

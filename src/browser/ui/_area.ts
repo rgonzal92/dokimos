@@ -57,7 +57,12 @@ function container(el: Node, dialogs: string) {
   return parts;
 }
 function stable(id: string) {
-  return /^[a-zA-Z_][\w-]*$/.test(id) && identity(id) && safeLabel(id);
+  return (
+    /^[a-zA-Z_][\w-]*$/.test(id) &&
+    !/_r_[\w-]+_|^(?:modal|dialog|headlessui-dialog-.*|radix-.*)$/i.test(id) &&
+    identity(id) &&
+    safeLabel(id)
+  );
 }
 function keysFor(parts: Part[]) {
   const keys: string[][] = [];

@@ -1,9 +1,10 @@
 import { hash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { isProductionUrl, type loadConfig } from "../core/config.ts";
-import { isWorkspaceTrusted, readAllowlist } from "../core/files.ts";
+import { type loadConfig, trustedEnvironment } from "../core/config.ts";
+import { readAllowlist } from "../core/files.ts";
 import { snapshotId } from "../core/operations.ts";
+import type { Live } from "../core/report/index.ts";
 import { isPrivate, printable } from "../core/sanitize.ts";
 
 type Config = ReturnType<typeof loadConfig>;
@@ -26,6 +27,8 @@ type Change = {
   cleanup: "restore" | "none" | "manual";
   restore?: string;
   shared?: Shared;
+  dialog?: string;
+  ownership?: NonNullable<Live["prepare"]>["ownership"];
 };
 export type Preparation = {
   batch: string;
@@ -50,6 +53,12 @@ export type Preparation = {
     prepare: Change;
   };
 };
+export function withinEnvironment(base: URL, current: URL) {
+  return (
+    current.origin === base.origin &&
+    `${current.pathname}/`.startsWith(`${base.pathname.replace(/\/$/, "")}/`)
+  );
+}
 export class ApprovalError extends Error {}
 type Prior = {
   target: Preparation;
@@ -112,10 +121,9 @@ function unsafeShared(p: Preparation, shared: Shared) {
     c.effects.some((e) => e !== "save" && e !== "edit")
   );
 }
-function validate(p: Preparation, cfg: Config) {
+function validate(p: Preparation) {
   const { live, record, revision, snapshot_id, row } = p;
   const { prepare: c } = live;
-  if (isProductionUrl(cfg.app.base_url)) throw new ApprovalError("Only staging changes are allowed.");
   if (
     !/^b\.[a-f\d]{12}\.[a-zA-Z0-9][\w.-]{0,79}$/.test(p.batch) ||
     !snapshotId.test(snapshot_id) ||
@@ -137,29 +145,51 @@ function validate(p: Preparation, cfg: Config) {
   if (c.shared && unsafeShared(p, c.shared))
     throw new ApprovalError("Verify the shared setting, version, operation and cleanup.");
 }
-type OwnedCheck = (runId: string, recordId: string) => boolean;
-function policyAllows(
-  workspace: string,
-  cfg: Config,
-  { live }: Preparation,
-  effect: Effect,
-  owned?: boolean,
-) {
+type OwnedCheck = (
+  runId: string,
+  recordId: string,
+) => { version: string; endpoint: string; operation: string } | undefined;
+function ownedChange(p: Preparation, lookup?: OwnedCheck) {
+  const {
+    prepare: { ownership, effects, shared, cleanup },
+  } = p.live;
+  if (!ownership) return false;
+  const remove = ownership.kind === "cleanup";
+  if (
+    shared ||
+    effects.length !== 1 ||
+    effects[0] !== (remove ? "delete" : "create") ||
+    !ownership.receipt[1].trim()
+  )
+    throw new ApprovalError("Match one approved change and its receipt.");
+  if (!remove) return false;
+  const row = lookup?.(p.batch.slice(15), p.record);
+  if (
+    !row?.version.trim() ||
+    row.version !== ownership.version[1] ||
+    row.endpoint !== p.live.route ||
+    row.operation === ownership.receipt[1] ||
+    p.record !== p.live.identity[1] ||
+    cleanup !== "none"
+  )
+    throw new ApprovalError("Personal approval required. Cleanup ownership or version changed.");
+  return true;
+}
+function policyAllows(cfg: Config, { live }: Preparation, effect: Effect, owned?: boolean) {
   const { prepare: c } = live;
-  if (cfg.browser.shared || c.shared) return false;
-  const { allow_writes: writes, scope, role } = cfg.policy;
+  if (cfg.browser.shared || c.shared || c.dialog) return false;
+  const { allow_writes: writes } = cfg.policy;
   if (!writes.length) return false;
-  const markers = Object.values(live.context ?? {});
-  if (scope && scope !== (live.context?.scope ?? (markers.length === 1 ? markers[0] : undefined))?.[1])
+  if (
+    cfg.policy.environment === "live" &&
+    (!cfg.start_check?.account ||
+      !cfg.start_check.role ||
+      (cfg.policy.scope && !cfg.start_check.context_markers?.scope))
+  )
     return false;
-  for (const [name, marker] of Object.entries(cfg.start_check?.context_markers ?? {}))
-    if (!isDeepStrictEqual(live.context?.[name], marker)) return false;
-  if (role && role !== live.role[1]) return false;
-  const permitted =
-    effect === "delete"
-      ? !!owned && writes.includes("cleanup_owned")
-      : (effect === "save" || effect === "create" || effect === "edit") && writes.includes(effect);
-  return permitted && isWorkspaceTrusted(workspace);
+  return effect === "delete"
+    ? !!owned && writes.includes("cleanup_owned")
+    : (effect === "save" || effect === "create" || effect === "edit") && writes.includes(effect);
 }
 function personal() {
   try {
@@ -178,7 +208,13 @@ export function authorizer(workspace: string, config: () => Config, owned?: Owne
     return new Approvals(workspace, config, () => history, owned).authorize(preparation);
   };
 }
-// One instance per active client. Only trusted run code can supply a live answer.
+function sameRecord(target: Preparation, p: Preparation) {
+  if (target.batch.slice(15) !== p.batch.slice(15)) return false;
+  return (
+    target.record === p.record ||
+    (target.live.identity[1] === p.live.identity[1] && isDeepStrictEqual(target.live.context, p.live.context))
+  );
+}
 export class Approvals {
   readonly #workspace: string;
   readonly #config: () => Config;
@@ -204,6 +240,8 @@ export class Approvals {
       build,
       revision,
       cfg.app.base_url,
+      cfg.policy,
+      cfg.start_check,
       cfg.browser.shared ? [snapshot_id, frame ?? "", row] : null,
       live,
       effect,
@@ -214,14 +252,10 @@ export class Approvals {
     let found = false,
       routine = true;
     for (const { target, grants, verified, observedVersion } of this.#history()) {
-      if (target.batch.slice(15) !== p.batch.slice(15)) continue;
-      const { identity, prepare: before } = target.live;
-      if (
-        target.record !== p.record &&
-        (identity[1] !== p.live.identity[1] || !isDeepStrictEqual(target.live.context, p.live.context))
-      )
-        continue;
+      const { prepare: before } = target.live;
+      if (!sameRecord(target, p)) continue;
       if (!verified) throw new ApprovalError("Uncertain preparation. Never replay.");
+      if (c.ownership?.kind === "cleanup" && before.ownership?.kind === "create") continue;
       if (found || !reverse(target, p, observedVersion))
         throw new ApprovalError("Cannot repeat or restore this change.");
       for (const effect of before.effects) {
@@ -235,12 +269,7 @@ export class Approvals {
     return routine;
   }
   appliesTo(url: string) {
-    const base = new URL(this.#config().app.base_url);
-    const current = new URL(url);
-    return (
-      current.origin === base.origin &&
-      `${current.pathname}/`.startsWith(`${base.pathname.replace(/\/$/, "")}/`)
-    );
+    return withinEnvironment(new URL(this.#config().app.base_url), new URL(url));
   }
   markers(p: Preparation, after: boolean, observedVersion?: string): Marker[] {
     const { identity, state, prepare: c } = p.live;
@@ -259,15 +288,28 @@ export class Approvals {
   }
   authorize(p: Preparation): Record<string, string> {
     const cfg = this.#config();
-    validate(p, cfg);
+    validate(p);
+    const environment = trustedEnvironment(this.#workspace, cfg);
+    if (!environment || environment === "read_only")
+      throw new ApprovalError("Require personal approval of the exact write environment.");
+    const { account, role, context_markers } = cfg.start_check ?? {};
+    if (
+      (account && !isDeepStrictEqual(account, p.live.account)) ||
+      (role && !isDeepStrictEqual(role, p.live.role)) ||
+      (cfg.policy.role && cfg.policy.role !== p.live.role[1]) ||
+      (cfg.policy.scope && p.live.context?.scope?.[1] !== cfg.policy.scope) ||
+      Object.entries(context_markers ?? {}).some(
+        ([key, value]) => !isDeepStrictEqual(p.live.context?.[key], value),
+      )
+    )
+      throw new ApprovalError("Personal approval does not match this session.");
     const grants: Record<string, string> = {};
     const routine = this.#historyAllowsStanding(p, cfg);
     const { prepare: c } = p.live;
-    const isOwned = this.#owned?.(p.batch.slice(15), p.record);
+    const isOwned = ownedChange(p, this.#owned);
     for (const effect of c.effects) {
       const digest = this.#key(p, effect, cfg);
-      if (routine && policyAllows(this.#workspace, cfg, p, effect, isOwned))
-        grants[effect] = `policy ${digest}`;
+      if (routine && policyAllows(cfg, p, effect, isOwned)) grants[effect] = `policy ${digest}`;
       else if (personal().has(digest)) grants[effect] = digest;
       else throw new ApprovalError(`Personal approval required in effects.allow for ${effect} ${digest}`);
     }

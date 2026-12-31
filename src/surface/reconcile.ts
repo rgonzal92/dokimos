@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import * as v from "valibot";
 import { identityConflict, variant } from "../codemap/trace/inventory.ts";
-import { activeFindings, existingTests, inventory, trialId } from "../core/plan/index.ts";
+import { activeFindings, existingTests, inventory } from "../core/plan/index.ts";
 import { pageLimits } from "../store/codemap/types.ts";
 import { requireOption } from "./map-cli.ts";
 
@@ -16,9 +16,7 @@ type Owned = { row: Fact; route: string };
 type Groups = Map<string, Map<string, Owned>>;
 
 function consistent(a: Fact, b: Fact) {
-  return (
-    a.kind === b.kind && a.text === b.text && a.source === b.source && isDeepStrictEqual(a.seeds, b.seeds)
-  );
+  return a.kind === b.kind && a.text === b.text && a.source === b.source;
 }
 
 function retain(groups: Groups, bases: Part["bases"], rows: Fact[], owner: Fact[], route = "") {
@@ -154,10 +152,8 @@ function assign(groups: Groups, combined: boolean) {
     const sorted = [...versions.values()].sort((a, b) => (a.row.digest < b.row.digest ? -1 : 1));
     for (const [i, { row }] of sorted.entries()) {
       if (combined) row.id = variant(base, i);
-      for (const id of [row.id, ...row.seeds.map((s) => trialId(row.id, s.case))]) {
-        requireOption(!used.has(id), identityConflict);
-        used.add(id);
-      }
+      requireOption(!used.has(row.id), identityConflict);
+      used.add(row.id);
     }
   }
 }

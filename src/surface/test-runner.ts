@@ -4,8 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { isProductionUrl, loadConfig } from "../core/config.ts";
-import { isWorkspaceTrusted } from "../core/files.ts";
+import { trustedEnvironment, workspaceConfig } from "../core/config.ts";
 import { bubblewrap } from "../core/sandbox.ts";
 import { fence, sanitizeDiagnostic } from "../core/sanitize.ts";
 
@@ -39,16 +38,17 @@ const preloadScript = [
 ].join("\n");
 
 function buildPolicy(workspace: string, allowWrites: boolean): IsolationPolicy {
-  const cfg = loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
-  if (allowWrites) {
-    if (isProductionUrl(cfg.app.base_url))
-      throw new Error("Mutating test runs are blocked on production URLs.");
-    if (!cfg.policy.allow_writes.length || !isWorkspaceTrusted(workspace))
-      throw new Error("Mutating test runs require a trusted workspace with [policy].allow_writes.");
-  }
+  const cfg = workspaceConfig(workspace);
+  if (
+    allowWrites &&
+    (trustedEnvironment(workspace, cfg) !== "isolated" || new URL(cfg.app.base_url).pathname !== "/")
+  )
+    throw new Error(
+      "Mutating test runs require a trusted workspace with an isolated origin at the site root.",
+    );
   return {
     base_origin: new URL(cfg.app.base_url).origin,
-    allowed_hosts: [...cfg.app.allowed_hosts],
+    allowed_hosts: allowWrites ? [] : [...cfg.app.allowed_hosts],
     auth_hosts: [...cfg.app.auth_hosts],
     allow_writes: allowWrites,
     allow_delete: allowWrites && cfg.policy.allow_writes.includes("cleanup_owned"),

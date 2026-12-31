@@ -1,11 +1,12 @@
 import { closeSync, fstatSync } from "node:fs";
-import { homedir } from "node:os";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parse } from "smol-toml";
 import * as v from "valibot";
 import { unfilled } from "./endpoints.ts";
-import { openRegular, readBounded, readRegular, safeFile } from "./files.ts";
+import { isWorkspaceTrusted, openRegular, readBounded, readRegular, safeFile } from "./files.ts";
 import { verifiedSite } from "./jira-claims.ts";
-import { evidenceText, mask, printable } from "./sanitize.ts";
+import { mask, printable } from "./sanitize.ts";
 
 export class SettingsError extends Error {}
 export class InvalidApplicationRevision extends SettingsError {}
@@ -53,8 +54,6 @@ const repo = v.strictObject({
 });
 const mapLimits = {
   discovery_lookups: [1, 50, 15],
-  discovery_excerpts: [1, 30, 10],
-  discovery_excerpt_lines: [10, 500, 200],
 } as const;
 const browserLimits = { settle_timeout_seconds: [2, 30, 10], wait_timeout_seconds: [4, 15, 4] } as const;
 type Range = readonly [number, number, number];
@@ -89,8 +88,6 @@ const frameRoute = v.strictObject({
 export type FrameRoute = v.InferOutput<typeof frameRoute>;
 const map = v.strictObject({
   discovery_lookups: bounded(mapLimits.discovery_lookups),
-  discovery_excerpts: bounded(mapLimits.discovery_excerpts),
-  discovery_excerpt_lines: bounded(mapLimits.discovery_excerpt_lines),
   frame_routes: v.optional(v.pipe(v.array(frameRoute), v.maxLength(32)), () => []),
 });
 export function changedLimits(value: WorkspaceConfig["map"]) {
@@ -136,7 +133,7 @@ const jira = v.pipe(
   v.check((config) => {
     const { trusted_criteria_site: site, trusted_criteria: sources, project_key: key } = config;
     if (!sources.length && !site) return true;
-    const allowed = new Set(["section"]);
+    const allowed = new Set(["section", "description"]);
     if (/^customfield_\d+$/.test(config.acceptance_criteria_field))
       allowed.add(config.acceptance_criteria_field);
     return (
@@ -184,10 +181,13 @@ const optLabel = v.optional(
   ),
   "",
 );
-const sensitiveFile = /secret|credential|password|token|private|keyfile|auth|environment/i;
 export function pageLabel(value: string) {
   return (
-    /^[\p{L}\p{M}\p{N}_.:/-]+(?: [\p{L}\p{M}\p{N}_.:/-]+)*$/u.test(value) &&
+    !!value &&
+    printable(value) &&
+    value.trim() === value &&
+    !/[<>\r\n]/.test(value) &&
+    !/\S+@\S+/.test(value) &&
     value.length <= 80 &&
     mask(value) === value
   );
@@ -220,6 +220,7 @@ const startCheck = v.pipe(
   }),
 );
 const policy = v.strictObject({
+  environment: v.optional(v.picklist(["isolated", "read_only", "live"])),
   allow_writes: v.optional(
     v.pipe(
       v.array(v.picklist(["create", "edit", "save", "cleanup_owned"])),
@@ -276,6 +277,9 @@ function signature(fd: number) {
   return [dev, ino, mtimeNs, ctimeNs, size, mode, uid, nlink].join(":");
 }
 let cached: { key: string; cfg: WorkspaceConfig } | undefined;
+export function workspaceConfig(workspace: string) {
+  return loadConfig(join(workspace, ".dokimos/config.toml"), { safe: true });
+}
 export function loadConfig(
   path = ".dokimos/config.toml",
   options: { safe?: boolean; diagnose?: boolean } = {},
@@ -340,16 +344,11 @@ function validateApp(app: App) {
 }
 
 const revisionHint = "Set app.revision to a known, non-sensitive application revision ID";
-export function isProductionUrl(url: string) {
-  try {
-    const { hostname, pathname } = new URL(url);
-    const host = hostname.toLowerCase();
-    if (/(?:^|\.)(?:staging|stage|dev|sandbox|qa|uat|preview|local|localhost)(?:\.|$)/.test(host))
-      return false;
-    return /(?:^|[.-])prod(?:uction)?(?:$|[.-])/.test(host) || /^\/prod(?:uction)?(?:\/|$)/i.test(pathname);
-  } catch {
-    return /(?:^|[./-])prod(?:uction)?(?:$|[./-])/i.test(url);
-  }
+export function trustedEnvironment(workspace: string, cfg: WorkspaceConfig) {
+  if (!cfg.policy.environment) return;
+  const raw = readRegular(join(workspace, ".dokimos/config.toml"), { limit: 1048576, private: false });
+  if (isWorkspaceTrusted(workspace, raw.toString("utf8")) && isDeepStrictEqual(cfg, decode(raw, false)))
+    return cfg.policy.environment;
 }
 
 export function signingIn(app: App, value: string) {
@@ -402,32 +401,4 @@ function validationError(issues: [v.BaseIssue<unknown>, ...v.BaseIssue<unknown>[
     if (!hints.has(key)) hints.set(key, hintFor(issue, true).message);
   }
   return new SettingsError([...hints.values()].join("\n"));
-}
-
-type SourceLine = { file: string; line: number; text: string };
-export function currentSourceLine(
-  { file, line, text }: SourceLine,
-  repos: WorkspaceConfig["repos"],
-  check?: (source: string) => boolean,
-) {
-  if ([file, text].some((item) => item.length > 2000 || !printable(item) || evidenceText(item) !== item))
-    return null;
-  const [key, path, ...extra] = file.split(":");
-  if (!path || extra.length || !/^(?:[\w-]+\/)*[\w-][\w.-]*\.[jt]sx?$/.test(path) || sensitiveFile.test(path))
-    return null;
-  if (!Number.isInteger(line) || line < 1 || line > 100000 || /^(?:\/\/|\/\*|\*)/.test(text)) return null;
-  const root = repos.find((repo) => repo.id === key && repo.role === "frontend")?.root;
-  if (!root) return null;
-  try {
-    const folder = root.replace(/^~(?=\/|$)/, () => homedir());
-    const raw = readRegular(`${folder}/${path}`, { limit: 1024 * 1024, private: false });
-    const source = new TextDecoder("utf-8", { fatal: true }).decode(raw);
-    const actual = source
-      .split(/\r\n?|\n/, line)
-      [line - 1]?.trim()
-      .replace(/\s+/g, " ");
-    return actual === text && (!check || check(source));
-  } catch {
-    return false;
-  }
 }

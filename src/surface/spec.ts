@@ -42,7 +42,6 @@ const matchers: Record<string, string> = {
   readonly: 'toHaveAttribute("readonly")',
   pressed: 'toHaveAttribute("aria-pressed", "true")',
   expanded: 'toHaveAttribute("aria-expanded", "true")',
-  "count=1": "toHaveCount(1)",
 };
 function assertion(value: string) {
   if (value.startsWith("text=")) {
@@ -52,6 +51,7 @@ function assertion(value: string) {
       .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return `toContainText(new RegExp(${quote(`^\\s*${literal}\\s*$`)}), { useInnerText: true })`;
   }
+  if (/^count=\d{1,9}$/.test(value)) return `toHaveCount(${Number(value.slice(6))})`;
   const matcher = matchers[value];
   ensure(matcher, "Unsupported assertion.");
   return matcher;

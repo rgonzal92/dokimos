@@ -8,16 +8,35 @@ import type { PointerGate } from "../types.ts";
 import { evaluate, observe, world } from "./_observe.ts";
 import { type Operations, object } from "./_operations.ts";
 
-export type ExpectedHttp = { status: number; routes: string[]; path?: string; method?: string };
-export function matchesExpectedHttp(
-  exp: ExpectedHttp | undefined,
-  status: number,
-  url: string,
-  method: string,
-) {
-  if (!exp || status !== exp.status || (exp.method && method !== exp.method)) return false;
-  const pathname = new URL(url).pathname;
-  return (exp.path ? [exp.path] : exp.routes).some((route) => matchesRoute(pageRoute(route), pathname));
+export type ExpectedHttp = {
+  status: number;
+  routes: string[];
+  path?: string;
+  method?: string;
+  record?: string;
+};
+function matchesExpectedHttp(exp: ExpectedHttp, request: Request, app: App) {
+  const url = new URL(request.url());
+  if (
+    !allowed(app, url.href, true) ||
+    signInUrl(app, url.href) ||
+    request.redirectedFrom() ||
+    request.method() !== (exp.method || "GET")
+  )
+    return false;
+  if (
+    exp.path
+      ? !["fetch", "xhr", "document"].includes(request.resourceType())
+      : request.resourceType() !== "document"
+  )
+    return false;
+  const routes = exp.path ? [exp.path] : exp.routes;
+  return routes.some((route) => {
+    const path = pageRoute(route);
+    if (!path.includes("/:")) return path === url.pathname;
+    if (!exp.record || !/^[a-z0-9][a-z0-9_.-]*$/i.test(exp.record)) return false;
+    return path.replace("/:id", `/${exp.record}`) === url.pathname;
+  });
 }
 
 type App = ReturnType<typeof loadConfig>["app"];
@@ -199,6 +218,30 @@ export class LiveRequests {
   }
 }
 
+export class Denial {
+  #candidate?: Request;
+  #count = 0;
+  readonly #exp: ExpectedHttp;
+  readonly #app: App;
+  constructor(exp: ExpectedHttp, app: App, live: LiveRequests) {
+    this.#exp = exp;
+    this.#app = app;
+    if (live.conflicts((req) => matchesExpectedHttp(exp, req, app))) this.#count++;
+  }
+  start(request: Request, dispatched: boolean) {
+    if (!matchesExpectedHttp(this.#exp, request, this.#app)) return;
+    this.#count++;
+    if (dispatched && this.#count === 1) this.#candidate = request;
+  }
+  get ambiguous() {
+    return this.#count > 1;
+  }
+  expected(response: Response) {
+    return (
+      !this.ambiguous && this.#candidate === response.request() && this.#exp.status === response.status()
+    );
+  }
+}
 class ApiTraffic {
   readonly #live: LiveRequests;
   #url: URL;

@@ -253,7 +253,7 @@ test.each([
   },
 );
 
-test("configured revisions must match the run opening and postdate the latest failure", () => {
+test("configured revisions alone cannot prove a deployed correction", () => {
   const { finding_id: key } = record(makeProof("first"));
   expect(verify(key, [correction(key, "space", { revision: "A " })]).status).toBe("OPEN");
   const configured = {
@@ -272,7 +272,7 @@ test("configured revisions must match the run opening and postdate the latest fa
   ]) {
     expect(verify(key, [correction(key, "bad", { ...configured, ...change })]).status).toBe("OPEN");
   }
-  expect(verify(key, [correction(key, "good", configured)]).status).toBe("VERIFIED FIXED");
+  expect(verify(key, [correction(key, "good", configured)]).status).toBe("OPEN");
 });
 
 function rollout(web: string, api: string, linked = ["api"]) {
@@ -304,7 +304,7 @@ test("the component carrying the correction must change, even when the primary c
 
 test.each([
   ["config", "history", 1, "VERIFIED FIXED"],
-  ["history", "config", 1, "VERIFIED FIXED"],
+  ["history", "config", 1, "OPEN"],
   ["config", "history", 2, "OPEN"],
   ["history", "config", 2, "OPEN"],
 ] as const)("compare %s with %s across an outage for %i components", (before, after, n, status) => {

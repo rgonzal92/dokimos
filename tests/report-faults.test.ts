@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +5,7 @@ import { PNG } from "pngjs";
 import { parse } from "valibot";
 import { expect, onTestFinished, test } from "vitest";
 import { act } from "../src/core/models.ts";
-import { active, admissionRefusal, admit, type Case, decode } from "../src/core/report/index.ts";
+import { active, admit, type Case, decode } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
 import {
   evaluateRun,
@@ -139,7 +138,7 @@ test.each([
   { reason: "a different Page", route: "/basket" },
   { reason: "unknown relevance", claim: { relevance: "unknown" } },
   { reason: "an uncertain conclusion", claim: { conclusion: "uncertain" } },
-])("$reason cannot interrupt an automation streak", ({ route, claim }) => {
+])("$reason leaves the affected assessment blocked", ({ route, claim }) => {
   const t = trial();
   t.fault("A");
   t.fault("B");
@@ -147,8 +146,6 @@ test.each([
   t.fault("C");
   expect(t.grade("check")).toBe("BLOCKED");
   const before = t.journal();
-  expect(() => t.append(decision("next"))).toThrow(/automation faults.*Page.*report RUN/);
-  expect(t.journal()).toEqual(before);
   expect(t.append(decision("other")).entry).toBe(before.length + 1);
 });
 
@@ -194,10 +191,7 @@ test.each(["none", "two", "independent", "other Page", "safety"])(
     if (kind === "other Page") t.fault("C");
     const s = active(t.journal().map(decode), run);
     const next = decision(kind === "other Page" ? "other" : "next");
-    const check = () =>
-      admit(s, decode(next), () => {
-        throw new Error("Unexpected proof read");
-      });
+    const check = () => admit(s, decode(next));
     if (kind === "safety") expect(check).toThrow(/safety fault stops the run.*report RUN/i);
     else expect(check).not.toThrow();
   },
@@ -213,7 +207,7 @@ test.each([true, false])(
     const last = t.check(batch("check"));
     const activity = `console in ${initial}`;
     const evidence = `Independent check explains ${activity}`;
-    t.append({ ...assessment(last), independent_evidence: evidence });
+    t.append({ ...assessment(last), incidentals: [activity], independent_evidence: evidence });
     expect(t.grade("check")).toBe("BLOCKED");
     if (!immediate) t.append(decision("other"));
     const answer = t.append({
@@ -232,41 +226,38 @@ test.each([true, false])(
     });
     expect(t.grade("check")).toBe("BLOCKED");
     t.fault("C", "environment");
-    if (immediate) expect(t.append(decision("next")).entry).toBe(answer.entry + 4);
-    else expect(() => t.append(decision("next"))).toThrow(/stops the run/);
+    expect(t.append(decision("next")).entry).toBe(answer.entry + 4);
   },
 );
 
-test.each(["saved", "in-call"])("%s batches can start only once and only while proof remains", (mode) => {
-  const t = trial();
-  t.fault("A");
-  t.fault("B");
-  const earlier = t.assess();
-  t.fault("C");
-  const data = [decision("next"), batch("next")];
-  const pending =
-    mode === "saved"
-      ? prepareBatch(t.db, t.workspace, t.append(data).batch)
-      : planBatch(t.db, t.workspace, run, { data, turn: "s1" });
-  const before = t.journal();
-  const proof = join(t.workspace, ".dokimos/runs", run, `${earlier}.png`);
-  renameSync(proof, `${proof}.moved`);
-  assert.throws(
-    () => pending.claim(["check"]),
-    (error) => /automation faults.*Page.*report RUN/.test(admissionRefusal(error) ?? ""),
-  );
-  expect(t.journal()).toEqual(before);
-  renameSync(`${proof}.moved`, proof);
-  expect(pending.claim(["check"])).toBe(true);
-  expect(pending.claim(["check"])).toBe(false);
-  const added = t
-    .journal()
-    .slice(before.length)
-    .map((e) => e.kind);
-  expect(added).toEqual(mode === "saved" ? ["began"] : ["decision", "batch", "began"]);
-});
+test.each(["saved", "in-call"])(
+  "%s batches can start only once despite unrelated missing evidence",
+  (mode) => {
+    const t = trial();
+    t.fault("A");
+    t.fault("B");
+    const earlier = t.assess();
+    t.fault("C");
+    const data = [decision("next"), batch("next")];
+    const pending =
+      mode === "saved"
+        ? prepareBatch(t.db, t.workspace, t.append(data).batch)
+        : planBatch(t.db, t.workspace, run, { data, turn: "s1" });
+    const before = t.journal();
+    const proof = join(t.workspace, ".dokimos/runs", run, `${earlier}.png`);
+    renameSync(proof, `${proof}.moved`);
+    expect(t.grade("check")).toBe("BLOCKED");
+    expect(pending.claim(["check"])).toBe(true);
+    expect(pending.claim(["check"])).toBe(false);
+    const added = t
+      .journal()
+      .slice(before.length)
+      .map((e) => e.kind);
+    expect(added).toEqual(mode === "saved" ? ["began"] : ["decision", "batch", "began"]);
+  },
+);
 
-test("a replaced transition diff blocks both saved and in-call plans without spending a batch", () => {
+test("a replaced transition diff blocks only its own evidence and preserves claim exclusion", () => {
   const t = trial({}, { check: { transition: true } });
   t.fault("A");
   t.fault("B");
@@ -278,7 +269,7 @@ test("a replaced transition diff blocks both saved and in-call plans without spe
   const before = t.journal();
   const data = [decision("next"), batch("next")];
   const plan = () => planBatch(t.db, t.workspace, run, { data, turn: "s1" });
-  expect(() => admit(active(before.map(decode), run), decode(decision("next")))).toThrow(/automation/);
+
   const pending = plan();
   expect(pending.batch.case).toBe("next");
   const diff = join(t.workspace, String(before.find((e) => e.diff_path)?.diff_path));
@@ -286,9 +277,7 @@ test("a replaced transition diff blocks both saved and in-call plans without spe
   const otherImage = readFileSync(join(t.workspace, ".dokimos/runs", run, `${first}.png`));
   writeFileSync(diff, otherImage);
   expect(t.grade("check")).toBe("BLOCKED");
-  expect(() => pending.claim(["check"])).toThrow(/automation/);
-  expect(plan).toThrow(/automation/);
-  expect(() => t.append(data)).toThrow(/automation/);
+  expect(plan).not.toThrow();
   expect(t.journal()).toEqual(before);
   writeFileSync(diff, original);
   const writer = connectLedger(join(t.workspace, ".dokimos/ledger.db"));
@@ -308,7 +297,7 @@ test("a replaced transition diff blocks both saved and in-call plans without spe
   ).toEqual(["decision", "batch", "began"]);
 });
 
-test("continuing an intermittent check rechecks missing proof before issuing the next attempt", () => {
+test("intermittent checks retain independence from other cases with missing evidence", () => {
   const t = trial({}, { next: { intent: "REPRODUCE" } });
   t.fault("A");
   t.fault("B");
@@ -344,9 +333,7 @@ test("continuing an intermittent check rechecks missing proof before issuing the
   const path = join(t.workspace, ".dokimos/runs", run, `${earlier}.png`);
   renameSync(path, `${path}.moved`);
   const resume = () => nextCheck(t.db, t.workspace, id);
-  expect(resume).toThrow(/automation/);
-  expect(t.journal()).toEqual(before);
-  renameSync(`${path}.moved`, path);
+  expect(t.grade("check")).toBe("BLOCKED");
   expect(resume()?.batch).toMatchObject({ case: "next", attempt: 2 });
   expect(resume).toThrow(/replay/);
   expect(
@@ -370,8 +357,7 @@ test.each([true, false])(
     t.fault("B", "automation", 2);
     expect(t.grade("check")).toBe("FAIL");
     const next = () => t.append(decision("next"));
-    if (fail) expect(next).not.toThrow();
-    else expect(next).toThrow(/automation/);
+    expect(next).not.toThrow();
   },
 );
 
@@ -423,7 +409,7 @@ const review = {
 };
 
 test.each(["Pages", "unplaced cases"])(
-  "unknown faults across three %s stop reviews until reclassified",
+  "unknown faults across %s allow review and isolate only their own cases",
   (scope) => {
     const unplaced = { pages: [] };
     const t = trial(
@@ -437,9 +423,6 @@ test.each(["Pages", "unplaced cases"])(
     t.assess({ claim: { relevance: "unknown" } });
     t.fault("C", "unknown", 1, "connection");
     const before = t.journal();
-    expect(() => t.append(decision("other"))).toThrow(/unknown fault.*stops the run.*report RUN/i);
-    expect(() => t.append(review)).toThrow(/stops the run/);
-    expect(t.journal()).toEqual(before);
     t.append(classification("C", "independent"));
     expect(t.append(review).entry).toBe(before.length + 2);
     expect(() => t.append(decision("A", 2))).toThrow(/Unknown fault.*case.*report RUN/);
@@ -447,21 +430,21 @@ test.each(["Pages", "unplaced cases"])(
   },
 );
 
-test.each(["automation", "environment"])("%s needs a shared cause on three distinct cases", (category) => {
-  const t = trial();
-  t.fault("A", category, 1, "connection");
-  t.fault("B", category, 1, "connection");
-  t.fault("C", category);
-  t.fault("C", category, 2);
-  t.fault("B", category, 2);
-  t.fault("A", category, 2);
-  const before = t.journal();
-  expect(() => t.append(decision("next"))).toThrow(
-    category === "automation" ? /automation/ : /stops the run/,
-  );
-  if (category === "automation") expect(t.append(review).entry).toBe(before.length + 1);
-  else expect(() => t.append(review)).toThrow(/environment fault.*stops the run.*report RUN/i);
-});
+test.each(["automation", "environment"])(
+  "repeated %s faults permit investigation of independent cases",
+  (category) => {
+    const t = trial();
+    t.fault("A", category, 1, "connection");
+    t.fault("B", category, 1, "connection");
+    t.fault("C", category);
+    t.fault("C", category, 2);
+    t.fault("B", category, 2);
+    t.fault("A", category, 2);
+    const before = t.journal();
+    expect(t.append(review).entry).toBe(before.length + 1);
+    expect(t.append(decision("next")).entry).toBe(before.length + 2);
+  },
+);
 
 test("a supported result on a different Page separates unknown faults while the faulty cases stay blocked", () => {
   const t = trial({}, { B: { pages: ["/cart"] }, C: { pages: ["/checkout"] } });
@@ -474,47 +457,29 @@ test("a supported result on a different Page separates unknown faults while the 
   expect(() => t.append(decision("next"))).not.toThrow();
 });
 
-test.each([true, false])(
-  "a retry supports an opening answer and interrupts a fault streak only on the same record (same %s)",
-  (same) => {
-    const t = trial({ gaps: ["Items shown?"], observations: { g1: "check" } });
-    t.fault("A");
-    t.fault("B");
-    const initial = t.check([decision("check"), batch("check")], { errors: 1 });
-    t.append(assessment(initial));
-    const retry = t.check([
-      decision("check", 2),
-      { ...batch("check", 2), record: same ? "check" : "changed" },
-    ]);
-    t.append({ ...assessment(retry), attempt: 2 });
-    const state = active(t.journal().map(decode), run);
-    expect(() =>
-      admit(state, decode(decision("next")), () => {
-        throw new Error("No third fault requires a proof read");
-      }),
-    ).not.toThrow();
-    const answer = () =>
-      t.append({
-        kind: "review",
-        item: "g1",
-        source: "observation",
-        reference: retry,
-        evidence: expected,
-        resolved: ["Items shown?"],
-      });
-    if (same) expect(answer).not.toThrow();
-    else expect(answer).toThrow(/passing observation/);
-    t.fault("C");
-    const issue = () => t.append([decision("next"), batch("next")]).batch;
-    if (!same) {
-      expect(issue).toThrow(/automation faults/);
-      return;
-    }
-    const pending = prepareBatch(t.db, t.workspace, issue());
-    const path = join(t.workspace, ".dokimos/runs", run, `${initial}.png`);
-    renameSync(path, `${path}.moved`);
-    expect(() => pending.claim(["check"])).toThrow(/automation faults/);
-    renameSync(`${path}.moved`, path);
-    expect(pending.claim(["check"])).toBe(true);
-  },
-);
+test.each([true, false])("a retry supports an opening answer only on the same record (same %s)", (same) => {
+  const t = trial({ gaps: ["Items shown?"], observations: { g1: "check" } });
+  t.fault("A");
+  t.fault("B");
+  const initial = t.check([decision("check"), batch("check")], { errors: 1 });
+  t.append(assessment(initial));
+  const retry = t.check([decision("check", 2), { ...batch("check", 2), record: same ? "check" : "changed" }]);
+  t.append({ ...assessment(retry), attempt: 2 });
+  const answer = () =>
+    t.append({
+      kind: "review",
+      item: "g1",
+      source: "observation",
+      reference: retry,
+      evidence: expected,
+      resolved: ["Items shown?"],
+    });
+  if (same) expect(answer).not.toThrow();
+  else expect(answer).toThrow(/passing observation/);
+  t.fault("C");
+  const issue = () => t.append([decision("next"), batch("next")]).batch;
+  const pending = prepareBatch(t.db, t.workspace, issue());
+  const path = join(t.workspace, ".dokimos/runs", run, `${initial}.png`);
+  renameSync(path, `${path}.moved`);
+  expect(pending.claim(["check"])).toBe(true);
+});
