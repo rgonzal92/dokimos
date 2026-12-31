@@ -132,7 +132,9 @@ test.each(apps)(
     cli("plans", "save", "trial", "--record", JSON.stringify({ cases: [item], final: true }));
     cli("plans", "start", "trial", "--command", "test", "--run", "trial");
     const db = connectLedger(join(root, ".dokimos/ledger.db"));
-    onTestFinished(() => db.close());
+    onTestFinished(() => {
+      db.close();
+    });
     expect(readRun(db, "trial").filter((e) => e.kind === "observation")).toHaveLength(0);
     if (await page.locator("#status").count()) {
       const observed = await page.locator("#status").innerText();
