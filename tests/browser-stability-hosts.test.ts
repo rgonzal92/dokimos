@@ -21,7 +21,7 @@ body { margin:0; height:230vh; overflow-anchor:none }
 button,input { position:fixed; top:10px; z-index:1 }
 main { position:relative; height:70vh; margin-top:120px; background:navy; color:white }
 </style>
-<input style="left: 200px;" aria-label="Note" value="fixture-private"><button>Ready</button>
+<input style="left: 200px;" aria-label="Note" value="fixture-private"><button>Ready</button><button style="left:100px">Inspect</button>
 <main id="customer1942" role="region">Private client details</main>
 <script>
 (()=>{
@@ -56,11 +56,9 @@ main { position:relative; height:70vh; margin-top:120px; background:navy; color:
    dom:document.documentElement.outerHTML===dom,
    offline:performance.getEntriesByType("resource").length===0
  }).filter(([,ok])=>!ok).map(([field])=>field);
- setInterval(()=>{
-   if(!moved){baseline=listeners;return}
-   const issues=window.inspectState();
-   if(issues.length) document.querySelector("button").setAttribute("aria-label","Changed "+issues.join(" "));
- },100);
+ Object.defineProperty(document.querySelectorAll("button")[1],"innerText",{get(){
+   return window.inspectState().join(" ") || "Unchanged";
+ }});
  const names=keys(),dom=document.documentElement.outerHTML;
 })();
 </script>`;
@@ -94,7 +92,14 @@ async function ready(client: Browser) {
   return { snapshot_id, target };
 }
 async function assertUnchanged(client: Browser) {
-  expect((await client.execute(v.parse(snapshot, {}))).text).toContain("button Ready");
+  const result = await client.execute(v.parse(snapshot, {}));
+  const snapshot_id = result.text.match(/^snapshot=(s\d+)/)?.[1];
+  const target = result.text.match(/(e\d+) button Inspect/)?.[1];
+  if (!snapshot_id || !target) throw new Error("Missing fixture probe");
+  const out = await client.execute(
+    v.parse(act, { snapshot_id, steps: [{ op: "check", target, value: "text=Unchanged" }] }),
+  );
+  expect(out.result?.ok, JSON.stringify(out)).toBe(true);
 }
 function journal(workspace: string, expected: string) {
   const db = connectLedger(join(workspace, ".dokimos/ledger.db"));
