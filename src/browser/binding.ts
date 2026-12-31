@@ -326,6 +326,7 @@ export class DispatchGuard {
       binding.expected_http
         ? {
             status: binding.expected_http,
+            record: binding.checks?.batch.record,
             routes: binding.pages,
             path: binding.expected_http_path,
             method: binding.expected_http_method,

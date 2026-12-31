@@ -333,7 +333,7 @@ test("expected HTTP 403 is counted separately from unexplained errors and blocks
     { kind: "batch", case: "C1", attempt: 2, revision: "r-300", record: "sla1" },
   ]).batch;
   const p2 = prepareBatch(db, root, b2);
-  p2.claim(["check"]);
+  p2.claim(["goto"]);
   p2.observe(obs(shot(root, "rbac-run", "got403"), "/admin/sla", { ...baseCounts, http_expected: 1 }));
   append({
     kind: "assessment",

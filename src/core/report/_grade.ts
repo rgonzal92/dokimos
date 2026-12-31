@@ -237,8 +237,14 @@ function persisted(c: Case, proof: Observation[], a: Assessment) {
 function expectedHttpVerified(c: Case, proof: Observation[], a: Assessment) {
   if (!c.expected_http || a.conclusion !== "match") return true;
   const pages = c.pages.map(pageRoute);
-  return proof.some(
-    (o) => (o.counts?.http_expected ?? 0) > 0 && (!pages.length || pages.includes(pageRoute(o.route ?? ""))),
+  const hits = proof.filter((o) => o.counts?.http_expected);
+  const [hit] = hits;
+  return (
+    hits.length === 1 &&
+    hit?.counts?.http_expected === 1 &&
+    hit.began.ops.length === 1 &&
+    !isPassive(hit.began.ops) &&
+    (!pages.length || pages.includes(pageRoute(hit.route ?? "")))
   );
 }
 function decisive(c: Case, d: Decision, proof: Observation[], a: Assessment) {
