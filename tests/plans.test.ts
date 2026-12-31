@@ -60,6 +60,15 @@ const final = () =>
     ],
     final: true,
   });
+test("map omissions are advisory while unavailable ticket authority remains required", () => {
+  const p = seed(
+    "case",
+    "QA-1",
+    { gaps: ["Unmapped dependency"], omitted: { pages: 2 } },
+    { build: "test", now: 42, ticket: "QA-1", missingTicket: true },
+  );
+  expect(p.gaps.map((g) => g.advisory)).toEqual(["mapping", "mapping", ""]);
+});
 test("a saved plan records uncovered rules and rejects invented coverage", () => {
   expect(
     update(plan(), { final: true }).obligations.every(
@@ -95,16 +104,16 @@ test("confirmation updates one unconfirmed case without trusting other edits", (
   );
   expect(() => confirm(draft, [{ id: "C1", source: "User", edited: true }])).toThrow();
 });
-test("a blocked page cannot complete coverage and partial decisions persist", () => {
+test("mapped consumers are leads and explicit partial decisions persist", () => {
   const p = plan();
   const row = p.obligations.find((o) => o.id === "limit:below");
   if (!row) throw Error("seed missing");
   row.also.push("/copy");
   const blocked = { ...entry, id: "C2", pages: ["/copy"], reason: "No access", status: "BLOCKED" };
   expect(update(p, { cases: [entry, blocked] }).obligations.find((o) => o.id === row.id)?.disposition).toBe(
-    "partial",
+    "covered",
   );
-  expect(() => update(p, { cases: [{ ...entry, pages: ["/other"] }] })).toThrow(/Page/);
+  expect(() => update(p, { cases: [{ ...entry, pages: ["/other"] }] })).not.toThrow();
   const partial = update(plan(), {
     cases: [entry],
     dispositions: [{ ids: [row.id], disposition: "partial", reason: "Pending second role" }],
@@ -409,6 +418,7 @@ test("batch confirmation checks each Page before completing shared coverage", ()
   const row = p.obligations.find((o) => o.id === "limit:below");
   if (!row) throw Error("seed missing");
   row.also.push("/copy");
+  for (const item of p.obligations) item.origin = "user";
   const pending = { ...entry, status: "UNCONFIRMED" };
   const copy = { ...pending, id: "C2", pages: ["/copy"] };
   const other = { ...pending, id: "C3", obligation_ids: ["status"] };

@@ -44,17 +44,18 @@ function validateRequest(req: string, pages: string[]) {
 }
 export function prepare(o: Scope, goal?: string) {
   const cfg = loadConfig(undefined, { safe: true });
-  const modes = [Boolean(o.base), Boolean(o.target), Boolean(o.request)].filter(Boolean).length;
-  if (o.request && (o.target || o.base))
-    requireOption(false, "Use either a ticket/target or --request, not both.");
+  const key = o.base || !o.target ? "" : ticketKey(o.target, cfg.jira);
   requireOption(
-    modes === 1 && printable(o.target || o.base || o.request || "") && evidenceText(o.target) === o.target,
+    (!o.request || !o.target || key) &&
+      !(o.base && (o.target || o.request)) &&
+      printable(o.target || o.base || o.request || "") &&
+      evidenceText(o.target) === o.target,
   );
   const req = o.request ?? "";
   const pages = o.pages ?? [];
   requireOption(!pages.length || !!req, "Use --page only with --request.");
   if (req) validateRequest(req, pages);
-  const key = o.base || req ? "" : ticketKey(o.target, cfg.jira);
+
   requireOption(o.paste === undefined || (o.paste && key));
   requireOption(goal === undefined || key || req, "Use a ticket or --request with --goal.");
   if (!key && !o.base && !req)
@@ -62,35 +63,6 @@ export function prepare(o: Scope, goal?: string) {
   const canonicalPages = [...new Set(pages.map((p) => canonicalPageRoute(p, cfg.map.frame_routes).route))];
   return { cfg, key, request: req, pages: canonicalPages, goal: requestedGoal(goal) } as const;
 }
-export async function requestCandidates(
-  o: Scope,
-  { run }: Discovery,
-  { cfg, request: req }: ReturnType<typeof prepare>,
-) {
-  const synced = !o["no-sync"] && cfg.repos.length ? await refresh() : undefined;
-  const { map, ledger } = paths();
-  const found = answer(map, ledger, { mode: "find", target: req, max_nodes: 8000 }, run);
-  const routes: string[] = [];
-  if (found.outcome === "ok") {
-    for (const m of found.text.matchAll(/(?:Related Page|Focus|Saved)\s+(\/[^\s()\]]+)/g)) {
-      const route = canonicalPageRoute(m[1] ?? "", cfg.map.frame_routes).route;
-      if (route && !routes.includes(route)) routes.push(route);
-      if (routes.length >= 10) break;
-    }
-  }
-  const gaps = synced?.lines ? synced.lines.slice(1) : [];
-  if (found.outcome !== "ok") gaps.push(found.text);
-  const body = [
-    `Request: ${req}`,
-    routes.length ? `Candidate Pages:\n${routes.map((r) => `- ${r}`).join("\n")}` : "Candidate Pages: None",
-    ...gaps,
-  ].join("\n");
-  const prompt = routes.length
-    ? "No plan seeded. Ask the user once to choose from the candidate Pages below, then re-run with --page <route>."
-    : "No plan seeded. No candidate Pages matched in the saved Source Map. Ask the user for the Page route and re-run with --page <route>.";
-  return `${prompt}\n${fence(body)}`;
-}
-
 export async function gather(
   o: Scope,
   { jira, run, read }: Discovery,
@@ -102,9 +74,15 @@ export async function gather(
     : undefined;
   const search = plain || cfg.repos.length > 0 || (!!o["no-sync"] && !req);
   const scope = targets(o, cfg, ticket, search);
-  const synced = !o["no-sync"] && cfg.repos.length ? await refresh() : undefined;
+  const synced =
+    !o["no-sync"] && cfg.repos.length
+      ? await refresh().catch(() => {
+          scope.gaps.push("Map refresh unavailable. Treat saved relationships as unverified.");
+          return undefined;
+        })
+      : undefined;
   if (synced?.lines) scope.gaps.push(...synced.lines.slice(1));
-  const input = { cfg, key, ticket, ...scope, synced: synced?.generation };
+  const input = { cfg, key, ticket, request: req, ...scope, synced: synced?.generation };
   const displayOnly = (display: () => string) => ({
     data: reconcile([], scope.gaps),
     display,
@@ -149,10 +127,11 @@ type Inputs = ReturnType<typeof targets> & {
   cfg: Config;
   key: string;
   ticket?: Ticket;
+  request?: string;
   synced?: string | null;
 };
 
-function introduction({ ticket, items, gaps, sources }: Inputs, full = false) {
+function introduction({ ticket, request, items, gaps, sources }: Inputs, full = false) {
   const start: string[] = [];
   function excerpt(name: string, text: string, maxBytes: number) {
     const safe = evidenceText(text.trimEnd());
@@ -160,6 +139,7 @@ function introduction({ ticket, items, gaps, sources }: Inputs, full = false) {
     start.push(fence(part));
     if (part !== safe) start.push(`Gap: Additional ${name} omitted.`);
   }
+  if (request) excerpt("request", request, 2100);
   if (ticket) {
     excerpt(
       "ticket text",
@@ -250,7 +230,7 @@ export function intent(
   goal: ReturnType<typeof requestedGoal>,
   found: Awaited<ReturnType<typeof gather>>,
 ): Plan["default_goal"] {
-  if (found.request) {
+  if (found.request && !found.key) {
     if (goal && goal !== "auto") return [goal, "User command"];
     return ["CHECK BEHAVIOR", "user request, no ticket"];
   }

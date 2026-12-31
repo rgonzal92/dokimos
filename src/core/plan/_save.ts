@@ -364,7 +364,8 @@ function coverage(row: Item, linked: Planned[], release: boolean, wasLinked?: bo
     const ready = linked.filter((c) => c.status === "PLANNED" && !blocked(c));
     const pages = new Set(ready.flatMap((c) => c.pages.map(pageRoute)));
     const checked = ready.length > 0;
-    const complete = [row.page, ...row.also].every((p) => !p || pages.has(pageRoute(p)));
+    const complete =
+      row.origin === "map" || [row.page, ...row.also].every((p) => !p || pages.has(pageRoute(p)));
     row.disposition = checked
       ? complete
         ? "covered"
@@ -389,7 +390,7 @@ function checkPages(c: Planned, rows: Map<string, Item>, frameRoutes: readonly R
   const listed = c.pages.map((p) => canonicalPageRoute(p, frameRoutes).route);
   for (const key of c.obligation_ids) {
     const row = rows.get(key);
-    if (row?.page)
+    if (row?.page && row.origin !== "map")
       insist(
         [row.page, ...row.also].some((route) =>
           listed.includes(canonicalPageRoute(route, frameRoutes).route),

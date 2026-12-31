@@ -206,29 +206,32 @@ test.each([
   },
 );
 
-test("mixing --request with a ticket key is rejected without seeding", () => {
-  const mixed = run(["context", "--no-sync", "DEMO-7", "--request", "Check orders", "--seed", "bad-mix"]);
-  expect(mixed.status).toBe(1);
-  expect(mixed.stderr).toContain("Use either a ticket/target or --request, not both.");
-  expect(existsSync(join(cwd, ".dokimos/plans/bad-mix.md"))).toBe(false);
-});
-
-test("--request with no --page returns candidate Pages from the saved map and never seeds", () => {
-  const prompt = run([
-    "context",
-    "--no-sync",
-    "--request",
-    "Check that the OrdersList loads",
-    "--seed",
-    "never-seeded",
-  ]);
-  expect(prompt.status, prompt.stderr).toBe(0);
-  expect(prompt.stdout).toContain("No plan seeded.");
-  expect(prompt.stdout).toContain("/area/orders");
-  expect(prompt.stdout).toContain("--page <route>");
-  expect(existsSync(join(cwd, ".dokimos/plans/never-seeded.md"))).toBe(false);
-});
-
+test.each([false, true])(
+  "route-free objectives retain separate supplemental and ticket sources %s",
+  (ticket) => {
+    writeFileSync(join(cwd, "issue.txt"), "Review accounting permissions");
+    const result = run([
+      "context",
+      "--no-sync",
+      ...(ticket ? ["DEMO-7", "--paste", "@issue.txt"] : []),
+      "--request",
+      "Check orders",
+      "--seed",
+      "discover",
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    const db = connectLedger(join(cwd, ".dokimos/ledger.db"));
+    try {
+      const plan = readPlan(db, "discover");
+      expect(plan).toMatchObject({ ticket: ticket ? "DEMO-7" : "", pasted: ticket, request: "Check orders" });
+      expect(plan.obligations).toContainEqual(
+        expect.objectContaining({ origin: "user", page: "", text: "Check orders" }),
+      );
+    } finally {
+      db.close();
+    }
+  },
+);
 test("shell/module frame_routes normalize case pages, warn on unmapped modules, and allow child-route reads", () => {
   const cfg = loadConfig(join(cwd, ".dokimos/config.toml"));
   const routes = cfg.map.frame_routes;

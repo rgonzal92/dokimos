@@ -4,12 +4,14 @@ import { checked, render, seed, select, update } from "../src/core/plan/index.ts
 function orders(also = ["/copy"], values: string[] = []) {
   const seeds = values.map((value) => ({ case: value, value }));
   const rule = { id: "limit", kind: "rule", text: "Order limit", digest: "limit", also, seeds };
-  return seed(
+  const plan = seed(
     "orders",
     "/orders",
     { pages: [{ route: "/orders", obligations: [rule] }] },
     { build: "release", now: 42 },
   );
+  if (also.length && plan.obligations[0]) plan.obligations[0].origin = "user";
+  return plan;
 }
 const entry = {
   id: "C1",

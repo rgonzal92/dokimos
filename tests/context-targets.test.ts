@@ -183,14 +183,17 @@ test("shared-only consumers stay visible outside the ticket inventory", () => {
   ]);
   expect(found.pages[0]?.obligations.flatMap((row) => row.also)).toEqual([]);
 });
-test("the saved draft labels a shared lead while missing required scope still blocks", () => {
+test("shared consumers and missing mapper targets remain advisory", () => {
   writeFileSync(join(cwd, "issue.txt"), "Check /pay /missing");
   const args = ["--paste", "@issue.txt", "--no-sync"];
   cli("plans", "seed", "QA-1", "--name", "sales", ...args);
   const plan = savedPlan(join(cwd, ".dokimos/ledger.db"), "sales");
   expect(plan?.pages.map((p) => p.route)).toEqual(["/pay"]);
   expect(plan?.gaps).toContainEqual({ text: expect.stringMatching(/shared.*\/info/i), advisory: "lead" });
-  expect(plan?.gaps).toContainEqual({ text: expect.stringContaining("No matching Page"), advisory: "" });
+  expect(plan?.gaps).toContainEqual({
+    text: expect.stringContaining("No matching Page"),
+    advisory: "mapping",
+  });
   expect(cli("plans", "check", "sales", ...args)).toMatch(/shared.*\/info/i);
 });
 test.each(["/pay /info", "/info /pay"])("direct matches supersede shared leads in %s", (summary) => {

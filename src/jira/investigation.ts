@@ -56,7 +56,8 @@ export type Ports = { run?: Runner; workspace?: string };
 
 function enqueueLinks(queue: [string, number][], related: string[], seen: Set<string>, nextHop: number) {
   for (const key of related) {
-    if (seen.has(key) || queue.length >= 50) break;
+    if (queue.length >= 50) break;
+    if (seen.has(key) || queue.some(([queued]) => queued === key)) continue;
     queue.push([key, nextHop]);
   }
 }

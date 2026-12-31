@@ -10,6 +10,7 @@ type Options = {
   requestPages?: string[];
   base?: string;
   pasted?: boolean;
+  missingTicket?: boolean;
   goal?: Plan["default_goal"];
   explicit?: boolean;
 };
@@ -92,7 +93,8 @@ function fromInventory(name: string, target: string, input: unknown, opts: Optio
     pages: data.pages,
     obligations: [...requestObligation(opts), ...entries(data, enumIds)],
     gaps: [
-      ...gaps,
+      ...gaps.map((gap) => ({ ...gap, advisory: "mapping" })),
+      ...(opts.missingTicket ? [{ text: "Required ticket unavailable." }] : []),
       ...(data.shared_leads ?? []).map((route) => ({
         text: `Advisory lead from a shared dependency on ${route}.`,
         advisory: "lead",

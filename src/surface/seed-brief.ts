@@ -121,6 +121,7 @@ function evidence(plan: Plan, ticket: Context["ticket"]) {
   const missing: string[] = [];
   put(body, missing, "goal", plan.default_goal?.join(" · "), 1200);
   put(body, missing, "summary", ticket?.summary || plan.request || plan.target, 2100, true);
+  if (ticket && plan.request) put(body, missing, "request", plan.request, 2100, true);
   put(body, missing, "criteria", ticket?.cited_criteria, 5000, true);
   put(body, missing, "gaps", plan.gaps.map((g) => g.text).join("\n"), 1800, true);
   const first = leads[0];

@@ -113,13 +113,14 @@ test.each([9, 25])("all modes include %i eligible critical checks by default", (
   expect(select(saved, { size: 1, done: new Set(first.selected) }).selected).toEqual(["C1"]);
 });
 
-test("a required minor risk waits for comprehensive mode or a named batch", () => {
+test("required minor risks are eligible in every mode", () => {
   const saved = update(plan, {
     obligations: [risk],
     cases: [entry("ordinary"), { ...entry("minor"), required: true, priority: "P3" }],
     final: true,
   });
-  expect(select(saved).selected).toEqual(["ordinary"]);
+  expect(select(saved).selected).toEqual(["ordinary", "minor"]);
+  expect(select(saved, { mode: "smoke" }).selected).toContain("minor");
   expect(select(saved, { mode: "comprehensive" }).selected).toEqual(["ordinary", "minor"]);
   expect(select(saved, { named: ["minor", "ordinary"] }).selected).toEqual(["minor", "ordinary"]);
 });

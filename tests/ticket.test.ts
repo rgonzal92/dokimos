@@ -107,7 +107,7 @@ test("stateless --links follows 1 and 2 hops on the same site, deduplicates keys
     }),
     "QA-2": issue("QA-2", {
       summary: "Hop 1 linked",
-      issuelinks: [{ outwardIssue: { key: "QA-3" } }, { outwardIssue: { key: "QA-1" } }],
+      issuelinks: [{ outwardIssue: { key: "QA-1" } }, { outwardIssue: { key: "QA-3" } }],
     }),
     "QA-3": issue("QA-3", {
       summary: "Hop 2 linked",

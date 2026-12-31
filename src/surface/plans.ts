@@ -48,7 +48,7 @@ import { priorRuns } from "../store/prior.ts";
 import { requireOption as check, paths } from "./map-cli.ts";
 import { generationLabel } from "./map-lookup.ts";
 import { freshness } from "./plan-check.ts";
-import { type Discovery, gather, intent, prepare, requestCandidates } from "./plan-input.ts";
+import { type Discovery, gather, intent, prepare } from "./plan-input.ts";
 import {
   completedCases,
   type StartServices,
@@ -80,11 +80,11 @@ function checkIdentity({
     ),
     "Stop. Cannot safely verify the complete plan identity.",
   );
-  const modes = [Boolean(base), Boolean(target), Boolean(request)].filter(Boolean).length;
+  const modes = [Boolean(base), Boolean(target || request)].filter(Boolean).length;
   check(
     modes === 1 &&
       (!pasted || ticket) &&
-      (!request || (!ticket && !pasted)) &&
+      (!request || !target || ticket) &&
       ticket === ticketKey(target, { project_key: ticket.split("-")[0] ?? "" }),
     "Stop. The plan target and ticket do not match.",
   );
@@ -206,7 +206,7 @@ function request(args: string[], context: boolean) {
 async function create(args: string[], context: boolean, services: Services) {
   const { id, plain, options: v } = request(args, context);
   const input = prepare(v, v.goal);
-  if (input.request && !input.pages.length) return requestCandidates(v, services, input);
+
   if (!plain)
     checkIdentity({
       ticket: input.key,
@@ -221,6 +221,7 @@ async function create(args: string[], context: boolean, services: Services) {
   if (plain) return found.display();
   const plan = seed(id, v.target, found.data, {
     ticket: found.key,
+    missingTicket: found.ticket?.failed,
     request: input.request,
     requestPages: input.pages,
     base: v.diff,
