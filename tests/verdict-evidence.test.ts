@@ -4,7 +4,7 @@ import { join } from "node:path";
 import * as v from "valibot";
 import { expect, onTestFinished, test } from "vitest";
 import { outcome } from "../src/core/models.ts";
-import { seed, select, update } from "../src/core/plan/index.ts";
+import { confirm, seed, select, update } from "../src/core/plan/index.ts";
 import { render } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { evaluateRun, prepareBatch, record, startRun } from "../src/store/report.ts";
@@ -452,7 +452,15 @@ test("plans propagate persistence and expected_http fields and reject wrong-fiel
     ],
     final: true,
   });
-  const started = select(updated);
+  const started = select(
+    confirm(updated, [
+      {
+        id: "C1",
+        expected: "Priority persists as Critical",
+        source: "User this run",
+      },
+    ]),
+  );
   expect(started.cases[0]).toMatchObject({
     id: "C1",
     persistence: true,
