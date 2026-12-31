@@ -196,6 +196,7 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
     'trusted_criteria = ["section"]',
     "allow_attachment_metadata = true",
     "[policy]",
+    'environment = "isolated"',
     'allow_writes = ["create", "edit", "save", "cleanup_owned"]',
   ].join("\n");
   const { root, cfgPath, db, configText } = setupWorkspace(cfgText);
@@ -209,7 +210,7 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
     (run, id) => !!isOwnedRecord(db, run, id),
   );
   expect(isWorkspaceTrusted(root, configText)).toBe(false);
-  expect(() => untrusted.authorize(makePrep())).toThrow(/Personal approval required/);
+  expect(() => untrusted.authorize(makePrep())).toThrow(/approval of the exact write environment/);
 
   const untrustedAttach = await ticket(
     ["QA-1", "--attachment", "42", "--site", "https://jira.example.test", "--question", "Check screenshot?"],
@@ -352,7 +353,7 @@ test("report --record enforces ownership for cleanup_owned and 3-state interrupt
   const base = `http://127.0.0.1:${addr.port}`;
 
   const { root, cfgPath, db } = setupWorkspace(
-    `[app]\nbase_url="${base}"\nrevision="rev-1"\n[policy]\nallow_writes=["create","save","cleanup_owned"]\n`,
+    `[app]\nbase_url="${base}"\nrevision="rev-1"\n[policy]\nenvironment="isolated"\nallow_writes=["create","save","cleanup_owned"]\n`,
   );
   trustWorkspace(root);
 
