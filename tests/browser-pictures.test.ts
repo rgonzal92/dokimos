@@ -10,6 +10,7 @@ import * as v from "valibot";
 import { afterAll, beforeAll, expect, onTestFinished, test } from "vitest";
 import { LivePage } from "../src/browser/session.ts";
 import { loadConfig } from "../src/core/config.ts";
+import { trustWorkspace } from "../src/core/files.ts";
 import { act } from "../src/core/models.ts";
 import { readPng } from "../src/core/png.ts";
 import { connectMap } from "../src/store/db.ts";
@@ -50,7 +51,7 @@ async function live(clock: { now?: () => number } = {}) {
   const path = join(root, ".dokimos/config.toml");
   writeFileSync(
     path,
-    `[app]\nbase_url="${base()}"\n[browser]\nsettle_timeout_seconds=2\nmask_selectors=[".customer"]\n`,
+    `[policy]\nenvironment="isolated"\n[app]\nbase_url="${base()}"\n[browser]\nsettle_timeout_seconds=2\nmask_selectors=[".customer"]\n`,
     {
       mode: 0o600,
     },
@@ -59,6 +60,7 @@ async function live(clock: { now?: () => number } = {}) {
   const context = await browser.newContext({ viewport: { width: 400, height: 300 } });
   let id = 0;
   const page = await context.newPage();
+  trustWorkspace(root);
   const view = new LivePage(page, loadConfig(path), db, () => ++id, root, { clock });
   onTestFinished(async () => {
     await view.close();

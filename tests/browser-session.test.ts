@@ -10,7 +10,7 @@ import { beforeAll, expect, test } from "vitest";
 import { Approvals, type Preparation } from "../src/browser/approval.ts";
 import { LivePage } from "../src/browser/session.ts";
 import { loadConfig } from "../src/core/config.ts";
-import { personalStorage } from "../src/core/files.ts";
+import { personalStorage, trustWorkspace } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { readPng } from "../src/core/png.ts";
 import { type Batch, type Decision, decode } from "../src/core/report/index.ts";
@@ -41,7 +41,11 @@ beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "browser-test-"));
   mkdirSync(join(root, ".dokimos"), { mode: 0o700 });
   const config = join(root, ".dokimos/config.toml");
-  writeFileSync(config, `[app]\nbase_url="http://127.0.0.1:${address.port}"\n`, { mode: 0o600 });
+  writeFileSync(
+    config,
+    `[policy]\nenvironment="isolated"\n[app]\nbase_url="http://127.0.0.1:${address.port}"\n`,
+    { mode: 0o600 },
+  );
   const browser = await chromium.launch({
     executablePath: browserPath,
     headless: false,
@@ -49,6 +53,7 @@ beforeAll(async () => {
   const db = connectMap(join(root, ".dokimos/map.db"));
   let id = 0;
   page = await browser.newPage();
+  trustWorkspace(root);
   live = new LivePage(page, loadConfig(config), db, () => ++id, root, {
     temporary: true,
     clock: {
@@ -288,7 +293,7 @@ test.each(["agency", "role", "sample", "grant", "unchanged"])(
     expect(result).toMatchObject({ ok: stable, steps_completed: Number(stable) });
   },
 );
-test.each(["route", "form", "Agency", "unchanged"])(
+test.each(["route", "form", "agency", "unchanged"])(
   "a recorded button without a Ref rechecks %s after pointer movement",
   async (which) => {
     const { run_id } = await order();

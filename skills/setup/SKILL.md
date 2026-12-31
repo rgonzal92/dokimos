@@ -49,13 +49,16 @@ roots within the project. Single-tenant apps can omit a scope marker.
 
 The `trust` command records the reviewed workspace in `workspaces.trust`.
 Apply `[policy]` only after the user authorizes that trust.
-Confirm non-production use, allowed operations, and any role and scope.
+Confirm the exact URL, hosts, role, scope and allowed effects.
+Set `policy.environment` to `isolated` only for a disposable test system,
+`read_only` for a server-enforced read-only account with visible account
+and role markers, or `live` for approved preparations only. Ask the user
+to review the configuration and run `trust` again after changes.
 All other live effects need explicit approval. Keep credentials local.
 Configure `mask_selectors` for fields or text containing private data.
 
 When a scope is required, use `target_scope` and configure the visible
-markers in `[start_check.context_markers]`. For a policy with multiple
-markers use the key `scope` for the marker constrained by `policy.scope`.
+markers in `[start_check.context_markers]`. For any scoped policy use the key `scope` for the marker constrained by `policy.scope`.
 
 Use read-only Jira or GitLab credentials. Confirm the verified Jira site and
 criteria source before relying on captured expectations. Attachment metadata

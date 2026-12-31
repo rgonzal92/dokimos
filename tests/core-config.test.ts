@@ -15,7 +15,6 @@ import {
   changedLimits,
   currentSourceLine,
   InvalidApplicationRevision,
-  isProductionUrl,
   loadConfig,
   signInUrl,
 } from "../src/core/config.ts";
@@ -242,13 +241,7 @@ test("accept generic target_scope and start_check.context_markers aliases while 
   }
 });
 
-test("isProductionUrl and publicApi handle non-prod production-domain names and versioned API paths", () => {
-  expect(isProductionUrl("https://staging.film-production.test")).toBe(false);
-  expect(isProductionUrl("https://stage.example.test")).toBe(false);
-  expect(isProductionUrl("http://127.0.0.1:5173")).toBe(false);
-  expect(isProductionUrl("https://prod.example.test")).toBe(true);
-  expect(isProductionUrl("https://api-production.example.test")).toBe(true);
-  expect(isProductionUrl("https://app.example.test/production/orders")).toBe(true);
+test("publicApi handles versioned API paths", () => {
   expect(publicApi({ method: "POST", path: "/api/v1/orders/:id", status: 201, requires: "status" })).toBe(
     true,
   );

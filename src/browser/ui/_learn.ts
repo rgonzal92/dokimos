@@ -9,6 +9,10 @@ export const rows = "tr,li,[role=row],[role=listitem]";
 export function attributes(el: Element, selector: string) {
   return {
     row: !!el.closest(selector),
+    submits:
+      (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
+      !!el.form &&
+      ["submit", "image", "reset"].includes(el.type),
     testid: el.getAttribute("data-testid") ?? "",
     selector: /^[a-zA-Z_][\w-]*$/.test(el.id) ? `#${el.id}` : "",
   };

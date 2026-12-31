@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, test } from "vitest";
@@ -43,7 +43,7 @@ function settings(shared = false, prod = false, trust = true) {
   const path = join(dir, "config.toml");
   writeFileSync(
     path,
-    `[app]\nbase_url="https://${prod ? "prod" : "stage"}.example.test"\n[browser]\nshared=${shared}\n[policy]\nscope="North"\nrole="Manager"\nallow_writes=["save"]`,
+    `[app]\nbase_url="https://${prod ? "prod" : "stage"}.example.test"\n[browser]\nshared=${shared}\n[policy]\nenvironment="live"\nscope="North"\nrole="Manager"\nallow_writes=["save"]\n[start_check]\naccount=["#account","Sandbox"]\nrole=["#role","Manager"]\n[start_check.context_markers]\nscope=["#agency","North"]`,
     { mode: 0o600 },
   );
   if (trust) trustWorkspace(workspace);
@@ -66,11 +66,11 @@ test("staging approvals require workspace trust and bind exact effects, role, Ag
   settings(true);
   expect(() => grants.authorize(item)).toThrow(/personal approval/i);
   settings(false, true);
-  expect(() => grants.authorize(item)).toThrow(/staging/);
+  expect(grants.authorize(item).save).toMatch(/^policy /);
 });
 test("shared settings use opaque version-cas with non-staging headings and matching receipts", () => {
   const change = structuredClone(item);
-  delete change.live.context;
+
   change.live.identity = ["#name", "Compact rows"];
   change.live.state = ["#value", "Off"];
   change.live.ready = ["h1", "Clinic Settings"];
@@ -113,7 +113,9 @@ test("policy may approve ordinary staging targets regardless of their wording", 
   target.live.role = ["#role", "Manager"];
   target.live.route = "/admin/roles";
   expect(grants.authorize(target).save).toMatch(/^policy /);
-  expect(() => new Approvals(workspace, settings(false, true)).authorize(target)).toThrow(/staging/);
+  expect(() => new Approvals(workspace, settings(false, true, false)).authorize(target)).toThrow(
+    /environment/,
+  );
 });
 test("a restore must reverse a verified change in the same run and cannot inherit personal approval", () => {
   const config = settings();
@@ -146,14 +148,20 @@ test("a restore must reverse a verified change in the same run and cannot inheri
 
 test("routine approval checks every configured context marker", () => {
   const config = settings();
-  const scoped = new Approvals(workspace, () => ({
-    ...config(),
-    start_check: { context_markers: { scope: ["#agency", "North"], zone: ["#zone", "East"] } },
-  }));
+  appendFileSync(join(workspace, ".dokimos/config.toml"), '\nzone=["#zone","East"]');
+  trustWorkspace(workspace);
+  const scoped = new Approvals(workspace, config);
   const change = structuredClone(item);
   expect(() => scoped.authorize(change)).toThrow(/personal approval/i);
   change.live.context = { ...change.live.context, zone: ["#zone", "East"] };
   expect(scoped.authorize(change).save).toMatch(/^policy /);
   change.live.context.zone = ["#zone", "West"];
   expect(() => scoped.authorize(change)).toThrow(/personal approval/i);
+});
+
+test("an unrelated context marker cannot authorize a scoped effect", () => {
+  const grants = new Approvals(workspace, settings());
+  const changed = structuredClone(item);
+  changed.live.context = { region: ["#agency", "North"] };
+  expect(() => grants.authorize(changed)).toThrow();
 });

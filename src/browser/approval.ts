@@ -1,8 +1,8 @@
 import { hash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { isProductionUrl, type loadConfig } from "../core/config.ts";
-import { isWorkspaceTrusted, readAllowlist } from "../core/files.ts";
+import { type loadConfig, trustedEnvironment } from "../core/config.ts";
+import { readAllowlist } from "../core/files.ts";
 import { snapshotId } from "../core/operations.ts";
 import { isPrivate, printable } from "../core/sanitize.ts";
 
@@ -50,6 +50,12 @@ export type Preparation = {
     prepare: Change;
   };
 };
+export function withinEnvironment(base: URL, current: URL) {
+  return (
+    current.origin === base.origin &&
+    `${current.pathname}/`.startsWith(`${base.pathname.replace(/\/$/, "")}/`)
+  );
+}
 export class ApprovalError extends Error {}
 type Prior = {
   target: Preparation;
@@ -112,10 +118,9 @@ function unsafeShared(p: Preparation, shared: Shared) {
     c.effects.some((e) => e !== "save" && e !== "edit")
   );
 }
-function validate(p: Preparation, cfg: Config) {
+function validate(p: Preparation) {
   const { live, record, revision, snapshot_id, row } = p;
   const { prepare: c } = live;
-  if (isProductionUrl(cfg.app.base_url)) throw new ApprovalError("Only staging changes are allowed.");
   if (
     !/^b\.[a-f\d]{12}\.[a-zA-Z0-9][\w.-]{0,79}$/.test(p.batch) ||
     !snapshotId.test(snapshot_id) ||
@@ -138,28 +143,21 @@ function validate(p: Preparation, cfg: Config) {
     throw new ApprovalError("Verify the shared setting, version, operation and cleanup.");
 }
 type OwnedCheck = (runId: string, recordId: string) => boolean;
-function policyAllows(
-  workspace: string,
-  cfg: Config,
-  { live }: Preparation,
-  effect: Effect,
-  owned?: boolean,
-) {
+function policyAllows(cfg: Config, { live }: Preparation, effect: Effect, owned?: boolean) {
   const { prepare: c } = live;
   if (cfg.browser.shared || c.shared) return false;
-  const { allow_writes: writes, scope, role } = cfg.policy;
+  const { allow_writes: writes } = cfg.policy;
   if (!writes.length) return false;
-  const markers = Object.values(live.context ?? {});
-  if (scope && scope !== (live.context?.scope ?? (markers.length === 1 ? markers[0] : undefined))?.[1])
+  if (
+    cfg.policy.environment === "live" &&
+    (!cfg.start_check?.account ||
+      !cfg.start_check.role ||
+      (cfg.policy.scope && !cfg.start_check.context_markers?.scope))
+  )
     return false;
-  for (const [name, marker] of Object.entries(cfg.start_check?.context_markers ?? {}))
-    if (!isDeepStrictEqual(live.context?.[name], marker)) return false;
-  if (role && role !== live.role[1]) return false;
-  const permitted =
-    effect === "delete"
-      ? !!owned && writes.includes("cleanup_owned")
-      : (effect === "save" || effect === "create" || effect === "edit") && writes.includes(effect);
-  return permitted && isWorkspaceTrusted(workspace);
+  return effect === "delete"
+    ? !!owned && writes.includes("cleanup_owned")
+    : (effect === "save" || effect === "create" || effect === "edit") && writes.includes(effect);
 }
 function personal() {
   try {
@@ -204,6 +202,8 @@ export class Approvals {
       build,
       revision,
       cfg.app.base_url,
+      cfg.policy,
+      cfg.start_check,
       cfg.browser.shared ? [snapshot_id, frame ?? "", row] : null,
       live,
       effect,
@@ -235,12 +235,7 @@ export class Approvals {
     return routine;
   }
   appliesTo(url: string) {
-    const base = new URL(this.#config().app.base_url);
-    const current = new URL(url);
-    return (
-      current.origin === base.origin &&
-      `${current.pathname}/`.startsWith(`${base.pathname.replace(/\/$/, "")}/`)
-    );
+    return withinEnvironment(new URL(this.#config().app.base_url), new URL(url));
   }
   markers(p: Preparation, after: boolean, observedVersion?: string): Marker[] {
     const { identity, state, prepare: c } = p.live;
@@ -259,15 +254,28 @@ export class Approvals {
   }
   authorize(p: Preparation): Record<string, string> {
     const cfg = this.#config();
-    validate(p, cfg);
+    validate(p);
+    const environment = trustedEnvironment(this.#workspace, cfg);
+    if (!environment || environment === "read_only")
+      throw new ApprovalError("Require personal approval of the exact write environment.");
+    const { account, role, context_markers } = cfg.start_check ?? {};
+    if (
+      (account && !isDeepStrictEqual(account, p.live.account)) ||
+      (role && !isDeepStrictEqual(role, p.live.role)) ||
+      (cfg.policy.role && cfg.policy.role !== p.live.role[1]) ||
+      (cfg.policy.scope && p.live.context?.scope?.[1] !== cfg.policy.scope) ||
+      Object.entries(context_markers ?? {}).some(
+        ([key, value]) => !isDeepStrictEqual(p.live.context?.[key], value),
+      )
+    )
+      throw new ApprovalError("Personal approval does not match this session.");
     const grants: Record<string, string> = {};
     const routine = this.#historyAllowsStanding(p, cfg);
     const { prepare: c } = p.live;
     const isOwned = this.#owned?.(p.batch.slice(15), p.record);
     for (const effect of c.effects) {
       const digest = this.#key(p, effect, cfg);
-      if (routine && policyAllows(this.#workspace, cfg, p, effect, isOwned))
-        grants[effect] = `policy ${digest}`;
+      if (routine && policyAllows(cfg, p, effect, isOwned)) grants[effect] = `policy ${digest}`;
       else if (personal().has(digest)) grants[effect] = digest;
       else throw new ApprovalError(`Personal approval required in effects.allow for ${effect} ${digest}`);
     }

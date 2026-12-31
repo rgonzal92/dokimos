@@ -1,9 +1,11 @@
 import { closeSync, fstatSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parse } from "smol-toml";
 import * as v from "valibot";
 import { unfilled } from "./endpoints.ts";
-import { openRegular, readBounded, readRegular, safeFile } from "./files.ts";
+import { isWorkspaceTrusted, openRegular, readBounded, readRegular, safeFile } from "./files.ts";
 import { verifiedSite } from "./jira-claims.ts";
 import { evidenceText, mask, printable } from "./sanitize.ts";
 
@@ -220,6 +222,7 @@ const startCheck = v.pipe(
   }),
 );
 const policy = v.strictObject({
+  environment: v.optional(v.picklist(["isolated", "read_only", "live"])),
   allow_writes: v.optional(
     v.pipe(
       v.array(v.picklist(["create", "edit", "save", "cleanup_owned"])),
@@ -340,16 +343,11 @@ function validateApp(app: App) {
 }
 
 const revisionHint = "Set app.revision to a known, non-sensitive application revision ID";
-export function isProductionUrl(url: string) {
-  try {
-    const { hostname, pathname } = new URL(url);
-    const host = hostname.toLowerCase();
-    if (/(?:^|\.)(?:staging|stage|dev|sandbox|qa|uat|preview|local|localhost)(?:\.|$)/.test(host))
-      return false;
-    return /(?:^|[.-])prod(?:uction)?(?:$|[.-])/.test(host) || /^\/prod(?:uction)?(?:\/|$)/i.test(pathname);
-  } catch {
-    return /(?:^|[./-])prod(?:uction)?(?:$|[./-])/i.test(url);
-  }
+export function trustedEnvironment(workspace: string, cfg: WorkspaceConfig) {
+  if (!cfg.policy.environment) return;
+  const raw = readRegular(join(workspace, ".dokimos/config.toml"), { limit: 1048576, private: false });
+  if (isWorkspaceTrusted(workspace, raw.toString("utf8")) && isDeepStrictEqual(cfg, decode(raw, false)))
+    return cfg.policy.environment;
 }
 
 export function signingIn(app: App, value: string) {

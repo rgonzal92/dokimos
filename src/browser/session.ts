@@ -11,7 +11,7 @@ import { capture, location, pageAddress, routeHash, stopPicture, tabPicture } fr
 import { differing, type StartCheck } from "./_start.ts";
 import { clock } from "./_timeout.ts";
 import { ApprovalError } from "./approval.ts";
-import { type Binding, DispatchGuard } from "./binding.ts";
+import { type Binding, DispatchGuard, exploration } from "./binding.ts";
 import { HealthError, Monitor } from "./passive/index.ts";
 import type { Act, MapDb, Outcome, Snapshot, Step, StepResult } from "./types.ts";
 import { StaleError, type StepObservation, UiError, View } from "./ui/index.ts";
@@ -55,7 +55,6 @@ function learned(result: StepResult, obs: StepObservation) {
   if (obs.cache) result.cache.push(obs.cache);
 }
 function record(result: StepResult, obs: StepObservation) {
-  if (obs.evaluation !== undefined) result.eval_results.push(obs.evaluation);
   if (obs.check_failed) result.check_failed = true;
   if (obs.error || obs.check_failed) result.error = obs.error || "UI check failed.";
   else result.steps_completed++;
@@ -129,6 +128,7 @@ export class LivePage {
         return route && route + routeHash(new URL(value).hash);
       },
       cfg.map.frame_routes,
+      (step, dest) => exploration(page, workspace, cfg, step, dest),
     );
   }
   #target(page: Page, run: string) {
@@ -171,7 +171,7 @@ export class LivePage {
     this.#monitor.advance("start check, no test step ran");
     const result = await this.#during(cmd, async (state) => {
       await this.#ready();
-      if (opening) await this.#view.open(check.path);
+      if (opening) await this.#view.withBinding(this.#guard.explore, () => this.#view.open(check.path));
       await this.#monitor.settle();
       await this.#ready();
       missing = await differing(
@@ -267,7 +267,11 @@ export class LivePage {
       async (result) => {
         await this.#check();
         await this.#view.begin(cmd);
-        if (!binding) this.#view.spend(cmd.steps);
+        if (!binding) {
+          const first = cmd.steps[0];
+          if (first) await this.#guard.explore(first, this.#view.address(first));
+          this.#view.spend(cmd.steps);
+        }
         const scan = binding
           ? await this.#guard.run(
               cmd,
@@ -278,7 +282,7 @@ export class LivePage {
                 (!!binding.accessibility && !result.steps_completed && !result.check_failed),
               (step) => halt(result, step, false, new UiError("Stability Check could not start.")),
             )
-          : await this.#run(cmd, result);
+          : await this.#view.withBinding(this.#guard.explore, () => this.#run(cmd, result));
         this.#connected();
         const image = await this.#evidence(cmd, result);
         if (image) binding?.captured?.(image);

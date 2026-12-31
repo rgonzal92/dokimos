@@ -101,12 +101,12 @@ before enabling it in an authorized test environment.
 
 ## Safety and privacy
 
-- **Staging only and explicit approval**: Jira access is read-only. Runs finish
-  every safe check first and ask once at the end for unconfirmed expectations
-  or staging changes. Configure `[policy].allow_writes` and trust the workspace
-  in `/dokimos:setup` to allow routine staging changes. For older configurations,
-  move `allow` to `allow_writes` and `agency` to `scope` in `[policy]`, then
-  remove the `[standing_approval]` section and confirm the updated settings.
+- **Browser authorization** requires personal review of the exact workspace
+  and configuration. Set `policy.environment` to `isolated` for disposable
+  systems, `read_only` for a server-enforced read-only account with visible
+  account and role markers, or `live` for specifically approved effects.
+  Run `trust` after reviewing changes. Use `scope` as the exact marker key
+  for `policy.scope`. Only isolated workspaces support mutating test runs.
 - **Keep local files private**: `.dokimos/` stores plans, reports and full-page
   screenshots (including visible form values). Use fictional data and review
   screenshots before sharing.

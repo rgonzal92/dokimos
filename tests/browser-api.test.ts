@@ -127,7 +127,14 @@ async function admitted(path: string, stage: string) {
       return { ...info, main: stage !== "refused" };
     },
   });
-  const guard = new DispatchGuard(page, controlled, monitor, () => route);
+  const guard = new DispatchGuard(
+    page,
+    controlled,
+    monitor,
+    () => route,
+    [],
+    async () => {},
+  );
   const claims: boolean[] = [];
   const statuses: ApiResult[] = [];
   const binding = {

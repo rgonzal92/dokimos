@@ -7,7 +7,7 @@ import * as v from "valibot";
 import { expect, onTestFinished, test } from "vitest";
 import { Browser, control } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
-import { personalStorage } from "../src/core/files.ts";
+import { personalStorage, trustWorkspace } from "../src/core/files.ts";
 import { act, snapshot } from "../src/core/models.ts";
 import { stabilityResult } from "../src/core/stability.ts";
 import { connectLedger } from "../src/store/db.ts";
@@ -56,6 +56,11 @@ main { position:relative; height:70vh; margin-top:120px; background:navy; color:
    dom:document.documentElement.outerHTML===dom,
    offline:performance.getEntriesByType("resource").length===0
  }).filter(([,ok])=>!ok).map(([field])=>field);
+ setInterval(()=>{
+   if(!moved){baseline=listeners;return}
+   const issues=window.inspectState();
+   if(issues.length) document.querySelector("button").setAttribute("aria-label","Changed "+issues.join(" "));
+ },100);
  const names=keys(),dom=document.documentElement.outerHTML;
 })();
 </script>`;
@@ -89,11 +94,7 @@ async function ready(client: Browser) {
   return { snapshot_id, target };
 }
 async function assertUnchanged(client: Browser) {
-  const outcome = await client.execute(
-    v.parse(act, { steps: [{ op: "eval", value: "window.inspectState()" }] }),
-  );
-  expect(outcome.result?.ok, JSON.stringify(outcome)).toBe(true);
-  expect(outcome.result?.eval_results[0]).toContain("[]");
+  expect((await client.execute(v.parse(snapshot, {}))).text).toContain("button Ready");
 }
 function journal(workspace: string, expected: string) {
   const db = connectLedger(join(workspace, ".dokimos/ledger.db"));
@@ -188,9 +189,10 @@ async function trial(
   mkdirSync(join(workspace, ".dokimos"), { mode: 0o700 });
   writeFileSync(
     join(workspace, ".dokimos/config.toml"),
-    `[app]\nbase_url="${app}"\nrevision="abc"\n[browser]\nheadless=false\nshared=${shared}\nexecutable_path="${browserPath}"\n`,
+    `[policy]\nenvironment="isolated"\n[app]\nbase_url="${app}"\nrevision="abc"\n[browser]\nheadless=false\nshared=${shared}\nexecutable_path="${browserPath}"\n`,
     { mode: 0o600 },
   );
+  trustWorkspace(workspace);
   const config = loadConfig(join(workspace, ".dokimos/config.toml"));
   mkdirSync(join(personalStorage(true), "profiles", profileId(config, workspace)), {
     recursive: true,

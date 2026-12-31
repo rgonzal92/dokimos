@@ -5,7 +5,6 @@ export const operations = [
   "select",
   "press",
   "wait",
-  "eval",
   "check",
   "scroll",
   "hover",

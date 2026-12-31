@@ -18,7 +18,7 @@ export type Item = {
 export const fields = new Set(["spinbutton", "textbox", "searchbox", "combobox"]);
 const flags = ["checked", "selected", "disabled", "expanded", "pressed", "required", "invalid"] as const;
 export type Token = { raw: string; frame: string; role: string; name: string };
-export type Row = { hint?: boolean; text: string; role?: string; token?: Token };
+export type Row = { record?: boolean; hint?: boolean; text: string; role?: string; token?: Token };
 function clean(text: string) {
   return capLines(evidenceText(text.replace(/\s+/gu, " ").trim()), { maxChars: 160 });
 }
@@ -48,7 +48,7 @@ function matches(label: string, query: string) {
 export function render(tree: Tree, query: string) {
   const rows: Row[] = [];
   let remaining = 20000;
-  function walk(node: Item | string, depth: number) {
+  function walk(node: Item | string, depth: number, record = false) {
     if (depth > 128 || --remaining < 0)
       throw new UiError("Accessible tree too large to verify references. Narrow the page.");
     const indent = "  ".repeat(Math.min(depth, 6));
@@ -63,10 +63,10 @@ export function render(tree: Tree, query: string) {
     const prefix = token ? [token.raw, token.frame].filter(Boolean).join(" ") : "";
     const text = `${indent + prefix} ${node.role} ${label}${state(node)}`.trimEnd();
     const at = rows.length;
-    rows.push({ text, token, role: node.role });
+    rows.push({ text, token, role: node.role, record });
     for (const child of node.children ?? []) {
       if (!field || (node.role === "combobox" && typeof child !== "string" && child.role === "option"))
-        walk(child, depth + 1);
+        walk(child, depth + 1, record || node.role === "row" || node.role === "listitem");
     }
     if (rows.length === at + 1 && !matches(label, query) && !node.role.includes(query)) rows.pop();
   }
@@ -133,20 +133,31 @@ export function key(role: string, name: string) {
 export function references(tree: Tree) {
   const refs = new Map<string, string>(),
     byRef = new Map<string, string>();
+  const grouped = new Set<Item | string>();
+  const headings: string[] = [];
   const queue = tree.slice();
   for (const item of queue) {
     if (typeof item === "string") continue;
-    if (item.children) queue.push(...item.children);
+    if (item.role === "heading") headings.push(item.name ?? "");
+    if (item.children) {
+      queue.push(...item.children);
+      if (grouped.has(item) || item.role === "row" || item.role === "listitem")
+        for (const child of item.children) grouped.add(child);
+    }
     if (!item.ref || !item.name) continue;
     const name = key(item.role, item.name);
     byRef.set(item.ref, name);
     refs.set(name, refs.has(name) ? "" : item.ref);
   }
-  return { refs, byRef };
+  const records = new Set(
+    [...grouped].flatMap((item) => (typeof item !== "string" && item.ref ? [item.ref] : [])),
+  );
+  return { refs, byRef, records, headings: JSON.stringify(headings) };
 }
 
 function control(row: Row) {
   return (
+    !row.record &&
     !!row.token &&
     /^(button|link|textbox|searchbox|checkbox|radio|switch|spinbutton|combobox|alert|status)$/.test(
       row.token.role,

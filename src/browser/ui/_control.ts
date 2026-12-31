@@ -236,9 +236,10 @@ export class Controls {
     const { element, info } = await this.resolve(step, true);
     if ((await element.count()) !== 1 || !(await element.isVisible()))
       throw new UiError("Expected one visible control.");
-    const { testid, selector } = await element.evaluate(attributes, rows);
+    const { testid, selector, submits } = await element.evaluate(attributes, rows);
     const detail = info ?? (await describe(this.#page, element));
     return {
+      submits,
       main: (await ownerChain(element)) === "",
       ...safeDetail(detail ?? { role: "", name: "" }),
       testid: identity(testid) ? testid : "",

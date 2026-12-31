@@ -74,9 +74,13 @@ auth_timeout_seconds = 5
 # role = "frontend"  # frontend, backend or tests
 # openapi_files = ["contracts/orders.yaml"]  # Extra paths relative to this repository
 
-# Optional workspace write policy (requires personal workspace trust receipt and non-production base_url).
+# Review the exact URL, hosts and policy before running trust.
+# isolated permits exploratory gestures and opt-in mutating tests on disposable data.
+# read_only requires a server-enforced read-only account and visible account and role markers.
+# live holds unknown gestures and requires approval for each prepared effect.
 # Non-owned deletes, shared settings, external commands and sends always require live approval.
 # [policy]
+# environment = "read_only"
 # allow_writes = ["create", "edit", "save", "cleanup_owned"]
 # scope = "Sandbox"
 # role = "Reviewer"

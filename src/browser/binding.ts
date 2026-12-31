@@ -1,12 +1,12 @@
 import type { Locator, Page } from "playwright-core";
-import { pageLabel, safeMarkerSelector } from "../core/config.ts";
+import { type loadConfig, pageLabel, safeMarkerSelector, trustedEnvironment } from "../core/config.ts";
 import { matchesCasePage, type RouteMapping } from "../core/endpoints.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import { interaction } from "../core/operations.ts";
 import type { Batch, Decision, Live } from "../core/report/index.ts";
 import type { Stability } from "../core/stability.ts";
 import type { Capture } from "../store/report-images.ts";
-import { ApprovalError, type Approvals, type Preparation } from "./approval.ts";
+import { ApprovalError, type Approvals, type Preparation, withinEnvironment } from "./approval.ts";
 import {
   type AccessibilityCheck,
   type ApiCheck,
@@ -144,24 +144,65 @@ async function readSharedVersion(
   return observed;
 }
 
+export async function exploration(
+  page: Page,
+  workspace: string,
+  cfg: ReturnType<typeof loadConfig>,
+  step: Step,
+  destination?: string,
+) {
+  if (step.op === "check" || step.op === "wait") return;
+  const mode = trustedEnvironment(workspace, cfg);
+  const base = new URL(cfg.app.base_url);
+  const current = new URL(page.url());
+  if (destination) ensure(withinEnvironment(base, new URL(destination)));
+  if (mode === "isolated") {
+    ensure(withinEnvironment(base, current) || current.href === "about:blank");
+    return;
+  }
+  const start = cfg.start_check;
+  if (
+    mode &&
+    current.href === "about:blank" &&
+    destination === new URL(start?.path ?? base.href, base).href &&
+    step.op === "goto" &&
+    !step.dialog
+  )
+    return;
+  ensure(
+    mode === "read_only" && start?.account && start.role && withinEnvironment(base, current),
+    "Gesture held. Verify a trusted isolated environment, read-only session or exact effect approval.",
+  );
+  ensure(!cfg.policy.scope || start.context_markers?.scope?.[1] === cfg.policy.scope);
+  ensure(!cfg.policy.role || start.role[1] === cfg.policy.role);
+  await verify(page.locator("body"), [
+    start.account,
+    start.role,
+    ...Object.values(start.context_markers ?? {}),
+  ]);
+}
+
 export class DispatchGuard {
   readonly #page: Page;
   readonly #view: View;
   readonly #monitor: Monitor;
   readonly #route: (url?: string) => string | null;
+  readonly explore: (step: Step, destination?: string) => Promise<void>;
   readonly #frameRoutes: readonly RouteMapping[];
   constructor(
     page: Page,
     view: View,
     monitor: Monitor,
     route: (url?: string) => string | null,
-    frameRoutes: readonly RouteMapping[] = [],
+    frameRoutes: readonly RouteMapping[],
+    explore: (step: Step, destination?: string) => Promise<void>,
   ) {
     this.#page = page;
     this.#view = view;
     this.#monitor = monitor;
     this.#route = route;
     this.#frameRoutes = frameRoutes;
+    this.explore = explore;
   }
   async #record(cmd: Act, change: Change, after: boolean) {
     const { target: p, authority } = change;
@@ -207,7 +248,7 @@ export class DispatchGuard {
     if (b.navigation) {
       ensure(step && new URL(this.#page.url()).pathname === b.navigation.path);
       const info = await this.#view.inspect(step);
-      ensure(info.main && `role:${info.role}:${info.name}` === b.navigation.target);
+      ensure(info.main && !info.submits && `role:${info.role}:${info.name}` === b.navigation.target);
     }
     if (d.live && !binding.change) await this.#bound(cmd, binding, admission ? "admit" : "dispatch");
   }
@@ -258,7 +299,10 @@ export class DispatchGuard {
       ensure((await this.#view.inspect(step)).main, "Use a current main-frame Ref.");
     }
     await this.#preflight(cmd, binding, step, admission);
-    if (binding.change) await this.#record(cmd, binding.change, false);
+    if (binding.change) {
+      ensure(!step.dialog, "A prepared click cannot approve a dialog.");
+      await this.#record(cmd, binding.change, false);
+    } else await this.explore(step, destination ?? this.#view.address(step));
     return route;
   }
   async #admit(cmd: Act, binding: Binding) {

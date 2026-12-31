@@ -255,9 +255,9 @@ export class Refs {
     const required = new Map<string, boolean>();
     await this.documents.check();
     for (const step of steps) {
-      this.root(step.scope, step.op === "eval");
+      this.root(step.scope, step.op === "wait" && !step.target);
       if (step.scope) required.set(step.scope, true);
-      if (step.op === "eval" || step.op === "goto" || !step.target) continue;
+      if (step.op === "goto" || !step.target) continue;
       const item = this.resolve(
         step.target,
         step.op === "check" && /^(hidden|count=0+)$/.test(step.value ?? ""),
@@ -294,7 +294,7 @@ export class Refs {
   }
   async begin(cmd: Act) {
     await this.validate(
-      cmd.scope ? [...cmd.steps, { op: "eval", target: null, scope: cmd.scope }] : cmd.steps,
+      cmd.scope ? [...cmd.steps, { op: "wait", target: null, scope: cmd.scope }] : cmd.steps,
     );
   }
   spend(steps: Step[]) {
@@ -322,7 +322,7 @@ export class Refs {
   }
   async #fresh(cmd: Snapshot, intents: () => string[], reset: (tree: Tree) => void, compact: boolean) {
     const scope = qualifyScope(cmd);
-    if (scope) await this.validate([{ op: "eval", scope, target: null }]);
+    if (scope) await this.validate([{ op: "wait", scope, target: null }]);
     const root = scope ? await this.search(scope, true) : this.page;
     await this.documents.watch();
     const navigation = this.documents.navigation;

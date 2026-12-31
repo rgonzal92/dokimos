@@ -77,7 +77,7 @@ export function qualify(command: Act): Act {
   const steps = command.steps.map((step) => ({
     ...step,
     target:
-      step.op === "goto" || step.op === "eval"
+      step.op === "goto"
         ? step.target
         : qualifyRef(step.target, id, step.op === "check" && /^(hidden|count=0+)$/.test(step.value ?? "")),
     ...(typeof step.scope === "string" ? { scope: qualifyRef(step.scope, id) } : {}),
@@ -197,7 +197,6 @@ const stepResult = v.object({
   screenshot_path: optionalText,
   auth_expired: off,
   error: optionalText,
-  eval_results: strings,
   evidence: v.nullish(counts, null),
   cache: list(v.tuple([int, text, text])),
   prior_activity: v.optional(text),

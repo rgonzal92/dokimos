@@ -74,9 +74,6 @@ function validateStep(step: Step) {
       throw new UiError("Put the goto URL in target only.");
   } else if (op === "back" || op === "reload") {
     if ([target, value, name, scope].some((v) => v != null)) throw new UiError("Use back or reload alone.");
-  } else if (op === "eval") {
-    if (!(value ?? target)?.trim() || name || (value != null && target != null))
-      throw new UiError("Use one script in value or target and omit save_as.");
   } else if (op === "press" && !target) {
     if (!value || name || scope != null) throw new UiError("Give press a key in value.");
   } else validateTarget(step);
@@ -95,7 +92,7 @@ export function validateAct(cmd: Act) {
   if (filtered && cmd.snapshot === false) throw new UiError("Use snapshot=true for find or scope.");
   if (find != null && (!find.trim() || find.trim().length > 80))
     throw new UiError("Use 1 to 80 nonblank characters for find.");
-  if (cmd.burst && steps.some((s) => s.op === "eval" || (s.op === "press" && !s.target?.trim())))
+  if (cmd.burst && steps.some((s) => s.op === "press" && !s.target?.trim()))
     throw new UiError("Burst requires scoped actions.");
   for (const step of steps) validateDialog(step);
   if (steps.some((s) => s.op === "scroll")) return single(cmd, filtered);

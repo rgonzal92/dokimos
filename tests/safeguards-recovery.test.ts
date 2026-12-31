@@ -500,7 +500,6 @@ test("report --record enforces ownership for cleanup_owned and 3-state interrupt
       evidence: {},
       errors_observed: [],
       screenshot_path: null,
-      eval_results: [],
       healed_locators: [],
       cache: [],
       auth_expired: false,

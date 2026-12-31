@@ -7,6 +7,7 @@ import { beforeAll, expect, test } from "vitest";
 import { execute } from "../src/browser/recorded.ts";
 import { LivePage } from "../src/browser/session.ts";
 import { loadConfig } from "../src/core/config.ts";
+import { trustWorkspace } from "../src/core/files.ts";
 import type { JourneyStep } from "../src/core/journey.ts";
 import { act } from "../src/core/models.ts";
 import { connectLedger, connectMap } from "../src/store/db.ts";
@@ -39,7 +40,11 @@ beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "export-test-"));
   mkdirSync(join(root, ".dokimos"), { mode: 0o700 });
   const config = join(root, ".dokimos/config.toml");
-  writeFileSync(config, '[app]\nbase_url="https://example.test"\nrevision="abc"\n', { mode: 0o600 });
+  writeFileSync(
+    config,
+    '[policy]\nenvironment="isolated"\n[app]\nbase_url="https://example.test"\nrevision="abc"\n',
+    { mode: 0o600 },
+  );
   const browser = await chromium.launch({ executablePath: browserPath, headless: false });
   page = await browser.newPage();
   await page.route("**/*", (route) => {
@@ -53,6 +58,7 @@ beforeAll(async () => {
   });
   db = connectMap(join(root, ".dokimos/map.db"));
   let id = 0;
+  trustWorkspace(root);
   live = new LivePage(page, loadConfig(config), db, () => ++id, root, { temporary: true });
   return async () => {
     await live.close();

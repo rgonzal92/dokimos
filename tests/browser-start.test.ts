@@ -347,6 +347,7 @@ test("a held case accepts application addresses without indexed routes and requi
     [{ path: "/orders?assignee=jane.doe@example.test" }, /private record ID or email/],
     [{ path: "/orders?assignee=jane.doe%40example.test" }, /private record ID or email/],
     [{ path: "/login" }, /application address/],
+    [{ path: "/orders?api-key=private" }, /private record ID or email/],
     ...["e24", "f1", "f1e2", "s12:e24", "s12"].map(
       (target) => [{ path: "/orders", steps: [{ op: "click", target }] }, /lasting targets/] as const,
     ),
@@ -362,7 +363,7 @@ test("a held case accepts application addresses without indexed routes and requi
     steps: [{ op: "click", target: "open_first" }],
   });
   const long = {
-    path: "/orders?view=equipment-inspection-history-2024&next=level2support&step=q4report2024&tab=Report2024&view=orderHistoryDetails&from=api-keys-overview",
+    path: "/orders?view=equipment-inspection-history-2024&next=level2support&step=q4report2024&tab=Report2024&view=orderHistoryDetails&from=integrations-overview",
   };
   record(db, "trial", decision(2, { authorized: false, resume: long }), { workspace });
   expect(readRun(db, "trial")).toHaveLength(3);

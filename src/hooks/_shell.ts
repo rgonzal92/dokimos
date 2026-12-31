@@ -81,6 +81,8 @@ function commandPolicy(ops: Operation[], cwd: string, input: string) {
   for (const op of ops) {
     if (op.kind !== "call") continue;
     const result = check(op.words, configured, input);
+    if (op.words.includes("readback") && op.words.some((word) => basename(word) === "dokimos"))
+      question = ["ask", "Approve this independent API read?"];
     if (result?.[0] === "deny") return result;
     question ??= result;
   }

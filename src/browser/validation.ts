@@ -22,7 +22,6 @@ export function initial(): StepResult {
     screenshot_path: null,
     auth_expired: false,
     error: null,
-    eval_results: [],
     evidence: null,
     cache: [],
   };

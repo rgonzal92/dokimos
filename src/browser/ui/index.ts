@@ -19,7 +19,7 @@ import { Controls } from "./_control.ts";
 import { Guard } from "./_guard.ts";
 import { address, destination, navigate } from "./_navigate.ts";
 import { Checkpoint } from "./_proof.ts";
-import { evaluate } from "./_script.ts";
+
 export class View {
   readonly #cfg: Config;
   readonly #options: Options;
@@ -147,8 +147,8 @@ export class View {
   async #perform(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {
     const pin = await this.#guard.admit(step, this.#steps.slice(this.#at));
     this.#at++;
-    if (["scroll", "eval", "check"].includes(step.op)) await this.#guard.recheck?.(step);
-    if (step.op === "scroll" || step.op === "eval") return this.#scoped(step);
+    if (["scroll", "check"].includes(step.op)) await this.#guard.recheck?.(step);
+    if (step.op === "scroll") return this.#scoped(step);
     if (["goto", "back", "reload"].includes(step.op)) return this.#navigate(step, journey);
     if (step.op === "check") {
       return check(
@@ -167,12 +167,11 @@ export class View {
     return this.#act(step, pin, journey);
   }
   async #scoped(step: Step) {
-    const root = this.#refs.root(step.scope, step.op === "eval");
+    const root = this.#refs.root(step.scope);
     const node = "elementHandle" in root ? await root.elementHandle() : undefined;
     try {
       if (node) await pinAddress(node, this.#cfg.app);
       this.#guard.send();
-      if (step.op === "eval") return await evaluate(node ?? this.#refs.page, step.value ?? step.target ?? "");
       if (!node) throw new UiError("Use a scoped scroll.");
       await this.#refs.scroll(node);
       return {};
