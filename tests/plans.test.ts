@@ -566,3 +566,9 @@ test.each([
     expect(message).not.toMatch(/secret|bogus/i);
   },
 );
+
+test("a plan can request an installed axe rule within a class selector", () => {
+  const accessibility = { required: "heading-order", region: ".dashboard" };
+  const saved = update(plan(), { cases: [{ ...entry, accessibility }], final: true });
+  expect(validateStart(select(saved)).cases[0]?.accessibility).toMatchObject(accessibility);
+});

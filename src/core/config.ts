@@ -352,7 +352,7 @@ export function isProductionUrl(url: string) {
   }
 }
 
-function signingIn(app: App, value: string) {
+export function signingIn(app: App, value: string) {
   const url = target(value);
   return !!url && matchesHost(address(url), app.auth_hosts);
 }

@@ -219,7 +219,11 @@ function extract(w: Walk, path: string, verb: string, item: ObjectMap, value: un
     const op = object(expand(w, value, hops));
     const shared = { parameters: expand(w, item.parameters, hops) };
     const symbol = endpoint(path, verb, shared, op, w.issues);
-    if (symbol.rules.length <= 512) return symbol;
+    if (symbol.rules.length > 512) {
+      w.issues.add(`OpenAPI: ${symbol.rules.length - 512} additional rules omitted`);
+      symbol.rules.length = 512;
+    }
+    return symbol;
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
   }

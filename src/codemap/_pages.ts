@@ -87,7 +87,7 @@ function renders(graph: Graph) {
           if (seen.has(child)) repeated.add(child);
           seen.add(child);
           fresh.push(child);
-          if (ids.length >= 8192) return { ids: [], limited: true };
+          if (ids.length >= 8192) return { ids, limited: true };
           ids.push(child);
         }
       pending = fresh;

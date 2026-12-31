@@ -19,10 +19,9 @@ import {
 } from "./_edit.ts";
 import { verifyLearning } from "./_learn.ts";
 import { pressed, reachable } from "./_probes.ts";
-import { key, moved, NotShown, Records } from "./_records.ts";
 import { type PinnedAddress, pinAddress, type Refs, ref } from "./_snapshot.ts";
-import { fields } from "./_tree.ts";
-import { type Config, type Options, UiError } from "./_types.ts";
+import { fields, key, references } from "./_tree.ts";
+import { type Config, moved, type Options, UiError } from "./_types.ts";
 import { named } from "./_validate.ts";
 
 function scripted(step: Step) {
@@ -66,7 +65,7 @@ async function uncovered(node: ElementHandle) {
 }
 type Plan = { name: string; raw: string; step: Step; node?: ElementHandle };
 const deferred = (step: Step) => ["click", "hover"].includes(step.op) && !!named(step.target ?? "");
-type Verify = (action?: Step, name?: string) => Promise<ReturnType<Refs["edit"]>>;
+type Verify = (action?: Step) => Promise<ReturnType<Refs["edit"]>>;
 type Held = Recipient & { verify: Verify };
 type Progress = { entered: boolean; held?: Plan; before?: Plan };
 function focused(step: Step, now: Plan, at: Progress, resolved: boolean) {
@@ -79,7 +78,7 @@ function focused(step: Step, now: Plan, at: Progress, resolved: boolean) {
     throw new UiError("A key would move to a different control. Take a fresh Snapshot first.");
   if (!tabs(step) && (at.held || enters(step))) return now;
 }
-function advance(step: Step, found: string, at: Progress, records?: Records) {
+function advance(step: Step, found: string, at: Progress, records?: ReturnType<typeof references>) {
   let plan: Plan = { name: found, raw: records?.refs.get(found) ?? "", step };
   if (changes(step)) {
     if (alone(step)) {
@@ -90,17 +89,6 @@ function advance(step: Step, found: string, at: Progress, records?: Records) {
           "Give this key a target in a fresh Snapshot or use the field just entered in this batch.",
         );
       plan = at.held;
-    }
-    const option =
-      at.before?.name.startsWith("combobox:") &&
-      plan.name.startsWith("option:") &&
-      !records?.refs.has(plan.name);
-    if (records && at.entered && !option) {
-      try {
-        records.require(plan.name, !!step.target && plan.raw === at.held?.raw);
-      } catch (error) {
-        if (!(error instanceof NotShown && deferred(step))) throw error;
-      }
     }
   }
   at.held = focused(step, plan, at, !!records);
@@ -125,7 +113,7 @@ export class Guard {
   readonly #refs: Refs;
   readonly #controls: Controls;
   #entered = false;
-  #records = new Records();
+  #records = references([]);
   #plans: Plan[] = [];
   recheck?: (step: Step, destination?: string) => Promise<unknown>;
   allowPointer?: PointerGate;
@@ -195,8 +183,7 @@ export class Guard {
   reset(tree: import("./_tree.ts").Tree) {
     this.end();
     this.#entered = false;
-    this.#records = new Records();
-    this.#records.note(tree);
+    this.#records = references(tree);
   }
   async #name(step: Step, afterVisit: boolean) {
     const target = step.target ?? "";
@@ -239,15 +226,14 @@ export class Guard {
   async plan(steps: Step[]) {
     this.end();
     if (!this.#entered && !steps.some((step) => enters(step) || alone(step))) return;
-    this.#records.note(await this.#refs.read());
+    this.#records = references(await this.#refs.read());
     const at: Progress = { entered: this.#entered };
     let visited = false;
-    let records: Records | undefined = this.#records;
+    let records: ReturnType<typeof references> | undefined = this.#records;
     for (const step of steps) {
       visited ||= ["goto", "back", "reload"].includes(step.op);
-      if (visited && !at.entered) records = undefined;
-      const label =
-        (visited && records) || !changes(step) || alone(step) ? "" : await this.#name(step, visited);
+      if (visited) records = undefined;
+      const label = !changes(step) || alone(step) ? "" : await this.#name(step, visited);
       this.#plans.push(advance(step, label, at, records));
     }
     await this.#pin();
@@ -290,9 +276,9 @@ export class Guard {
     if (await target.segmented()) return { confirm: checked, segmented: true };
     throw new UiError("Control unavailable. Take a fresh Snapshot.");
   }
-  async #ensureHeld(step: Step, plan: Plan) {
+  async #ensureHeld(step: Step) {
     if (this.#held) {
-      await this.#held.verify(step, plan.name);
+      await this.#held.verify(step);
       if (await this.#held.active()) return;
     }
     throw new UiError("The last field lost focus. Take a fresh Snapshot before pressing a key.");
@@ -303,16 +289,11 @@ export class Guard {
       await plan.node.waitForElementState("editable", { timeout: this.#limit });
     await this.#refs.validate([plan.step]);
     if (!plan.raw && deferred(step)) await this.#appear(step);
-    const records = this.#records;
-    records.note(await this.#refs.read());
-    records.require(plan.name);
-    if (
-      plan.raw &&
-      records.refs.get(plan.name) !== plan.raw &&
-      (!plan.node || (await plan.node.evaluate((el) => el.isConnected)))
-    )
-      throw new UiError(moved);
-    if (alone(step)) await this.#ensureHeld(step, plan);
+    if (plan.node && !alone(step)) {
+      const current = await this.#controls.resolve(step, true);
+      if (!(await same(current.element, plan.node))) throw new UiError(moved);
+    }
+    if (alone(step)) await this.#ensureHeld(step);
   }
   async #appear(step: Step) {
     const { element } = await this.#controls.resolve(step, true);
@@ -331,19 +312,14 @@ export class Guard {
     this.#entered ||= enters(step);
     return guarded ? plan : undefined;
   }
-  async #gate(step: Step, item: Control, node: ElementHandle<Element>, guarded?: Plan) {
+  async #gate(step: Step, item: Control, node: ElementHandle<Element>) {
     const address = await pinAddress(node, this.#app);
     const scope = item.anchor?.area ?? (await area(node));
     const checkLabel = await this.#controls.pinLabel(step, item);
-    const verify = async (action = step, name = guarded?.name) => {
+    const verify = async (action = step) => {
       await this.#options.check();
       await this.recheck?.(action);
       const checked = await this.#refs.validate([step]);
-      if (name !== undefined) {
-        this.#records.note(checked?.tree ?? (await this.#refs.read()));
-        this.#records.require(name);
-        await this.#checkIdentity(node, name);
-      }
       const current =
         item.cached || ref.test(step.target ?? "") ? item : await this.#controls.resolve(step, true);
       if (!(await same(current.element, node))) throw new UiError("Control changed. Take a fresh Snapshot.");
@@ -378,7 +354,7 @@ export class Guard {
   async dispatch(step: Step, item: Control, guarded?: Plan, journey?: JourneyStep[]) {
     const node = await item.element.elementHandle();
     try {
-      const { verify, address } = await this.#gate(step, item, node, guarded);
+      const { verify, address } = await this.#gate(step, item, node);
       if (journey) await this.#controls.record(journey, step, node, item.anchor);
       await this.#options.check();
       const value = step.value ?? "";
@@ -408,7 +384,7 @@ export class Guard {
         !this.#held && tabs(step) && (await node.evaluate((el) => el instanceof HTMLSelectElement));
       if (!select) {
         const confirm = await verify();
-        await this.#ensureHeld(step, guarded);
+        await this.#ensureHeld(step);
         return this.press(step, confirm);
       }
     }
@@ -448,10 +424,6 @@ export class Guard {
     else await fill(target, value, kind === "direct", () => this.send());
     confirm?.(value);
     if (this.#recipient === target) await this.edits.remember(target.node, value);
-  }
-  async #checkIdentity(node: ElementHandle, name: string) {
-    const raw = this.#records.refs.get(name);
-    if (!raw || !(await same(this.#refs.page.getByRef(raw), node))) throw new UiError(moved);
   }
   async #native(step: Step, target: Recipient) {
     const text = step.op === "fill",

@@ -71,9 +71,7 @@ test("mapper reports exact omitted counts for >=5-consumer shared deps and >10-c
   const { map, ledger } = makeGraph(files);
 
   const primaryImpact = lookupMap(map, ledger, { mode: "impact", target: "/primary" });
-  expect(primaryImpact).toContain(
-    "Gap: shared dependency SharedBadge has 6 consumers (5 Pages omitted; run impact SharedBadge).",
-  );
+  expect(primaryImpact).toContain("/peer4");
   expect(primaryImpact).toContain("/primary");
 
   const directBadge = lookupMap(map, ledger, { mode: "impact", target: "SharedBadge", top: 20 });
@@ -84,7 +82,7 @@ test("mapper reports exact omitted counts for >=5-consumer shared deps and >10-c
   expect(sharedStateOnly).toContain("/queue");
 
   const helperStop = lookupMap(map, ledger, { mode: "impact", target: "coreFmt" });
-  expect(helperStop).toContain("fmt has 12 callers (>10 cutoff). Run impact fmt");
+  expect(helperStop).toContain("affected Pages not shown (2)");
   const directHelper = lookupMap(map, ledger, { mode: "impact", target: "fmt", top: 20 });
   expect(directHelper).toContain("/h0");
   expect(directHelper).toContain("/h11");

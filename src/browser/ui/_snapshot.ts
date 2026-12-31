@@ -5,10 +5,18 @@ import { isPassive } from "../../core/report/index.ts";
 import { capLines, evidenceText, fence } from "../../core/sanitize.ts";
 import { routeHash } from "../_capture.ts";
 import type { Act, Snapshot, Step } from "../types.ts";
-import { changes } from "./_compact.ts";
 import { Documents } from "./_documents.ts";
 import { bounded } from "./_script.ts";
-import { controlFor, entered, identities, type Row, render, type Token, type Tree } from "./_tree.ts";
+import {
+  changes,
+  controlFor,
+  entered,
+  identities,
+  type Row,
+  render,
+  type Token,
+  type Tree,
+} from "./_tree.ts";
 import { type Config, StaleError, UiError } from "./_types.ts";
 export const ref = /^s\d+:(?:f\d+(?:e\d+)?|e\d+)$/;
 function address(frame: Frame) {

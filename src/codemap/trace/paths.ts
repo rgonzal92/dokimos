@@ -55,21 +55,14 @@ function parents({ ids, edges }: Upstream) {
   return found;
 }
 
-export function upstream(map: Lookup, starts: Node[], { narrow = false, only = 0, stop = true } = {}): Reach {
+export function upstream(map: Lookup, starts: Node[], { narrow = false, only = 0 } = {}): Reach {
   const found = map.upstream(
     starts.map((n) => n.id),
-    { narrow, stop },
+    { narrow },
   );
   const back = parents(found);
   const nodes = map.load(new Set(found.ids));
   const byId = new Map(nodes.map((n) => [n.id, n]));
-  for (const { id, callers } of found.stopped) {
-    const helper = byId.get(id);
-    if (helper)
-      map.gaps.add(
-        `${label(helper)} has ${callers} callers (>10 cutoff). Run impact ${label(helper)} to retrieve callers in bounded pages.`,
-      );
-  }
   const paths = new Map<number, Node[]>();
   const wanted = new Set([only, ...starts.map((n) => n.id)]);
   for (const { id, kind } of nodes) {
@@ -115,7 +108,7 @@ export function impact(map: Lookup, target: string) {
   const roots = targets(map, target);
   const reverse = upstream(map, roots);
   const hits = linkedPages(map, reverse);
-  const forward = walk(map, roots, 6);
+  const forward = walk(map, roots);
   if (target.startsWith("/") && !hits.length) {
     const saved = map.page(target);
     if (saved) {
@@ -174,24 +167,10 @@ function siblings(map: Lookup, hits: Hit[], forward: Reach) {
   );
   if (!leads.length) return [];
   const reverse = upstream(map, leads, { narrow: true });
-  const candidates = linkedPages(map, reverse).filter((hit) => hit.path.length <= 7);
+  const candidates = linkedPages(map, reverse);
   const names = new Set(hits.map((h) => h.id));
-  const byNode = Map.groupBy(
-    candidates.filter((h) => !names.has(h.id)),
-    (h) => h.path[0],
-  );
   for (const candidate of candidates) {
-    const first = candidate.path[0];
-    if (!first || names.has(candidate.id)) continue;
-    const omitted = byNode.get(first)?.length ?? 0;
-    if (omitted + 1 >= 5) {
-      map.gaps.add(
-        `shared dependency ${label(first)} has ${omitted + 1} consumers (${omitted} Pages omitted; run impact ${label(first)}).`,
-      );
-      continue;
-    }
-    const depth = forward.paths.get(first.id)?.length ?? 0;
-    if (depth + candidate.path.length > 8) continue;
+    if (names.has(candidate.id)) continue;
     hits.push({ ...candidate, shared: true, reason: `shared dependency candidate ${candidate.reason}` });
   }
   return [reverse];

@@ -361,7 +361,7 @@ test("discovery charges scoped retries, isolates plans and leaves ordinary looku
     expect(overBytes).not.toContain("Result withheld");
     lookup.mockReturnValueOnce({ text: "字".repeat(80000), failed: false });
     await query("bytes");
-    expect(JSON.stringify(await query("bytes"))).toContain("Discovery safety limit reached");
+    expect(JSON.stringify(await query("bytes"))).toContain("Notice: Discovery budget reached");
     lookup.mockImplementationOnce(() => {
       now += 60001;
       return { text: "Late", failed: false };
@@ -374,8 +374,8 @@ test("discovery charges scoped retries, isolates plans and leaves ordinary looku
       return { text: "VeryLate", failed: false };
     });
     await query("time");
-    expect(JSON.stringify(await query("time"))).toContain("Discovery safety limit reached");
-    expect(lookup).toHaveBeenCalledTimes(9);
+    expect(JSON.stringify(await query("time"))).toContain("Notice: Discovery budget reached");
+    expect(lookup).toHaveBeenCalledTimes(11);
   } finally {
     await server.close();
   }

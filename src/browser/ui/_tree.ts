@@ -125,3 +125,53 @@ export function entered(tree: Tree, raw: string, value: string) {
   else delete control.text;
   return identities(tree);
 }
+
+export function key(role: string, name: string) {
+  const label = name.trim().replace(/\s+/g, " ");
+  return label && `${role}:${label}`;
+}
+export function references(tree: Tree) {
+  const refs = new Map<string, string>(),
+    byRef = new Map<string, string>();
+  const queue = tree.slice();
+  for (const item of queue) {
+    if (typeof item === "string") continue;
+    if (item.children) queue.push(...item.children);
+    if (!item.ref || !item.name) continue;
+    const name = key(item.role, item.name);
+    byRef.set(item.ref, name);
+    refs.set(name, refs.has(name) ? "" : item.ref);
+  }
+  return { refs, byRef };
+}
+
+function control(row: Row) {
+  return (
+    !!row.token &&
+    /^(button|link|textbox|searchbox|checkbox|radio|switch|spinbutton|combobox|alert|status)$/.test(
+      row.token.role,
+    )
+  );
+}
+export function changes(previous: Row[], current: Row[]) {
+  if ([...previous, ...current].some((row) => /…|\[masked\]/.test(row.text))) return;
+  const before = new Map(previous.map((row) => [row.token?.raw, row.text]));
+  const now = new Set(current.map((row) => row.token?.raw));
+  const changed = current.filter((row) => row.token && before.get(row.token.raw) !== row.text);
+  const removed = previous.filter((row) => row.token && !now.has(row.token.raw));
+  if (!changed.every(control) || !removed.every(control)) return;
+  function context(
+    rows: Row[],
+    other: ReadonlySet<string | undefined> | ReadonlyMap<string | undefined, string>,
+  ) {
+    return rows
+      .filter((row) => !row.hint && (!control(row) || other.has(row.token?.raw)))
+      .map((row) => (control(row) ? row.token?.raw : row.text))
+      .join("\n");
+  }
+  if (context(previous, now) !== context(current, before)) return;
+  const gone = removed.map((row) => ({
+    text: `Removed: ${row.text.trimStart().slice((row.token?.raw.length ?? 0) + 1)}`,
+  }));
+  return [...gone, ...changed];
+}

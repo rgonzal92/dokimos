@@ -265,12 +265,13 @@ test("an unexpected subresource 401 is recorded without interrupting the applica
   expect(received).not.toContain("/");
 });
 
-test("a sign-in redirect back into the app expires the action without a second request", async () => {
+test("an in-app sign-in path signals navigation without expiring the session", async () => {
   routes.set("/login", (res) => res.writeHead(302, { location: "/home" }).end());
   monitor.advance("step 1");
   await page.goto(`${base}/login`);
-  await expect(monitor.check()).rejects.toThrow(/login.*step 1/);
-  expect(monitor.expired).toBe(true);
+  await monitor.check();
+  expect(monitor.expired).toBe(false);
+  expect(monitor.take().counts.sign_in_path).toBe(1);
   expect(received).not.toContain("/");
 });
 test("a direct 401 on navigation expires without verification", async () => {

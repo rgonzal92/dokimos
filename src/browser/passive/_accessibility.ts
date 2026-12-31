@@ -5,8 +5,8 @@ import type { CDPSession, Frame, Page } from "playwright-core";
 import * as v from "valibot";
 import {
   type AccessibilityCheck,
+  accessibilityRules,
   publicScanScope,
-  scannerVersion,
   scanScope,
   scanSummary,
 } from "../../core/accessibility.ts";
@@ -120,8 +120,10 @@ export async function accessibility(
 ): Promise<ScanResult> {
   const { region = "", frames = [] } = check;
   const scope = scanScope(check);
+  const extra =
+    check.required && !accessibilityRules.some((id) => id === check.required) ? [check.required] : [];
   const initial = page.url();
-  const lost = (gap: ScanResult["gap"]): ScanResult => ({ gap, scope, version: scannerVersion, rules: [] });
+  const lost = (gap: ScanResult["gap"]): ScanResult => ({ gap, scope, version: "unavailable", rules: [] });
   if (!publicScanScope(check)) return { ...lost("unavailable"), scope: "document" };
   return observe<ScanResult>(
     page,
@@ -135,7 +137,12 @@ export async function accessibility(
           return;
         }
         if (page.url() !== initial) return lost("changed state");
-        const result = await evaluate(cdp, context, `${scanner()}\n${scan}`, true);
+        const result = await evaluate(
+          cdp,
+          context,
+          `${scanner()}\n${scan.replace("EXTRA_RULES", JSON.stringify(extra))}`,
+          true,
+        );
         const early = v.safeParse(earlyGap, result.value);
         const report = early.success
           ? lost(early.output.gap)

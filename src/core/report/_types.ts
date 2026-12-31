@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { accessibilityRules, savedScan } from "../accessibility.ts";
+import { accessibilityRule, savedScan } from "../accessibility.ts";
 import { journeyStep } from "../journey.ts";
 import { stabilityResult } from "../stability.ts";
 
@@ -13,7 +13,7 @@ const num = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const positive = v.pipe(num, v.minValue(1)),
   zero = v.optional(num, 0);
 const marker = v.strictTuple([text, text]);
-const checks = v.picklist(accessibilityRules);
+const checks = accessibilityRule;
 const api = v.strictObject({
   method: v.picklist(["POST", "PATCH", "PUT", "DELETE"]),
   path: text,

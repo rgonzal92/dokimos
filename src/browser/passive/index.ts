@@ -358,7 +358,8 @@ export class Monitor {
       !state.traffic.quiet &&
       allowed(this.#cfg.app, response.url()) &&
       matchesExpectedHttp(this.#expectedHttp, status, response.url(), request.method());
-    this.#health.response(response, expected);
+    this.#health.response(response, expected, () => this.#events.add("sign_in_path"));
+
     if (!state) return;
     state.status = status;
     const owned = state.assigned;

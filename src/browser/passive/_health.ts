@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { CDPSession, Frame, Page, Request, Response } from "playwright-core";
-import { allowed, type loadConfig, signInUrl } from "../../core/config.ts";
+import { allowed, type loadConfig, signInUrl, signingIn } from "../../core/config.ts";
 import { bounded } from "../_timeout.ts";
 import { noise } from "./_background.ts";
 import { type ChildOptions, Children } from "./_children.ts";
@@ -24,7 +24,7 @@ function top(page: Page, response: Response) {
   }
 }
 function blocked(cfg: Config, url: string, baseOnly = true) {
-  return !allowed(cfg.app, url, baseOnly) || signInUrl(cfg.app, url);
+  return !allowed(cfg.app, url, baseOnly) || (baseOnly && signInUrl(cfg.app, url));
 }
 function unsafe(page: Page, cfg: Config, reply: Response, baseOnly: boolean) {
   if (!top(page, reply)) return false;
@@ -54,7 +54,7 @@ function watchVerification(page: Page, cfg: Config, stop: AbortController) {
   };
   const onResponse = (reply: Response) => {
     const req = reply.request();
-    if (allowed(cfg.app, reply.url()) && reply.status() === 401) expire();
+    if (top(page, reply) && allowed(cfg.app, reply.url()) && reply.status() === 401) expire();
     if (req.isNavigationRequest() && pending.has(req)) {
       if (blocked(cfg, reply.url()) || unsafe(page, cfg, reply, true)) expire();
       pending.set(req, reply);
@@ -209,22 +209,23 @@ export class Health {
     return `${event} during ${this.phase} at ${at} UTC`;
   }
   #navigate = (frame: Frame) => {
-    if (frame === this.#page.mainFrame() && signInUrl(this.#cfg.app, frame.url()))
+    if (frame === this.#page.mainFrame() && signingIn(this.#cfg.app, frame.url()))
       this.#login ||= this.#signal("login navigation");
   };
-  response(reply: Response, expected: boolean) {
+  response(reply: Response, expected: boolean, signal: () => void) {
     const { app } = this.#cfg;
     if (
       top(this.#page, reply) &&
-      (signInUrl(app, reply.url()) || unsafe(this.#page, this.#cfg, reply, false))
+      (signingIn(app, reply.url()) || unsafe(this.#page, this.#cfg, reply, false))
     )
       this.#login ||= this.#signal("login redirect");
     if (!expected && top(this.#page, reply) && allowed(app, reply.url()) && reply.status() === 401)
       this.#login ||= this.#signal("HTTP 401");
+    if (top(this.#page, reply) && allowed(app, reply.url()) && signInUrl(app, reply.url())) signal();
   }
   #require() {
     const page = this.#page;
-    if (signInUrl(this.#cfg.app, page.url())) this.#login ||= this.#signal("login page");
+    if (signingIn(this.#cfg.app, page.url())) this.#login ||= this.#signal("login page");
     if (this.#login)
       throw new HealthError(
         `Saved sign-in unverified. Check auth status --live. First signal: ${this.#login}. Never replay.`,

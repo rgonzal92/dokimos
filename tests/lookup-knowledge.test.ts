@@ -92,10 +92,8 @@ test("a shared component suggests related Pages without moving unrelated rules a
   expect(info.obligations.map((o: { text: string }) => o.text)).toEqual(["visitors required"]);
   run(4);
   const capped = lookupMap(map, ledger, { mode: "impact", target: "/shop" });
-  expect(capped).toContain(
-    "Gap: shared dependency Banner has 5 consumers (4 Pages omitted; run impact Banner).",
-  );
-  expect(capped).not.toContain("/other0");
+  expect(capped).toContain("/other0");
+  expect(capped).toContain("/other3");
   expect(lookupMap(map, ledger, { mode: "impact", target: "Banner" }).match(/^\/\S+/gm)).toHaveLength(5);
 });
 

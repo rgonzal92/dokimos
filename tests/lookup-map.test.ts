@@ -91,11 +91,11 @@ function sharedHelper() {
   db.close();
 }
 
-test("Impact stops at an intermediate helper with 11 callers and pages a direct match", () => {
+test("Impact pages through an intermediate helper with 11 callers", () => {
   sharedHelper();
   const blocked = lookupMap(map, ledger, { mode: "impact", target: "readAmount" });
-  expect(blocked).toContain("Gap: helper has 11 callers (>10 cutoff). Run impact helper");
-  expect(blocked).not.toContain("/orders");
+  expect(blocked).toContain("affected Pages not shown (1)");
+  expect(blocked).toContain("/orders");
   const query = { mode: "impact", target: "helper" } as const;
   const first = lookupMap(map, ledger, query);
   expect(first).toMatch(/^\/orders\/:id \(30-day File Changes 3\)/m);
