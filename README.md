@@ -39,8 +39,9 @@ records, imports them once into `.dokimos/ledger.db` and preserves the
 original files. Keep those files if setup stops. After correcting the
 reported problem, run setup again. Finish any open earlier runs before
 starting new browser work. If you configured sources, refresh the Source
-Map in `.dokimos/map.db` with `/dokimos:map`. The first write upgrades the map to format 3 and
-keeps the original as `.dokimos/map-v2.db` (or `map-v1.db` for format 1).
+Map in `.dokimos/map.db` with `/dokimos:map`. The first write upgrades the map to format 4 and
+backs up the original in `.dokimos/` as `map-v1.db`, `map-v2.db` or `map-v3.db`
+according to its original format.
 To go back, close all clients and restore the matching backup as `map.db`
 without the newer WAL and SHM files. Later map changes will be lost.
 

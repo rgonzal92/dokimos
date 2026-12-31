@@ -144,8 +144,8 @@ export function rememberLocations(
   const context = contextKey(live.account, live.role, live.context);
   if (!receipt.live_checked || receipt.error || receipt.image_gap || !receipt.counts || !clean) {
     db.prepare(
-      "UPDATE app_facts SET stale=1 WHERE file_hash=? AND route_scope=? AND source_ref LIKE 'browser:b.%'",
-    ).run(context, live.route);
+      "UPDATE app_facts SET stale=1 WHERE file_hash=? AND route_scope=? AND environment=? AND build=? AND source_ref LIKE 'browser:b.%'",
+    ).run(context, live.route, b.environment, b.revision);
     return;
   }
   const source_ref = `browser:${b.batch}`;

@@ -99,12 +99,14 @@ scope=["#scope","Staging"]
     error: null,
   });
   if (obs.kind !== "observation") throw Error();
-  rememberLocations(
-    db,
-    { ...live, frame_origin: "", prepare: null, flags: [], settings: [["#limit", "Private value"]] },
-    obs,
-    true,
-  );
+  const location = {
+    ...live,
+    frame_origin: "",
+    prepare: null,
+    flags: [],
+    settings: [["#limit", "Private value"] as [string, string]],
+  };
+  rememberLocations(db, location, obs, true);
   const read = (extra = {}) => queryFacts(db, { ...scope, ...extra }).facts;
   expect(read()).toMatchObject([
     { source_ref: `browser:${batch}`, summary: "Setting control limit was visible" },
@@ -114,6 +116,17 @@ scope=["#scope","Staging"]
   await runOp("fact", ["save", "--route", live.route, "--summary", "Operator note"], root);
   expect(queryFacts(db).facts.find((f) => f.summary === "Operator note")?.verified_ms).toBe(0);
   expect(read()).toHaveLength(1);
+  for (const change of [{ revision: "r2" }, { environment: "https://other.test" }]) {
+    rememberLocations(
+      db,
+      location,
+      { ...obs, began: { ...obs.began, binding: { ...obs.began.binding, ...change } } },
+      false,
+    );
+    expect(read()).toHaveLength(1);
+  }
+  rememberLocations(db, location, obs, false);
+  expect(read()).toHaveLength(0);
 });
 test("readbackCheck enforces GET/HEAD, approved hosts, no redirects, gzip-bomb abort at 64 KiB, and secret masking", async () => {
   const bomb = gzipSync(Buffer.alloc(256 * 1024, "A"));
@@ -170,8 +183,8 @@ test("readbackCheck enforces GET/HEAD, approved hosts, no redirects, gzip-bomb a
   expect(wrongCtx).toMatchObject({ ok: false, error: expect.stringMatching(/expected account or scope/) });
 });
 
-test("created_records tracks ownership and leaves a second user's concurrent modification intact on cleanup", () => {
-  const { db } = setupWorkspace('[app]\nbase_url="https://staging.example.test"\n');
+test("created_records tracks ownership and leaves a second user's concurrent modification intact on cleanup", async () => {
+  const { db, root } = setupWorkspace('[app]\nbase_url="https://staging.example.test"\n');
   recordCreated(db, {
     run_id: "run1",
     record_id: "tickets/9919",
@@ -231,6 +244,15 @@ test("created_records tracks ownership and leaves a second user's concurrent mod
     now: 3000,
   });
   expect(matched.cleaned).toBe(false);
+  const previous = process.exitCode;
+  try {
+    expect(await runOp("records", ["run1", "--cleanup", "tickets/9919", "--version", "v7"], root)).toContain(
+      "verified deletion receipt",
+    );
+    expect(process.exitCode).toBe(1);
+  } finally {
+    process.exitCode = previous;
+  }
   expect(isOwnedRecord(db, "run1", "tickets/9919")).toBeDefined();
   expect(
     markCleanedUp(db, {

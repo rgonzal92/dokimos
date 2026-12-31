@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { control } from "../src/browser/hosts/index.ts";
 import { loadConfig } from "../src/core/config.ts";
-import { personalStorage } from "../src/core/files.ts";
+import { personalStorage, trustWorkspace } from "../src/core/files.ts";
 import { browserPath } from "./browser-path.ts";
 import { profileId } from "./browser-profile.ts";
 import { stress } from "./mapper-refresh.ts";
@@ -89,9 +89,10 @@ function project(base: string, url: string, shared: boolean) {
   mkdirSync(join(root, ".dokimos"), { recursive: true, mode: 0o700 });
   writeFileSync(
     path,
-    `[app]\nbase_url="${url}"\n[browser]\nexecutable_path="${browserPath}"\nshared=${shared}\nheadless=${!shared}\n`,
+    `[policy]\nenvironment="isolated"\n[app]\nbase_url="${url}"\n[browser]\nexecutable_path="${browserPath}"\nshared=${shared}\nheadless=${!shared}\n`,
     { mode: 0o600 },
   );
+  trustWorkspace(root);
   mkdirSync(join(personalStorage(true), "profiles", profileId(loadConfig(path), root)), {
     recursive: true,
     mode: 0o700,

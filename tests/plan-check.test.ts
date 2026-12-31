@@ -25,14 +25,18 @@ function scenario(
   record: unknown = { obligations: [claim], cases: [entry] },
   inventory: unknown = { pages: [] },
   target = "QA-1",
+  trusted = false,
 ) {
-  const cwd = mkdtempSync(join(tmpdir(), "plan-check-"));
-  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const home = mkdtempSync(join(tmpdir(), "plan-check-"));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const cwd = join(home, "project");
+  mkdirSync(cwd);
   mkdirSync(join(cwd, ".dokimos"), { mode: 0o700 });
   const file = (path: string, text: string) => writeFileSync(join(cwd, path), text, { mode: 0o600 });
   file(
     ".dokimos/config.toml",
-    '[app]\nbase_url="https://app.test"\n[[repos]]\nid="ui"\nrole="frontend"\nroot="."\n[jira]\nproject_key="QA"\n',
+    '[app]\nbase_url="https://app.test"\n[[repos]]\nid="ui"\nrole="frontend"\nroot="."\n[jira]\nproject_key="QA"\n' +
+      (trusted ? 'trusted_criteria_site="https://jira.test"\ntrusted_criteria=["description"]\n' : ""),
   );
   const db = connectLedger(join(cwd, ".dokimos/ledger.db"));
   try {
@@ -50,8 +54,9 @@ function scenario(
   }
   function check(fields: unknown, replies?: unknown[]) {
     const result = discoveryCommand(cwd, ["plans", "check", "demo", "--no-sync"], {
-      issue: { fields },
+      issue: { fields, key: "QA-1", self: "https://jira.test/rest/api/3/issue/QA-1" },
       replies,
+      trusted,
     });
     if (result.status) throw Error(result.stderr);
     return result.stdout;
@@ -186,3 +191,21 @@ test.each([undefined, [{ outcome: "failed", text: "Gap: lookup failed" }]])(
     expect(report).toContain("Unchecked Cases: C1");
   },
 );
+
+test("verified Jira lines follow their field revision even with stale or incomplete comments", () => {
+  const text = "Allow five seats.";
+  const revision = hash("sha256", JSON.stringify([["description", text]])).slice(0, 16);
+  const source = `jira https://jira.test QA-1 description ${revision}`;
+  const { check } = scenario(
+    { obligations: [{ ...claim, text }], cases: [{ ...entry, expected: text, source }] },
+    {},
+    "QA-1",
+    true,
+  );
+  expect(
+    check({ description: "Allow ten seats.", comment: { comments: [{ body: text }], total: 1 } }),
+  ).toContain("Stale Cases (1): C1");
+  expect(check({ description: text, comment: { comments: [], total: 1 } })).toContain("Unchecked (0)");
+  expect(check({ description: `${text}\nMore` })).toContain("Changed: AC");
+  expect(check({ description: `${text}\n${text}` })).toContain("Unchecked: AC");
+});

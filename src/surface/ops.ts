@@ -36,13 +36,13 @@ function recordsOp(args: string[], workspace: string) {
   });
   const [run, ...extra] = positionals;
   if (!run || extra.length || !knownId(run))
-    throw new Error("Use records <run> [--cleanup <id> --version <v>].");
+    throw new Error("Use records <run>. Cleanup requires a verified browser deletion receipt.");
   const { db, close } = runLedger(workspace);
   try {
     if (v.cleanup) {
       const res = markCleanedUp(db, { run_id: run, record_id: v.cleanup, current_version: v.version });
-      if (!res.cleaned) process.exitCode = 1;
-      return res.cleaned ? `Marked ${v.cleanup} cleaned up.` : `Cleanup skipped: ${res.reason}`;
+      process.exitCode = 1;
+      return `Cleanup skipped: ${res.reason}`;
     }
     return JSON.stringify({ run, ...ownedRecords(db, run) });
   } finally {
