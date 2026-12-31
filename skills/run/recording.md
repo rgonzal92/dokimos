@@ -1,7 +1,8 @@
 # Record and evaluate a run
 
-Open one fresh private run with a `start` record before opening the browser. Use the saved selection
-where there is one. Otherwise record the command, expected results, affected
+If `plans start --run` already opened the run, use that run and its selection.
+Otherwise append one `start` record before opening the browser. Include
+the command, expected results, affected
 routes, cases, blockers and assumptions. Include blocked cases in the record.
 Use the configured ticket key or leave it empty for a user request.
 

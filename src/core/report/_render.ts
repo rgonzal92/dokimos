@@ -117,7 +117,7 @@ function observed(o: Observation) {
   ];
   if (b.stability) rows.push(...describeStability(o));
   rows.push(...describeComparison(o));
-  if (o.error) rows.push(fence(`Batch stopped (${o.error}). See skills/run/safety-and-recovery.md.`));
+  if (o.error) rows.push(fence(`Batch stopped (${o.error}). See skills/run/SKILL.md.`));
   if (o.covered === "frame") rows.push("A frame that could not be checked is covered in the screenshot.");
   if (o.covered === "proof") rows.push("The checked control is covered in the screenshot.");
   rows.push(...beside(o));

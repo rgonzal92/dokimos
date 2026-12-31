@@ -53,6 +53,8 @@ test("marketplace, runtime, tools and version agree about the installed plugin",
 });
 
 test("guide links resolve and no skill guide is orphaned", () => {
+  expect(Object.keys(guides).length).toBeLessThanOrEqual(14);
+  expect(Object.values(guides).join("").split("\n").length).toBeLessThanOrEqual(1100);
   const linked = new Set<string>();
   for (const [name, text] of Object.entries(guides)) {
     expect(text.trim(), name).not.toBe("");
