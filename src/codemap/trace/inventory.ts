@@ -14,11 +14,13 @@ export function variant(base: string, index: number) {
 function entry(fact: Fact) {
   const { owner, source, kind, text, meaning, subject, rule } = fact;
   const place = `${owner.repo}:${owner.path}#${owner.name}`.replace(/_L\d+_C\d+\b/g, "");
-  const form =
-    rule === undefined ? undefined : owner.item.control_rules.find(([a, b]) => a <= rule && rule < b)?.[4];
+  const control =
+    rule === undefined ? undefined : owner.item.control_rules.find(([a, b]) => a <= rule && rule < b);
+  const unit =
+    control && rule !== undefined && control[2].includes(rule - control[0]) ? "length" : control?.[3];
   const stable = subject ?? text.replace(/-?\d+(?:\.\d+)?|[<>]=?/g, "~");
-  const id = fingerprint(kind, place, stable, form);
-  const digest = fingerprint(meaning ?? text);
+  const id = fingerprint(kind, place, stable, control?.[4]);
+  const digest = unit ? fingerprint(meaning ?? text, unit) : fingerprint(meaning ?? text);
   return { kind, text, id, digest, source };
 }
 

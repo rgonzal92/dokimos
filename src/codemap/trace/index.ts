@@ -25,7 +25,7 @@ function words(text: string) {
 
 function search(map: Lookup, target: string) {
   const exact = targets(map, target);
-  if (exact.length) return exact;
+  if (exact.length) return { found: exact, unique: exact.length === 1 };
   const terms = words(target).filter((word) => word.length > 1);
   const token = terms.join("");
   const scored = map.search([...terms, token]).map((n) => {
@@ -33,7 +33,8 @@ function search(map: Lookup, target: string) {
     const score = name.filter((w) => terms.includes(w)).length * 2 + Number(name.join("") === token);
     return { n, score };
   });
-  return scored.sort((a, b) => b.score - a.score).map((row) => row.n);
+  scored.sort((a, b) => b.score - a.score);
+  return { found: scored.map((row) => row.n), unique: scored[0]?.score !== scored[1]?.score };
 }
 
 function related(map: Lookup, starts: Node[]) {
@@ -200,12 +201,12 @@ export function trace(map: Lookup, q: Question) {
   if (q.cite) return proof(map, q.cite, q.page ?? 1);
   if (q.setting) return setting(map, q.setting);
   if (q.mode === "trace") return route(map, target, q.focus, q.page ?? 1);
-  const found = search(map, target);
+  const { found, unique } = search(map, target);
   const focus = found[0];
   if (!focus) return ["No match in indexed vocabulary. Check a name or route."];
   const visible = choices(map, found, "matches", q.page ?? 1);
   if (!visible.length) return ["No candidates on this page."];
   const { notes, parents } = related(map, visible);
-  if (found.length > 1) return ["Choose a Page or definition.", ...notes, ...visible.map(key)];
-  return explain(map, found, [`Focus ${key(focus)}`, ...notes], parents);
+  if (!unique || visible[0] !== focus) return ["Choose a Page or definition.", ...notes, ...visible.map(key)];
+  return explain(map, [focus], [`Focus ${key(focus)}`, ...visible.slice(1).map(key), ...notes], parents);
 }
