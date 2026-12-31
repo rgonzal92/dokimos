@@ -46,6 +46,8 @@ export type Binding = Observed & {
   // The run journal must commit this claim before any action. A stopped attempt is consumed.
   claim: (operations: string[]) => boolean;
   captured?: (image: Capture) => void;
+  memoryFrame?: Awaited<ReturnType<View["memoryFrame"]>>;
+  frameKey?: string;
   claimed?: boolean;
   interrupted?: boolean;
   sessionMismatch?: boolean;
@@ -312,6 +314,17 @@ export class DispatchGuard {
     const frame = b.frame ? await this.#view.frame(b.frame) : body;
     await verifyOrigin(frame, live.frame_origin);
     await verifyComponent(frame, live, d, phase === "admit");
+    if (b.frame && phase !== "admit") {
+      const proof = await this.#view.memoryFrame(frame).catch(() => undefined);
+      if (phase === "dispatch") {
+        if (!("memoryFrame" in binding)) binding.memoryFrame = proof;
+        else if (binding.memoryFrame?.key !== proof?.key) binding.memoryFrame = undefined;
+      } else
+        binding.frameKey =
+          proof && binding.memoryFrame?.key === proof.key && binding.memoryFrame.current()
+            ? proof.key
+            : undefined;
+    }
     if (b.row) {
       ensure(live.identity && live.state);
       if (phase !== "after") await this.#view.validate(b.row);

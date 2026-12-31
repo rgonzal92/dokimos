@@ -5,8 +5,9 @@ import { InvalidApplicationRevision, loadConfig, workspaceConfig } from "../core
 import { MAX_ENTRY, MAX_RUN } from "../core/files.ts";
 import { emptyTicket, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
 import { runImage } from "../core/visual.ts";
-import { historicalMarkers } from "./_start-fields.ts";
+import { historicalMarkers, startFields } from "./_start-fields.ts";
 import { write } from "./db.ts";
+import { captureScope, rememberLocations } from "./learning.ts";
 import { applyObservation } from "./records.ts";
 import { bindImage, type Capture, fitsReceipt } from "./report-images.ts";
 
@@ -80,8 +81,6 @@ function configRevision(workspace: string) {
     return "";
   }
 }
-
-import { startFields } from "./_start-fields.ts";
 
 type Config = ReturnType<typeof loadConfig>;
 export function startRun(
@@ -231,6 +230,7 @@ function observation(began: Began, r: Result, extras: Record<string, unknown>, c
     diagnostics: extras.diagnostics,
     dropped: extras.dropped,
     raw_console: extras.raw_console,
+    frame_key: extras.frame_key,
     live_checked: extras.live_checked,
     generation: extras.generation,
     sample_id: extras.sample_id,
@@ -329,17 +329,19 @@ function reservation(
     const current = currentClaim();
     const { safety, interrupted, ...proof } = extras;
     const stop = safety ? "safety" : interrupted ? "execution" : undefined;
-    const reason = stop;
     const { journey, ...rest } = proof;
-    let item = observation(current, result, proof, reason);
+    let item = observation(current, result, proof, stop);
     if (journey && (Buffer.byteLength(JSON.stringify(journey)) > 8192 || !fitsReceipt(item)))
-      item = observation(current, result, rest, reason);
+      item = observation(current, result, rest, stop);
+    const { live } = decision;
+    if (live && fitsReceipt(item)) item.memory_scope = captureScope(workspace, live, item);
     const receipt = bindImage(workspace, run, item, result, capture, transition ? prior : undefined);
     write(db, () => {
       currentClaim();
       persist(db, run, safety ? [receipt, safetyFault(current)] : [receipt]);
-      if (decision.live && "diagnostics" in receipt) applyObservation(db, run, receipt, decision.live);
+      if (live && "diagnostics" in receipt) applyObservation(db, run, receipt, live);
     });
+    if (live && "diagnostics" in receipt) rememberLocations(db, live, receipt, s.events.length + 2);
     return item;
   }
   function refusal(r: Result, category: "safety" | "preflight" | "execution", ops: string[]) {

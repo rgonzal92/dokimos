@@ -7,7 +7,15 @@ import { reusableIntent } from "../_bounds.ts";
 import { MissingDatabase, verifiedSnapshot } from "../_open.ts";
 import { ledgerSchema, mapSchema } from "../_schema.ts";
 import { type factScope, queryFacts } from "../facts.ts";
-import { existingTests, mappedRoute, pageHints, pageMemories } from "../navigation.ts";
+import {
+  existingTests,
+  frameColumn,
+  hasBrowserScope,
+  mappedRoute,
+  navigationScope,
+  pageHints,
+  pageMemories,
+} from "../navigation.ts";
 import { findings } from "./lookup-ledger.ts";
 import { type CodeSymbol, EXTRACTION_REVISION, pageLimits, type Warning } from "./types.ts";
 
@@ -54,6 +62,9 @@ export type Upstream = { ids: number[]; edges: Edge[] };
 const traced = "e.kind NOT IN ('tentative','import','unresolved','alias')";
 const business = "e.kind IN ('render','store','operation','request','handles','inner','call','event')";
 
+function scopeFindings(db: Database, ledger: Database | undefined, context?: string) {
+  return context || hasBrowserScope(db) ? undefined : ledger;
+}
 class SavedMap {
   readonly #db: Database;
   readonly generation: string;
@@ -105,7 +116,7 @@ class SavedMap {
       this.#ledger && this.#scope
         ? (() => {
             try {
-              return queryFacts(this.#ledger, { route_scope: route, ...this.#scope, limit: 20 }).facts.map(
+              return queryFacts(this.#ledger, { route_scope: route, ...this.#scope, limit: 3 }).facts.map(
                 ({ fact_id, summary, role, build, source_ref }) => ({
                   id: fact_id,
                   summary,
@@ -127,7 +138,7 @@ class SavedMap {
       candidateTests,
       testCount,
       appFacts,
-      ...findings(this.#ledger, route),
+      ...findings(scopeFindings(this.#db, this.#ledger, this.#scope?.context), route),
     };
   }
 
@@ -169,6 +180,7 @@ class SavedMap {
 
   constructor(db: Database, maxNodes: number, ledger?: Database, scope?: ReturnType<typeof factScope>) {
     this.#scope = scope;
+    if (scope?.context || hasBrowserScope(db)) navigationScope(db, scope?.context ?? "", scope?.build ?? "");
     this.#db = db;
     this.generation = this.meta("generation");
     this.saved = Number(this.meta("saved_ms"));
@@ -219,7 +231,7 @@ class SavedMap {
     if (!route) return;
     return this.#db
       .prepare<[string], Page>(
-        "SELECT page_id id,route_pattern route,churn_30d churn,frame_chain frame FROM pages WHERE route_pattern=?",
+        `SELECT page_id id,route_pattern route,churn_30d churn,${frameColumn(this.#db)} frame FROM pages WHERE route_pattern=?`,
       )
       .get(route);
   }
@@ -288,7 +300,7 @@ class SavedMap {
   }
 
   pages(roots: Node[]) {
-    const sql = `SELECT page_id id,route_pattern route,churn_30d churn,frame_chain frame,node_id root
+    const sql = `SELECT page_id id,route_pattern route,churn_30d churn,${frameColumn(this.#db)} frame,node_id root
     FROM pages JOIN page_nodes USING(page_id) WHERE node_id IN (SELECT value FROM json_each(?)) LIMIT 8001`;
     const rows = this.#db
       .prepare<[string], Page & { root: number }>(sql)

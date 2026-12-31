@@ -4,6 +4,7 @@
     "src/browser/hosts/_owner.ts",
     "tests/**/*.test.ts",
     "tests/mapper-benchmark.ts",
+    "tests/memory-benchmark.ts",
     "tests/ticket-benchmark.ts",
     "tests/jira-benchmark.ts",
     "tests/plan-benchmark.ts",

@@ -322,6 +322,8 @@ const summary = v.record(text, num);
 const fingerprint = v.optional(v.pipe(text, v.regex(/^[a-f0-9]{64}$/)));
 const observation = v.strictObject({
   kind: v.literal("observation"),
+  frame_key: fingerprint,
+  memory_scope: fingerprint,
   ownership: v.optional(
     v.strictObject({
       record_id: text,

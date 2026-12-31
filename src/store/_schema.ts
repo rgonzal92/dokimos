@@ -13,8 +13,10 @@ const migrations = [
   ["004-visual.sql", "3ed493a96e7b4367b28bec7782779215152f937e79d4e7c9177ccf0f1aa0db3a"],
   ["005-records-facts.sql", "84b0dbb2fb32067bac11ac12a384e7836883414b1e579c5df49c2c5e5ede0321"],
   ["006-drop-write-only.sql", "7d1a631e0c8628f14059ee5ef47be3507072cbf132bab1f2d321dd11e4d11058"],
+  ["007-memory.sql", "0c7089a5394296cdaefe8a9876b176deba25beb29b1362e153ce957157da7294"],
 ] as const;
 
+export const ledgerVersion = migrations.length;
 function sqlFile(file: string, expected: string) {
   const sql = readFileSync(new URL(`../../src/store/${file}`, import.meta.url), "utf8");
   if (createHash("sha256").update(sql).digest("hex") !== expected)

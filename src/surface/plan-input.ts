@@ -67,7 +67,7 @@ export async function gather(
   o: Scope,
   { jira, run, read }: Discovery,
   plain = false,
-  { cfg, key, request: req = "" } = prepare(o),
+  { cfg, key, request: req = "", pages } = prepare(o),
 ) {
   const ticket = key
     ? readTicket(key, cfg.jira, o.paste, { run: jira, workspace: process.cwd() })
@@ -90,6 +90,7 @@ export async function gather(
     request: req,
     ticket,
     cfg,
+    pages,
     lookupFailed: true,
   });
   if (o.details) {
@@ -105,7 +106,7 @@ export async function gather(
   if (plain && !o.inventory) return displayOnly(() => plainContext(input, run));
   const jobs = inventoryJobs(input);
   const rows = jobs.length > 1 ? await readInventories(jobs, read) : serial(jobs, run);
-  return { ...lookup(input, rows, run), request: req };
+  return { ...lookup(input, rows, run), pages, request: req };
 }
 
 function inventoryJobs({ items, ticket }: Inputs) {

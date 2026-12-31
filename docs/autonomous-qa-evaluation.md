@@ -53,3 +53,25 @@ and the request. Removing four generated trials reduced seven entries to three
 and JSON size from 2,784 to 1,346 bytes. Focused checks for unsupported Findings,
 wrong-field persistence and omitted criteria passed on both sides. These checks
 do not establish equal defect detection by agents choosing their own cases.
+
+## Application Memory on repeated browser work
+
+Run `node tests/memory-benchmark.ts /path/to/installed-baseline --browser`
+with Node 24 and Chromium. Each trial launches the context CLI and exercises
+a fresh Playwright page. A teaching pass finds the delivery settings tab.
+The benchmark supplies a synthetic receipt to the reviewed learner. The
+script can use the resulting CLI hint only to reorder its tab search.
+
+Across 30 alternating trials per condition, baseline 16beec93 took a median
+548 ms. Version 0.2.78 took 548 ms with empty memory, 447 ms with the correct
+hint and 548 ms with a plausible outdated hint. The median paired saving
+with the correct hint was 18.3% (95% bootstrap interval 17.4–20.3%).
+All four conditions checked the prerequisite, waited for a nested dropdown
+and detected the stale display before refreshing. A simple heading check
+showed no clear gain. Both baseline and verified medians rounded to 318 ms.
+
+The correct tab was last in the default order. Trying it first saved three
+clicks and three snapshots. This measures the opportunity on a repeated
+search. The scripted result cannot predict an agent's search order, token
+cost, or accuracy. The separate recorded-browser tests exercise learning
+and recall inside frames across runs.

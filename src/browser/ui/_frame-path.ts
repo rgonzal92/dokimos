@@ -8,7 +8,7 @@ export async function ownerChain(locator: Locator) {
   }
 }
 
-export async function framePath(handle: ElementHandle) {
+export async function framePath(handle: ElementHandle, stable = false) {
   let frame = await handle.ownerFrame();
   const selectors: string[] = [];
   while (frame?.parentFrame()) {
@@ -16,16 +16,23 @@ export async function framePath(handle: ElementHandle) {
     const parent = frame.parentFrame();
     const node = await frame.frameElement();
     try {
-      const css = await node.evaluate((el) => {
+      const css = await node.evaluate((el, strict) => {
         if (!(el instanceof Element)) return "";
+        if (strict) {
+          for (const attr of ["data-testid", "id", "name"]) {
+            const value = el.getAttribute(attr);
+            if (value && /^[a-zA-Z][a-zA-Z_-]{0,63}$/.test(value)) return `[${attr}="${value}"]`;
+          }
+          return "";
+        }
         if (el.id) return `#${CSS.escape(el.id)}`;
         for (const key of ["data-testid", "name", "title"]) {
           const value = el.getAttribute(key);
           if (value) return `iframe[${key}=${CSS.escape(value)}]`;
         }
         return "iframe";
-      });
-      if (!parent || (await parent.locator(css).count()) !== 1) return null;
+      }, stable);
+      if (!css || !parent || (await parent.locator(css).count()) !== 1) return null;
       selectors.unshift(css);
     } finally {
       await node.dispose();

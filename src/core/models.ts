@@ -209,6 +209,7 @@ const stepResult = v.object({
   cache: list(v.tuple([int, text, text])),
   prior_activity: v.optional(text),
   snapshot: v.optional(text),
+  cached_observation: v.optional(text),
   check_failed: v.optional(v.boolean()),
   halted: v.optional(v.picklist(["unsent", "read", "cropped"])),
   batch: v.optional(text),

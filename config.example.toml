@@ -1,3 +1,5 @@
+# Optional local learning requires review of the updated workspace settings.
+# learn_observations = true
 # Keep this file in the local workspace. Never enter passwords or tokens here.
 # target_scope = "Acme East"  # Preferred visible scope only. Grants no permissions.
 

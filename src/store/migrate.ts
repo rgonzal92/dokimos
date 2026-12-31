@@ -142,7 +142,7 @@ export function migrate(workspace: string, checkpoint = () => {}) {
   if (!lstatSync(dir, { throwIfNoEntry: false })) return [];
   privateFolder(dir);
   if (!lstatSync(join(dir, "ledger.db"), { throwIfNoEntry: false }) && !hasOriginals(dir)) return [];
-  const { db, close } = runLedger(workspace);
+  const { db, close } = runLedger(workspace, true);
   try {
     upgrade(db, dir, checkpoint);
     return reports.sealedRuns(db);

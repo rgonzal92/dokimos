@@ -33,3 +33,9 @@ Require personal review before trust and renew it when settings change.
 
 Report readiness, build and remaining access needs. Follow
 `${CLAUDE_PLUGIN_ROOT}/skills/login/SKILL.md` for user sign-in.
+
+Local learning is optional. Explain that top-level `learn_observations = true`
+permits short local observations after verified browser checks. Review the
+exact settings with the user before workspace trust. This grants no application
+actions. Configure the application revision, account, role and all relevant
+tenant or organization markers for reliable reuse.

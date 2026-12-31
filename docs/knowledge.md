@@ -26,15 +26,22 @@ inspection. Its rolling time window does not invalidate a saved generation.
 
 ## Learned facts and findings
 
-Use `fact save` for unverified notes. These have a zero verification
-timestamp and never establish prerequisites. The private ledger records
-verified setting locations with browser batch references in `app_facts`.
-Discovery shows them only for a matching account, role, context,
-environment and application revision. A changed source generation or
-conflicting observation invalidates those locations. Use them as
-investigation leads. Requirements come from verified material or the user.
-Inspect active observations with `fact list` and use `fact invalidate ID`
-to retire one explicitly.
+Manual route notes stay unverified. Inspect them with `fact list --history`.
+The private ledger records verified setting locations with browser batch
+references in `app_facts`. Reviewed workspaces with learning enabled can
+also save a short observation from a clean recorded check.
+
+Use `fact list --route PATH` for page observations or `fact list --batch BATCH`
+for the exact scope of a recent check. Frame hints require the same ordered
+chain of uniquely identified, approved frames. Page queries omit them.
+The workspace, repository roots, environment, account, role, context and
+application revision must still match. A map rebuild alone preserves these
+observations. Recheck them against current evidence and requirements.
+
+To retire a contradicted observation, use
+`fact invalidate ID --batch NEW_BATCH --version SOURCE_REF` with a newer
+clean check in the same scope. See the [planning guide](../skills/run/planning.md)
+for learning permissions and separate recovery hints.
 
 Findings link a reported failure to its original evidence and scope. Use the
 saved finding ID to verify a correction on a newer deployment. A matching

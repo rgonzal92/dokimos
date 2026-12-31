@@ -238,6 +238,7 @@ const settings = v.pipe(
     browser: v.optional(browser, () => ({})),
     jira: v.optional(jira, () => ({})),
     gitlab: v.optional(gitlab, () => ({})),
+    learn_observations: v.optional(v.boolean(), false),
     repos: v.optional(v.array(repo), () => []),
     policy: v.optional(policy, () => ({})),
     start_check: v.nullish(startCheck, null),
@@ -345,10 +346,11 @@ function validateApp(app: App) {
 
 const revisionHint = "Set app.revision to a known, non-sensitive application revision ID";
 export function trustedEnvironment(workspace: string, cfg: WorkspaceConfig) {
-  if (!cfg.policy.environment) return;
+  if (cfg.policy.environment && reviewedConfig(workspace, cfg)) return cfg.policy.environment;
+}
+export function reviewedConfig(workspace: string, cfg: WorkspaceConfig) {
   const raw = readRegular(join(workspace, ".dokimos/config.toml"), { limit: 1048576, private: false });
-  if (isWorkspaceTrusted(workspace, raw.toString("utf8")) && isDeepStrictEqual(cfg, decode(raw, false)))
-    return cfg.policy.environment;
+  return isWorkspaceTrusted(workspace, raw.toString("utf8")) && isDeepStrictEqual(cfg, decode(raw, false));
 }
 
 export function signingIn(app: App, value: string) {

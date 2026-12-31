@@ -19,3 +19,10 @@ Describe observed symptoms, evidence, impact, likely causes, uncertainty
 and the smallest useful fix and regression check. Omit identifying data,
 private URLs, values and screenshots. Recommend local debrief-check
 validation before sharing.
+
+Learn locally, improve globally. Separate temporary state, useful local
+observations, stale hints, workarounds, mapping gaps and application defects.
+Allow several causes or an unknown cause. Keep local lessons out of the
+shared draft. Recommend a plugin change only with evidence of a reusable
+limitation, correctness or safety issue, or measurable saving. Leave local
+updates to the authorized QA workflow.

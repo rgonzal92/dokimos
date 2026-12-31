@@ -27,7 +27,15 @@ function safe(sub: string, rest: string[]) {
     return rest[0] === "status" && (rest.length === 1 || (rest.length === 2 && rest[1] === "--live"));
   if (sub === "map") return rest[0] === "sync" || rest[0] === "unresolved";
   if (sub === "records") return rest.length === 1 && !rest[0]?.startsWith("-");
-  if (sub === "fact") return rest[0] === "list";
+  if (sub === "fact")
+    return (
+      (rest[0] === "list" && !rest.some((arg) => arg.startsWith("--history"))) ||
+      ((rest.length === 5 || (rest.length === 7 && rest[5] === "--after")) &&
+        rest[0] === "save" &&
+        rest[1] === "--batch" &&
+        rest[3] === "--summary") ||
+      (rest.length === 6 && rest[0] === "invalidate" && rest[2] === "--batch" && rest[4] === "--version")
+    );
   return allowed.has(sub);
 }
 

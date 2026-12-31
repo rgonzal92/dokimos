@@ -72,7 +72,7 @@ function packet({ pages, general, gaps }: Dossier) {
     section("Rules and Prerequisites", [...access, ...general.map(factText)], 5900),
     section("Cached Locators (effects unknown)", controls, 1300),
     ...(cachedFacts.length
-      ? [section("Cached Application Facts (observations only)", cachedFacts, 1600)]
+      ? [section("Cached Application Facts (observations only)", [...new Set(cachedFacts)].slice(0, 3), 600)]
       : []),
     section("Known Open Findings", findings, 1400),
     section("Gaps", gaps, 2500),
