@@ -298,7 +298,6 @@ export const routes = [{path:"/one",component: Order},{path:"${other}",component
     JSON.stringify({
       cases: [check],
       obligations: [{ id: "A", text: expected, origin: "jira" }],
-      rest: [{ disposition: "uncovered", reason: "Later" }],
       final: true,
     }),
   );

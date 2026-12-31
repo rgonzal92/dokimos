@@ -37,7 +37,7 @@ const supplied: Record<string, string> = {
   start: "started_ms scoped versions unrecorded configured_revision jira plan_link",
   batch: "batch build turn checks environment components grants revision_unconfigured",
   decision: "offset",
-  assessment: "require_same_record",
+  assessment: "",
   deployment: "environment build since at unrecorded",
   "refresh-jira": "jira",
   fault: "",

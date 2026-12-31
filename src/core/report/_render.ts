@@ -1,8 +1,7 @@
-import { pageRoute } from "../endpoints.ts";
+import { declaredPageRoute, pageRoute } from "../endpoints.ts";
 import { MAX_RUN } from "../files.ts";
 import { fence, fenceJson } from "../sanitize.ts";
 import { exceeded } from "../stability.ts";
-import { huntPage } from "./_hunt.ts";
 import { renderJiraComment } from "./_jira-comment.ts";
 import type { Evaluation } from "./_outcomes.ts";
 import { activity, sessionActivity } from "./_state.ts";
@@ -18,6 +17,11 @@ import {
   type ReportSummary,
 } from "./_summary.ts";
 import type { Entry, Observation, Session } from "./_types.ts";
+
+function huntPage(page: string) {
+  const [, qualifier = "", route] = /^([^:/]+:)?(\/(?!\/).*)$/s.exec(page) ?? [];
+  return route ? qualifier + declaredPageRoute(route) : page;
+}
 
 function coverage({ results, s: { start } }: Evaluation) {
   const page = start.command === "bug-hunt" ? huntPage : pageRoute;
@@ -113,7 +117,7 @@ function observed(o: Observation) {
   ];
   if (b.stability) rows.push(...describeStability(o));
   rows.push(...describeComparison(o));
-  if (o.error) rows.push(fence(`Batch stopped (${o.error}). See skills/run/recovery.md.`));
+  if (o.error) rows.push(fence(`Batch stopped (${o.error}). See skills/run/safety-and-recovery.md.`));
   if (o.covered === "frame") rows.push("A frame that could not be checked is covered in the screenshot.");
   if (o.covered === "proof") rows.push("The checked control is covered in the screenshot.");
   rows.push(...beside(o));

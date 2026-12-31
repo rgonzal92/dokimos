@@ -52,24 +52,6 @@ export function blocked(c: Planned) {
   if (c.accessibility && !accessibility) return "Unsupported accessibility scope.";
   return "";
 }
-function confirmed(item: Edits["cases"][number], known?: Planned) {
-  const planned = item.status === "PLANNED";
-  if (!known) return planned;
-  const sameRule = known.expected === item.expected && known.source === item.source;
-  insist(
-    item.intent === "UNCONFIRMED" || known.intent === item.intent,
-    "Save a changed intent as UNCONFIRMED and use plans confirm.",
-  );
-  if (planned)
-    insist(
-      known.status === "PLANNED" && known.intent_basis === item.intent_basis,
-      "Save a changed case as UNCONFIRMED and use plans confirm.",
-    );
-  return (
-    planned ||
-    (item.status === "UNCONFIRMED" && sameRule && known.rule_confirmed && item.intent === "UNCONFIRMED")
-  );
-}
 function checkCaseLinks(item: Edits["cases"][number], rows: Map<string, Item>) {
   insist(
     item.obligation_ids.every((id) => rows.has(id)),
@@ -123,6 +105,15 @@ function requirementLinks(item: Edits["cases"][number], rows: Map<string, Item>,
     )
     .map((row) => row.id);
 }
+function keepsAnswer(item: Edits["cases"][number], intent: string, known?: Planned) {
+  return (
+    item.status === "UNCONFIRMED" &&
+    intent === "UNCONFIRMED" &&
+    !!known?.rule_confirmed &&
+    known.expected === item.expected &&
+    known.source === item.source
+  );
+}
 function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>, opts?: SaveOptions) {
   const frameRoutes = opts?.frameRoutes ?? [];
   const cases = new Map(plan.cases.map((c) => [c.id, c]));
@@ -134,20 +125,18 @@ function linkCases(plan: Plan, changes: Edits, rows: Map<string, Item>, opts?: S
     checkCaseLinks(item, rows);
     const pages = normalizePages(item.pages, frameRoutes, opts?.warnings);
     const known = cases.get(item.id);
-    if (known && item.intent === known.intent && !item.intent_basis) item.intent_basis = known.intent_basis;
-    if (plan.default_goal && !item.intent_basis) {
-      insist(
-        item.intent === plan.default_goal[0] || item.intent === "UNCONFIRMED",
-        "Give the reason for a different intent.",
-      );
-      item.intent_basis = plan.default_goal[1];
+    const intent = item.intent ?? known?.intent ?? plan.default_goal?.[0] ?? "CHECK BEHAVIOR";
+    if (!item.intent_basis) {
+      if (known && intent === known.intent) item.intent_basis = known.intent_basis;
+      else if (intent === plan.default_goal?.[0]) item.intent_basis = plan.default_goal[1];
     }
     const c = {
       ...item,
+      intent,
       pages,
       obligation_ids: requirementLinks(item, rows, pages),
       required: (item.required ?? known?.required) || undefined,
-      rule_confirmed: confirmed(item, known),
+      rule_confirmed: item.status === "PLANNED" || keepsAnswer(item, intent, known),
       requested:
         item.status === "UNCONFIRMED" && !!known && (known.requested || known.status !== "UNCONFIRMED"),
       after_runs: plan.run_ids.length,
@@ -224,35 +213,6 @@ function casesByObligation(cases: Planned[]) {
     }
   return links;
 }
-function applyRest(rows: Item[], rest: Edits["rest"], links: Map<string, Planned[]>, prior?: Set<string>) {
-  if (!rest.length) return;
-  const swept = new Map<string, Pick<Item, "disposition" | "reason">>();
-  for (const row of rows) {
-    if (row.disposition !== "unknown" || row.origin !== "map") continue;
-    const sweep = rest.find(
-      (s) =>
-        (!s.kinds.length || s.kinds.includes(row.kind ?? "")) &&
-        (!s.pages.length || [row.page, ...row.also].some((p) => s.pages.includes(p))),
-    );
-    if (!sweep) continue;
-    const decision = { disposition: sweep.disposition, reason: sweep.reason };
-    Object.assign(row, decision);
-    if (!row.parent && sweep.disposition !== "needs_confirmation") swept.set(row.id, decision);
-  }
-  for (const row of rows) {
-    const decision = swept.get(row.parent);
-    if (
-      decision &&
-      row.origin === "map" &&
-      row.disposition === "needs_confirmation" &&
-      !row.reason &&
-      !links.has(row.id) &&
-      !prior?.has(row.id)
-    )
-      Object.assign(row, decision);
-  }
-}
-
 function defaultUncovered(rows: Item[]) {
   for (const row of rows) {
     if (row.disposition !== "unknown") continue;
@@ -279,7 +239,6 @@ function settle(plan: Plan, changes: Edits, proof?: Proof, prior?: Set<string>) 
     else if (proof && (d || plan.final)) verify(row, proof);
     decisions.delete(row.id);
   }
-  applyRest(plan.obligations, changes.rest, links, prior);
   if (plan.final) defaultUncovered(plan.obligations);
   insist(!decisions.size, "Unknown obligation ID in dispositions.ids.");
 }
@@ -290,7 +249,7 @@ export function update(
   merges?: Merges,
   opts?: SaveOptions,
 ) {
-  const changes = clean(edit, input),
+  const changes = clean(edit, Array.isArray(input) ? { cases: input, final: true } : input),
     plan = structuredClone(original),
     frameRoutes = opts?.frameRoutes ?? [];
   const rows = new Map(plan.obligations.map((o) => [o.id, o]));
@@ -317,6 +276,10 @@ export function update(
   }
   plan.obligations = [...rows.values()];
   plan.cases = merge(linkCases(plan, changes, rows, opts), merges);
+  if (Array.isArray(input)) {
+    const linked = new Set(plan.cases.flatMap((c) => c.obligation_ids));
+    plan.obligations = plan.obligations.filter((o) => o.origin !== "map" || linked.has(o.id));
+  }
   plan.gaps.push(...changes.gaps);
   plan.notes = [...new Set([...plan.notes, ...changes.notes])];
   plan.final = changes.final;

@@ -37,8 +37,8 @@ export function inputs(data: unknown) {
   const { batch, items } = parse(checks, data),
     e = request({ ...batch, kind: "batch" })[0];
   requireAdmission(
-    e?.kind === "batch" && !batch.kind && !e.visit && items.length >= 2 && items.length <= 3,
-    "Group two or three independent checks.",
+    e?.kind === "batch" && !batch.kind && !e.visit && items.length >= 2 && items.length <= 20,
+    "Group 2 to 20 independent checks.",
   );
   e.checks = items.map(({ target, value, expected, ...item }) => {
     requireAdmission(target && value, "Bind a complete independent check.");
@@ -70,7 +70,7 @@ function eligible(d: Decision, b: Batch) {
     first.attempt === d.attempt &&
     first.expected === d.expected &&
     d.rule === "Current" &&
-    d.source === "User this run" &&
+    !!d.source.trim() &&
     !d.general &&
     !d.confirmed_intent &&
     !d.intermittent &&

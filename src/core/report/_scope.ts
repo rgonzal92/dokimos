@@ -2,7 +2,6 @@ import { publicScanScope } from "../accessibility.ts";
 import { publicApi } from "../endpoints.ts";
 import { MAX_ENTRY } from "../files.ts";
 import { mask } from "../sanitize.ts";
-import { HUNT_PAGE_LIMIT, huntPage } from "./_hunt.ts";
 import { ensure, parseStart, type Start } from "./_types.ts";
 export function batchRun(value: string) {
   return /^b\.[a-f0-9]{12}\.(.*)$/s.exec(value)?.[1];
@@ -84,21 +83,6 @@ export function compactCases(cases: Start["cases"]) {
     dependencies: c.dependencies.length ? c.dependencies : undefined,
     fix_components: c.fix_components.length ? c.fix_components : undefined,
   }));
-}
-export function checkHuntScope(start: Start) {
-  if (start.command !== "bug-hunt") return;
-  const selected = new Set(start.selected);
-  const pages = new Set<string>();
-  for (const c of start.cases) {
-    if (!selected.has(c.id)) continue;
-    for (const page of c.pages) {
-      pages.add(huntPage(page));
-      ensure(
-        pages.size <= HUNT_PAGE_LIMIT,
-        `Select at most ${HUNT_PAGE_LIMIT} distinct Pages for a hunt. Record omitted work as Gaps.`,
-      );
-    }
-  }
 }
 export function validateStart(data: unknown) {
   const start = parseStart(data);

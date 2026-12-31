@@ -324,7 +324,7 @@ test.each([
     });
     expect(evidence(seedWith([]))).toMatchObject({
       summary: "Check /orders",
-      goal: `${goal} · Inferred from Jira Bug (${status})`,
+      goal: `${goal} · No explicit goal`,
     });
   },
 );
@@ -332,6 +332,6 @@ test("free text keeps the first line as summary without inferring metadata from 
   writeFileSync(file("copy"), "Key: QA-1\nType: Bug\nStatus: Open\nCheck /orders");
   expect(evidence(seedWith([]))).toMatchObject({
     summary: "Key: QA-1",
-    goal: "CHECK BEHAVIOR · Inferred from Jira unknown type (unknown status)",
+    goal: "CHECK BEHAVIOR · No explicit goal",
   });
 });

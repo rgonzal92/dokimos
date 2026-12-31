@@ -3,7 +3,6 @@ import { canonicalPageRoute } from "../core/endpoints.ts";
 import type { Plan } from "../core/plan/index.ts";
 import type { Runner as Jira } from "../core/remote.ts";
 import { capLines, evidenceText, fence, fenceJson, mask, printable, shown } from "../core/sanitize.ts";
-import { fetchVersions } from "../gitlab/client.ts";
 import { readTicket, type Ticket, ticketKey } from "../jira/client.ts";
 import type { Runner, readAsync } from "../store/read-process.ts";
 import { targets } from "./_targets.ts";
@@ -255,16 +254,10 @@ export function intent(
     return ["CHECK BEHAVIOR", "user request, no ticket"];
   }
   if (!goal) return;
-  const { key, ticket, cfg } = found;
+  const { key, ticket } = found;
   requireOption(key && ticket, "Use a ticket or --request with --goal.");
   if (goal !== "auto") {
     return [goal, "User command"];
   }
-  const basis = `Inferred from Jira ${ticket.issuetype || "unknown type"} (${ticket.status || "unknown status"})`;
-  if (!/^(bug|defect)$/i.test(ticket.issuetype)) return ["CHECK BEHAVIOR", basis];
-  const tracked = cfg.gitlab.components.length > 0;
-  const deployed = tracked && fetchVersions(cfg).components.some((c) => c.links.includes(key));
-  if (ticket.resolution || deployed)
-    return [tracked || cfg.app.revision ? "VERIFY FIX" : "CHECK BEHAVIOR", basis];
-  return ["CHECK BEHAVIOR", basis];
+  return ["CHECK BEHAVIOR", "No explicit goal"];
 }

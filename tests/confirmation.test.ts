@@ -39,9 +39,9 @@ test("a source alone cannot confirm a known goal's suggestion", () => {
   const known = confirm(suggestion(), [goal]);
   expect(() => confirm(known, [{ id: "A", source: "User" }])).toThrow();
 });
-test("replacing a suggestion cannot bypass confirmation", () => {
+test("a complete edit can resolve a suggestion in one save", () => {
   const change = { ...idea, status: "PLANNED", intent: goal.intent };
-  expect(() => update(suggestion(), { cases: [change] })).toThrow();
+  expect(update(suggestion(), [change]).cases[0]?.status).toBe("PLANNED");
 });
 
 test.each([false, true])("old shared attributions need a rule answer, final=%s", (final) => {
@@ -96,10 +96,10 @@ test.each([false, true])("old shared attributions need a rule answer, final=%s",
   }
 });
 
-test("changing an answered goal cannot keep it confirmed through replacement", () => {
+test("a goal can be revised directly or left open for confirmation", () => {
   const ready = confirm(suggestion(), [{ ...goal, ...rule }]);
   const revised = { ...idea, source: rule.source, intent: "REPRODUCE" };
-  expect(() => update(ready, { cases: [revised] })).toThrow(/intent/i);
+  expect(update(ready, { cases: [revised] }).cases[0]?.intent).toBe("REPRODUCE");
   const pending = update(ready, { cases: [{ ...revised, intent: "UNCONFIRMED" }], final: true });
   expect(select(pending).questions).toEqual(["Confirm the intent for A"]);
 });

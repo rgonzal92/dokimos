@@ -57,7 +57,6 @@ const obligation = v.strictObject({
   digest: blank,
   also: list,
   parent: blank,
-  kept_for_confirmation: v.optional(v.boolean()),
   manual_partial: v.optional(v.literal(true)),
 });
 const fields = {
@@ -225,20 +224,19 @@ export const edit = v.strictObject({
     v.array(v.strictObject({ ...claim, origin: v.picklist(["jira", "ai", "user"]) })),
     () => [],
   ),
-  cases: v.optional(v.array(v.strictObject(fields)), () => []),
-  dispositions: v.optional(
-    v.array(v.strictObject({ ...ruling, ids: v.pipe(items, v.minLength(1)) })),
-    () => [],
-  ),
-  rest: v.optional(
+  cases: v.optional(
     v.array(
       v.strictObject({
-        disposition: v.picklist(["uncovered", "deferred", "blocked", "needs_confirmation"]),
-        reason: required,
-        kinds: list,
-        pages: list,
+        ...fields,
+        status: v.optional(fields.status, "PLANNED"),
+        priority: v.optional(fields.priority, "P1"),
+        intent: v.optional(intent),
       }),
     ),
+    () => [],
+  ),
+  dispositions: v.optional(
+    v.array(v.strictObject({ ...ruling, ids: v.pipe(items, v.minLength(1)) })),
     () => [],
   ),
   gaps: v.optional(v.array(gap), () => []),
@@ -264,7 +262,7 @@ export type Citation = v.InferOutput<typeof citation>;
 export type Proof = (c: Citation) => boolean;
 export function insist(
   value: unknown,
-  msg = "Review the plan fields and IDs in skills/run/ledger.md.",
+  msg = "Review the plan fields and IDs in skills/run/planning.md.",
 ): asserts value {
   if (!value) throw new Error(msg);
 }
@@ -290,7 +288,7 @@ function issueHint(issue: v.BaseIssue<unknown>) {
           ? `expected ${issue.expected}`
           : "invalid value";
   const target = where ? `Invalid field ${where}` : "Invalid plan record";
-  return `${target}: ${reason}. Review the plan fields and IDs in skills/run/ledger.md.`;
+  return `${target}: ${reason}. Review the plan fields and IDs in skills/run/planning.md.`;
 }
 export function clean<T extends v.GenericSchema>(model: T, value: unknown): v.InferOutput<T> {
   const parsed = v.safeParse(model, value);
