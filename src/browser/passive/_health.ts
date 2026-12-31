@@ -153,6 +153,7 @@ export async function verifyPage(page: Page, cfg: Config, clock = time): Promise
 }
 
 export class Health {
+  static readonly idle: string = "idle, no action started";
   readonly #page: Page;
   readonly #cfg: Config;
   readonly #now: () => number;
@@ -160,7 +161,7 @@ export class Health {
   readonly children: Children;
   #login = "";
   #tabs?: Page[];
-  phase = "idle, no action started";
+  phase = Health.idle;
   #stopped: boolean;
   constructor(page: Page, cfg: Config, now: () => number, options: ChildOptions) {
     this.#page = page;
@@ -217,7 +218,7 @@ export class Health {
     if (
       top(this.#page, reply) &&
       (signingIn(app, reply.url()) ||
-        (reply.request().redirectedFrom() && signInUrl(app, reply.url())) ||
+        ((this.phase === Health.idle || reply.request().redirectedFrom()) && signInUrl(app, reply.url())) ||
         unsafe(this.#page, this.#cfg, reply, false))
     )
       this.#login ||= this.#signal("login redirect");

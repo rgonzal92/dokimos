@@ -242,7 +242,7 @@ export class Monitor {
     this.#run = "";
     this.#required = false;
     this.#sentRequest = false;
-    this.#health.phase = "idle, no action started";
+    this.#health.phase = Health.idle;
     const tabs = this.#health.children.take();
     return { counts, errors, details, dropped, raw, dialogs, tabs };
   }
