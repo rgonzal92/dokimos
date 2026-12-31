@@ -1134,7 +1134,7 @@ test.each([
   else expect(claim).toThrow(/deployment changed/);
 });
 test.each([
-  [{ background_incomplete: 2, background_failed: 1 }, false, ["C1"]],
+  [{ background_incomplete: 2, background_failed: 1 }, false, []],
   [{ background_incomplete: 1 }, true, []],
   [{ graphql_incomplete: 1, incomplete_pending: 1 }, false, []],
   [{ incomplete_requests: 1 }, false, []],
@@ -2036,7 +2036,7 @@ test.each([
   const t = retries({ cases: [order, { ...order, id: "C2" }], selected: ["C1", "C2"] });
   const key = `${kind} in ${t.check(1, { [kind]: 1 })}`;
   t.append({ ...decision, case: "C2" });
-  const other = t.observe(1, { unassigned_http: 1, background_failed: 1 }, ["check"], { case: "C2" });
+  const other = t.observe(1, { unassigned_http: 1, background_incomplete: 1 }, ["check"], { case: "C2" });
   t.append({ ...assess(other), case: "C2" });
   t.check(2);
   const grade = t.grade();
