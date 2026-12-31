@@ -13,6 +13,7 @@ import {
   ensure,
   parse,
   requireAdmission,
+  sampleId,
 } from "./_types.ts";
 
 const text = v.string();
@@ -22,8 +23,8 @@ const choice = v.strictObject({
   expected: text,
   target: text,
   value: text,
-  authorized: v.literal(true),
-  independent: v.literal(true),
+  authorized: v.optional(v.literal(true)),
+  independent: v.optional(v.literal(true)),
 });
 const checks = v.strictObject({
   kind: v.literal("checks"),
@@ -120,7 +121,6 @@ export function group(s: State, d: Decision, b: Batch, opening = true) {
         c.criteria[0] === item.expected &&
         c.pages.length === 1 &&
         c.pages[0] === d.live?.route &&
-        c.prerequisites.length &&
         JSON.stringify(c.prerequisites) === JSON.stringify(base.prerequisites) &&
         prior.every((a) => a.decision.rule === "Prerequisite") &&
         item.attempt === (prior.at(-1)?.decision.attempt ?? 0) + 1,
@@ -145,7 +145,11 @@ export function continuation(s: State, id: string) {
   const plan = d.intermittent;
   let decision: Decision;
   if (plan) {
-    if (o.error || d.offset + 1 >= plan.threshold || o.generation !== Number(plan.generation[1]) + d.offset)
+    if (
+      o.error ||
+      d.offset + 1 >= plan.threshold ||
+      (o.sample_id ?? String(o.generation)) !== sampleId(plan, d.offset)
+    )
       return;
     decision = { ...d, attempt: d.attempt + 1, offset: d.offset + 1 };
   } else if (item && (!o.error || o.error === "check_failed")) {

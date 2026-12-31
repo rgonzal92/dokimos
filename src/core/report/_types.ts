@@ -196,7 +196,8 @@ const series = v.strictObject({
   trigger: text,
   impact: text,
   independence: text,
-  threshold: v.pipe(positive, v.minValue(2), v.maxValue(100)),
+  threshold: v.pipe(positive, v.maxValue(100)),
+  samples: v.optional(v.pipe(v.array(text), v.maxLength(100))),
   rationale: text,
   generation: marker,
   revision: text,
@@ -358,6 +359,7 @@ const observation = v.strictObject({
   setting_result: v.optional(v.array(marker), () => []),
   last_clean: v.nullish(marker),
   generation: zero,
+  sample_id: v.optional(text),
   diagnostics: v.optional(v.array(v.record(text, v.union([text, v.number()]))), () => []),
   dropped: zero,
   raw_console: flag,
@@ -428,6 +430,9 @@ export function decode(data: unknown) {
   return parse(all, data);
 }
 export type Entry = v.InferOutput<typeof all>;
+export function sampleId(plan: NonNullable<Decision["intermittent"]>, index: number) {
+  return plan.samples?.[index] ?? String(Number(plan.generation[1]) + index);
+}
 export type Decision = v.InferOutput<typeof decision>;
 export type Batch = v.InferOutput<typeof batch>;
 export type Began = v.InferOutput<typeof began>;

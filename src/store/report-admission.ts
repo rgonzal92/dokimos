@@ -233,7 +233,7 @@ export function supply(run: string, s: State, e: Entry, o: Options, continuing =
       rule: (d) => !d.general,
     });
   if (e.kind === "batch") dependent(s, exact(s, e).decision);
-  admit(s, e, o.read);
+  admit(s, e);
   if (e.kind === "batch") {
     identifier(e.revision);
     const d = exact(s, e).decision;

@@ -7,6 +7,7 @@ import { confirmedExpectation, hasEvidence, passiveBatch, suggestionRevision } f
 import { isIdentifier } from "./_scope.ts";
 import { type Attempt, activity, isPassive, mismatched, type State, same, sameTarget } from "./_state.ts";
 import type { Assessment, Batch, Case, Decision, Observation, Start } from "./_types.ts";
+import { sampleId } from "./_types.ts";
 
 export type Verdict = "PASS" | "FAIL" | "BLOCKED";
 export type ReadImage = (path: string, expected?: string) => boolean;
@@ -39,7 +40,7 @@ function independent(d: Decision, proof: Observation[], a: Assessment) {
     const b = o.began.binding;
     if (
       !o.live_checked ||
-      o.generation !== Number(plan.generation[1]) + i ||
+      (o.sample_id ?? String(o.generation)) !== sampleId(plan, i) ||
       o.route !== d.live.route ||
       o.began.ops.join() !== "check" ||
       b.attempt !== d.attempt - d.offset + i ||

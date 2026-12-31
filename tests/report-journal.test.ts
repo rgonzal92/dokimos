@@ -476,6 +476,7 @@ const sample = {
     threshold: 2,
     rationale: "Two items",
     generation: ["#cycle", "3"],
+    samples: ["3", "run-B"],
     revision: "#revision",
     target: "css:#status",
     value: "text=Ready",
@@ -496,6 +497,9 @@ test.each([
     startRun(db, "trial", { ...start, command, cases: [{ ...order, intent: "REPRODUCE" }] }, root);
     const append = (data: unknown) => record(db, "trial", data, { workspace: root });
     const plan = { ...sample, intermittent: { ...sample.intermittent, visual } };
+    expect(() => append({ ...plan, intermittent: { ...plan.intermittent, samples: ["3", "3"] } })).toThrow(
+      /independent generation/,
+    );
     const id = append([plan, { ...batch, snapshot_id: "s3" }]).batch;
     const cmd = v.parse(act, { steps: [{ op: "check", target: "css:#status", value: "text=Ready" }] });
     const trial = prepareBatch(db, root, id);
@@ -510,7 +514,7 @@ test.each([
     });
     if (!second) return;
     second.claim(["check"], cmd);
-    second.observe(result(shot(root, "trial", "step2")), { generation: 4, live_checked: true });
+    second.observe(result(shot(root, "trial", "step2")), { sample_id: "run-B", live_checked: true });
     expect(nextCheck(db, root, second.batch.batch)).toBeUndefined();
     append({ ...assess(second.batch.batch), attempt: 2, viewed });
     expect(evaluateRun(db, "trial", root).results[0]?.verdict).toBe(verdict);
@@ -594,7 +598,6 @@ test("a correction reopens exactly one requirement and requires a fresh dependen
     source: "user",
     evidence: "Allowed",
     reference: "Use this role",
-    resolved: ["Viewer policy"],
   };
   append(answer);
   append(decision);
@@ -1008,7 +1011,7 @@ test("an assessment from the wrong Page stays BLOCKED, and transitions require t
     expect(evaluateRun(db, run, root).results[0]?.verdict).toBe(run === "proper" ? "PASS" : "BLOCKED");
   }
 });
-test("one uncertain classification can be corrected, three automation faults block only their Page", () => {
+test("one uncertain classification can be corrected, automation faults leave other cases available", () => {
   const { db, root } = workspace();
   const cases = ["a", "b", "c", "d", "e"].map((id) => ({
     ...order,
@@ -1029,7 +1032,8 @@ test("one uncertain classification can be corrected, three automation faults blo
     expect(() => append({ ...decision, case: item.id, attempt: 2 })).toThrow(/unknown/i);
     append({ ...fault, case: item.id, category: "automation", independent_evidence: "Browser log" });
   }
-  expect(() => append({ ...decision, case: "d" })).toThrow(/Page/);
+  append({ ...decision, case: "d" });
+  append({ ...fault, case: "d", category: "unknown" });
   expect(() => append({ ...decision, case: "e" })).not.toThrow();
   append({ ...fault, case: "e", category: "safety" });
   expect(() => append({ ...decision, case: "e", attempt: 2 })).toThrow(/safety/i);
@@ -1938,8 +1942,8 @@ test("a changed clean screenshot cannot support an independent activity explanat
   t.append(decision);
   const key = `console in ${t.observe(1, { console: 1 })}`;
   const reference = t.observe(1);
-  const evidence = `Independent check explains ${key}`;
-  t.append({ ...assess(reference), independent_evidence: evidence });
+  const evidence = "Follow-up verified the original control";
+  t.append({ ...assess(reference), incidentals: [key], independent_evidence: "Verified the same control" });
   const explanation = { kind: "review", resolved: [key], source: "observation", reference, evidence };
   const path = join(t.root, ".dokimos/runs/trial", `${reference}.png`);
   const substitute = readFileSync(join(t.root, white(t.root, "trial")));
@@ -1967,8 +1971,8 @@ test.each(["visual_gap", "dimension_mismatch"])(
       gap === "visual_gap" ? `.dokimos/runs/trial/${first}.png` : white(t.root, "trial", 2);
     const reference = t.observe(1, {}, ["check"], {}, { screenshot_path });
     expect(readRun(t.db, "trial").at(-1)).toMatchObject({ [gap]: true });
-    const evidence = `Independent check explains ${key}`;
-    t.append({ ...assess(reference), independent_evidence: evidence });
+    const evidence = "Independent check";
+    t.append({ ...assess(reference), incidentals: [key], independent_evidence: evidence });
     const explanation = { kind: "review", resolved: [key], source: "observation", reference, evidence };
     expect(() => t.append(explanation)).toThrow(/decisive clean check/);
   },
@@ -2551,8 +2555,8 @@ test.each(["before", "corrected", "reaccepted", "after"])(
     t.append(decision);
     const key = `console in ${t.observe(1, { console: 1 })}`;
     const reference = t.observe(1);
-    const evidence = `Independent check explains ${key}`;
-    t.append({ ...assess(reference), independent_evidence: evidence });
+    const evidence = "Independent check";
+    t.append({ ...assess(reference), incidentals: [key], independent_evidence: evidence });
     const explanation = { kind: "review", resolved: [key], source: "observation", reference, evidence };
     const answer = observationAnswer(reference);
     if (timing !== "before") {

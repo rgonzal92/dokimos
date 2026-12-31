@@ -231,6 +231,7 @@ function observation(began: Began, r: Result, extras: Record<string, unknown>, c
     raw_console: extras.raw_console,
     live_checked: extras.live_checked,
     generation: extras.generation,
+    sample_id: extras.sample_id,
     setting_result: extras.setting_result,
     api: extras.api,
     scan: extras.scan,
@@ -300,7 +301,7 @@ function reservation(
     return write(db, () => {
       if (!atRunPosition(db, run, length)) return false;
       check(ops, cmd, address);
-      checkFaults(s, proofReader(workspace, run), c);
+      checkFaults(s, c);
       const item = { kind: "began" as const, binding: b, at: Date.now(), ops: [...ops] };
       persist(db, run, [...planned, item]);
       began = item;

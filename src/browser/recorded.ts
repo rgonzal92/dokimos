@@ -2,7 +2,7 @@ import { join } from "node:path";
 import * as v from "valibot";
 import { loadConfig } from "../core/config.ts";
 import { snapshot } from "../core/models.ts";
-import { AdmissionStop, admissionRefusal, isRead, type Observation } from "../core/report/index.ts";
+import { AdmissionStop, admissionRefusal, isRead, type Observation, sampleId } from "../core/report/index.ts";
 import { type connectLedger, runLedger } from "../store/db.ts";
 import { requireUpgrade } from "../store/migrate.ts";
 import { isOwnedRecord } from "../store/records.ts";
@@ -139,7 +139,7 @@ async function perform(db: Ledger, live: LivePage, request: Request, workspace: 
   if ((markers || p.batch.visit) && (r.ok || r.check_failed) && bound.checks?.verified) {
     extras.live_checked = true;
     extras.ownership = bound.change?.ownership;
-    if (intermittent) extras.generation = Number(intermittent.generation[1]) + offset;
+    if (intermittent) extras.sample_id = sampleId(intermittent, offset);
     extras.setting_result = settingResult(bound, markers);
   }
   if (safety) extras.safety = true;

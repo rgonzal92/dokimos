@@ -3,7 +3,7 @@ import { type loadConfig, pageLabel, safeMarkerSelector, trustedEnvironment } fr
 import { matchesCasePage, type RouteMapping } from "../core/endpoints.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import { interaction } from "../core/operations.ts";
-import type { Batch, Decision, Live, Observation } from "../core/report/index.ts";
+import { type Batch, type Decision, type Live, type Observation, sampleId } from "../core/report/index.ts";
 import type { Stability } from "../core/stability.ts";
 import type { Capture } from "../store/report-images.ts";
 import { ApprovalError, type Approvals, type Preparation, withinEnvironment } from "./approval.ts";
@@ -453,8 +453,8 @@ async function verifyComponent(frame: Locator, live: Live, d: Decision, admissio
   const markers = [live.ready, ...live.settings, ...live.flags, ...(live.comparison ?? [])];
   if (live.release) markers.push(live.release);
   if (sample) {
-    const [sel, value] = sample.generation;
-    const generation = String(Number(value) + d.offset);
+    const [sel] = sample.generation;
+    const generation = sampleId(sample, d.offset);
     ensure(safeMarkerSelector.test(sel));
     if (admission)
       await frame

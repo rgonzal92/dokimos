@@ -1,4 +1,4 @@
-export { actions, admit, checkFaults } from "./_admission.ts";
+export { actions, admit } from "./_admission.ts";
 export { continuation, group, inputs, verifyChecks } from "./_checks.ts";
 export { approvedClaim, checkAuthority, checkBoundRevision, checkDecision } from "./_evidence.ts";
 export { imageDigest, type ReadImage } from "./_grade.ts";
@@ -19,6 +19,7 @@ export {
   type Attempt,
   active,
   activity,
+  checkFaults,
   exact,
   isPassive,
   isRead,
@@ -46,5 +47,6 @@ export {
   type Rollout,
   requireAdmission,
   type Start,
+  sampleId,
   type Ticket,
 } from "./_types.ts";

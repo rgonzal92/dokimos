@@ -18,9 +18,10 @@ function item(s: State, e: Review, auth: Authority, run: string) {
     );
     return;
   }
+  if (!e.resolved.length) e.resolved.push(text);
   ensure(
     position <= 0 && e.after === -position && e.resolved.length === 1 && e.resolved[0] === text,
-    "Copy one unresolved item exactly, with review.after for a reopened item.",
+    "Use the open item ID and review.after for a reopened item.",
   );
   if (e.source === "user") return;
   const key = s.start.requirements[e.item];

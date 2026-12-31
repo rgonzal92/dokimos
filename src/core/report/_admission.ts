@@ -5,20 +5,7 @@ import { apiExpectation } from "../endpoints.ts";
 import { interaction, snapshotId } from "../operations.ts";
 import { mask, printable } from "../sanitize.ts";
 import { checkDecision, confirmedExpectation, passiveBatch } from "./_evidence.ts";
-import type { ReadImage } from "./_grade.ts";
-import { outcome } from "./_outcomes.ts";
-import {
-  type Attempt,
-  active,
-  exact,
-  isRead,
-  isSetup,
-  recovery,
-  type State,
-  same,
-  selected,
-  stops,
-} from "./_state.ts";
+import { checkFaults, exact, isRead, isSetup, recovery, type State, same, selected } from "./_state.ts";
 import {
   AdmissionStop,
   type Assessment,
@@ -31,6 +18,7 @@ import {
   type Fault,
   type Live,
   requireAdmission,
+  sampleId,
 } from "./_types.ts";
 
 const supplied: Record<string, string> = {
@@ -111,7 +99,12 @@ function prerequisites(live: Live) {
 }
 function validateSeries(plan: NonNullable<Decision["intermittent"]>) {
   requireAdmission(
-    /^[1-9]\d{0,5}$/.test(plan.generation[1]) &&
+    (plan.samples
+      ? plan.samples.length === plan.threshold &&
+        plan.samples[0] === plan.generation[1] &&
+        new Set(plan.samples).size === plan.threshold &&
+        plan.samples.every((id) => /^[\p{L}\p{N}_-]{1,80}$/u.test(id))
+      : /^[1-9]\d{0,5}$/.test(plan.generation[1])) &&
       [
         plan.target,
         plan.value,
@@ -139,7 +132,6 @@ function sampling(s: State, c: Case, d: Decision) {
       c.pages.includes(d.live.route) &&
       !c.transition &&
       !d.general &&
-      ["VERIFY FIX", "REPRODUCE"].includes(d.confirmed_intent ?? c.intent) &&
       d.rule === "Current" &&
       d.checkpoint &&
       d.conditions &&
@@ -147,14 +139,19 @@ function sampling(s: State, c: Case, d: Decision) {
     "Check intermittent intent, route, revision and conditions.",
   );
   validateSeries(plan);
+  const ids = new Set(Array.from({ length: plan.threshold }, (_, i) => sampleId(plan, i)));
   if (prior)
     requireAdmission(
-      isDeepStrictEqual(plan, { ...prior, generation: [prior.generation[0], plan.generation[1]] }),
+      isDeepStrictEqual(plan, {
+        ...prior,
+        ...(plan.samples ? { samples: plan.samples } : {}),
+        generation: [prior.generation[0], plan.generation[1]],
+      }),
       "Keep the original intermittent sampling plan.",
     );
   for (const o of s.observed.values())
     if (o.began.binding.case === c.id && o.began.binding.revision === d.revision)
-      requireAdmission(o.generation < Number(plan.generation[1]), "Use a fresh independent generation.");
+      requireAdmission(!ids.has(o.sample_id ?? String(o.generation)), "Use a fresh independent generation.");
 }
 function decide(s: State, c: Case, d: Decision) {
   requireAdmission(
@@ -282,37 +279,12 @@ function fault(s: State, f: Fault) {
       "Provide independent evidence or use unknown.",
     );
 }
-function supportedResult(s: State, a: Attempt, read: ReadImage) {
-  if (!a.assessment || !same(a.assessment, a.decision)) return false;
-  if (isSetup(a.decision)) return false;
-  let end = s.events.indexOf(a.assessment) + 1;
-  if (!end) return false;
-  while (end < s.events.length) {
-    const e = s.events[end];
-    if (e?.kind !== "review" || e.source === "correction") break;
-    end++;
-  }
-  const prefix = active(s.events.slice(0, end), s.run);
-  const { attempts, assessed } = outcome(prefix, a.decision.case, read);
-  const attempt = attempts.at(-1);
-  if (attempt?.decision !== a.decision) return false;
-  const result = assessed.get(attempt);
-  return result === "PASS" || result === "FAIL";
-}
-export function checkFaults(s: State, read: ReadImage, c?: Case) {
-  const checked = new Map<Attempt, boolean>();
-  const reset = (a: Attempt) => {
-    if (!checked.has(a)) checked.set(a, supportedResult(s, a, read));
-    return checked.get(a) === true;
-  };
-  stops(s, reset, c);
-}
-export function admit(s: State, e: Entry, read: ReadImage = () => false) {
+export function admit(s: State, e: Entry) {
   requireAdmission(!s.closed, "Run is closed. Never replay.");
   if (e.kind === "fault") return fault(s, e);
-  if (!("case" in e)) return checkFaults(s, read);
+  if (!("case" in e)) return checkFaults(s);
   const c = selected(s.start, e.case);
-  checkFaults(s, read, c);
+  checkFaults(s, c);
   if (e.kind === "decision") decide(s, c, e);
   if (e.kind === "batch") issue(s, c, e);
   if (e.kind === "assessment") assess(s, c, e);

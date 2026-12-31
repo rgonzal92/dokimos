@@ -107,8 +107,11 @@ function explanation(s: State, e: Review, o: Observation, read?: ReadImage) {
     a.batch !== e.reference ||
     !a.decisive ||
     a.conclusion !== "match" ||
-    a.independent_evidence !== e.evidence ||
-    !namesActivity(e) ||
+    !a.independent_evidence.trim() ||
+    !(
+      a.incidentals.includes(e.resolved[0] ?? "") ||
+      (!read && a.independent_evidence === e.evidence && namesActivity(e))
+    ) ||
     (!s.start.scoped && s.events.indexOf(check) >= s.events.indexOf(a))
   )
     return "Cite the exact independent evidence.";

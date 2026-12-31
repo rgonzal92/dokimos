@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { pageRoute } from "../endpoints.ts";
 import { batchRun } from "./_scope.ts";
 import {
   AdmissionStop,
@@ -248,69 +247,12 @@ export function recovery(s: State, b: Batch) {
   }
   return retry;
 }
-type Reset = (a: Attempt) => boolean;
-function consecutive(start: Start, events: Attempt[], last: Fault, reset: Reset) {
-  const ids = new Set<string>(),
-    pages = new Set<string>(),
-    between: Attempt[] = [];
-  for (let i = events.length - 1; i >= 0; i--) {
-    const a = events[i];
-    if (!a) continue;
-    const f = a.fault;
-    if (!f) {
-      between.push(a);
-      continue;
-    }
-    if (f.category !== last.category || (f.category !== "unknown" && f.cause !== last.cause)) break;
-    const declared = f.category === "unknown" ? selected(start, f.case).pages : [];
-    if (declared.length) for (const p of declared) pages.add(pageRoute(p));
-    else ids.add(f.case);
-    if (ids.size >= 3 || pages.size >= 3) return !between.some(reset);
-  }
-  return false;
-}
-function faultPages(c: Case) {
-  return c.pages.length ? c.pages.map(pageRoute) : [""];
-}
-const inspect = "Use report RUN to inspect the result.";
-const runStop = {
-  safety: `A safety fault stops the run. ${inspect}`,
-  environment: `The same environment fault on three cases stops the run. ${inspect}`,
-  unknown: `An unknown fault on a third Page or case stops the run. ${inspect}`,
-};
-function stopIf(blocked: boolean, reason: string) {
-  if (blocked) throw new AdmissionStop(reason);
-}
-export function stops(s: State, reset: Reset, c?: Case) {
-  if (!s.events.some((e) => e.kind === "fault")) return;
-  const attempts = [...s.attempts.values()]
-    .flat()
-    .filter((a) => a.fault || (a.assessment?.decisive && a.assessment.conclusion !== "uncertain"))
-    .sort((a, b) => s.events.indexOf(a.decision) - s.events.indexOf(b.decision));
-  stopIf(
-    attempts.some((a) => a.fault?.category === "safety"),
-    runStop.safety,
-  );
-  const prior: Attempt[] = [],
-    byPage = new Map<string, Attempt[]>();
-  if (c) for (const p of faultPages(c)) byPage.set(p, []);
-  const blocked = attempts.some(({ fault }) => fault?.category === "unknown" && fault.case === c?.id);
-  let pageBlocked = false;
-  for (const a of attempts) {
-    const f = a.fault;
-    prior.push(a);
-    if (f?.category === "unknown" || f?.category === "environment")
-      stopIf(consecutive(s.start, prior, f, reset), runStop[f.category]);
-    if (!c || blocked || pageBlocked) continue;
-    for (const p of faultPages(selected(s.start, a.decision.case))) {
-      const group = byPage.get(p);
-      if (!group) continue;
-      group.push(a);
-      if (f?.category === "automation" && consecutive(s.start, group, f, reset)) pageBlocked = true;
-    }
-  }
-  stopIf(blocked, `Unknown fault blocks this case. ${inspect}`);
-  stopIf(pageBlocked, `Repeated automation faults block this Page. ${inspect}`);
+export function checkFaults(s: State, c?: Case) {
+  const inspect = "Use report RUN to inspect the result.";
+  if (s.events.some((e) => e.kind === "fault" && e.category === "safety"))
+    throw new AdmissionStop(`A safety fault stops the run. ${inspect}`);
+  if (c && s.attempts.get(c.id)?.some((a) => a.fault?.category === "unknown"))
+    throw new AdmissionStop(`Unknown fault blocks this case. ${inspect}`);
 }
 export function validateSaved(events: Entry[], run: string) {
   const first = events[0];

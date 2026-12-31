@@ -281,7 +281,7 @@ function history(s: State, c: Case, { pending, accepted }: Facts) {
   }
   return { check, superseded };
 }
-export function outcome(s: State, id: string, read: ReadImage, review: Facts = reviews(s, read)) {
+function outcome(s: State, id: string, read: ReadImage, review: Facts = reviews(s, read)) {
   const c = selected(s.start, id),
     attempts = s.attempts.get(id) ?? [];
   const failures: Attempt[] = [];
