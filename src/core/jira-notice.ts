@@ -17,7 +17,7 @@ function issue(
   prior?: Plan | Ticket | null,
 ): Reason | undefined {
   const c = prior && "cases" in prior ? prior.cases.find((row) => row.id === id) : undefined;
-  if (c && (c.status !== "UNCONFIRMED" || c.rule_confirmed)) return;
+  if (c?.clarification) return;
   if (evidence.reason) return evidence.reason;
   const [expected] = criteria;
   if (!expected || criteria.length !== 1 || (c && c.expected !== expected)) return "no_match";

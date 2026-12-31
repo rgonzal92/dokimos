@@ -138,7 +138,7 @@ const jira = v.pipe(
   v.check((config) => {
     const { trusted_criteria_site: site, trusted_criteria: sources, project_key: key } = config;
     if (!sources.length && !site) return true;
-    const allowed = new Set(["section"]);
+    const allowed = new Set(["section", "description"]);
     if (/^customfield_\d+$/.test(config.acceptance_criteria_field))
       allowed.add(config.acceptance_criteria_field);
     return (

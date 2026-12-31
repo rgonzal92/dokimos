@@ -306,10 +306,31 @@ test("interrupting the claim before dispatch rolls back the decision and batch",
   expect(readRun(db, "trial").map((e) => e.kind)).toEqual(["start"]);
 });
 
+test("a free-form source cannot turn a different implementation result into the requirement", async () => {
+  const { root, db } = workspace();
+  const append = (value: unknown) => report(["trial", "--record", JSON.stringify(value)], "", root);
+  const criteria = ["Limit 5"];
+  await append({ ...start, criteria, cases: [{ ...order, criteria }] });
+  await append({ ...decision, expected: "Limit 10" });
+  expect(readRun(db, "trial").at(-1)).toMatchObject({ rule: "Gap" });
+});
 test("ticket PASS needs a decisive screenshot on the target Page, still available at review", async () => {
   const { root, db } = workspace();
   const append = (value: unknown) => report(["trial", "--record", JSON.stringify(value)], "", root);
-  await append(start);
+  await append({
+    ...start,
+    cases: [
+      {
+        ...order,
+        expectation: {
+          origin: "user",
+          expected: decision.expected,
+          source: decision.source,
+          obligations: [],
+        },
+      },
+    ],
+  });
   const id = await append([decision, batch]);
   const live = prepareBatch(db, root, id);
   expect(live.claim(["check"])).toBe(true);

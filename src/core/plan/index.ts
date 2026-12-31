@@ -35,16 +35,33 @@ function caseDigest(plan: Plan, c: Planned) {
       .map((o) => [o.id, o.digest, o.text, o.source]),
   ]);
 }
-function forRun(plan: Plan, c: Planned) {
-  const { id, intent } = c;
+function expectation(plan: Plan, c: Planned): NonNullable<Case["expectation"]> {
+  const { expected, source, obligation_ids: obligations } = c;
+  if (c.clarification) return { origin: "user", expected, source, obligations };
+  const linked = plan.obligations.filter((o) => obligations.includes(o.id));
+  if (expected === plan.request && linked.some((o) => o.origin === "user" && o.text === expected))
+    return { origin: "request", expected, source, obligations };
+  if (plan.ticket && !plan.pasted && linked.some((o) => o.origin === "jira" && o.text === expected))
+    return { origin: "jira", expected, source, obligations };
+  return { origin: "pending", expected, source, obligations };
+}
+function requirements(plan: Plan, c: Planned, active: boolean) {
   const claims = plan.obligations
     .filter((o) => (o.origin === "jira" || o.origin === "user") && c.obligation_ids.includes(o.id))
     .map((o) => o.text);
   const criteria = claims.length ? claims : c.status === "PLANNED" ? [c.expected] : [];
   return {
-    id,
-    intent,
     criteria: [...new Set(criteria)],
+    ...(active && !blocked(c) && (claims.length || c.clarification)
+      ? { expectation: expectation(plan, c) }
+      : {}),
+  };
+}
+function forRun(plan: Plan, c: Planned, active = true) {
+  return {
+    id: c.id,
+    intent: c.intent,
+    ...requirements(plan, c, active),
     pages: c.pages,
     prerequisites: c.prerequisites,
     transition: c.transition,
@@ -160,7 +177,7 @@ export function prepareSelection(plan: Plan, opts: Choice) {
   const selected = choose(plan, opts);
   const cases = plan.cases
     .filter((c) => opts.command !== "test" || selected.includes(c.id))
-    .map((c) => forRun(plan, c));
+    .map((c) => forRun(plan, c, selected.includes(c.id)));
   const claims = opts.command === "test" ? plan.obligations.filter(ticketClaim) : [];
   return {
     kind: "start",
@@ -318,15 +335,8 @@ function prompts(
     if (opts.command === "test" && reason) notice(`${c.id} is BLOCKED: ${reason}`);
     if (c.intent === "UNCONFIRMED")
       result.push({ id: c.id, kind: "intent", prompt: `Confirm the intent for ${c.id}` });
-    if (c.status === "UNCONFIRMED" && !c.rule_confirmed)
+    if (!c.clarification && !reason && expectation(plan, c).origin !== "request")
       result.push({ id: c.id, kind: "expected", prompt: `Confirm the expected result for ${c.id}` });
-    for (const { kind, label } of proofs(c))
-      if (kind === "required")
-        result.push({
-          id: c.id,
-          kind: "proof",
-          prompt: `${c.id}: confirm ${label} for this run. Approve Live Effects separately.`,
-        });
   }
   return result;
 }

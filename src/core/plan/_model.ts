@@ -108,7 +108,8 @@ const fields = {
 };
 const planned = v.strictObject({
   ...fields,
-  rule_confirmed: flag,
+  rule_confirmed: v.optional(v.boolean()),
+  clarification: v.optional(v.literal(true)),
   requested: flag,
   after_runs: v.optional(num, 0),
   edited: flag,

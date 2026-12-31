@@ -146,11 +146,7 @@ test("the plan shows advisory scopes but asks only about required checks in sele
     final: true,
   });
   const start = select(p, { size: 5 });
-  expect(start.questions).toEqual([
-    "C2: confirm API POST /submit 201 for this run. Approve Live Effects separately.",
-    "C3: confirm Accessibility image-alt in document for this run. Approve Live Effects separately.",
-    "C5: confirm API POST /submit 201 for this run. Approve Live Effects separately.",
-  ]);
+  expect(start.questions).toEqual(start.selected.map((id) => `Confirm the expected result for ${id}`));
   const markdown = render(p);
   expect(markdown).toContain("**Advisory** `Accessibility scan in document`");
   expect(markdown).toContain("**Advisory** `Accessibility scan in #orders > #total`");
@@ -173,7 +169,7 @@ test.each([
       final: true,
     });
     const start = validateStart(select(p, { command: "test" }));
-    expect(start.questions).toEqual(["Confirm the expected result for C1"]);
+    expect(start.questions).toEqual([]);
     expect(start.gaps).toContain("C1 is BLOCKED: Unsupported API proof.");
     expect(start.cases[0]?.blocked).toBe(true);
     expect(render(p)).toContain(`**BLOCKED** \`API PUT /orders/:id ${status}\` requires ${requires}.`);
@@ -221,9 +217,7 @@ test.each(invalidProof)("a new or confirmed case cannot promise $value as proof"
 test("mixed-case API segments keep their exact spelling and one lowercase :id", () => {
   const saved = update(plan(), { cases: [{ ...entry, api: apiProof }], final: true });
   const start = validateStart(select(saved));
-  expect(start.questions).toEqual([
-    "C1: confirm API POST /Items/:id/Update 200 for this run. Approve Live Effects separately.",
-  ]);
+  expect(start.questions).toEqual(["Confirm the expected result for C1"]);
   expect(start.cases[0]).toMatchObject({ api: apiProof, blocked: false });
 });
 
@@ -249,10 +243,7 @@ test.each(invalidProof)(
     expect(markdown).not.toContain(value);
     const start = validateStart(select(p, { command: "test" }));
     expect(start.selected).toEqual(["C1", "C2"]);
-    expect(start.questions).toEqual([
-      "Confirm the expected result for C1",
-      `C1: confirm ${visible} for this run. Approve Live Effects separately.`,
-    ]);
+    expect(start.questions).toEqual(["Confirm the expected result for C2"]);
     expect(start.cases[0]).toMatchObject({ id: "C1", blocked: true });
     expect(start.cases[0]?.[field === "API" ? "api" : "accessibility"]).toBeUndefined();
     expect(start.cases[0]).toMatchObject(field === "API" ? { accessibility: scanProof } : { api: apiProof });
@@ -281,7 +272,7 @@ test.each(["PLANNED", "UNCONFIRMED"])(
     });
     const automatic = validateStart(select(saved));
     expect(automatic.selected).toEqual(["C2"]);
-    expect(automatic.questions).toEqual([]);
+    expect(automatic.questions).toEqual(["Confirm the expected result for C2"]);
     expect(automatic.cases[0]).toMatchObject({ id: "C1", blocked: true });
     expect(automatic.gaps).toContain("C1 deferred: Unsupported API proof.");
     expect(() => select(saved, { named: ["C1"] })).toThrow(/C1 is BLOCKED: Unsupported API proof/);
@@ -461,7 +452,7 @@ test.each(["Gap", "Advisory", "criterion", "Page", "question", "unselected Prere
       final: true,
     });
     const draft = prepareSelection(p, { named: ["C1"] });
-    draft.questions = draft.questions.map((q) => ({ ...q, prompt: prior }));
+    if (source === "question") draft.questions = draft.questions.map((q) => ({ ...q, prompt: prior }));
     const start = validateStart(completeSelection(draft));
     expect(start.advisories).toEqual(source === "Advisory" ? { g1: "mapping" } : {});
     const open = evaluate(active([start]), () => false).review.unresolved;
@@ -572,7 +563,7 @@ test("a case list runs and can change intent directly without static obligations
   expect(update(plan(), [item]).obligations).toEqual([]);
   const revised = update(saved, [{ ...item, expected: "Hidden", intent: "REPRODUCE" }]);
   expect(select(revised).cases[0]).toMatchObject({ intent: "REPRODUCE", criteria: ["Hidden"] });
-  expect(select(revised).questions).toEqual([]);
+  expect(select(revised).questions).toEqual(["Confirm the expected result for one"]);
 });
 
 test("a ticket can run a concrete case list with no map or ledger entries", () => {

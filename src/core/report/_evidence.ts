@@ -20,12 +20,15 @@ export function suggestionRevision(d: Decision, b: Batch, bound = true) {
   );
 }
 
-export function confirmedExpectation(d: Decision, b: Batch, label: string) {
+export function confirmedExpectation(c: Case, d: Decision, b: Batch, label: string) {
   return (
     d.rule === "Current" &&
-    ["User", "User this run"].includes(d.source) &&
     !d.general &&
-    d.expected.split("\n").includes(label) &&
+    (c.expectation
+      ? c.expectation.origin !== "pending" &&
+        c.expectation.expected === d.expected &&
+        c.expectation.source === d.source
+      : ["User", "User this run"].includes(d.source) && d.expected.split("\n").includes(label)) &&
     (!d.revision || d.revision === b.revision)
   );
 }
@@ -109,6 +112,28 @@ export function checkAuthority(
   d: Decision,
   general: boolean,
 ) {
+  if (
+    c.plan_digest &&
+    !c.expectation &&
+    !c.blocked &&
+    ["Current", "Suggestion", "Ticket + Code"].includes(d.rule)
+  )
+    return false;
+  if (c.expectation && (d.rule === "Current" || d.rule === "Ticket + Code" || d.rule === "Suggestion")) {
+    const ref = c.expectation;
+    if (d.rule !== "Current" || d.general || d.expected !== ref.expected || d.source !== ref.source)
+      return false;
+    if (ref.origin === "user") return true;
+    if (ref.origin === "request") return !!s.start.request && d.expected === s.start.request;
+    return (
+      ref.origin === "jira" &&
+      !!s.jira &&
+      approvedClaim(s.jira, s.start.ticket, c.criteria, d.expected, d.source)
+    );
+  }
+  return legacyAuthority(s, c, d, general);
+}
+function legacyAuthority(s: { start: Start; jira: Start["jira"] }, c: Case, d: Decision, general: boolean) {
   if (d.rule === "Ticket + Code" || d.source.startsWith("Ticket + Code")) {
     return (
       d.rule === "Ticket + Code" &&

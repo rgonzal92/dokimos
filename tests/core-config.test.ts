@@ -286,12 +286,13 @@ test("only trust a verified Jira project, site and known acceptance sources", ()
   const jira =
     '[jira]\nproject_key="APP"\nacceptance_criteria_field="customfield_22"\ntrusted_criteria_site="https://jira.example.test"\ntrusted_criteria=["section","customfield_22"]\nstrict_confirmation=true';
   expect(load(jira).jira.strict_confirmation).toBe(true);
+  expect(load(jira.replace("section", "description")).jira.trusted_criteria).toContain("description");
   expect(load("").jira.trusted_criteria).toEqual([]);
   for (const bad of [
     jira.replace("APP", "app"),
     jira.replace("https", "http"),
     jira.replace("customfield_22", "other"),
-    jira.replace("section", "description"),
+    jira.replace("section", "comment"),
   ]) {
     expect(() => load(bad)).toThrow(/jira/);
   }

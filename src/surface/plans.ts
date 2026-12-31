@@ -298,7 +298,7 @@ function resolvedRules(plan: Plan, draft: ReturnType<typeof prepareSelection>, s
   const resolved = new Set<string>();
   if (!snapshot.site) return resolved;
   for (const c of plan.cases) {
-    if (!c.requested) continue;
+    if (c.clarification) continue;
     const criteria = draft.cases.find((row) => row.id === c.id)?.criteria;
     if (criteria && approvedClaim(snapshot, plan.ticket, criteria, c.expected, c.source)) resolved.add(c.id);
   }

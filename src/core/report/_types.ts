@@ -36,6 +36,14 @@ const testCase = v.strictObject({
   fix_components: list,
   intent_basis: blank,
   plan_digest: blank,
+  expectation: v.optional(
+    v.strictObject({
+      origin: v.picklist(["user", "jira", "request", "pending"]),
+      expected: text,
+      source: text,
+      obligations: array,
+    }),
+  ),
   blocked: flag,
   persistence: v.optional(v.boolean()),
   persistence_target: v.optional(v.pipe(text, v.maxLength(200))),

@@ -39,7 +39,7 @@ test.each(orders)("merges keep $first and the newer edit with links $links", ({ 
   const input = { obligations: obligations.slice(0, union.length), cases, final: true };
   const run = { run_ids: ["one"], run_links: ["link"] };
   const merged = [{ id: first, obligation_ids: union, after_runs: 1, edited: true }];
-  const edited = confirm({ ...update(plan, input), ...run }, [answer]);
+  const edited = confirm({ ...update(plan, input), ...run }, [{ ...answer, id: "C1" }, answer]);
   expect(edited.cases).toMatchObject(merged);
   const second = { ...entry, id: "C2", obligation_ids: links };
   const distinct = cases.map((c) => (c.id === "C2" ? { ...second, steps: "Open catalog" } : c));
@@ -197,6 +197,7 @@ test("a completed case reappears in the next batch after a matching suggestion i
   const { cli } = env;
   const cases = [entry, suggestion];
   cli("save", "--record", JSON.stringify({ obligations: obligations.slice(0, 1), cases, final: true }));
+  cli("confirm", "--record", JSON.stringify([{ ...answer, id: "C1" }]));
   cli("start", "--run", "trial", "--cases", "C1");
   complete(env);
   const next = () => JSON.parse(cli("start", "--next-batch", "--emit-only").split("\n")[1] ?? "").selected;
@@ -257,10 +258,14 @@ test.each([
     ];
     const input = { obligations: obligations.slice(0, 1), cases, final: true, ...extra };
     env.cli("save", "--record", JSON.stringify(input));
+    if (status === "PLANNED") env.cli("confirm", "--record", JSON.stringify([{ ...answer, id: "C1" }]));
     env.cli("start", "--run", "trial", ...args);
-    complete(env);
+    if (status === "PLANNED") complete(env);
+    else expect(() => complete(env)).toThrow(/authority/);
     const result = evaluateRun(env.db, "trial", env.cwd);
-    expect(result.results.map((r) => [r.c.id, r.verdict])).toEqual([["C1", "PASS"]]);
+    expect(result.results.map((r) => [r.c.id, r.verdict])).toEqual([
+      ["C1", status === "PLANNED" ? "PASS" : "BLOCKED"],
+    ]);
     expect(result.review.unresolved.map(([, text]) => text)).toEqual(open);
     const report = render("trial", result);
     expect(report.summary.verdict).toBe(verdict);

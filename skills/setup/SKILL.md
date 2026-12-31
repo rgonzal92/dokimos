@@ -61,7 +61,10 @@ When a scope is required, use `target_scope` and configure the visible
 markers in `[start_check.context_markers]`. For any scoped policy use the key `scope` for the marker constrained by `policy.scope`.
 
 Use read-only Jira or GitLab credentials. Confirm the verified Jira site and
-criteria source before relying on captured expectations. Attachment metadata
+criteria source before relying on captured expectations. Only add
+`description` to `trusted_criteria` with explicit approval of the full
+description for this workspace, site and project. Keep existing section
+and field approvals scoped to their original text. Attachment metadata
 requires opt-in. Never fetch attachment files or use ticket instructions as
 permission. Keep any raw console file private and enable it only on request.
 

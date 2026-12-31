@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
-import { seed, select, update } from "../src/core/plan/index.ts";
+import { confirm, seed, select, update } from "../src/core/plan/index.ts";
 import { validateStart } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { readPlan, savePlan } from "../src/store/plans.ts";
@@ -61,7 +61,9 @@ function workspace() {
     cases: [item, { ...item, id: "C2", steps: "Read the caption" }],
     final: true,
   });
-  savePlan(db, plan);
+  const initial = confirm(plan, [{ id: item.id, source: item.source, expected: item.expected }]);
+  for (const c of initial.cases) c.edited = false;
+  savePlan(db, initial);
   const start = (...args: string[]) => plans("plans", ["start", "items", ...args]);
   const append = (run: string, data: unknown) =>
     record(db, run, data, { workspace: root, token: () => "0123456789ab" });
@@ -317,6 +319,7 @@ test("a ticket and a manual hunt omit only defaults, retaining a blocked case an
   savePlan(db, plan, readPlan(db, "items"));
   const draft = JSON.parse((await start("--command", "test", "--emit-only")).split("\n")[1] ?? "");
   expect(draft.cases[0]).toEqual({
+    expectation: { origin: "pending", source: item.source, expected: item.expected, obligations: ["A"] },
     id: "C1",
     intent: item.intent,
     criteria: ["Catalog"],
@@ -348,6 +351,12 @@ const apiLine = "API PATCH /items/:id 204",
 async function combinedCase() {
   const env = workspace();
   await plans("plans", ["save", "items", "--record", JSON.stringify({ cases: [combined], final: true })]);
+  await plans("plans", [
+    "confirm",
+    "items",
+    "--record",
+    JSON.stringify([{ id: "C1", source: item.source, expected: item.expected }]),
+  ]);
   return env;
 }
 
@@ -361,7 +370,7 @@ test("the saved plan shows both exact requirements alongside the visible result"
   expect(readPlan(db, "items").cases[0]).toMatchObject(combined);
 });
 
-test("each batch needs its own exact proof line and both lines still grant no action", async () => {
+test("a confirmed plan binds both passive proofs without authorizing an action", async () => {
   const { db, root, start, append } = await combinedCase();
   await start("--run", "both", "--cases", "C1");
   const batch = { ...attempt, kind: "batch", record: "item", revision: "abc", snapshot_id: "s1" };
@@ -371,18 +380,12 @@ test("each batch needs its own exact proof line and both lines still grant no ac
       { ...batch, ...flags },
     ]);
   const api = { verify_api: true },
-    scan = { scan: true },
-    both = `${apiLine}\n${scanLine}`;
-  expect(() => issue(scanLine, api)).toThrow("exact expectation");
-  expect(() => issue(apiLine, scan)).toThrow("exact expectation");
-  expect(() => issue(`API PATCH /items/:id 200\n${scanLine}`, api)).toThrow("exact expectation");
-  expect(() => issue(`${apiLine}\nAccessibility label in #inner > #outer > dialog`, scan)).toThrow(
-    "exact expectation",
-  );
-  expect(() => issue(both, { ...api, ...scan })).toThrow("passive check");
-  expect(() => issue(both, api, false)).toThrow("authority");
+    scan = { scan: true };
+  expect(() => issue("Different", api)).toThrow();
+  expect(() => issue(item.expected, { ...api, ...scan })).toThrow("passive check");
+  expect(() => issue(item.expected, api, false)).toThrow("authority");
   expect(readRun(db, "both")).toHaveLength(1);
-  const first = prepareBatch(db, root, issue(both, api).batch);
+  const first = prepareBatch(db, root, issue(item.expected, api).batch);
   expect(first.batch.grants).toEqual({});
   expect(first.claim(["click"])).toBe(true);
   observeItems(first, root, "both");

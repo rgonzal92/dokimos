@@ -6,7 +6,7 @@ export function uniqueClaim<T extends { expected: string }>(ticket: { claims: T[
   return claims.length === 1 ? claims[0] : undefined;
 }
 export const citation =
-  /^jira https:\/\/[a-z0-9.-]+(?::\d+)?(?:\/[A-Za-z0-9._~-]+)* [A-Z0-9_-]+ (?:section|customfield_\d+(?:\+section)?) [a-f0-9]{16}$/;
+  /^jira https:\/\/[a-z0-9.-]+(?::\d+)?(?:\/[A-Za-z0-9._~-]+)* [A-Z0-9_-]+ (?:(?:section|customfield_\d+(?:\+section)?)(?:\+description)?|description) [a-f0-9]{16}$/;
 
 export function verifiedSite(site: string) {
   if (site.length > 512 || !/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?(?:\/[a-z0-9._~-]+)*$/i.test(site)) return "";

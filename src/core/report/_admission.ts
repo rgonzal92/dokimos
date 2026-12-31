@@ -169,8 +169,8 @@ function decide(s: State, c: Case, d: Decision) {
   if (d.live) prerequisites(d.live);
   sampling(s, c, d);
 }
-function single(d: Decision, b: Batch, label: string) {
-  requireAdmission(confirmedExpectation(d, b, label), "Confirm this exact expectation with the user.");
+function single(c: Case, d: Decision, b: Batch, label: string) {
+  requireAdmission(confirmedExpectation(c, d, b, label), "Confirm this exact expectation with the user.");
 }
 function stability(d: Decision, b: Batch) {
   requireAdmission(
@@ -196,11 +196,11 @@ function special(c: Case, d: Decision, b: Batch) {
     requireAdmission(passiveBatch(d, b), "Use one current Snapshot for a passive check.");
   if (b.verify_api) {
     requireAdmission(api, "Declare the API expectation first.");
-    single(d, b, apiExpectation(api));
+    single(c, d, b, apiExpectation(api));
   }
   if (b.scan) {
     requireAdmission(scan && !isSetup(d), "Declare an accessibility check first.");
-    if (scan.required) single(d, b, scanExpectation(scan));
+    if (scan.required) single(c, d, b, scanExpectation(scan));
   }
 }
 function liveBinding(c: Case, d: Decision, b: Batch) {

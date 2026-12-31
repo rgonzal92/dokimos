@@ -106,13 +106,13 @@ function passive(c: Case, attempt: Attempt): Verdict {
   }
   return accessible(c, attempt, gap, inside);
 }
-function eligibleScan(o: Observation, decision: Decision, label: string) {
+function eligibleScan(c: Case, o: Observation, decision: Decision, label: string) {
   const { binding: b, ops } = o.began;
   const { live } = decision;
   return (
     same(b, decision) &&
     passiveBatch(decision, b) &&
-    confirmedExpectation(decision, b, label) &&
+    confirmedExpectation(c, decision, b, label) &&
     !!b.build.trim() &&
     isIdentifier(b.record) &&
     !!applicationBase(b.environment) &&
@@ -139,7 +139,7 @@ function accessible(
     const label = scanExpectation(check),
       scope = scanScope(check);
     for (const o of scans) {
-      if (!eligibleScan(o, decision, label) || !inside(o) || o.scan?.scope !== scope || o.scan.gap) {
+      if (!eligibleScan(c, o, decision, label) || !inside(o) || o.scan?.scope !== scope || o.scan.gap) {
         gap = true;
         continue;
       }

@@ -77,6 +77,7 @@ function evidence(
   const sources = [
     [name, custom],
     ["section", section(description)],
+    ["description", jira.trusted_criteria.includes("description") ? description : ""],
   ] as const;
   const trusted =
     !!site &&
