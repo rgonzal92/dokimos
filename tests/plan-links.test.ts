@@ -2,12 +2,18 @@ import { expect, test } from "vitest";
 import { checked, render, seed, select, update } from "../src/core/plan/index.ts";
 
 function orders(also = ["/copy"], values: string[] = []) {
-  const seeds = values.map((value) => ({ case: value, value }));
-  const rule = { id: "limit", kind: "rule", text: "Order limit", digest: "limit", also, seeds };
+  const rule = { id: "limit", kind: "rule", text: "Order limit", digest: "limit", also };
   const plan = seed(
     "orders",
     "/orders",
-    { pages: [{ route: "/orders", obligations: [rule] }] },
+    {
+      pages: [
+        {
+          route: "/orders",
+          obligations: [rule, ...values.map((value) => ({ ...rule, id: `limit:${value}`, text: value }))],
+        },
+      ],
+    },
     { build: "release", now: 42 },
   );
   if (also.length && plan.obligations[0]) plan.obligations[0].origin = "user";
@@ -100,7 +106,7 @@ test.each(["BLOCKED", "UNCONFIRMED", "PLANNED"])(
     const draft = update(saved, { cases });
     expect(draft.obligations.slice(1)).toMatchObject([
       { id: "limit:A", disposition: "unknown", reason: "" },
-      { id: "limit:B", disposition: "needs_confirmation" },
+      { id: "limit:B", disposition: "uncovered" },
       { id: "manual", disposition: "blocked", reason: "No access" },
     ]);
     const repaired = update(draft, {

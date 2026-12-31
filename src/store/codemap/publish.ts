@@ -69,6 +69,7 @@ export function previous(path: string, full: boolean) {
         const tracked = v.parse(list, JSON.parse(meta(db, "git_sources") ?? "[]"));
         return {
           stamp: meta(db, "refresh"),
+          generation: meta(db, "generation"),
           tracked: new Set(tracked),
           saved: reusable ? summaries(db) : new Map<string, { hash: string; summary: Summary }>(),
         };

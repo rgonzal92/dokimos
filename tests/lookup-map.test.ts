@@ -227,7 +227,7 @@ function inventory(target: string, details = false) {
   return JSON.parse(result.split("\n")[1] ?? "");
 }
 
-test("A Page dossier adds controls, tests and samples to stable Obligations with UNCONFIRMED seeds", () => {
+test("A Page dossier adds controls, tests and samples to stable Obligations without materializing trials", () => {
   review();
   const report = inventory("/orders/:id", true);
   expect(report).toMatchObject({
@@ -242,13 +242,8 @@ test("A Page dossier adds controls, tests and samples to stable Obligations with
   expect(page.findings).toHaveLength(1);
   expect(page.views).toContain("Checkout");
   const rule = page.obligations.find((r: { kind: string }) => r.kind === "rule");
-  expect(rule).toMatchObject({
-    text: "seats min 2",
-    seeds: [
-      { case: "below", value: "1", measure: "value", status: "UNCONFIRMED" },
-      { case: "min", value: "2", measure: "value", status: "UNCONFIRMED" },
-    ],
-  });
+  expect(rule.text).toBe("seats min 2");
+  expect(rule).not.toHaveProperty("seeds");
   const db = connectMap(map);
   db.exec(
     `UPDATE code_nodes SET line=18, attrs='{"rules":[["seats","min","8"],["seats","type","number"]]}' WHERE node_id=2`,
@@ -259,7 +254,7 @@ test("A Page dossier adds controls, tests and samples to stable Obligations with
   const current = updated.obligations.find((r: { kind: string }) => r.kind === "rule");
   expect(current.id).toEqual(rule.id);
   expect(current.digest).not.toEqual(rule.digest);
-  expect(current.seeds[0].value).toBe("7");
+  expect(current.text).toBe("seats min 8");
 });
 
 test("a large inventory within the reader limit keeps every Existing Test and no internal IDs", () => {
@@ -322,7 +317,7 @@ test("node and subprocess deadlines report unknown paths", () => {
   expect(stalled).toMatch(/^<untrusted_evidence>\nGap: .*1000 ms deadline.*\n<\/untrusted_evidence>$/);
 });
 
-test("scoped non-stale app_facts surface automatically in context packets and stale facts are excluded", () => {
+test("unscoped context cannot retrieve scoped app facts", () => {
   review();
   const log = connectLedger(ledger);
   const activeId = saveFact(log, {
@@ -349,8 +344,7 @@ test("scoped non-stale app_facts surface automatically in context packets and st
   log.close();
   expect(activeId).toMatch(/^[a-f0-9]{16}$/);
   const packet = lookupMap(map, ledger, { mode: "context", target: "/orders/:id" });
-  expect(packet).toContain("Cached Application Facts (observations only)");
-  expect(packet).toContain("[cached observation] Priority dropdown renders Critical after reload");
+  expect(packet).not.toContain("Priority dropdown");
   expect(packet).not.toContain("Obsolete old label Urgent");
 });
 
@@ -372,7 +366,12 @@ test.each([5, 6, 102])("Trace and Find disclose omitted choices among %i candida
   }
   const matches = lookupMap(map, ledger, { mode: "find", target: "Item" });
   expect(matches.match(/web:Choice/g)).toHaveLength(5);
-  expect(matches.includes("Gap: partial: additional matches omitted")).toBe(count > 5);
+  if (count > 5) {
+    const next = lookupMap(map, ledger, { mode: "find", target: "Item", page: 2 });
+    expect(matches).toContain("--page 2");
+    expect(next).toContain("web:Choice");
+    for (const ref of matches.match(/web:Choice\d+\.tsx/g) ?? []) expect(next).not.toContain(ref);
+  }
 });
 
 test.each([

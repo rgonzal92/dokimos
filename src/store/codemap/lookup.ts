@@ -6,7 +6,7 @@ import { shown } from "../../core/sanitize.ts";
 import { reusableIntent } from "../_bounds.ts";
 import { MissingDatabase, verifiedSnapshot } from "../_open.ts";
 import { ledgerSchema, mapSchema } from "../_schema.ts";
-import { queryFacts } from "../facts.ts";
+import { type factScope, queryFacts } from "../facts.ts";
 import { existingTests, mappedRoute, pageHints, pageMemories } from "../navigation.ts";
 import { findings } from "./lookup-ledger.ts";
 import { type CodeSymbol, EXTRACTION_REVISION, pageLimits, type Warning } from "./types.ts";
@@ -63,6 +63,7 @@ class SavedMap {
   readonly #maxNodes: number;
   #links: number;
 
+  readonly #scope?: ReturnType<typeof factScope>;
   readonly #ledger: Database | undefined;
 
   details(page: Page, route: string, nodes: Node[]) {
@@ -100,23 +101,24 @@ class SavedMap {
     if (shared.length > pageLimits.tests)
       this.gaps.add("Additional shared selector test candidates omitted.");
     const testCount = visiting.length + partial.length;
-    const appFacts = this.#ledger
-      ? (() => {
-          try {
-            return queryFacts(this.#ledger, { route_scope: route, limit: 20 }).facts.map(
-              ({ fact_id, summary, role, build, source_ref }) => ({
-                id: fact_id,
-                summary,
-                role,
-                build,
-                source: source_ref,
-              }),
-            );
-          } catch {
-            return [];
-          }
-        })()
-      : [];
+    const appFacts =
+      this.#ledger && this.#scope
+        ? (() => {
+            try {
+              return queryFacts(this.#ledger, { route_scope: route, ...this.#scope, limit: 20 }).facts.map(
+                ({ fact_id, summary, role, build, source_ref }) => ({
+                  id: fact_id,
+                  summary,
+                  role,
+                  build,
+                  source: source_ref,
+                }),
+              );
+            } catch {
+              return [];
+            }
+          })()
+        : [];
     return {
       samples,
       controls,
@@ -165,7 +167,8 @@ class SavedMap {
     });
   }
 
-  constructor(db: Database, maxNodes: number, ledger?: Database) {
+  constructor(db: Database, maxNodes: number, ledger?: Database, scope?: ReturnType<typeof factScope>) {
+    this.#scope = scope;
     this.#db = db;
     this.generation = this.meta("generation");
     this.saved = Number(this.meta("saved_ms"));
@@ -422,11 +425,12 @@ export function readMap<T>(
   maxNodes: number,
   ledgerPath: string | undefined,
   read: (map: Lookup) => T,
+  scope?: ReturnType<typeof factScope>,
 ) {
   const db = snapshot(path);
   const ledger = ledgerPath ? optionalLedger(ledgerPath) : undefined;
   try {
-    const map = new SavedMap(db, maxNodes, ledger);
+    const map = new SavedMap(db, maxNodes, ledger, scope);
     if (ledgerPath && !ledger) map.gaps.add("Ledger unavailable. Requirements and Findings unknown.");
     const revision = map.meta("extraction_revision");
     if (!map.generation || !/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision)))

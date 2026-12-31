@@ -14,8 +14,6 @@ background_operations = []  # GraphQL polls and telemetry that never block a cas
 # [map]
 # Limits the planning skills follow when looking for users of shared code. Dokimos does not enforce them.
 # discovery_lookups = 15  # 1 to 50
-# discovery_excerpts = 10  # 1 to 30, shared by application, test and helper reads
-# discovery_excerpt_lines = 200  # 10 to 500, per excerpt
 # [[map.frame_routes]]  # List origin in allowed_hosts when cross-origin.
 # origin = "https://module.example.test"
 # paths = ["/orders", "/orders/:id"]

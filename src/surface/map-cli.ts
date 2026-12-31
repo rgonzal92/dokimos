@@ -72,7 +72,7 @@ export async function refresh({ full = false, detailed = false, json = false } =
   }
   const db2 = connectLedger(ledger);
   try {
-    invalidateFactsByFiles(db2, result.fileHashes);
+    invalidateFactsByFiles(db2, result.fileHashes, result.sourceChanged);
   } finally {
     db2.close();
   }

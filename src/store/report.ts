@@ -4,11 +4,10 @@ import type { Database } from "better-sqlite3";
 import { InvalidApplicationRevision, loadConfig } from "../core/config.ts";
 import { MAX_ENTRY, MAX_RUN } from "../core/files.ts";
 import { emptyTicket, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
-import { compactCases, ensure, identifier, validateEntry, validateStart } from "../core/report/index.ts";
 import { runImage } from "../core/visual.ts";
 import { historicalMarkers } from "./_start-fields.ts";
 import { write } from "./db.ts";
-import { applyOwnership } from "./records.ts";
+import { applyObservation } from "./records.ts";
 import { bindImage, type Capture, fitsReceipt } from "./report-images.ts";
 
 function persist(db: Database, run: string, events: unknown[], legacy = false) {
@@ -119,9 +118,12 @@ import {
   active,
   type Began,
   checkFaults,
+  compactCases,
   decode,
   type Entry,
+  ensure,
   exact,
+  identifier,
   isPassive,
   isRead,
   mismatched,
@@ -131,7 +133,9 @@ import {
   resumes,
   selected,
   sessionActivity,
+  validateEntry,
   validateSaved,
+  validateStart,
 } from "../core/report/index.ts";
 import { autoCarry, type Options, supply, verifyClaim } from "./report-admission.ts";
 
@@ -333,8 +337,7 @@ function reservation(
     write(db, () => {
       currentClaim();
       persist(db, run, safety ? [receipt, safetyFault(current)] : [receipt]);
-      if (decision.live && receipt.ownership && "diagnostics" in receipt)
-        applyOwnership(db, run, receipt, decision.live.route);
+      if (decision.live && "diagnostics" in receipt) applyObservation(db, run, receipt, decision.live);
     });
     return item;
   }

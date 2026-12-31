@@ -24,8 +24,7 @@ const example = (value = "3", measure = "characters", unit = "days", choices = [
           id: "limit",
           text: `less than ${value} ${unit}`,
           source: "web:page.ts:1",
-          digest: value + unit,
-          seeds: [{ case: "below", value, measure }],
+          digest: JSON.stringify([value, unit, measure]),
         },
         {
           kind: "rule",
@@ -33,8 +32,8 @@ const example = (value = "3", measure = "characters", unit = "days", choices = [
           text: "allowed",
           digest: choices.join(","),
           source: "web:page.ts:4",
-          seeds: choices.map((value) => ({ case: `valid:${value}`, value })),
         },
+        { kind: "rule", id: "available", text: "availability", digest: "available" },
       ],
     },
   ],
@@ -44,7 +43,7 @@ const entry = {
   id: "C1",
   priority: "P1",
   intent: "CHECK BEHAVIOR",
-  obligation_ids: ["limit:below"],
+  obligation_ids: ["limit"],
   status: "PLANNED",
   pages: ["/orders"],
   source: "User this run",
@@ -54,10 +53,7 @@ const entry = {
 };
 const final = () =>
   update(plan(), {
-    cases: [
-      entry,
-      { ...entry, id: "C2", steps: "Check status", priority: "P0", obligation_ids: ["status:valid:A"] },
-    ],
+    cases: [entry, { ...entry, id: "C2", steps: "Check status", priority: "P0", obligation_ids: ["status"] }],
     final: true,
   });
 test("map omissions are advisory while unavailable ticket authority remains required", () => {
@@ -84,17 +80,17 @@ test("a saved plan records uncovered rules and rejects invented coverage", () =>
   expect(() => update(plan(), { dispositions: [{ ids: ["limit"], disposition: "covered" }] })).toThrow();
   expect(() => update(plan(), { cases: [{ ...entry, obligation_ids: ["missing"] }] })).toThrow();
   const next = final();
-  expect(next.obligations.find((x) => x.id === "limit:below")?.disposition).toBe("covered");
+  expect(next.obligations.find((x) => x.id === "limit")?.disposition).toBe("covered");
   expect(render(next)).toContain("Result image");
   expect(select(next, { size: 1 }).selected).toEqual(["C2"]);
   expect(select(next, { done: new Set(["C2"]) }).selected).toEqual(["C1"]);
 });
-test("saved case digests preserve units, whitespace and the particular enum option", () => {
+test("saved case digests preserve units, whitespace and changes to enum choices", () => {
   const saved = final();
   expect(checkPlan(saved, example()).stale).toEqual([]);
   for (const next of [example("3", "days"), example("3", "characters", "hours"), example(" 3")])
     expect(checkPlan(saved, next).stale).toEqual(["C1"]);
-  expect(checkPlan(saved, example("3", "characters", "days", ["B", "A", "C"])).stale).toEqual([]);
+  expect(checkPlan(saved, example("3", "characters", "days", ["B", "A", "C"])).stale).toEqual(["C2"]);
   expect(checkPlan(saved, example("3", "characters", "days", ["B", "C"])).stale).toEqual(["C2"]);
 });
 test("confirmation updates one unconfirmed case without trusting other edits", () => {
@@ -106,7 +102,7 @@ test("confirmation updates one unconfirmed case without trusting other edits", (
 });
 test("mapped consumers are leads and explicit partial decisions persist", () => {
   const p = plan();
-  const row = p.obligations.find((o) => o.id === "limit:below");
+  const row = p.obligations.find((o) => o.id === "limit");
   if (!row) throw Error("seed missing");
   row.also.push("/copy");
   const blocked = { ...entry, id: "C2", pages: ["/copy"], reason: "No access", status: "BLOCKED" };
@@ -126,7 +122,7 @@ test("ticket scope retains uncovered criteria while map guesses are advisory", (
   const p = final();
   p.ticket = "ABC-4";
   const saved = update(p, {
-    cases: [{ ...entry, obligation_ids: ["limit:below", "AC"] }],
+    cases: [{ ...entry, obligation_ids: ["limit", "AC"] }],
     obligations: [claim, { id: "AC1", text: "Additional behavior", page: "/details", origin: "jira" }],
     dispositions: [{ ids: ["AC1"], disposition: "uncovered", reason: "Needs review" }],
     final: true,
@@ -339,7 +335,7 @@ test("a blocked ticket still reports while linked and unlinked guesses remain ad
     obligations: [risk, claim, { ...risk, id: "R2", text: "Unlinked risk" }],
     dispositions: [{ ids: ["R2"], disposition: "needs_confirmation", reason: "Uncertain" }],
     cases: [
-      { ...entry, status: "BLOCKED", reason: "Missing role", obligation_ids: ["AC", "limit:below"] },
+      { ...entry, status: "BLOCKED", reason: "Missing role", obligation_ids: ["AC", "limit"] },
       { ...entry, id: "C2", status: "UNCONFIRMED", expected: "Check quantity", obligation_ids: ["R1"] },
       { ...entry, id: "C3", status: "UNCONFIRMED", expected: "Maybe allowed" },
     ],
@@ -393,7 +389,7 @@ test("replacing repeated links clears old coverage and preserves automated decis
     revision: "abc",
     check: "A",
   };
-  const obligation_ids = ["limit:below", "status", "limit:below"];
+  const obligation_ids = ["limit", "status", "limit"];
   const saved = update(
     plan(),
     {
@@ -403,19 +399,19 @@ test("replacing repeated links clears old coverage and preserves automated decis
     () => true,
   );
   expect(saved.cases[0]?.obligation_ids).toEqual(obligation_ids);
-  expect(saved.obligations.find((o) => o.id === "limit:below")?.disposition).toBe("covered");
-  const next = update(saved, { cases: [{ ...entry, obligation_ids: ["status", "status:valid:A"] }] });
-  expect(next.obligations.find((o) => o.id === "limit:below")?.disposition).toBe("unknown");
+  expect(saved.obligations.find((o) => o.id === "limit")?.disposition).toBe("covered");
+  const next = update(saved, { cases: [{ ...entry, obligation_ids: ["status", "available"] }] });
+  expect(next.obligations.find((o) => o.id === "limit")?.disposition).toBe("unknown");
   expect(next.obligations.find((o) => o.id === "status")).toMatchObject({
     disposition: "automated",
     citation,
   });
-  expect(next.obligations.find((o) => o.id === "status:valid:A")?.disposition).toBe("covered");
+  expect(next.obligations.find((o) => o.id === "available")?.disposition).toBe("covered");
 });
 
 test("batch confirmation checks each Page before completing shared coverage", () => {
   const p = plan();
-  const row = p.obligations.find((o) => o.id === "limit:below");
+  const row = p.obligations.find((o) => o.id === "limit");
   if (!row) throw Error("seed missing");
   row.also.push("/copy");
   for (const item of p.obligations) item.origin = "user";

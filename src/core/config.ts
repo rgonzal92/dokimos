@@ -55,8 +55,6 @@ const repo = v.strictObject({
 });
 const mapLimits = {
   discovery_lookups: [1, 50, 15],
-  discovery_excerpts: [1, 30, 10],
-  discovery_excerpt_lines: [10, 500, 200],
 } as const;
 const browserLimits = { settle_timeout_seconds: [2, 30, 10], wait_timeout_seconds: [4, 15, 4] } as const;
 type Range = readonly [number, number, number];
@@ -91,8 +89,6 @@ const frameRoute = v.strictObject({
 export type FrameRoute = v.InferOutput<typeof frameRoute>;
 const map = v.strictObject({
   discovery_lookups: bounded(mapLimits.discovery_lookups),
-  discovery_excerpts: bounded(mapLimits.discovery_excerpts),
-  discovery_excerpt_lines: bounded(mapLimits.discovery_excerpt_lines),
   frame_routes: v.optional(v.pipe(v.array(frameRoute), v.maxLength(32)), () => []),
 });
 export function changedLimits(value: WorkspaceConfig["map"]) {

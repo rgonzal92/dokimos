@@ -1,6 +1,7 @@
 import type { Database } from "better-sqlite3";
-import { activity, type Observation } from "../core/report/index.ts";
+import { activity, type Decision, type Observation } from "../core/report/index.ts";
 import { write } from "./db.ts";
+import { rememberLocations } from "./facts.ts";
 
 type CreatedRecord = {
   run_id: string;
@@ -79,10 +80,16 @@ export function markCleanedUp(
   });
 }
 
-export function applyOwnership(db: Database, run_id: string, receipt: Observation, endpoint: string) {
+export function applyObservation(
+  db: Database,
+  run_id: string,
+  receipt: Observation,
+  live: NonNullable<Decision["live"]>,
+) {
+  const endpoint = live.route;
+  if (!receipt.ownership) return rememberLocations(db, live, receipt, !activity(receipt).length);
   const proof = receipt.ownership;
   if (
-    !proof ||
     !receipt.live_checked ||
     receipt.error ||
     receipt.image_gap ||

@@ -183,8 +183,6 @@ test("reject unverified and private revisions without echoing the value", () => 
 
 test.each([
   ["map", "discovery_lookups", 1, 50],
-  ["map", "discovery_excerpts", 1, 30],
-  ["map", "discovery_excerpt_lines", 10, 500],
   ["browser", "settle_timeout_seconds", 2, 30],
   ["browser", "wait_timeout_seconds", 4, 15],
 ] as const)("%s.%s allows whole numbers in a fixed range", (section, name, low, high) => {

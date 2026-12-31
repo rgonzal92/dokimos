@@ -209,6 +209,7 @@ export type Answer = {
 };
 
 type LookupRequest = {
+  scope?: ReturnType<typeof import("../store/facts.ts").factScope>;
   forTicket?: boolean;
   map: string;
   ledger: string;
@@ -240,6 +241,7 @@ if (import.meta.main) {
         ...(request.q ? render(map, request, context) : { outcome: "ok", text: "" }),
         generation: map.generation,
       }),
+      request.q ? request.scope : undefined,
     );
     process.stdout.write(JSON.stringify(result));
   } catch (error) {

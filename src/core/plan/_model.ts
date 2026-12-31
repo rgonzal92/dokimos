@@ -114,12 +114,6 @@ const planned = v.strictObject({
   after_runs: v.optional(num, 0),
   edited: flag,
 });
-const proposed = v.strictObject({
-  case: required,
-  value: blank,
-  measure: blank,
-  status: v.optional(v.literal("UNCONFIRMED")),
-});
 const fact = v.object({
   id: required,
   kind: text,
@@ -127,7 +121,6 @@ const fact = v.object({
   digest: required,
   source: blank,
   also: list,
-  seeds: v.optional(v.array(proposed), () => []),
 });
 const page = v.object({
   route: required,
@@ -154,7 +147,6 @@ const detailsFacts = v.array(
     ...fact.entries,
     source: text,
     also: v.optional(items),
-    seeds: v.optional(v.array(proposed)),
   }),
 );
 export const existingTests = v.array(

@@ -50,7 +50,7 @@ beforeEach(() => {
 
 const run = (args: string[]) => discoveryCommand(cwd, args, {});
 
-test("request discovery labels cached facts without adding obligations", () => {
+test("request discovery withholds facts missing build and role", () => {
   const args = ["context", "--no-sync", "--request", "Check order sorting", "--seed"];
   const baseline = run([...args, "baseline-plan", "--page", "/orders"]);
   expect(baseline.status, baseline.stderr).toBe(0);
@@ -68,7 +68,7 @@ test("request discovery labels cached facts without adding obligations", () => {
     });
     const result = run([...args, "facts-plan", "--page", "/orders"]);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("[cached observation] Orders once displayed a draft count");
+    expect(result.stdout).not.toContain("Orders once displayed a draft count");
     const obligations = (id: string) => readPlan(db, id).obligations.map(({ text }) => text);
     expect(obligations("facts-plan")).toEqual(obligations("baseline-plan"));
   } finally {

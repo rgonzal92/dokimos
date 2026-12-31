@@ -1,5 +1,5 @@
 import type { Effect } from "../../core/models.ts";
-import { accessCheck, describeEffect, describeRule } from "../../core/rules.ts";
+import { describeEffect, describeRule } from "../../core/rules.ts";
 import { isPrivate, shown, shownPattern } from "../../core/sanitize.ts";
 import type { Lookup, Node } from "../../store/codemap/lookup.ts";
 import { label, site } from "./paths.ts";
@@ -20,7 +20,7 @@ function effectKind(e: Effect): Kind {
   if (e.action === "requests") return "request";
   if (["transition", "sets", "throws", "writes"].includes(e.action)) return "effect";
   if (["binds", "displays"].includes(e.action)) return "display";
-  if (e.action === "reads" || accessCheck(e.when)) return "prerequisite";
+  if (e.action === "reads") return "prerequisite";
   return e.when ? "condition" : "link";
 }
 
@@ -42,8 +42,7 @@ function detail(n: Node, e: Effect): Fact {
 function condition(n: Node, kind: string, name: string): Fact[] {
   if (!["guard", "flag", "query_param", "storage_key"].includes(kind)) return [];
   const text = kind === "guard" ? describeRule("", "guard", name) : `${kind} ${shown(name)}`;
-  const gate =
-    kind !== "guard" || accessCheck(name) || n.kind === "route" || /blocks|refuses|redirects/.test(name);
+  const gate = kind !== "guard" || n.kind === "route";
   return [
     { owner: n, kind: gate ? "prerequisite" : "condition", text, source: site(n), meaning: [kind, name] },
   ];

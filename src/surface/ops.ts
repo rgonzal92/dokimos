@@ -81,8 +81,10 @@ function factOp(args: string[], workspace: string) {
           }),
         ),
       );
+    if (action === "save" && v.hash && !/^[0-9a-f]{64}$/.test(v.hash))
+      throw new Error("Use the source file digest.");
     if (action === "save")
-      return `Saved fact ${saveFact(db, { route_scope: v.route ?? "", summary: v.summary ?? "", role: v.role ?? "", build: v.build ?? "", environment: v.env ?? "", source_ref: v.source ?? "", file_hash: v.hash ?? "", verified_ms: Date.now() })}.`;
+      return `Saved unverified note ${saveFact(db, { route_scope: v.route ?? "", summary: v.summary ?? "", role: v.role ?? "", build: v.build ?? "", environment: v.env ?? "", source_ref: v.source ?? "", file_hash: v.hash ?? "", verified_ms: 0 })}.`;
     throw new Error("Use fact list|save|invalidate.");
   } finally {
     close();

@@ -1,6 +1,5 @@
 import { hash } from "node:crypto";
 import type { Fact } from "./facts.ts";
-import { seeds } from "./seeds.ts";
 
 export const identityConflict = "Plan comparison unavailable. Conflicting rule identities need review.";
 const kinds = ["declaration", "rule", "prerequisite", "request", "effect", "condition", "display"];
@@ -19,9 +18,8 @@ function entry(fact: Fact) {
     rule === undefined ? undefined : owner.item.control_rules.find(([a, b]) => a <= rule && rule < b)?.[4];
   const stable = subject ?? text.replace(/-?\d+(?:\.\d+)?|[<>]=?/g, "~");
   const id = fingerprint(kind, place, stable, form);
-  const trials = seeds(fact);
-  const digest = fingerprint(meaning ?? text, trials);
-  return { kind, text, id, digest, source, ...(trials.length ? { seeds: trials } : {}) };
+  const digest = fingerprint(meaning ?? text);
+  return { kind, text, id, digest, source };
 }
 
 type Item = ReturnType<typeof entry> & { also?: string[] };

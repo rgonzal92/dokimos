@@ -137,6 +137,7 @@ export function syncMap(mapDbPath: string, repos: readonly Repo[], options: Opti
       nodes: totals.get(repo.id) ?? 0,
     })),
     generation,
+    sourceChanged: generation !== cache.generation,
     seeded,
     pages: graph.seeds.size,
     warnings: [...graph.warnings, ...changed],

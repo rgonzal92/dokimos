@@ -10,7 +10,9 @@ import { Approvals, type Preparation } from "../src/browser/approval.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { isWorkspaceTrusted, trustWorkspace } from "../src/core/files.ts";
 import { readbackCheck } from "../src/core/readback.ts";
+import { decode } from "../src/core/report/index.ts";
 import { connectLedger } from "../src/store/db.ts";
+import { factScope, queryFacts, rememberLocations } from "../src/store/facts.ts";
 import { isOwnedRecord, markCleanedUp, ownedRecords, recordCreated } from "../src/store/records.ts";
 import { prepareBatch, record, startRun } from "../src/store/report.ts";
 import { runOp } from "../src/surface/ops.ts";
@@ -60,6 +62,59 @@ function makePrep(overrides: Partial<Preparation> = {}): Preparation {
   };
 }
 
+test("only verified setting locations match the same workspace context", async () => {
+  const { root, db, cfgPath } = setupWorkspace(`[app]
+base_url="https://app.test"
+revision="r1"
+[start_check]
+account=["#who","Support"]
+role=["#role","Agent"]
+[start_check.context_markers]
+scope=["#scope","Staging"]
+`);
+  const scope = factScope(loadConfig(cfgPath));
+  const { batch, live } = makePrep();
+  const obs = decode({
+    kind: "observation",
+    live_checked: true,
+    began: {
+      kind: "began",
+      ops: ["check"],
+      at: 1,
+      binding: {
+        kind: "batch",
+        batch,
+        case: "C1",
+        attempt: 1,
+        revision: "r1",
+        record: "test",
+        environment: "https://app.test",
+      },
+    },
+    duration_ms: 1,
+    completed: 1,
+    route: live.route,
+    counts: {},
+    screenshot: null,
+    error: null,
+  });
+  if (obs.kind !== "observation") throw Error();
+  rememberLocations(
+    db,
+    { ...live, frame_origin: "", prepare: null, flags: [], settings: [["#limit", "Private value"]] },
+    obs,
+    true,
+  );
+  const read = (extra = {}) => queryFacts(db, { ...scope, ...extra }).facts;
+  expect(read()).toMatchObject([
+    { source_ref: `browser:${batch}`, summary: "Setting control limit was visible" },
+  ]);
+  expect(JSON.stringify(read())).not.toContain("Private value");
+  for (const key of ["environment", "build", "role", "context"]) expect(read({ [key]: "other" })).toEqual([]);
+  await runOp("fact", ["save", "--route", live.route, "--summary", "Operator note"], root);
+  expect(queryFacts(db).facts.find((f) => f.summary === "Operator note")?.verified_ms).toBe(0);
+  expect(read()).toHaveLength(1);
+});
 test("readbackCheck enforces GET/HEAD, approved hosts, no redirects, gzip-bomb abort at 64 KiB, and secret masking", async () => {
   const bomb = gzipSync(Buffer.alloc(256 * 1024, "A"));
   const secretToken = ["Bearer ", "eyJ", "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"].join("");
@@ -267,7 +322,7 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
   ).rejects.toThrow();
   expect(await runOp("records", ["run1"], root)).not.toContain("rec-cli");
   expect(await runOp("fact", ["save", "--route", "/x", "--summary", "Verified"], root)).toContain(
-    "Saved fact",
+    "Saved unverified note",
   );
   expect(await runOp("fact", ["list", "--route", "/x"], root)).toContain("Verified");
   const trusted = new Approvals(

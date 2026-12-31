@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
 import * as v from "valibot";
 import { buildHash } from "../core/build.ts";
+import { loadConfig } from "../core/config.ts";
 import { mapQuery } from "../core/models.ts";
 import { dossier, publicInventory } from "../core/plan/index.ts";
 import { evidenceText, fence, fenceJson, printable } from "../core/sanitize.ts";
+import { factScope } from "../store/facts.ts";
 import { type Reply, type Runner, readAsync, runReader } from "../store/read-process.ts";
 import { VERSION } from "../version.ts";
 import { emptyInventory } from "./context-packet.ts";
@@ -20,9 +22,9 @@ function traceError(q: Query) {
     [q.target, q.setting, q.cite].filter(Boolean).length !== 1 ||
     (q.focus !== null && !(q.focus && q.target)) ||
     (q.gaps !== null && q.cite) ||
-    (q.page !== null && (!q.cite || q.page < 1))
+    (q.page !== null && (!!q.setting || q.page < 1))
   )
-    return "Select one trace target. Use focus with a route or page with cite.";
+    return "Select one trace target. Use focus with a route or page with a target or cite.";
 }
 
 export function answer(
@@ -45,7 +47,15 @@ function prepare(
   const parsed = v.safeParse(schema, input);
   if (!parsed.success) return "Check the Map Lookup options.";
   const q = parsed.output;
-  return invalid(q) ?? guarded({ map, ledger, q, forTicket });
+  let scope: ReturnType<typeof factScope> | undefined;
+  if (q.mode === "context") {
+    try {
+      scope = factScope(loadConfig(undefined, { safe: true }));
+    } catch {
+      /* No verified workspace context. */
+    }
+  }
+  return invalid(q) ?? guarded({ map, ledger, q, forTicket, scope });
 }
 export function contextReaders(
   { map, ledger }: { map: string; ledger: string },
@@ -167,8 +177,8 @@ function searchError(q: Query, extra: (...keys: string[]) => boolean) {
   if (q.source !== null || q.reason !== null || q.after !== null || q.files || q.details || q.inventory)
     return `${q.mode === "trace" ? "Trace" : "Find"} takes no source, files, details, reason or after.`;
   if (q.mode === "trace") return traceError(q);
-  if (!q.target?.trim() || extra("target", "gaps", "timeout", "max_nodes"))
-    return "Find needs a target and takes only gaps, a timeout and a node limit.";
+  if (!q.target?.trim() || (q.page ?? 1) < 1 || extra("target", "gaps", "page", "timeout", "max_nodes"))
+    return "Find needs a target and accepts page, gaps, a timeout and a node limit.";
 }
 
 let build: string | undefined;

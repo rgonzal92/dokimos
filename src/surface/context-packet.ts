@@ -68,7 +68,7 @@ function packet({ pages, general, gaps }: Dossier) {
     section("Touched Files", files, 400),
     section("Impacted Pages & Iframes (with sample URLs)", pages.flatMap(evidence), 3200),
     section("Component-to-Backend Chain (repo:path:line)", nodes.map(chain), 1800),
-    section("Candidate Rules by Page (Constraints, Conditions & Edge-Case Seeds)", rules, 5900),
+    section("Candidate Rules by Page (Constraints and Conditions)", rules, 5900),
     section("Rules and Prerequisites", [...access, ...general.map(factText)], 5900),
     section("Cached Locators (effects unknown)", controls, 1300),
     ...(cachedFacts.length

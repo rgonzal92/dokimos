@@ -5,7 +5,7 @@ import { changedLimits } from "../core/config.ts";
 import type { existingTests, Plan } from "../core/plan/index.ts";
 import { evidenceText, fenceJson } from "../core/sanitize.ts";
 import { runLedger } from "../store/db.ts";
-import { queryFacts } from "../store/facts.ts";
+import { factScope, queryFacts } from "../store/facts.ts";
 import { VERSION } from "../version.ts";
 import { requireOption as check } from "./map-cli.ts";
 import { generationLabel } from "./map-lookup.ts";
@@ -149,9 +149,7 @@ function cachedObservations(plan: Plan, { cfg }: Context) {
       return plan.pages.slice(0, 20).flatMap(({ route }) =>
         queryFacts(db, {
           route_scope: route,
-          role: cfg.start_check?.role?.[1],
-          build: cfg.app.revision,
-          environment: cfg.app.base_url,
+          ...factScope(cfg),
           limit: 5,
         }).facts.map(({ summary, role, build }) => {
           const scope = [role, build].filter(Boolean).join(", ");
