@@ -175,7 +175,16 @@ test("created_records tracks ownership and leaves a second user's concurrent mod
     current_version: "v7",
     now: 3000,
   });
-  expect(matched).toEqual({ cleaned: true, conflict: false, reason: "" });
+  expect(matched.cleaned).toBe(false);
+  expect(isOwnedRecord(db, "run1", "tickets/9919")).toBeDefined();
+  expect(
+    markCleanedUp(db, {
+      run_id: "run1",
+      observed_operation: "removed-1",
+      record_id: "tickets/9919",
+      current_version: "v7",
+    }).cleaned,
+  ).toBe(true);
   expect(isOwnedRecord(db, "run1", "tickets/9919")).toBeUndefined();
 });
 
@@ -207,7 +216,7 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
     root,
     cfg,
     () => [],
-    (run, id) => !!isOwnedRecord(db, run, id),
+    (run, id) => isOwnedRecord(db, run, id),
   );
   expect(isWorkspaceTrusted(root, configText)).toBe(false);
   expect(() => untrusted.authorize(makePrep())).toThrow(/approval of the exact write environment/);
@@ -265,7 +274,7 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
     root,
     cfg,
     () => [],
-    (run, id) => !!isOwnedRecord(db, run, id),
+    (run, id) => isOwnedRecord(db, run, id),
   );
   expect(trusted.authorize(makePrep()).create).toMatch(/^policy [0-9a-f]{64}$/);
 
@@ -281,6 +290,18 @@ test("workspace policy grants require a personal trust receipt, refuse non-owned
     operation: "create",
     created_ms: 10,
   });
+  expect(() => trusted.authorize(nonOwnedDelete)).toThrow(/approval/);
+  nonOwnedDelete.live.route = "/api/tickets/9919";
+  nonOwnedDelete.live.identity[1] = "rec-9919";
+  nonOwnedDelete.live.prepare.cleanup = "none";
+  nonOwnedDelete.live.prepare.ownership = {
+    kind: "cleanup",
+    protection: "version-cas",
+    version: ["#version", "v2"],
+    receipt: ["#receipt", "deleted-9919"],
+  };
+  expect(() => trusted.authorize(nonOwnedDelete)).toThrow(/approval/);
+  nonOwnedDelete.live.prepare.ownership.version[1] = "v1";
   expect(trusted.authorize(nonOwnedDelete).delete).toMatch(/^policy [0-9a-f]{64}$/);
 
   const sendOp = makePrep();
@@ -385,11 +406,17 @@ test("report --record enforces ownership for cleanup_owned and 3-state interrupt
     context: { scope: ["#agency", "North"] },
     role: ["#role", "QA"],
     ready: ["h1", "Tickets"],
-    identity: ["#id", "Draft 99"],
+    identity: ["#id", "rec-own"],
     state: ["#state", "Active"],
     prepare: {
       designation: "user",
       record: "rec-own",
+      ownership: {
+        kind: "cleanup",
+        protection: "version-cas",
+        version: ["#version", "v1"],
+        receipt: ["#receipt", "deleted-own"],
+      },
       effects: ["delete"],
       button: "Delete",
       after: "Deleted",

@@ -3,7 +3,7 @@ import { type loadConfig, pageLabel, safeMarkerSelector, trustedEnvironment } fr
 import { matchesCasePage, type RouteMapping } from "../core/endpoints.ts";
 import type { JourneyStep } from "../core/journey.ts";
 import { interaction } from "../core/operations.ts";
-import type { Batch, Decision, Live } from "../core/report/index.ts";
+import type { Batch, Decision, Live, Observation } from "../core/report/index.ts";
 import type { Stability } from "../core/stability.ts";
 import type { Capture } from "../store/report-images.ts";
 import { ApprovalError, type Approvals, type Preparation, withinEnvironment } from "./approval.ts";
@@ -24,6 +24,7 @@ type Change = {
   authority: Approvals;
   grants: Record<string, string>;
   observedVersion?: string;
+  ownership?: Observation["ownership"];
 };
 export type Observed =
   | { api: ApiCheck; status: (result: ApiResult) => void; accessibility?: never; measured?: never }
@@ -128,6 +129,44 @@ function sameGrants(change: Change) {
   );
 }
 
+async function ownedResult(frame: Locator, change: Change) {
+  const { live, record } = change.target;
+  const {
+    prepare: { ownership, after },
+  } = live;
+  ensure(ownership);
+  const [selector, operation] = ownership.receipt;
+  await verify(frame, [ownership.receipt]);
+  if (ownership.kind === "cleanup") {
+    const [key, label] = live.identity;
+    ensure(
+      !(await frame
+        .locator(key)
+        .evaluateAll((nodes, value) => nodes.some((node) => node.textContent?.trim() === value), label)),
+    );
+    return { kind: ownership.kind, record_id: record, version: ownership.version[1], operation };
+  }
+  const result = frame.locator(selector).locator("xpath=..");
+  const read = async (key: string) => {
+    ensure(safeMarkerSelector.test(key));
+    const value = (await result.locator(key).innerText({ timeout: 500 })).trim();
+    ensure(pageLabel(value));
+    return value;
+  };
+  const record_id = await read(ownership.identity);
+  const version = await read(ownership.version);
+  await verify(
+    result,
+    [
+      [ownership.identity, record_id],
+      [ownership.version, version],
+      [live.state[0], after],
+      ownership.receipt,
+    ],
+    { row: true },
+  );
+  return { kind: ownership.kind, record_id, version, operation };
+}
 async function readSharedVersion(
   root: Locator,
   shared: NonNullable<Preparation["live"]["prepare"]["shared"]>,
@@ -223,9 +262,18 @@ export class DispatchGuard {
     ensure(!!live.frame_origin === !!p.frame && (!p.frame || /^s\d+:f\d+$/.test(p.frame)));
     await verifyOrigin(frame, live.frame_origin);
     await verify(frame, [live.ready, ...(live.flags ?? []), ...(live.settings ?? [])]);
+    if (c.ownership) {
+      if (after) {
+        change.ownership = await ownedResult(frame, change);
+        return;
+      }
+      ensure(safeMarkerSelector.test(c.ownership.receipt[0]));
+      ensure((await frame.locator(c.ownership.receipt[0]).count()) === 0);
+    }
     if (!after) await this.#view.validate(row);
     const root = this.#view.root(row);
     await inFrame(frame, root);
+    if (c.ownership?.kind === "cleanup") await verify(root, [c.ownership.version]);
     if (after && c.shared) change.observedVersion = await readSharedVersion(root, c.shared);
     await verify(root, authority.markers(p, after, change.observedVersion), { row: true });
     if (!after) {
@@ -308,7 +356,10 @@ export class DispatchGuard {
     }
     await this.#preflight(cmd, binding, step, admission);
     if (binding.change) {
-      ensure(!step.dialog, "A prepared click cannot approve a dialog.");
+      const {
+        prepare: { dialog },
+      } = binding.change.target.live;
+      ensure((step.dialog ?? "") === (dialog ?? ""), "Use the approved dialog answer.");
       await this.#record(cmd, binding.change, false);
     } else await this.explore(step, destination ?? this.#view.address(step));
     return route;

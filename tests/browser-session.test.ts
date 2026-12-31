@@ -197,11 +197,16 @@ test.each(["role:combobox:Colour", "css:#colour", "Ref", "unchanged"])(
     );
   },
 );
-async function preparation() {
+async function preparation(owned?: () => { version: string; endpoint: string; operation: string }) {
   const { image, snapshot_id, run_id } = await order();
   const token = image.match(/((?:f\d+)?e\d+) row\b/)?.[1];
   expect(token, image).toBeDefined();
-  const authority = new Approvals(root, () => loadConfig(join(root, ".dokimos/config.toml"), { safe: true }));
+  const authority = new Approvals(
+    root,
+    () => loadConfig(join(root, ".dokimos/config.toml"), { safe: true }),
+    undefined,
+    owned,
+  );
   const target: Preparation = {
     batch: run_id,
     revision: "rev",
@@ -251,6 +256,94 @@ async function preparation() {
   };
   return { target, execute };
 }
+test.each(["Draft", "Updated"])(
+  "cleanup dispatch checks current version %s and requires disappearance",
+  async (version) => {
+    const { target, execute } = await preparation(() => ({
+      version,
+      endpoint: "/orders",
+      operation: "Created",
+    }));
+    target.record = target.live.prepare.record = "Sample";
+    target.live.context = { scope: ["#agency", "North"] };
+    Object.assign(target.live.prepare, {
+      effects: ["delete"],
+      cleanup: "none",
+      ownership: {
+        kind: "cleanup",
+        protection: "version-cas",
+        version: ["#state", version],
+        receipt: ["#receipt", "Deleted"],
+      },
+    });
+    await page
+      .locator("tr button")
+      .evaluate((button) =>
+        button.setAttribute(
+          "onclick",
+          "document.querySelector('table').outerHTML='<b id=receipt>Deleted</b>'",
+        ),
+      );
+    const out = await execute(() => true);
+    expect(await page.locator("tr").count(), JSON.stringify(out)).toBe(version === "Draft" ? 0 : 1);
+    expect(out.result?.ok).toBe(version === "Draft");
+  },
+);
+test("a creation dialog closes and its receipt identifies the new record and version", async () => {
+  const { target } = await preparation();
+  const created = "7f77713c-4453-4b85-8f7f-eb5e52a08aa4";
+  await page.setContent(
+    html.replace(
+      /<table>.*<\/table>/,
+      `<section role="dialog" aria-label="Add">
+    <span id=sample>Sample</span><span id=state>Draft</span><button>Save</button></section>`,
+    ),
+  );
+  await page.locator("section button").evaluate((el, id) => {
+    el.addEventListener("click", () => {
+      const box = document.querySelector("section");
+      if (box)
+        box.outerHTML = `<article><b id=receipt>Created</b><span id=created>${id}</span><span id=version>v1</span><span id=state>Pending</span></article>`;
+    });
+  }, created);
+  const image = (await live.execute(v.parse(snapshot, {}))).text;
+  const token = image.match(/((?:f\d+)?e\d+) dialog Add/)?.[1];
+  expect(token, image).toBeDefined();
+  target.snapshot_id = live.newest;
+  target.row = `${target.snapshot_id}:${token}`;
+  target.live.context = { scope: ["#agency", "North"] };
+  Object.assign(target.live.prepare, {
+    effects: ["create"],
+    ownership: {
+      kind: "create",
+      identity: "#created",
+      version: "#version",
+      receipt: ["#receipt", "Created"],
+    },
+  });
+  const authority = new Approvals(root, () => loadConfig(join(root, ".dokimos/config.toml"), { safe: true }));
+  try {
+    authority.authorize(target);
+  } catch (error) {
+    const digest = /([0-9a-f]{64})$/.exec(String(error))?.[1];
+    if (!digest) throw error;
+    writeFileSync(join(personalStorage(true), "effects.allow"), digest, { mode: 0o600 });
+  }
+  const change = { target, authority, grants: authority.authorize(target) };
+  const cmd = v.parse(act, {
+    run_id: target.batch,
+    snapshot_id: target.snapshot_id,
+    steps: [{ op: "click", scope: token, target: "role:button:Save" }],
+  });
+  const out = await live.executeRecorded(cmd, {
+    id: target.batch,
+    pages: ["/orders"],
+    claim: () => true,
+    change,
+  });
+  expect(out.result?.ok, JSON.stringify(out)).toBe(true);
+  expect(change).toMatchObject({ ownership: { record_id: created, version: "v1" } });
+});
 test("a change verifies the selected row, Agency and resulting state on screen", async () => {
   const { target, execute: perform } = await preparation();
   let attempts = 0;

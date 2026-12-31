@@ -8,6 +8,7 @@ import { compactCases, ensure, identifier, validateEntry, validateStart } from "
 import { runImage } from "../core/visual.ts";
 import { historicalMarkers } from "./_start-fields.ts";
 import { write } from "./db.ts";
+import { applyOwnership } from "./records.ts";
 import { bindImage, type Capture, fitsReceipt } from "./report-images.ts";
 
 function persist(db: Database, run: string, events: unknown[], legacy = false) {
@@ -218,6 +219,7 @@ function failure(result: Result, b: Began) {
 }
 function observation(began: Began, r: Result, extras: Record<string, unknown>, category?: string) {
   const item = decode({
+    ownership: extras.ownership,
     journey: extras.journey,
     record_match: extras.record_match,
     diagnostics: extras.diagnostics,
@@ -331,6 +333,8 @@ function reservation(
     write(db, () => {
       currentClaim();
       persist(db, run, safety ? [receipt, safetyFault(current)] : [receipt]);
+      if (decision.live && receipt.ownership && "diagnostics" in receipt)
+        applyOwnership(db, run, receipt, decision.live.route);
     });
     return item;
   }

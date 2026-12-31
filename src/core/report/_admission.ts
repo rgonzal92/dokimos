@@ -328,8 +328,9 @@ function oneMeasurement(d: Decision, ops: string[]) {
 
 export function actions(s: State, b: Batch, ops: string[], accepting = false) {
   const d = exact(s, b).decision;
+  const { prepare: change } = d.live ?? {};
   requireAdmission(
-    !accepting || d.rule === "Current" || d.rule === "Preparation",
+    !accepting || d.rule === "Current" || (d.rule === "Preparation" && !!change?.dialog),
     "This rule allows no accepted dialog. Use a Current decision with approval for its effect.",
   );
   requireAdmission(ops.length > 0 && ops.length <= 20, "Supply 1 to 20 operations.");

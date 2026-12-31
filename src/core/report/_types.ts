@@ -144,6 +144,18 @@ const change = v.strictObject({
   cleanup: v.picklist(["restore", "none", "manual"]),
   restore: v.optional(text),
   shared: v.optional(shared),
+  dialog: v.optional(text),
+  ownership: v.optional(
+    v.variant("kind", [
+      v.strictObject({ kind: v.literal("create"), identity: text, version: text, receipt: marker }),
+      v.strictObject({
+        kind: v.literal("cleanup"),
+        protection: v.literal("version-cas"),
+        version: marker,
+        receipt: marker,
+      }),
+    ]),
+  ),
 });
 const live = v.strictObject({
   route: text,
@@ -313,6 +325,14 @@ const summary = v.record(text, num);
 const fingerprint = v.optional(v.pipe(text, v.regex(/^[a-f0-9]{64}$/)));
 const observation = v.strictObject({
   kind: v.literal("observation"),
+  ownership: v.optional(
+    v.strictObject({
+      record_id: text,
+      version: text,
+      operation: text,
+      kind: v.picklist(["create", "cleanup"]),
+    }),
+  ),
   record_match: v.optional(v.boolean()),
   journey: v.optional(v.pipe(v.array(journeyStep), v.maxLength(20))),
   began,

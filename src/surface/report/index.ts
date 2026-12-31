@@ -147,7 +147,7 @@ function options(db: Database, workspace: string, rollout: boolean): Options {
     authorize: authorizer(
       workspace,
       () => environment(workspace),
-      (runId, recordId) => !!isOwnedRecord(db, runId, recordId),
+      (runId, recordId) => isOwnedRecord(db, runId, recordId),
     ),
   };
 }

@@ -18,6 +18,7 @@ export {
 export {
   type Attempt,
   active,
+  activity,
   exact,
   isPassive,
   isRead,
