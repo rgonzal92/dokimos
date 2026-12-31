@@ -42,7 +42,6 @@ function contextLine(start: Start) {
   if (!sc) return "";
   const parts = [
     sc.role ? `role ${safe(sc.role, 80)}` : "",
-    sc.agency ? `scope ${safe(sc.agency, 80)}` : "",
     ...Object.entries(sc.context_markers ?? {}).map(([k, v]) => `${safe(k, 40)} ${safe(v, 80)}`),
   ].filter(Boolean);
   return parts.join(", ");

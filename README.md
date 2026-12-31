@@ -29,7 +29,9 @@ sign in to `acli` first (see [Jira setup](skills/setup/config.md)).
 
 Review the real `--install` command and lock fingerprint before approving.
 An optional `target_scope` remembers the expected visible tenant or organization without
-granting permission to switch or make changes.
+granting permission to switch or make changes. Replace `target_agency` with
+`target_scope` and move `start_check.agency` to `start_check.context_markers.scope`.
+For multiple markers, supply every configured selector and value in `live.context`.
 
 For an existing Workspace, run setup again. Dokimos checks the earlier
 records, imports them once into `.dokimos/ledger.db` and preserves the

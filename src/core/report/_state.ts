@@ -360,12 +360,9 @@ function changedMarkers({ live: { prepare: c, state, identity } }: Prepared, obs
     [s.receipt[0], s.operation],
   ];
 }
-function scopeContext(live: Pick<Prepared["live"], "agency" | "context">) {
-  return [live.agency ?? null, live.context ?? null];
-}
 function related(d: Decision, prior: Prepared, observedVersion = "") {
   const l = d.live;
-  if (!l || !isDeepStrictEqual(scopeContext(l), scopeContext(prior.live))) return false;
+  if (!l || !isDeepStrictEqual(l.context, prior.live.context)) return false;
   return (
     isDeepStrictEqual(l.identity, prior.live.identity) ||
     changedMarkers(prior, observedVersion).some((row) =>
@@ -377,8 +374,7 @@ function matches(expected: Prepared, b: Batch, d: Decision, observedVersion = ""
   const a = expected.live,
     l = d.live;
   if (!l || expected.build !== b.build || expected.revision !== b.revision) return false;
-  if (!isDeepStrictEqual([a.account, a.role, ...scopeContext(a)], [l.account, l.role, ...scopeContext(l)]))
-    return false;
+  if (!isDeepStrictEqual([a.account, a.role, a.context], [l.account, l.role, l.context])) return false;
   const shown = [...l.flags, ...l.settings, l.identity, l.state];
   return changedMarkers(expected, observedVersion).every((row) =>
     shown.some((marker) => isDeepStrictEqual(row, marker)),

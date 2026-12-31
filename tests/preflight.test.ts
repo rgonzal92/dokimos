@@ -170,18 +170,18 @@ function settings(value: string) {
 test("invalid settings give bounded section hints without echoing secrets or checking a profile", () => {
   repo();
   settings(
-    'target_agency="private email@example.test"\n[app]\nbase_url="https://app.test"\n[browser]\nchannel="secret-channel"',
+    'target_scope="private email@example.test"\n[app]\nbase_url="https://app.test"\n[browser]\nchannel="secret-channel"',
   );
   const report = preflight("--jira");
   expect(report).toMatchObject({
     settings: "invalid",
     profile: "skipped",
-    hints: [expect.stringContaining("target_agency"), expect.stringContaining("browser")],
+    hints: [expect.stringContaining("target_scope"), expect.stringContaining("browser")],
   });
   expect(JSON.stringify(report)).not.toMatch(/secret-channel|email@/);
   expect(report).not.toHaveProperty("jira");
 });
-const app = 'target_agency="North Depot"\n[app]\nbase_url="https://app.test"\n[browser]\n';
+const app = 'target_scope="North Depot"\n[app]\nbase_url="https://app.test"\n[browser]\n';
 test("offline diagnostics report a missing profile and zero sources without creating personal storage", () => {
   repo();
   settings(`${app}executable_path = "./unavailable"`);

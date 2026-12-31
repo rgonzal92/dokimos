@@ -88,7 +88,6 @@ const start = v.strictObject({
   start_check: v.optional(
     v.strictObject({
       role: v.optional(text),
-      agency: v.optional(text),
       context_markers: v.optional(v.record(text, text)),
     }),
   ),
@@ -131,6 +130,7 @@ const change = v.strictObject({
   record: text,
   designation: v.picklist(["user", "rule"]),
   button: text,
+  control_role: v.optional(v.pipe(text, v.regex(/^[a-z]+$/))),
   effects: v.array(v.picklist(["save", "create", "edit", "delete", "command", "send"])),
   after: text,
   cleanup: v.picklist(["restore", "none", "manual"]),
@@ -140,7 +140,6 @@ const change = v.strictObject({
 const live = v.strictObject({
   route: text,
   account: marker,
-  agency: v.optional(marker),
   context: v.optional(v.record(text, marker)),
   role: marker,
   ready: marker,

@@ -100,19 +100,15 @@ export function normalizeRoute(value: string) {
   return pagePath(path, true) + (fragment ? `#${fragment}` : "");
 }
 
-export function recordId(route: string, path: string) {
-  const pattern = route.split("/");
+export function bindApiPath(route: string, path: string, endpoint: string) {
+  if (!matchesRoute(route, path)) return;
+  if (!endpoint.includes("/:")) return endpoint;
   const parts = path.split("/");
-  const index = pattern.indexOf(":id");
-  const id = parts[index];
-  if (
-    !id ||
-    !/^[a-z0-9][a-z0-9_.-]*$/i.test(id) ||
-    pattern.lastIndexOf(":id") !== index ||
-    !matchesRoute(route, path)
-  )
-    return "";
-  return id;
+  const values = route.split("/").flatMap((part, i) => (part.startsWith(":") ? [parts[i]] : []));
+  if (values.some((id) => !id || !/^[a-z0-9][a-z0-9_.-]*$/i.test(id))) return;
+  const parameters = /\/:\w+/g;
+  if (endpoint.match(parameters)?.length !== values.length) return;
+  return endpoint.replace(parameters, () => `/${values.shift()}`);
 }
 
 const parameter = /\{\*{0,2}[^{}/]*\}|\$\{[^{}]*\}/g;
@@ -183,25 +179,24 @@ export function sameAddress(saved: string, address: string) {
 type Api = { method: string; path: string; status: number; requires: string };
 
 function publicPath(path: string) {
+  const url = URL.parse(path, "https://app.invalid");
   return (
-    /^\/[a-z][a-z0-9_.-]*(?:\/(?:[a-z][a-z0-9_.-]*|:id))*$/i.test(path) &&
-    path.split(":id").length <= 2 &&
+    !!url &&
+    (path === url.pathname || path === url.origin + url.pathname) &&
+    /^https?:$/.test(url.protocol) &&
+    /^\/[a-z][a-z0-9_.-]*(?:\/(?:[a-z0-9][a-z0-9_.-]*|:[a-z_]\w*))*$/i.test(url.pathname) &&
+    !/\/(?:sign[-_]?in|login|oauth|sso|logout|sign[-_]?out)\b/i.test(url.pathname) &&
     !isPrivate(path)
   );
 }
 export function passiveApiPath(path: string) {
-  return publicPath(path) && !/:(?!id)/.test(path) && !/graphql/i.test(path);
+  return publicPath(path) && !/graphql/i.test(path);
 }
 export function publicApi({ path, status }: Api) {
-  return (
-    publicPath(path) &&
-    !/\/(?:auth|sign[-_]?in|login|oauth|sso|logout|sign[-_]?out)\b/i.test(path) &&
-    status >= 200 &&
-    (status < 300 || (status >= 400 && status <= 599))
-  );
+  return publicPath(path) && status >= 200 && (status < 300 || (status >= 400 && status <= 599));
 }
-export function supportedApi({ requires, status }: Api) {
-  return requires === "status" && status >= 200 && status < 300;
+export function supportedApi(api: Api) {
+  return api.requires === "status" && publicApi(api) && passiveApiPath(api.path);
 }
 export function apiExpectation({ method, path, status }: Api) {
   return `API ${method} ${path} ${status}`;

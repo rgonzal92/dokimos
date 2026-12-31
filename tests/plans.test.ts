@@ -165,7 +165,7 @@ test.each([
   ["readback", 200],
   ["json", 201],
   ["graphql", 204],
-  ["status", 409],
+  ["readback", 409],
 ] as const)(
   "an unsupported API %s check stays blocked without requesting confirmation",
   (requires, status) => {
@@ -191,13 +191,13 @@ const invalidProof = [
     "/items/secret",
     "/login",
     "/items?view=list",
-    "/items/:id/:id",
+    "/items/:id/..",
     "/graphql",
     "/api/GraphQL",
-    "/items/:ID",
-    "/items/:ID/:id",
-    "/items/:ID/:ID",
-    "/items/:Id",
+    "/items/:",
+    "/items/:a!/:id",
+    "/items/:a/:b?",
+    "/items/:0",
   ].map((path) => ({
     field: "API",
     value: path,
@@ -308,7 +308,7 @@ test.each(["PLANNED", "UNCONFIRMED"])(
 );
 
 test.each([
-  { api: { ...apiProof, path: "/items/:id/:id" } },
+  { api: { ...apiProof, path: "/items/:id/.." } },
   { accessibility: { ...scanProof, frames: ["#cookie"] } },
 ])("direct starts still reject invalid proof even on a blocked case ($0)", (proof) => {
   const start = select(final());

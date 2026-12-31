@@ -17,7 +17,7 @@ const item: Preparation = {
   snapshot_id: "s2",
   live: {
     route: "/items",
-    agency: ["#agency", "North"],
+    context: { scope: ["#agency", "North"] },
     account: ["#account", "Sandbox"],
     role: ["#role", "Manager"],
     ready: ["h1", "Orders"],
@@ -70,7 +70,7 @@ test("staging approvals require workspace trust and bind exact effects, role, Ag
 });
 test("shared settings use opaque version-cas with non-staging headings and matching receipts", () => {
   const change = structuredClone(item);
-  delete change.live.agency;
+  delete change.live.context;
   change.live.identity = ["#name", "Compact rows"];
   change.live.state = ["#value", "Off"];
   change.live.ready = ["h1", "Clinic Settings"];
@@ -142,4 +142,18 @@ test("a restore must reverse a verified change in the same run and cannot inheri
   original.grants.save = original.grants.save?.slice(7) ?? "";
   expect(() => client.authorize(restore)).toThrow(/personal/i);
   expect(() => new Approvals(workspace, config).authorize(restore)).toThrow(/restore/i);
+});
+
+test("routine approval checks every configured context marker", () => {
+  const config = settings();
+  const scoped = new Approvals(workspace, () => ({
+    ...config(),
+    start_check: { context_markers: { scope: ["#agency", "North"], zone: ["#zone", "East"] } },
+  }));
+  const change = structuredClone(item);
+  expect(() => scoped.authorize(change)).toThrow(/personal approval/i);
+  change.live.context = { ...change.live.context, zone: ["#zone", "East"] };
+  expect(scoped.authorize(change).save).toMatch(/^policy /);
+  change.live.context.zone = ["#zone", "West"];
+  expect(() => scoped.authorize(change)).toThrow(/personal approval/i);
 });

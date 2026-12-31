@@ -194,7 +194,7 @@ export function pageLabel(value: string) {
 }
 const startMarkerTuple = v.strictTuple([selector, v.pipe(text, v.check(pageLabel))]);
 const startMarker = v.optional(startMarkerTuple);
-const reservedMarker = new Set(["path", "account", "role", "agency", "context_markers"]);
+const reservedMarker = new Set(["path", "account", "role", "context_markers"]);
 const markerKey = v.pipe(
   text,
   v.regex(/^[a-z][a-z0-9_]{0,31}$/),
@@ -211,12 +211,11 @@ const startCheck = v.pipe(
     path: v.optional(route),
     account: startMarker,
     role: startMarker,
-    agency: startMarker,
     context_markers: contextMarkers,
   }),
-  v.check(({ account, role, agency, context_markers }) => {
+  v.check(({ account, role, context_markers }) => {
     const extra = Object.values(context_markers ?? {});
-    const used = [account, role, agency, ...extra].flatMap((marker) => (marker ? [marker[0]] : []));
+    const used = [account, role, ...extra].flatMap((marker) => (marker ? [marker[0]] : []));
     return used.length > 0 && unique(used);
   }),
 );
@@ -233,7 +232,6 @@ const policy = v.strictObject({
 });
 const settings = v.pipe(
   v.strictObject({
-    target_agency: v.optional(v.pipe(text, v.check(pageLabel))),
     target_scope: v.optional(v.pipe(text, v.check(pageLabel))),
     app: appSchema,
     browser: v.optional(browser, () => ({})),
@@ -244,13 +242,6 @@ const settings = v.pipe(
     start_check: v.nullish(startCheck, null),
     map: v.optional(map, () => ({})),
   }),
-  v.check(
-    ({ target_agency, target_scope }) => !target_agency || !target_scope || target_agency === target_scope,
-  ),
-  v.transform(({ target_agency, target_scope, ...rest }) => ({
-    ...rest,
-    target_scope: target_scope ?? target_agency,
-  })),
 );
 type WorkspaceConfig = v.InferOutput<typeof settings>;
 

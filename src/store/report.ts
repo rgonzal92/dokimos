@@ -6,6 +6,7 @@ import { MAX_ENTRY, MAX_RUN } from "../core/files.ts";
 import { emptyTicket, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
 import { compactCases, ensure, identifier, validateEntry, validateStart } from "../core/report/index.ts";
 import { runImage } from "../core/visual.ts";
+import { historicalMarkers } from "./_start-fields.ts";
 import { write } from "./db.ts";
 import { bindImage, type Capture, fitsReceipt } from "./report-images.ts";
 
@@ -36,7 +37,7 @@ export function readRun(db: Database, run: string): Record<string, unknown>[] {
     .all(run);
   return items.map(({ event, event_no }, i) => {
     ensure(event_no === i + 1, "Interrupted report. Never replay.");
-    return JSON.parse(event);
+    return JSON.parse(event, historicalMarkers);
   });
 }
 export function atRunPosition(db: Database, run: string, length: number) {
@@ -143,7 +144,7 @@ function saved(db: Database, run: string) {
   return events;
 }
 export function importRun(db: Database, run: string, items: unknown[], link?: string, active = false) {
-  const events = items.map(decode);
+  const events = items.map((item) => decode(JSON.parse(JSON.stringify(item), historicalMarkers)));
   validateSaved(events, run);
   const first = validateStart(events[0]);
   ensure((link ?? "") === first.plan_link, "Invalid plan link.");

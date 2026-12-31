@@ -7,30 +7,12 @@ import { type Batch, type Decision, ensure } from "./_types.ts";
 type Resume = NonNullable<Decision["resume"]>;
 const safe = (text: string) =>
   printable(text) && mask(text) === text && !isPrivate(text) && !text.includes("@");
-function idLike(word: string) {
-  const mixed = /[a-z]/.test(word) && /[A-Z]/.test(word);
-  const capitals = word.replace(/[^A-Z]/g, "").length;
-  return (
-    word.length >= 8 &&
-    (/\d[a-z]{1,3}\d/i.test(word) ||
-      /^(?=.*\d)[0-9a-f]+$/i.test(word) ||
-      (mixed && (/\d[a-z]/i.test(word) || capitals > word.length * 0.3)) ||
-      (word.length >= 20 && /\d/.test(word)))
-  );
-}
-function recordLike(path: string) {
-  let text = path;
+function privateAddress(path: string) {
   try {
-    text = decodeURIComponent(path);
-  } catch {}
-  if (mask(text) !== text || /@|\p{Nd}{6,}|[0-9a-f]{16,}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}/iu.test(text))
+    return !safe(decodeURIComponent(path));
+  } catch {
     return true;
-  return text.split(/[^\w-]+/).some((part) => {
-    const joined = part.replace(/[_-]/g, "");
-    return (
-      part.split(/[_-]/).some(idLike) || (/[a-z]/.test(joined) && /[A-Z]/.test(joined) && idLike(joined))
-    );
-  });
+  }
 }
 export function validateResume({ resume, authorized }: Decision) {
   if (!resume) return;
@@ -48,7 +30,7 @@ export function validateResume({ resume, authorized }: Decision) {
       : "Use needs_record only with a pattern such as /orders/:id.",
   );
   ensure(
-    !recordLike(path),
+    !privateAddress(path),
     "This address holds a private record ID or email. Save the list page with a step that opens the record, or the pattern with needs_record.",
   );
   for (const { target, value } of steps)

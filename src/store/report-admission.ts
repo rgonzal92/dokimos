@@ -286,11 +286,6 @@ function verifyNavigation(b: Batch, cmd?: Command) {
       !step.save_as,
     "Use the reviewed navigation step alone.",
   );
-  if (nav.op === "press")
-    requireAdmission(
-      ["ArrowLeft", "ArrowRight", "Escape"].includes(step.value ?? ""),
-      "Use a non-submitting navigation key.",
-    );
 }
 
 type CarryCtx = {

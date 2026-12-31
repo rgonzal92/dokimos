@@ -368,7 +368,7 @@ test("an unsent final click on a protected page returns a Snapshot even after th
   const live = {
     route: "/items",
     account: ["#account", "Sandbox"],
-    agency: ["#agency", "North"],
+    context: { scope: ["#agency", "North"] },
     role: ["#role", "Viewer"],
     ready: ["h1", "Items"],
   };

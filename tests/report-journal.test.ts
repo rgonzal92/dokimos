@@ -437,7 +437,7 @@ import { evaluateRun, nextCheck, recordSession } from "../src/store/report.ts";
 const markers = {
   account: ["#who", "Account"],
   role: ["#role", "Viewer"],
-  agency: ["#where", "Agency"],
+  context: { scope: ["#where", "Agency"] },
   ready: ["h1", "Items"],
   route: "/items",
 };

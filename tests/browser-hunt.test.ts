@@ -149,7 +149,7 @@ test("a refusal after a matching Start Check acknowledges the saved session with
 
 const markers = {
   account: ["#who", "Tester"],
-  agency: ["#agency", "North"],
+  context: { scope: ["#agency", "North"] },
   role: ["#role", "Viewer"],
   ready: ["h1", "Items"],
   identity: ["#identity", "Sample"],

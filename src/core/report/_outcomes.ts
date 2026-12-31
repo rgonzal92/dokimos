@@ -160,7 +160,7 @@ export function scope(c: Case, { decision: d, proof }: Attempt) {
     c.shared.toSorted(),
     c.prerequisites.toSorted(),
     g && [g.application, g.role, g.prerequisites],
-    l && [l.account, l.agency, l.context, l.role, l.identity, l.state, l.flags, l.settings, l.comparison],
+    l && [l.account, l.context, l.role, l.identity, l.state, l.flags, l.settings, l.comparison],
     ...(measured.length ? [{ stability: measured }] : []),
   ];
 }

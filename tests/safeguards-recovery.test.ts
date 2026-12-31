@@ -42,7 +42,7 @@ function makePrep(overrides: Partial<Preparation> = {}): Preparation {
     live: {
       route: "/tickets/new",
       account: ["#who", "Support"],
-      agency: ["#scope", "Staging"],
+      context: { scope: ["#scope", "Staging"] },
       role: ["#role", "Agent"],
       ready: ["h1", "Tickets Staging"],
       identity: ["#item", "Ticket 9919"],
@@ -381,7 +381,7 @@ test("report --record enforces ownership for cleanup_owned and 3-state interrupt
   const deletePrep = {
     route: "/tickets",
     account: ["#acct", "tester"],
-    agency: ["#agency", "North"],
+    context: { scope: ["#agency", "North"] },
     role: ["#role", "QA"],
     ready: ["h1", "Tickets"],
     identity: ["#id", "Draft 99"],
