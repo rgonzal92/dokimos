@@ -88,7 +88,7 @@ function caseBullet(item: CaseResult) {
 function caseSections(results: CaseResult[]) {
   const unique = uniqueResults(results);
   const groups: [title: string, verdict: CaseResult["verdict"]][] = [
-    ["Confirmed Defects", "FAIL"],
+    ["Failed Checks", "FAIL"],
     ["Blocked Cases", "BLOCKED"],
     ["Passed Cases", "PASS"],
   ];

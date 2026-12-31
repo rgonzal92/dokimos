@@ -579,6 +579,22 @@ test("autoCarry fills active case, attempt, revision, record, and batch on follo
 
   const graded = evaluateRun(db, "carry-run", root);
   expect(graded.results[0]?.verdict).toBe("PASS");
+  expect(() =>
+    append([
+      {
+        kind: "decision",
+        case: "C1",
+        attempt: 2,
+        rule: "Current",
+        note: "Recheck",
+        expected: "Order total updates",
+        source: "User this run",
+        authorized: true,
+        verified: true,
+      },
+      { kind: "batch" },
+    ]),
+  ).toThrow(/required fields/i);
 });
 
 const altPng = Buffer.from(

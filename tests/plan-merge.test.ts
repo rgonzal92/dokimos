@@ -136,6 +136,30 @@ const ticket = {
   selected: ["C1"],
 };
 
+test("a partial ticket selection keeps required claims and omits unrelated investigation", () => {
+  const initial = seed("orders", "ABC-1", {}, { build: "demo", now: 1, ticket: "ABC-1" });
+  const plan = update(initial, {
+    obligations: [
+      { id: "A", origin: "jira", text: entry.expected, page: "/items" },
+      { id: "B", origin: "jira", text: "Visible on return", page: "/returns" },
+      { id: "C", origin: "ai", text: "Investigate navigation" },
+    ],
+    cases: [
+      entry,
+      { ...entry, id: "C2", obligation_ids: ["B"], expected: "Visible on return", pages: ["/returns"] },
+      { ...entry, id: "C3", obligation_ids: ["C"], expected: "Shortcut visible", pages: ["/settings"] },
+    ],
+    final: true,
+  });
+  const partial = select(plan, { command: "test", named: ["C1"] });
+  expect(partial.selected).toEqual(["C1"]);
+  const outstanding = partial.gaps.indexOf("C2 verification outstanding");
+  expect(outstanding).toBeGreaterThanOrEqual(0);
+  expect(partial.advisories[`g${outstanding + 1}`]).toBeUndefined();
+  expect(partial.criteria).toEqual([entry.expected, "Visible on return"]);
+  expect(partial.pages).toEqual(["/items", "/returns"]);
+  expect(select(plan, { command: "test" }).selected).toEqual(["C1", "C2"]);
+});
 test("one passing case covers equivalent Page names in the ticket and concise finish", async () => {
   const env = workspace();
   startRun(env.db, "trial", { ...ticket, outside_browser: ["Check API", "Inspect logs"] }, env.cwd);
@@ -147,8 +171,8 @@ test("one passing case covers equivalent Page names in the ticket and concise fi
   expect(text).toContain('"pages":{"catalog:/items/:name/":["C1"]}');
   expect(text).toContain('"Uncovered":[]');
   expect(summary).toMatchObject({
-    verdict: "PASS",
-    label: "Ticket verdict PASS · 2 outside-browser checks remaining",
+    verdict: "BLOCKED",
+    label: "Ticket verdict BLOCKED · 2 outside-browser checks remaining",
   });
   expect(text).toContain(summary.label);
   expect(readRun(env.db, "trial")[0]).toMatchObject(ticket);

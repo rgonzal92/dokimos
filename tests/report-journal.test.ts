@@ -907,7 +907,23 @@ test("a linked Finding stays OPEN until every affected Page passes one verificat
     for (const [i, route] of pages.entries()) {
       const c = `C${i}`;
       const id = append([
-        { ...decision, case: c, checkpoint: "Form", conditions: "Viewer" },
+        {
+          ...decision,
+          case: c,
+          checkpoint: "Form",
+          conditions: "Viewer",
+          ...(!failed && {
+            deployment_fix: "form-change",
+            deployment: {
+              component: "web",
+              revision,
+              environment: "https://app.test",
+              observed_ms: Date.now(),
+              source: "user",
+              correction: "form-change",
+            },
+          }),
+        },
         { ...batch, case: c, revision },
       ]).batch;
       const current = prepareBatch(db, root, id);

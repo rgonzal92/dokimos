@@ -93,7 +93,7 @@ function supported(c: Case, d: Decision, a: Assessment, proof: Observation[]) {
     return false;
   if (d.general) return general(c, d, a, proof);
   const routes = new Set(c.pages.map(pageRoute));
-  return routes.size !== 1 || routes.has(pageRoute(proof.at(-1)?.route ?? ""));
+  return !routes.size || routes.has(pageRoute(proof.at(-1)?.route ?? ""));
 }
 function passive(c: Case, attempt: Attempt): Verdict {
   let gap = false;

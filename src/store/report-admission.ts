@@ -137,7 +137,7 @@ function single(s: State, b: Batch, d: Decision, c: Case, fix: boolean, now: num
   const opening = s.start;
   const known = knownId(b.revision) && b.revision !== b.build;
   const missing = c.dependencies.every((name) => Object.hasOwn(opening.unrecorded, name));
-  if (known && b.revision === opening.configured_revision && missing) {
+  if (!fix && !d.deployment && known && b.revision === opening.configured_revision && missing) {
     b.revision_source = "config";
     return;
   }
@@ -155,7 +155,7 @@ function single(s: State, b: Batch, d: Decision, c: Case, fix: boolean, now: num
       );
     b.revision_source = p.source === "visible" ? "observed" : p.source;
   } else {
-    requireAdmission(!fix, "VERIFY FIX requires Deployment Evidence or the saved application revision.");
+    requireAdmission(!fix, "VERIFY FIX requires Deployment Evidence linking the correction.");
     provenance(opening, b, d, known, now);
   }
   requireAdmission(
@@ -291,12 +291,18 @@ function verifyNavigation(b: Batch, cmd?: Command) {
 type CarryCtx = {
   current?: { case: string; attempt: number };
   batch?: string;
+  configured: string;
   record?: string;
   revision: string;
 };
 
 function fillTarget(obj: Record<string, unknown>, ctx: CarryCtx) {
-  if (!ctx.current) return obj;
+  if (
+    !ctx.current ||
+    (obj.case !== undefined && obj.case !== ctx.current.case) ||
+    (obj.attempt !== undefined && obj.attempt !== ctx.current.attempt)
+  )
+    return obj;
   if (obj.kind === "batch") {
     const out: Record<string, unknown> = {
       ...obj,
@@ -323,6 +329,9 @@ function fillEntry(entry: unknown, ctx: CarryCtx) {
   if (!entry || typeof entry !== "object") return entry;
   const obj = entry as Record<string, unknown>;
   if (obj.kind === "decision" && typeof obj.case === "string" && typeof obj.attempt === "number") {
+    ctx.record = undefined;
+    ctx.batch = undefined;
+    ctx.revision = ctx.configured;
     ctx.current = { case: obj.case, attempt: obj.attempt };
     return obj;
   }
@@ -333,14 +342,15 @@ export function autoCarry(raw: unknown, events: Entry[], run: string): unknown {
   if (!events.length || typeof raw !== "object" || !raw) return raw;
   const items = Array.isArray(raw) ? raw : [raw];
   const state = active(events, run);
-  const lastBatch =
-    state.current?.proof.at(-1)?.began.binding ?? state.events.findLast((e) => e.kind === "batch");
+  const current = state.current;
+  const last = current?.epoch === state.deployments.length ? current.proof.at(-1)?.began.binding : undefined;
+  const configured = state.deployments.length ? "" : state.start.configured_revision;
   const ctx: CarryCtx = {
-    current: state.current?.decision,
-    batch: lastBatch && "batch" in lastBatch ? lastBatch.batch : undefined,
-    record: lastBatch && "record" in lastBatch ? lastBatch.record : undefined,
-    revision:
-      (lastBatch && "revision" in lastBatch ? lastBatch.revision : "") || state.start.configured_revision,
+    current: current?.decision,
+    batch: last?.batch,
+    record: last?.record,
+    configured,
+    revision: last?.revision || configured,
   };
   const filled = items.map((entry) => fillEntry(entry, ctx));
   return Array.isArray(raw) ? filled : filled[0];

@@ -226,7 +226,7 @@ function withBlockedProof(fields: object) {
     obligations: [claim],
     cases: [
       { ...entry, status: "UNCONFIRMED", obligation_ids: ["AC"], ...fields },
-      { ...entry, id: "C2", steps: "Check status" },
+      { ...entry, id: "C2", required: true, steps: "Check status" },
     ],
     final: true,
   });
