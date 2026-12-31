@@ -419,7 +419,6 @@ test("three protected hunt checks keep their own checkpoints after a clean first
   expect(evaluateRun(t.db, run, t.workspace).results.map((r) => r.verdict)).toEqual(["FAIL", "PASS", "PASS"]);
 });
 
-const inferred = "Ticket + Code item";
 const prepare = {
   record: "Sample",
   designation: "user",
@@ -428,17 +427,15 @@ const prepare = {
   after: rule.expected,
   cleanup: "manual",
 };
-test.each([
-  { rule: "Current" },
-  { rule: "Ticket + Code", source: inferred },
-  { rule: "Preparation", live: { ...markers, prepare } },
-])("unresolved intent also holds a $rule hunt plan", (change) => {
-  const jira = { inferred: { C1: [rule.expected, inferred] } };
-  const t = trial([unanswered], { jira });
-  const data = [{ ...current, ...change }, batch];
-  expect(reason(() => t.plan(data))).toMatch(/Case Intent/);
-  expect(t.journal().map((e) => e.kind)).toEqual(["start"]);
-});
+test.each([{ rule: "Current" }, { rule: "Preparation", live: { ...markers, prepare } }])(
+  "unresolved intent also holds a $rule hunt plan",
+  (change) => {
+    const t = trial([unanswered]);
+    const data = [{ ...current, ...change }, batch];
+    expect(reason(() => t.plan(data))).toMatch(/Case Intent/);
+    expect(t.journal().map((e) => e.kind)).toEqual(["start"]);
+  },
+);
 
 test("independent delayed answers keep exact words and link one confirmed contradiction without replay", async () => {
   const t = trial([item, second]);

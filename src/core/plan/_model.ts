@@ -76,13 +76,10 @@ const fields = {
   protected: flag,
   visual: v.optional(v.boolean()),
   transition: flag,
-  retain_screen: v.optional(v.boolean()),
   shared: list,
   dependencies: list,
   fix_components: list,
   intent_basis: blank,
-  infer: flag,
-  code: v.nullish(v.strictObject({ file: required, line, text: required })),
   api: v.nullish(
     v.strictObject({
       method: v.picklist(["PATCH", "POST", "PUT", "DELETE"]),
@@ -107,6 +104,10 @@ const fields = {
   required: v.optional(v.boolean()),
 };
 const planned = v.strictObject({
+  // Historical saved plans only.
+  retain_screen: v.optional(v.boolean()),
+  infer: v.optional(v.boolean()),
+  code: v.nullish(v.strictObject({ file: required, line, text: required })),
   ...fields,
   rule_confirmed: v.optional(v.boolean()),
   clarification: v.optional(v.literal(true)),
@@ -210,7 +211,7 @@ const schema = v.strictObject({
   run_links: list,
   default_goal: v.nullish(v.strictTuple([intent, text])),
   explicit_goal: flag,
-  inferred: v.optional(v.record(text, text), () => ({})),
+  inferred: v.optional(v.record(text, text)),
 });
 export const edit = v.strictObject({
   obligations: v.optional(

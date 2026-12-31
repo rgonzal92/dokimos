@@ -626,7 +626,7 @@ const altPng = Buffer.from(
   "base64",
 );
 
-test("retain_screen reports pixel changes without overriding the observed result", () => {
+test("transition evidence reports pixel changes without overriding the observed result", () => {
   const { root, db } = setup();
   const c1 = {
     id: "C1",
@@ -635,7 +635,6 @@ test("retain_screen reports pixel changes without overriding the observed result
     pages: ["/settings"],
     prerequisites: [],
     transition: true,
-    retain_screen: true,
   };
   startRun(
     db,

@@ -344,7 +344,6 @@ export function confirm(
     applyAnswer(c, answer);
     c.after_runs = plan.run_ids.length;
     c.edited = true;
-    c.infer = false;
     if (c.intent === "UNCONFIRMED" || !c.rule_confirmed) continue;
     insist(!blocked(c), blocked(c));
     checkPages(c, rows, frameRoutes);

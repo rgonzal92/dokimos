@@ -13,7 +13,6 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import {
   allowed,
   changedLimits,
-  currentSourceLine,
   InvalidApplicationRevision,
   loadConfig,
   signInUrl,
@@ -317,16 +316,4 @@ test("accept one GitLab environment or release prefix for each unique component"
     target.replace("gitlab.example.test", "--help"),
   ])
     expect(() => load(bad)).toThrow(/Check settings in gitlab/);
-});
-
-test("a citation must match a current verified frontend line", () => {
-  const repos = load(repo.replace('root="."', `root="${workspace}"`)).repos;
-  const line = { file: "web:page.tsx", line: 2, text: "<p>Total</p>" };
-  writeFileSync(join(workspace, "page.tsx"), "// checkout\n   <p>Total</p>\n");
-  expect(currentSourceLine(line, repos)).toBe(true);
-  expect(currentSourceLine(line, repos, (source) => source.includes("pending"))).toBe(false);
-  expect(currentSourceLine({ ...line, line: 3 }, repos)).toBe(false);
-  for (const file of ["web:auth.tsx", "web:../page.tsx", "web:.page.tsx", "api:page.tsx"])
-    expect(currentSourceLine({ ...line, file }, repos)).toBeNull();
-  expect(currentSourceLine({ ...line, text: "password=oops" }, repos)).toBeNull();
 });

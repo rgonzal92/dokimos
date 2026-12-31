@@ -44,6 +44,12 @@ function fields(data: unknown) {
   );
   for (const key of supplied[field]?.split(" ") ?? [])
     requireAdmission(!Object.hasOwn(o, key), "Omit fields supplied by Dokimos.");
+  requireAdmission(
+    !o.general &&
+      o.rule !== "Ticket + Code" &&
+      !(o.navigation && typeof o.navigation === "object" && "code" in o.navigation),
+    "Historical evidence cannot authorize a new action.",
+  );
   if (o.confirmation && typeof o.confirmation === "object")
     requireAdmission(!Object.hasOwn(o.confirmation, "build"), "Omit confirmation.build.");
   if (o.visit && typeof o.visit === "object")
@@ -131,7 +137,6 @@ function sampling(s: State, c: Case, d: Decision) {
     d.live &&
       c.pages.includes(d.live.route) &&
       !c.transition &&
-      !d.general &&
       d.rule === "Current" &&
       d.checkpoint &&
       d.conditions &&
@@ -171,8 +176,7 @@ function single(c: Case, d: Decision, b: Batch, label: string) {
 }
 function stability(d: Decision, b: Batch) {
   requireAdmission(
-    (d.rule === "Current" || d.rule === "Suggestion") &&
-      (!d.general || ["Render", "Interact"].includes(d.expected)),
+    d.rule === "Current" || d.rule === "Suggestion",
     "Stability requires a Current or Suggestion check.",
   );
   requireAdmission(
@@ -256,7 +260,6 @@ function assess(s: State, c: Case, a: Assessment) {
   );
   ensure(!a.cause || a.independent_evidence.trim(), "Provide independent evidence for the cause.");
   ensure(a.relevance !== "unrelated" || a.exclusion.trim(), "Explain unrelated activity.");
-  if (!isDeepStrictEqual(a.general, current.decision.general)) a.decisive = false;
   a.viewed ??= false;
 }
 function fault(s: State, f: Fault) {
@@ -319,15 +322,10 @@ export function actions(s: State, b: Batch, ops: string[], accepting = false) {
   if (isRead(ops) && !b.navigation) return;
   if (recovery(s, b)) throw new AdmissionStop("Use a read-only attempt after an interrupted read.");
   if (!b.navigation)
-    requireAdmission(
-      !["Suggestion", "Ticket + Code", "Prerequisite"].includes(d.rule),
-      "Read-only action required.",
-    );
-  const saved = d.general && d.expected === "Persist";
-  if (saved) requireAdmission(ops.length === 1 && ops[0] === "click", "Allow only one Save click.");
-  writes(s, b, !!saved);
+    requireAdmission(!["Suggestion", "Prerequisite"].includes(d.rule), "Read-only action required.");
+  writes(s, b);
 }
-function writes(s: State, b: Batch, saved: boolean) {
+function writes(s: State, b: Batch) {
   let changed = false;
   for (const e of s.events.toReversed()) {
     if (e.kind === "deployment") changed = true;
@@ -336,8 +334,6 @@ function writes(s: State, b: Batch, saved: boolean) {
       o = s.observed.get(prior.batch);
     if (o?.error === "preflight") continue;
     const sent = o?.error === "halted" ? e.ops.slice(0, o.completed) : e.ops;
-    if (saved && prior.case === b.case)
-      requireAdmission(!sent.includes("click"), "A save may already have run. Never replay.");
     if (prior.record !== b.record && prior.case !== b.case) continue;
     if (changed || prior.revision !== b.revision)
       requireAdmission(

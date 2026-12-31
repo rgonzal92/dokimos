@@ -50,7 +50,15 @@ function source(s: State, e: Entry) {
   if (e.kind !== "decision" && e.kind !== "batch" && e.kind !== "assessment") return;
   const d = e.kind === "decision" ? e : s.attempts.get(e.case)?.at(-1)?.decision;
   const c = selected(s.start, e.case);
-  if (!d || checkAuthority(s, c, d, false)) return;
+  if (!d) return;
+  requireAdmission(
+    !d.general &&
+      d.rule !== "Ticket + Code" &&
+      !d.source.startsWith("Ticket + Code") &&
+      !(e.kind === "batch" && e.navigation?.code),
+    "Historical rules cannot authorize new submissions.",
+  );
+  if (checkAuthority(s, c, d, false)) return;
   const gap = "Expectation unavailable. Verify the current source and scope.";
   if (e.kind === "batch") requireAdmission(false, gap);
   if (e.kind === "decision") {
@@ -189,7 +197,6 @@ function bind(s: State, b: Batch, o: Options) {
   b.environment = app.base_url;
   const fix = c.intent === "VERIFY FIX" || d.confirmed_intent === "VERIFY FIX";
   requireAdmission(!d.revision || d.revision === b.revision, "Keep decision and batch revision consistent.");
-  requireAdmission(!d.general || d.general.build === b.revision, "Verify the declared application build.");
   const p = preparations(s, b, d);
   if (d.rule === "Preparation") {
     requireAdmission(p.preparation && o.authorize, "Separate approval required before preparation.");

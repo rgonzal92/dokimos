@@ -193,6 +193,7 @@ test("a browser-learned shell stays unmapped while a declared module reports its
       ok: true,
       route_status: "unmapped",
       current_url: expect.stringContaining("/portal/plans/day"),
+      observed_route: "/portal/plans/day",
     });
     expect(shell).not.toHaveProperty("matched_route");
     const module = await go("/module/plans/day");

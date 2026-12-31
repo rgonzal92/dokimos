@@ -71,10 +71,11 @@ Type these in Claude Code:
 `<target>` accepts a ticket key, `--diff <base>`, route or symbol (and a
 feature phrase for planners).
 
-To test a known page without a ticket, use an explicit request.
+Start with an objective, a ticket or both. Page hints are optional. The agent can investigate without a saved map.
 
 ```text
-/dokimos:test --request "Check the stock count" --page /stock/north/items/ord_124
+/dokimos:test --request "Verify that a viewer cannot change a pending request"
+/dokimos:test QA-123 --request "Include the viewer role"
 ```
 
 The [planning guide](skills/run/planning.md) explains how to save and

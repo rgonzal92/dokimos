@@ -7,6 +7,7 @@ disable-model-invocation: true
 
 # /dokimos:generate-regression
 
-Cover each affected route, changed action and relevant boundary. Check shared consumers and cross-screen dependencies when the cited source supports them.
-
-Use the generator workflow in `${CLAUDE_PLUGIN_ROOT}/skills/run/planning.md`.
+Choose regression checks for the requested behavior and credible risks.
+Explain relevant boundaries, shared dependencies and omitted requirements.
+Use `${CLAUDE_PLUGIN_ROOT}/skills/run/planning.md` and return the saved plan,
+coverage and blockers. Do not execute it.

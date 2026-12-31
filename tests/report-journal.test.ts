@@ -1049,31 +1049,30 @@ test("a safety stop after dispatch closes admission before any further decision"
   expect(JSON.stringify(readRun(db, "trial"))).not.toContain("raw private error");
   expect(() => append({ ...decision, attempt: 2 })).toThrow(/safety/i);
 });
-test("ticket inference allows only the linked read, refresh removes that authority", () => {
+test("old inference is readable but cannot authorize a new run or submission", () => {
   const { db, root } = workspace();
   const inferred = { ...decision, rule: "Ticket + Code", source: "Ticket + Code ABC-1" };
-  startRun(db, "trial", { ...start, jira: { inferred: { C1: [inferred.expected, inferred.source] } } }, root);
+  const old = { ...start, jira: { inferred: { C1: [inferred.expected, inferred.source] } } };
+  expect(() => startRun(db, "trial", old, root)).toThrow(/historical/i);
+  startRun(db, "trial", start, root);
   const append = (data: unknown) => record(db, "trial", data, { workspace: root });
-  const id = append([inferred, batch]).batch;
-  const issued = prepareBatch(db, root, id);
-  expect(() => issued.claim(["click"])).toThrow(/read-only/i);
-  expect(issued.claim(["check"])).toBe(true);
-  issued.observe(result(shot(root)));
-  expect(append({ kind: "refresh-jira" }).jira_notice).toEqual({ skipped: ["C1"], retired: 1 });
-  expect(readRun(db, "trial").at(-1)).toEqual({
-    kind: "refresh-jira",
-    jira: { site: "", claims: [], inferred: {} },
-  });
-  append(assess(id));
-  expect(completedCases(db, "trial", root)).toEqual([]);
+  expect(() => append([inferred, batch])).toThrow(/historical/i);
   expect(() =>
-    append([
-      { ...inferred, attempt: 2 },
-      { ...batch, attempt: 2 },
-    ]),
-  ).toThrow();
+    append({
+      ...batch,
+      navigation: {
+        path: "/items",
+        target: "Tab",
+        op: "click",
+        code: { file: "page.ts", line: 1, text: "show()" },
+      },
+    }),
+  ).toThrow(/historical/i);
+  expect(readRun(db, "trial")).toHaveLength(1);
+  const history = workspace();
+  importRun(history.db, "past", [old, inferred]);
+  expect(readRun(history.db, "past")[1]).toMatchObject({ rule: "Ticket + Code" });
 });
-
 test("every batch in a recovery attempt stays read-only even after its first clean check", () => {
   const { root, db } = workspace();
   startRun(db, "trial", start, root);
@@ -2528,8 +2527,7 @@ test.each([
     const t = retries({ ...requirement, criteria, pages, cases: [{ ...order, criteria, pages, intent }] });
     const rule = { ...decision, expected, general, source };
     const answer = { ...observationAnswer(source), source: "rule", evidence: expected };
-    t.append(rule);
-    expect(() => t.append(answer)).toThrow(/approved rule/);
+    expect(() => t.append(rule)).toThrow(/historical/i);
     const entries = readRun(t.db, "trial");
     const { review } = replay([...entries.slice(0, 1), rule, answer]);
     expect(review.unresolved).toEqual([["g1", "Visible?"]]);

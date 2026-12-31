@@ -2,7 +2,7 @@
 
 The Source Map records routes, symbols, constraints, test links and relationships
 from configured repositories. Source extraction is optional. A ticket
-or an explicit request with a Page can start a plan on an unsupported
+or an explicit request can start a plan on an unsupported
 stack. Keep the runtime route samples and verified locators in
 `.dokimos/map.db` even when no source is indexed. See the
 [paired discovery benchmark](extractor-benchmark.md) for the trade-offs.
@@ -26,12 +26,13 @@ inspection. Its rolling time window does not invalidate a saved generation.
 
 ## Learned facts and findings
 
-A verified observation can be saved with the `fact save` command. Give the
-observable behavior, route, operating context and source reference when known.
-Discovery shows matching facts as `[cached observation]`. Use them to guide
-the next check. Live requirements come from a verified ticket or the user.
-The private ledger stores these facts in `app_facts`. Source refresh
-invalidates a linked fact when the referenced file digest changes.
+Use `fact save` for unverified notes. These have a zero verification
+timestamp and never establish prerequisites. The private ledger records
+verified setting locations with browser batch references in `app_facts`.
+Discovery shows them only for a matching account, role, context,
+environment and application revision. A changed source generation or
+conflicting observation invalidates those locations. Use them as
+investigation leads. Requirements come from verified material or the user.
 Inspect active observations with `fact list` and use `fact invalidate ID`
 to retire one explicitly.
 

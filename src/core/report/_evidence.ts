@@ -142,7 +142,7 @@ function legacyAuthority(s: { start: Start; jira: Start["jira"] }, c: Case, d: D
       !c.protected &&
       c.criteria.length === 1 &&
       c.criteria[0] === d.expected &&
-      isDeepStrictEqual(s.jira?.inferred[c.id], [d.expected, d.source])
+      isDeepStrictEqual(s.jira?.inferred?.[c.id], [d.expected, d.source])
     );
   }
   if (/\bjira\b/i.test(d.source)) {

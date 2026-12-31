@@ -277,7 +277,6 @@ export const routes = [{path:"/one",component: Order},{path:"${other}",component
     steps: "Enter 6",
     source: "candidate",
     expected,
-    infer: true,
     pages: ["/one"],
     obligation_ids: ["A", rules[0].id],
   };

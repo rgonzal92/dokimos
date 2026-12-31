@@ -1,5 +1,4 @@
 import { closeSync, fstatSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse } from "smol-toml";
@@ -7,7 +6,7 @@ import * as v from "valibot";
 import { unfilled } from "./endpoints.ts";
 import { isWorkspaceTrusted, openRegular, readBounded, readRegular, safeFile } from "./files.ts";
 import { verifiedSite } from "./jira-claims.ts";
-import { evidenceText, mask, printable } from "./sanitize.ts";
+import { mask, printable } from "./sanitize.ts";
 
 export class SettingsError extends Error {}
 export class InvalidApplicationRevision extends SettingsError {}
@@ -182,7 +181,6 @@ const optLabel = v.optional(
   ),
   "",
 );
-const sensitiveFile = /secret|credential|password|token|private|keyfile|auth|environment/i;
 export function pageLabel(value: string) {
   return (
     !!value &&
@@ -400,32 +398,4 @@ function validationError(issues: [v.BaseIssue<unknown>, ...v.BaseIssue<unknown>[
     if (!hints.has(key)) hints.set(key, hintFor(issue, true).message);
   }
   return new SettingsError([...hints.values()].join("\n"));
-}
-
-type SourceLine = { file: string; line: number; text: string };
-export function currentSourceLine(
-  { file, line, text }: SourceLine,
-  repos: WorkspaceConfig["repos"],
-  check?: (source: string) => boolean,
-) {
-  if ([file, text].some((item) => item.length > 2000 || !printable(item) || evidenceText(item) !== item))
-    return null;
-  const [key, path, ...extra] = file.split(":");
-  if (!path || extra.length || !/^(?:[\w-]+\/)*[\w-][\w.-]*\.[jt]sx?$/.test(path) || sensitiveFile.test(path))
-    return null;
-  if (!Number.isInteger(line) || line < 1 || line > 100000 || /^(?:\/\/|\/\*|\*)/.test(text)) return null;
-  const root = repos.find((repo) => repo.id === key && repo.role === "frontend")?.root;
-  if (!root) return null;
-  try {
-    const folder = root.replace(/^~(?=\/|$)/, () => homedir());
-    const raw = readRegular(`${folder}/${path}`, { limit: 1024 * 1024, private: false });
-    const source = new TextDecoder("utf-8", { fatal: true }).decode(raw);
-    const actual = source
-      .split(/\r\n?|\n/, line)
-      [line - 1]?.trim()
-      .replace(/\s+/g, " ");
-    return actual === text && (!check || check(source));
-  } catch {
-    return false;
-  }
 }

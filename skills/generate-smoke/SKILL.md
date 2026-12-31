@@ -7,6 +7,7 @@ disable-model-invocation: true
 
 # /dokimos:generate-smoke
 
-Cover P0 and P1 readiness, the main action and its key result. Add a negative or boundary case when a core criterion or critical risk requires it.
-
-Use the generator workflow in `${CLAUDE_PLUGIN_ROOT}/skills/run/planning.md`.
+Select the checks most likely to expose a material readiness problem.
+Include explicit requirements regardless of priority. Use
+`${CLAUDE_PLUGIN_ROOT}/skills/run/planning.md` and return the saved plan,
+coverage and blockers. Do not execute it.

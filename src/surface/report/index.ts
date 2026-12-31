@@ -38,7 +38,6 @@ export function ticketSnapshot(criteria: string[], ticket: ReturnType<typeof rea
     snapshot: {
       site: ticket.site,
       claims: citedLines(criteria, ticket),
-      inferred: {},
     },
   };
 }
@@ -163,15 +162,11 @@ function explain(notice?: JiraNotice) {
     no_match: "No applicable trusted Jira criterion matched.",
     citation_changed: "The Jira citation changed.",
   };
-  const { retired, ...issues } = notice;
-  const reasons = Object.keys(issues) as (keyof typeof messages)[];
+  const reasons = Object.keys(notice) as (keyof typeof messages)[];
   const warning = reasons.length
     ? ` ${reasons.map((reason) => messages[reason]).join(" ")} Confirm the expected result.`
     : "";
-  return retired
-    ? warning +
-        ` Retired ${retired} Ticket + Code expectation${retired === 1 ? "" : "s"}. Start a new test to recompute.`
-    : warning;
+  return warning;
 }
 function append(db: Database, run: string, data: unknown, workspace: string, services: StartServices) {
   const first = Array.isArray(data) ? data[0] : data;

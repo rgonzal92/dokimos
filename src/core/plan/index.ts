@@ -65,7 +65,6 @@ function forRun(plan: Plan, c: Planned, active = true) {
     pages: c.pages,
     prerequisites: c.prerequisites,
     transition: c.transition,
-    ...(c.retain_screen !== undefined ? { retain_screen: c.retain_screen } : {}),
     protected: c.protected,
     visual: c.visual,
     shared: c.shared,

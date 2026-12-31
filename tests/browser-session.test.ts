@@ -413,9 +413,7 @@ test.each(["route", "form", "agency", "unchanged"])(
     await live.execute(v.parse(snapshot, {}));
     const current = { case: "C1", attempt: 1 };
     const navigation =
-      which === "form" || which === "unchanged"
-        ? { path: "/orders", op: "click", target, code: { file: "app.ts", line: 1, text: "toggle()" } }
-        : undefined;
+      which === "form" || which === "unchanged" ? { path: "/orders", op: "click", target } : undefined;
     const batch = decode({
       kind: "batch",
       ...current,
@@ -869,7 +867,6 @@ test("non-React vanilla HTML tab navigation passes non-writing pre-execution che
           path: "/orders",
           op: "click",
           target,
-          code: { file: "", line: 1, text: 'summaryTab.addEventListener("click", () => showSummary())' },
         },
       }) as Batch,
       decision: decode({

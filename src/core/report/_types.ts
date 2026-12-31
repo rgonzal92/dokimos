@@ -59,7 +59,7 @@ const claim = v.strictObject({ status: text, source: text, expected: text });
 const jira = v.strictObject({
   site: blank,
   claims: v.optional(v.array(claim), () => []),
-  inferred: v.optional(v.record(text, marker), () => ({})),
+  inferred: v.optional(v.record(text, marker)),
 });
 const deployment = v.strictObject({
   source: v.picklist(["visible", "history", "user"]),

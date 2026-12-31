@@ -5,10 +5,10 @@ import type { Start, Ticket } from "./report/index.ts";
 type Failure = "skipped" | "pasted" | "unavailable" | "partial" | "unverifiable";
 type Reason = Failure | "no_match" | "conflict" | "citation_changed";
 export type Evidence = { snapshot: Ticket; reason?: Failure };
-export type JiraNotice = Partial<Record<Reason, string[]>> & { retired?: number };
+export type JiraNotice = Partial<Record<Reason, string[]>>;
 
 export function emptyTicket(reason: Evidence["reason"]): Evidence {
-  return { snapshot: { site: "", claims: [], inferred: {} }, reason };
+  return { snapshot: { site: "", claims: [] }, reason };
 }
 function issue(
   evidence: Evidence,
@@ -35,8 +35,7 @@ export function jiraNotice(
   if (!start.ticket) return;
   const notice: JiraNotice = {};
   for (const { id, criteria } of start.cases) {
-    if (!start.selected.includes(id) || !criteria.length || Object.hasOwn(evidence.snapshot.inferred, id))
-      continue;
+    if (!start.selected.includes(id) || !criteria.length) continue;
     const reason = issue(evidence, criteria, id, prior);
     if (reason) {
       notice[reason] ??= [];

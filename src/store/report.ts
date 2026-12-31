@@ -93,6 +93,10 @@ export function startRun(
 ) {
   identifier(run);
   const start = validateStart(data);
+  ensure(
+    !start.jira?.inferred && start.cases.every((c) => c.retain_screen === undefined),
+    "Historical fields cannot start a new run.",
+  );
   start.started_ms = now();
   start.scoped = true;
   start.configured_revision = configRevision(workspace);
@@ -199,8 +203,6 @@ export function record(db: Database, run: string, data: unknown, o: Options) {
         const evidence = o.ticket?.(state.start) ?? emptyTicket("skipped");
         e.jira = evidence.snapshot;
         jira_notice = jiraNotice(evidence, state.start, state.jira);
-        const retired = Object.keys(state.jira?.inferred ?? {}).length;
-        if (retired) jira_notice = { ...jira_notice, retired };
       }
       events.push(supply(run, state, e, options));
       if (e.kind === "batch") batch = e.batch;
@@ -326,10 +328,8 @@ function reservation(
   function observe(result: Result, extras: Record<string, unknown> = {}, capture?: Capture | null) {
     const current = currentClaim();
     const { safety, interrupted, ...proof } = extras;
-    const base = decision.general?.application.replace(/\/+$/, "");
-    const mismatch = base && !`${result.current_url}/`.startsWith(`${base}/`);
     const stop = safety ? "safety" : interrupted ? "execution" : undefined;
-    const reason = stop ?? (mismatch ? "application mismatch" : undefined);
+    const reason = stop;
     const { journey, ...rest } = proof;
     let item = observation(current, result, proof, reason);
     if (journey && (Buffer.byteLength(JSON.stringify(journey)) > 8192 || !fitsReceipt(item)))
