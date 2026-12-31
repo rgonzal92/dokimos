@@ -130,7 +130,7 @@ export function controlHints(db: Database, page: number, limit: number) {
     .prepare<[number, number], Hint>(`
    SELECT p.*,test_id,aria_role,aria_name,stable_selector,sum(a11y_regressed) OVER () AS regressed
      FROM page_locators p JOIN locator_cache USING(locator_id)
-     WHERE page_id=? AND p.${reusableIntent} ${sourceOnly.has(db) ? "AND seeded" : ""} ORDER BY hit_count DESC,p.intent LIMIT ?`)
+     WHERE page_id=? AND p.${reusableIntent} ${sourceOnly(db) ? "AND seeded" : ""} ORDER BY hit_count DESC,p.intent LIMIT ?`)
     .all(page, limit);
   const labels = rows.map((item) => {
     const fields = [hint(item.intent), item.seeded ? "source" : "browser"];

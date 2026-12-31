@@ -74,3 +74,19 @@ export function bindImage(
     return compactReceipt(transition ? { ...item, visual_gap: true } : { ...item, image_gap: true });
   }
 }
+
+export function proofReader(workspace: string, run: string) {
+  const answers = new Map<string, string>();
+  return (path: string, expected?: string) => {
+    if (!runImage(run, path)) return false;
+    if (!answers.has(path)) {
+      try {
+        const data = readPng(join(workspace, path), { private: true });
+        answers.set(path, hash("sha256", data));
+      } catch {
+        answers.set(path, "");
+      }
+    }
+    return !!answers.get(path) && (!expected || answers.get(path) === expected);
+  };
+}

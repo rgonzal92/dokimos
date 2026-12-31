@@ -17,6 +17,7 @@ import {
   typeSegmented,
   validateInput,
 } from "./_edit.ts";
+import { fieldEdit } from "./_field.ts";
 import { verifyLearning } from "./_learn.ts";
 import { pressed, reachable } from "./_probes.ts";
 import { type PinnedAddress, pinAddress, type Refs, ref } from "./_snapshot.ts";
@@ -359,6 +360,7 @@ export class Guard {
       if (journey) await this.#controls.record(journey, step, node, item.anchor);
       await this.#options.check();
       const value = step.value ?? "";
+      const edited = await fieldEdit(this.#controls, step, node);
       if (step.op === "fill" && !guarded) {
         await node.waitForElementState("visible", { timeout: this.#limit });
         const kind = await validateInput(node, value);
@@ -369,6 +371,7 @@ export class Guard {
       else if (step.op === "select")
         await choose(node, value, this.#limit, verify, () => this.send(), this.#clock);
       else await this.#enter(step, node, verify, address, guarded);
+      await edited?.();
     } finally {
       if (node !== this.#held?.node) await node.dispose().catch(() => {});
     }

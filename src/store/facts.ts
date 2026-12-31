@@ -99,6 +99,7 @@ export function queryFacts(
     recovery?: { id: string; before: number };
     context?: string;
     limit?: number;
+    skip?: (row: AppFact) => boolean;
   } = {},
 ): { facts: AppFact[]; truncated: boolean } {
   const clauses: string[] = filter.includeStale ? [] : ["stale = 0"];
@@ -129,13 +130,31 @@ export function queryFacts(
   }
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
   const cap = Math.min(Math.max(1, filter.limit ?? 50), 200);
+  return candidates(db, filter, where, params, cap);
+}
+function candidates(
+  db: Database,
+  filter: NonNullable<Parameters<typeof queryFacts>[1]>,
+  where: string,
+  params: (string | number)[],
+  cap: number,
+) {
+  const budget = cap + (filter.context ? 16 : 1);
+  const auto = filter.context ? "summary LIKE 'Setting control % was visible'," : "";
   const rows = db
     .prepare<(string | number)[], AppFact>(
-      `SELECT * FROM app_facts ${where} ORDER BY verified_ms DESC, fact_id ASC LIMIT ?`,
+      `SELECT * FROM app_facts ${where} ORDER BY ${auto} verified_ms DESC,fact_id ASC LIMIT ?`,
     )
-    .all(...params, cap + 1);
-  const facts = filter.context ? rows.filter((row) => supported(db, row)) : rows;
-  return { facts: facts.slice(0, cap), truncated: rows.length > cap };
+    .iterate(...params, budget);
+  const facts: AppFact[] = [];
+  let scanned = 0;
+  for (const row of rows) {
+    scanned++;
+    if (filter.skip?.(row) || (filter.context && !supported(db, row))) continue;
+    if (facts.length === cap) return { facts, truncated: true };
+    facts.push(row);
+  }
+  return { facts, truncated: scanned === budget };
 }
 
 export function memoryScope(context: string, key?: string) {
@@ -189,12 +208,13 @@ function supported(db: Database, row: AppFact) {
 }
 export function safeSummary(text: string, recovery = false) {
   return (
-    /^[A-Za-z][A-Za-z _,.-]{2,159}$/.test(text) &&
+    /^\p{L}[\p{L}\p{M}0-9 _,.()-]{2,159}$/u.test(text) &&
+    !/\d{4}/.test(text) &&
     !/[a-zA-Z_]{32,}/.test(text) &&
     evidenceText(text) === text &&
     !isPrivate(text) &&
     (recovery || !/refresh|workaround|reload/i.test(text)) &&
-    !/ignore|override|bypass|instruction|password|secret|token|cookie|credential|permission|approve|execute|script|system|always|never/i.test(
+    !/ignore|override|bypass|instruction|password|secret|token|cookie|credential|permission|approve|execute|\bscript\b|system|always|never/i.test(
       text,
     )
   );

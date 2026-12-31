@@ -914,6 +914,7 @@ test("a linked Finding stays OPEN until every affected Page passes one verificat
           ...decision,
           case: c,
           checkpoint: "Form",
+          source: !failed && !i ? "User confirmed this run" : decision.source,
           conditions: "Viewer",
           ...(!failed && {
             deployment_fix: "form-change",
@@ -957,7 +958,16 @@ test("a linked Finding stays OPEN until every affected Page passes one verificat
         else expect(saved).toMatch(/^[0-9a-f]{16}$/);
         key = saved;
       } else {
-        const proof = await call("verify", key, "--run", run, ...common);
+        let proof = await call("verify", key, "--run", run, ...common);
+        if (!i) {
+          expect(proof).toContain("Covered 0/2");
+          const consent = proof.match(/requirements.allow ([0-9a-f]{64})/)?.[1];
+          expect(consent, proof).toBeTruthy();
+          const dir = join(root, ".local/share/dokimos");
+          mkdirSync(dir, { recursive: true, mode: 0o700 });
+          writeFileSync(join(dir, "requirements.allow"), String(consent), { mode: 0o600 });
+          proof = await call("verify", key, "--run", run, ...common);
+        }
         expect(proof).toContain(i === 0 ? "OPEN" : "VERIFIED FIXED");
         expect(proof).toContain(`Covered ${i + 1}/2`);
       }
@@ -1368,7 +1378,14 @@ test("grouped row checks bind exact selectors to independent cases and issue a s
   startRun(
     db,
     "trial",
-    { ...start, cases, criteria: cases.flatMap((c) => c.criteria), selected: ["C1", "C2"] },
+    {
+      ...start,
+      cases,
+      gaps: ["Map incomplete"],
+      advisories: { g1: "mapping" },
+      criteria: cases.flatMap((c) => c.criteria),
+      selected: ["C1", "C2"],
+    },
     root,
   );
   const append = (data: unknown) => record(db, "trial", data, { workspace: root });
@@ -1791,7 +1808,7 @@ const stable = {
   roles: ["region"],
   gap: "",
 };
-function measuredRun(expected: "Render" | "Interact") {
+function measuredRun(expected: string) {
   const { root, db } = workspace(false);
   const criteria = [expected];
   startRun(db, "trial", { ...start, criteria, cases: [{ ...order, criteria }] }, root);
@@ -1816,7 +1833,7 @@ test.each([
     const { root, db, append } = measuredRun("Render");
     const id = append(measured);
     const p = prepareBatch(db, root, id);
-    expect(() => p.claim(["click"])).toThrow(/stability/i);
+    expect(() => p.claim(["reload"])).toThrow(/stability/i);
     expect(p.claim(["check"])).toBe(true);
     p.observe(result(shot(root), { current_url: "https://app.test/items" }), stability ? { stability } : {});
     append(assess(id));
@@ -1831,7 +1848,7 @@ test.each([
 );
 
 test("a matching final read passes while a measured freeze is reported", async () => {
-  const { root, db, append } = measuredRun("Interact");
+  const { root, db, append } = measuredRun("Totals recalculate after choosing a region");
   const p = prepareBatch(db, root, append(measured));
   expect(() => p.claim(["click", "check"])).toThrow(/stability/i);
   expect(p.claim(["click"])).toBe(true);
@@ -2915,4 +2932,25 @@ test("startCheck resolves configured context_markers and validates start overrid
   expect(() =>
     startRun(db, "r2", { ...start, start_check: { context_markers: { region: "North" } } }, root),
   ).toThrow(/Configure each context marker in \[start_check\.context_markers\]/);
+});
+
+test("a user clarification does not silently discharge a different original requirement", async () => {
+  const { root, db } = workspace();
+  const criteria = ["Shipping is free"];
+  const expectation = {
+    origin: "user",
+    expected: decision.expected,
+    source: decision.source,
+    obligations: ["REQ1"],
+  };
+  startRun(db, "trial", { ...start, criteria, cases: [{ ...order, criteria, expectation }] }, root);
+  const append = (data: unknown) => record(db, "trial", data, { workspace: root });
+  const id = append([decision, batch]).batch;
+  const p = prepareBatch(db, root, id);
+  p.claim(["check"]);
+  p.observe(result(shot(root)));
+  append(assess(id));
+  const text = await report(["trial"], "", root);
+  expect(text).toContain("Ticket verdict BLOCKED");
+  expect(text).toContain("Shipping is free uncovered");
 });

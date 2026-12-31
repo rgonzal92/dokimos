@@ -45,6 +45,7 @@ export type CaseEvidence = {
   unrecorded?: readonly string[];
   finding?: string;
   scope?: unknown;
+  insufficient?: boolean;
   components?: readonly string[];
   fix_components?: readonly string[];
   api?: string;

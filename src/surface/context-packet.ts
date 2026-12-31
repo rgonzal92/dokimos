@@ -132,7 +132,7 @@ export function report(
   q: { target: string | null; inventory: boolean; details: boolean },
   forTicket = false,
 ) {
-  const dossier = packetPages(map, q.target ?? "", q.details);
+  const dossier = packetPages(map, q.target ?? "", q.details, q.inventory);
   if (q.details || q.inventory) {
     const leads = forTicket ? dossier.pages.filter((p) => p.shared).map((p) => p.route) : [];
     if (leads.length) dossier.pages = dossier.pages.filter((p) => !p.shared);

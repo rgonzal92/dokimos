@@ -32,7 +32,10 @@ function coverage({ results, s: { start } }: Evaluation) {
     const result = checked.get(id);
     if (!result) return false;
     const attempt = result.confirmed ?? result.attempts.at(-1);
-    if (field === "criteria") return result.c.criteria.length === 1 || attempt?.decision.expected === text;
+    if (field === "criteria")
+      return (
+        (!start.evidence_version && result.c.criteria.length === 1) || attempt?.decision.expected === text
+      );
     const route = attempt?.proof.at(-1)?.route;
     return !!route && page(route) === page(text);
   }

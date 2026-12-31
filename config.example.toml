@@ -78,7 +78,8 @@ auth_timeout_seconds = 5
 # Review the exact URL, hosts and policy before running trust.
 # isolated permits exploratory gestures and opt-in mutating tests on disposable data.
 # read_only requires a server-enforced read-only account and visible account and role markers.
-# live holds unknown gestures and requires approval for each prepared effect.
+# live holds unknown gestures. Reviewed allow_writes entries cover only listed routine effects
+# with verified identity, scope and state. Other effects require separate approval.
 # Non-owned deletes, shared settings, external commands and sends always require live approval.
 # [policy]
 # environment = "read_only"

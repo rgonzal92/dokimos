@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { badLocation, SetupError, setup, withHint } from "../store/runtime.ts";
-import { failure, help, isInstallRequest, isPreflight, wantsHelp } from "./_setup.ts";
+import { failure, isInstallRequest, isPreflight, usage, wantsHelp } from "./_setup.ts";
 import { Server, serve } from "./mcp.ts";
 
 function checked(argv: string[]) {
@@ -57,7 +57,7 @@ function prepare({ args, data, project }: ReturnType<typeof checked>) {
 }
 async function launch(argv: string[]) {
   if (!isInstallRequest(argv) && wantsHelp(argv.slice(2))) {
-    console.log(help);
+    console.log(usage(argv[2]));
     return;
   }
   const target = checked(argv);

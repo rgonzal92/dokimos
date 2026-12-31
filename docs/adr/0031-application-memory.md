@@ -15,3 +15,11 @@ Treat recall as untrusted context. It carries no permissions, requirements,
 test results or executable actions. Record evidence before updating a cache.
 Keep temporary recovery details out of automatic recall. Review a generic
 change only for a demonstrated limitation, correctness, safety or measured gain.
+
+A newer, isolated failed check may retire the exact earlier observation
+in its own scope. It cannot supply positive learning. Stop after three
+planning hints and skip already delivered browser hints. On a reviewed
+revision change, renew browser shortcuts only for the same verified
+identity. Preserve source seeds and historical evidence. Withhold finding
+titles if the original and recurring failures cannot be tied to the current
+context and build. Unscoped history remains available for manual review.

@@ -73,9 +73,14 @@ export async function gather(
     ? readTicket(key, cfg.jira, o.paste, { run: jira, workspace: process.cwd() })
     : undefined;
   const search = plain || cfg.repos.length > 0 || (!!o["no-sync"] && !req);
-  const scope = targets(o, cfg, ticket, search);
+  const clues = targets(o, cfg, ticket);
+  const scope = search ? clues : { ...clues, items: [] };
+  if (search && !scope.items.length) scope.gaps.push("Gap: no specific source target found.");
+  const routes = clues.items
+    .filter((t) => t.startsWith("/"))
+    .map((t) => canonicalPageRoute(t, cfg.map.frame_routes).route);
   const synced =
-    !o["no-sync"] && cfg.repos.length
+    scope.items.length && !o["no-sync"] && cfg.repos.length
       ? await refresh().catch(() => {
           scope.gaps.push("Map refresh unavailable. Treat saved relationships as unverified.");
           return undefined;
@@ -91,6 +96,7 @@ export async function gather(
     ticket,
     cfg,
     pages,
+    routes,
     lookupFailed: true,
   });
   if (o.details) {
@@ -106,7 +112,7 @@ export async function gather(
   if (plain && !o.inventory) return displayOnly(() => plainContext(input, run));
   const jobs = inventoryJobs(input);
   const rows = jobs.length > 1 ? await readInventories(jobs, read) : serial(jobs, run);
-  return { ...lookup(input, rows, run), pages, request: req };
+  return { ...lookup(input, rows, run), pages, routes, request: req };
 }
 
 function inventoryJobs({ items, ticket }: Inputs) {

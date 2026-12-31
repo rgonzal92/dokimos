@@ -578,3 +578,28 @@ test("a ticket can run a concrete case list with no map or ledger entries", () =
   const saved = update(input, [item]);
   expect(validateStart(select(saved, { command: "test" })).criteria).toEqual(["Visible"]);
 });
+
+test("request excerpts preserve every checkpoint in a partial test", () => {
+  const request = "Shipping is free. Tax appears.";
+  const original = seed("split", "", {}, { request, now: 1, build: "build" });
+  const parts = ["Shipping is free.", "Tax appears."];
+  const changes = {
+    request_parts: parts,
+    final: true,
+    cases: parts.map((expected, i) => ({
+      id: `c${i}`,
+      expected,
+      pages: ["/cart"],
+      steps: "Check",
+      source: "User",
+    })),
+  };
+  const p = update(original, changes);
+  const start = select(p, { command: "test", size: 1 });
+  expect(start.selected).toEqual(["c0"]);
+  expect(start.criteria).toEqual(parts);
+  expect(start.questions).toEqual([]);
+  expect(() =>
+    update(original, { ...changes, request_parts: ["Shipping is free.", "Title visible."] }),
+  ).toThrow();
+});

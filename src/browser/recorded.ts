@@ -45,6 +45,19 @@ function binding(
     ...passive(p, extras),
     id: cmd.run_id,
     pages,
+    field:
+      p.field && cmd.steps.length === 1
+        ? {
+            ...p.field,
+            framed: !!b.frame,
+            save: (field, url) => {
+              extras.field = field;
+              const route = p.field?.route || p.pages[0];
+              const index = route?.split("/").lastIndexOf(":id") ?? -1;
+              if (index >= 0) extras.record_match = URL.parse(url)?.pathname.split("/")[index] === b.record;
+            },
+          }
+        : undefined,
     claim,
     change,
     expected_http: p.expected_http,
@@ -64,7 +77,8 @@ function binding(
           extras.journey = steps;
           const route = steps.at(-1)?.route.split("/");
           const index = route?.lastIndexOf(":id") ?? -1;
-          if (index >= 0) extras.record_match = URL.parse(url)?.pathname.split("/")[index] === b.record;
+          if (index >= 0 && !extras.field)
+            extras.record_match = URL.parse(url)?.pathname.split("/")[index] === b.record;
         },
   };
 }
@@ -105,7 +119,8 @@ function stopped({ p, ops }: Request, result: StepResult, reason: Refusal, recei
   result.batch = p.batch.batch;
   return item;
 }
-function settingResult(bound: Binding, markers: Pending["decision"]["live"]) {
+function settingResult(bound: Binding, markers: Pending["decision"]["live"], op?: string) {
+  if (bound.field && (op === "goto" || op === "reload")) return [];
   return bound.change?.ownership
     ? []
     : bound.change
@@ -137,12 +152,12 @@ async function perform(db: Ledger, live: LivePage, request: Request, workspace: 
   }
   r.batch = p.batch.batch;
   const { live: markers, intermittent, offset } = p.decision;
-  if ((markers || p.batch.visit) && (r.ok || r.check_failed) && bound.checks?.verified) {
+  if (markers && (r.ok || r.check_failed) && bound.checks?.verified) {
     extras.live_checked = true;
     extras.frame_key = bound.frameKey;
     extras.ownership = bound.change?.ownership;
     if (intermittent) extras.sample_id = sampleId(intermittent, offset);
-    extras.setting_result = settingResult(bound, markers);
+    extras.setting_result = settingResult(bound, markers, single.steps[0]?.op);
   }
   if (safety) extras.safety = true;
   extras.interrupted = bound.interrupted;
@@ -339,22 +354,26 @@ export async function execute(
   }
 }
 
-const delivered = new WeakMap<LivePage, string>();
+const delivered = new WeakMap<LivePage, Set<string>>();
 function hint(db: Ledger, workspace: string, live: LivePage, item: Observation, result: StepResult) {
   try {
     const scope = factScope(workspaceConfig(workspace), workspace);
     scope.context = memoryScope(scope.context, item.frame_key);
     if (scope.context !== item.memory_scope || !item.route || !result.ok) return;
-    const fact = queryFacts(db, { ...scope, route_scope: item.route, limit: 3 }).facts.find(
-      (f) => f.source_ref !== `browser:${item.began.binding.batch}`,
-    );
+    const seen = delivered.get(live) ?? new Set<string>();
+    if (seen.size >= 32) return;
+    const [fact] = queryFacts(db, {
+      ...scope,
+      route_scope: item.route,
+      limit: 1,
+      skip: (f) =>
+        f.source_ref === `browser:${item.began.binding.batch}` ||
+        seen.has(f.fact_id + f.source_ref) ||
+        Buffer.byteLength(fence(f.summary)) > 240,
+    }).facts;
     if (!fact) return;
-    const version = fact.fact_id + fact.source_ref;
-    if (delivered.get(live) === version) return;
-    const text = fence(fact.summary);
-    if (Buffer.byteLength(text) > 240) return;
-    result.cached_observation = text;
-    delivered.set(live, version);
+    result.cached_observation = fence(fact.summary);
+    delivered.set(live, seen.add(fact.fact_id + fact.source_ref));
   } catch {
     // Optional hints follow the committed result (ADR-0031).
   }

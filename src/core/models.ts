@@ -2,6 +2,22 @@ import * as v from "valibot";
 import { modes, operations } from "./operations.ts";
 
 const text = v.string();
+export function exactParts(request: string, parts: string[]) {
+  if (parts.length < 2 || new Set(parts).size !== parts.length) return false;
+  let rest = request.trim();
+  for (const part of parts) {
+    if (!part || part !== part.trim() || !rest.startsWith(part)) return false;
+    rest = rest.slice(part.length);
+    if (rest && !/^\s/.test(rest)) return false;
+    rest = rest.trimStart();
+  }
+  return !rest;
+}
+export const intent = v.picklist(["CHECK BEHAVIOR", "REPRODUCE", "VERIFY FIX", "UNCONFIRMED"]);
+export const apiOptions = {
+  method: v.picklist(["PATCH", "POST", "PUT", "DELETE"]),
+  requires: v.optional(v.picklist(["status", "readback", "json", "graphql"]), "status"),
+};
 export const caseChecks = {
   persistence: v.optional(v.boolean()),
   persistence_target: v.optional(v.pipe(text, v.maxLength(200))),

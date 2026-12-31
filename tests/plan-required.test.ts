@@ -51,7 +51,7 @@ test("omitting required on replacement retains the flag and prior run credit unt
   expect(select(cleared).cases[0]?.plan_digest).toBe(digest);
 });
 
-test("required checks precede suggestions within a priority, then incomplete automation breaks ties", () => {
+test("required checks precede suggestions within a priority, then the agent order breaks ties", () => {
   const saved = update(plan, {
     obligations: [risk, claim, { ...risk, id: "auto" }],
     cases: [
@@ -68,13 +68,14 @@ test("required checks precede suggestions within a priority, then incomplete aut
     ...saved,
     obligations: saved.obligations.map((o) => (o.id === "auto" ? { ...o, disposition: "automated" } : o)),
   });
+  expect(select(automated, { named: ["optional", "critical"], size: 1 }).selected).toEqual(["optional"]);
   expect(select(automated).selected).toEqual([
     "critical",
+    "requiredAuto",
     "requiredMixed",
     "criterion",
-    "requiredAuto",
-    "optional",
     "optionalAuto",
+    "optional",
   ]);
 });
 

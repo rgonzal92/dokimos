@@ -1,4 +1,4 @@
-import { pageBounds, reusableIntent, sourceOnly } from "./_bounds.ts";
+import { owners, pageBounds, reusableIntent, savedOwner, sourceOnly } from "./_bounds.ts";
 import { addLocator, controlHints, discardUnused, frameHint, linkedLocator } from "./_seeds.ts";
 
 export { existingTests, replaceSourceSeeds } from "./_seeds.ts";
@@ -33,9 +33,9 @@ function ensurePage(db: Database, pattern: string) {
 }
 
 function learnRouteSample(db: Database, page: number, url: string, now = Date.now) {
-  if (sourceOnly.has(db)) return;
+  if (sourceOnly(db)) return;
   db.prepare(`INSERT INTO route_samples VALUES(?,?,'browser',?)
-    ON CONFLICT(page_id,sample_path) DO UPDATE SET source=excluded.source, updated_ms=excluded.updated_ms`).run(
+    ON CONFLICT(page_id,sample_path) DO UPDATE SET source=excluded.source,updated_ms=excluded.updated_ms`).run(
     page,
     urlPath(url) || "/",
     now(),
@@ -49,7 +49,7 @@ function listRouteSamples(db: Database, route: string, limit = 2) {
   pageBounds(limit);
   return db
     .prepare<[string, number], string>(`SELECT sample_path FROM route_samples JOIN pages USING(page_id)
-    WHERE route_pattern=? ${sourceOnly.has(db) ? "AND source!='browser'" : ""} ORDER BY updated_ms DESC,sample_path LIMIT ?`)
+    WHERE route_pattern=? ${sourceOnly(db) ? "AND source!='browser'" : ""} ORDER BY updated_ms DESC,sample_path LIMIT ?`)
     .pluck()
     .all(route, limit);
 }
@@ -65,7 +65,8 @@ function learnAt<T>(db: Database, [route, id, url]: Visit, save: (page: number) 
   return browserWrite(
     db,
     () => {
-      if (!route || mappedRoute(db, url) !== route || (id && id !== pageId(db, route))) return null;
+      if (sourceOnly(db) || !route || mappedRoute(db, url) !== route || (id && id !== pageId(db, route)))
+        return null;
       const page = id || ensurePage(db, route);
       const result = save(page);
       if (result !== null) learnRouteSample(db, page, url);
@@ -171,11 +172,11 @@ function normalized(row: Locator) {
   if (row.area === null) delete row.area;
   return row;
 }
-export function getLocator(db: Database, page: number, intent: string) {
+export function getLocator(db: Database, page: number, intent: string, historical = false) {
   if (!page) return;
   const row = db
     .prepare<[number, string], Locator>(
-      `${selectLocator} WHERE page_id=? AND p.intent=? ${sourceOnly.has(db) ? "AND seeded" : ""}`,
+      `${selectLocator} WHERE page_id=? AND p.intent=? ${!historical && sourceOnly(db) ? "AND seeded" : ""}`,
     )
     .get(page, intent);
   return row && normalized(row);
@@ -185,7 +186,7 @@ export function intentNames(db: Database, page: number) {
   if (!page) return [];
   return db
     .prepare<[number], string>(
-      `SELECT intent FROM page_locators WHERE page_id=? AND ${reusableIntent} ${sourceOnly.has(db) ? "AND seeded" : ""}
+      `SELECT intent FROM page_locators WHERE page_id=? AND ${reusableIntent} ${sourceOnly(db) ? "AND seeded" : ""}
        ORDER BY hit_count DESC,intent LIMIT 25`,
     )
     .pluck()
@@ -298,9 +299,11 @@ export function rememberControl(
   { anchor, cached, frame }: { anchor: Locator | null; cached: Locator | null; frame?: [number, string] },
   pending?: Locator,
 ) {
-  if (sourceOnly.has(db)) return () => undefined;
+  if (sourceOnly(db)) return () => undefined;
+  const owner = owners.get(db);
   const old = anchor ? association(db, location[1], anchor.intent) : undefined;
   return () => {
+    if (owners.get(db) !== owner) return;
     const outcome = learnAt(db, location, (page) => {
       const bind = (item: Locator) => ({ ...item, page_id: page });
       if (anchor) {
@@ -371,7 +374,7 @@ export function markRegressed(db: Database, control: Locator) {
   write(
     db,
     () => {
-      if (isDeepStrictEqual(getLocator(db, control.page_id, control.intent), control)) {
+      if (!sourceOnly(db) && isDeepStrictEqual(getLocator(db, control.page_id, control.intent), control)) {
         db.prepare("UPDATE page_locators SET a11y_regressed=1 WHERE page_id=? AND intent=?").run(
           control.page_id,
           control.intent,
@@ -416,30 +419,43 @@ export function refreshPages(db: Database, cited: readonly string[]) {
    AND route_pattern NOT IN (SELECT value FROM json_each(?))`).run(JSON.stringify(cited));
 }
 
-export function navigationScope(db: Database, context: string, build: string, live = false) {
-  const owner = context && build ? JSON.stringify([context, build]) : "";
-  sourceOnly.add(db);
-  const read = () => db.prepare("SELECT value FROM meta WHERE key='browser_scope'").pluck().get();
-  let saved = read();
-  if (!saved && live && owner && !db.readonly) {
-    saved = write(
-      db,
-      () => {
-        db.prepare(`INSERT OR IGNORE INTO meta VALUES('browser_scope',CASE WHEN
+function renew(db: Database, owner: string, context: string, reviewed?: () => boolean) {
+  db.prepare(`INSERT OR IGNORE INTO meta VALUES('browser_scope',CASE WHEN
     EXISTS(SELECT 1 FROM page_locators WHERE NOT seeded AND ${reusableIntent}) OR
     EXISTS(SELECT 1 FROM route_samples WHERE source='browser') OR
     EXISTS(SELECT 1 FROM pages WHERE frame_chain!='' AND NOT frame_from_source)
     THEN 'unbound' ELSE ? END)`).run(owner);
-        return read();
-      },
-      50,
-    );
-  }
-  if (saved && saved === owner && (db.readonly || live)) sourceOnly.delete(db);
+  const old = savedOwner(db);
+  if (old === owner) return true;
+  if (!old || (old !== "unbound" && !old.startsWith(`[${JSON.stringify(context)},`)) || !reviewed?.())
+    return false;
+  db.exec(`UPDATE page_locators SET seeded=1,hit_count=0,a11y_regressed=0,area=NULL,frame_chain=''
+    WHERE NOT seeded AND locator_id IN (SELECT locator_id FROM locator_cache WHERE from_source);
+    DELETE FROM page_locators WHERE NOT seeded AND ${reusableIntent};
+    DELETE FROM locator_cache WHERE NOT from_source AND NOT EXISTS
+      (SELECT 1 FROM page_locators p WHERE p.locator_id=locator_cache.locator_id);
+    DELETE FROM route_samples WHERE source='browser';
+    UPDATE pages SET frame_chain='' WHERE NOT frame_from_source`);
+  db.prepare("UPDATE meta SET value=? WHERE key='browser_scope'").run(owner);
+  return true;
+}
+
+export function navigationScope(
+  db: Database,
+  context: string,
+  build: string,
+  live = false,
+  reviewed?: () => boolean,
+) {
+  owners.set(db, "");
+  if (!context || !build || !(db.readonly || live)) return;
+  const owner = JSON.stringify([context, build]);
+  if (savedOwner(db) === owner || (!db.readonly && write(db, () => renew(db, owner, context, reviewed), 50)))
+    owners.set(db, owner);
 }
 export function frameColumn(db: Database) {
-  return sourceOnly.has(db) ? "CASE WHEN frame_from_source THEN frame_chain ELSE '' END" : "frame_chain";
+  return sourceOnly(db) ? "CASE WHEN frame_from_source THEN frame_chain ELSE '' END" : "frame_chain";
 }
 export function hasBrowserScope(db: Database) {
-  return db.prepare("SELECT 1 FROM meta WHERE key='browser_scope'").get();
+  return savedOwner(db) !== undefined;
 }

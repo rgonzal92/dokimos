@@ -122,14 +122,17 @@ export class View {
     recheck: NonNullable<Guard["recheck"]>,
     action: () => Promise<void>,
     allowPointer?: Guard["allowPointer"],
+    field?: Controls["field"],
   ) {
     this.#guard.recheck = recheck;
     this.#guard.allowPointer = allowPointer;
+    this.#controls.field = field;
     try {
       await action();
     } finally {
       this.#guard.recheck = undefined;
       this.#guard.allowPointer = undefined;
+      this.#controls.field = undefined;
     }
   }
   async step(step: Step, journey?: JourneyStep[]): Promise<StepObservation> {

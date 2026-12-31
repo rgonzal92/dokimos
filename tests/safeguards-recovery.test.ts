@@ -11,6 +11,7 @@ import { loadConfig } from "../src/core/config.ts";
 import { isWorkspaceTrusted, trustWorkspace } from "../src/core/files.ts";
 import { readbackCheck } from "../src/core/readback.ts";
 import { decode } from "../src/core/report/index.ts";
+import { findings } from "../src/store/codemap/lookup-ledger.ts";
 import { connectLedger } from "../src/store/db.ts";
 import { factScope, queryFacts } from "../src/store/facts.ts";
 import { captureScope, learn, recovery, rememberLocations } from "../src/store/learning.ts";
@@ -158,9 +159,17 @@ scope=["#scope","Staging"]
     "Bearer token",
   ])
     await expect(save(threat)).rejects.toThrow("non-sensitive");
+  const localized = "Descripción shows 3 options";
+  expect(await save(localized)).toContain("Saved observation");
+  await expect(save("Description shows 123456 records")).rejects.toThrow("non-sensitive");
+  db.prepare("DELETE FROM app_facts WHERE summary=?").run(localized);
   const text = "Options appear after scrolling";
   expect(await save(text)).toBe(await save(text));
   expect(read()).toHaveLength(2);
+  expect(read({ limit: 1 })[0]?.summary).toBe(text);
+  expect(queryFacts(db, { ...scope, limit: 1, skip: (r) => r.summary === text }).facts[0]?.summary).toContain(
+    "Setting control",
+  );
   const framed = { ...location, frame_origin: "https://app.test" };
   expect(captureScope(root, framed, obs)).toBeUndefined();
   const receipt = {
@@ -197,12 +206,30 @@ scope=["#scope","Staging"]
   const correction = { id: framedId, version: `browser:${receipt.began.binding.batch}` };
   expect(() => learn(db, root, newer, correction)).toThrow("changed");
   const updated = "b.5553456789ab.run1";
-  db.prepare("INSERT INTO run_events VALUES('run1',5,?)").run(
+  const contrary = {
+    ...receipt,
+    completed: 0,
+    error: "check_failed",
+    began: { ...receipt.began, at: recoveryTime, binding: { ...receipt.began.binding, batch: updated } },
+  };
+  const insert = db.prepare("INSERT INTO run_events VALUES('run1',?,?)");
+  const incomplete = "b.5553456789ac.run1";
+  insert.run(
+    5,
     JSON.stringify({
-      ...receipt,
-      began: { ...receipt.began, at: recoveryTime, binding: { ...receipt.began.binding, batch: updated } },
+      ...contrary,
+      began: { ...contrary.began, binding: { ...contrary.began.binding, batch: incomplete } },
     }),
   );
+  expect(() => learn(db, root, incomplete, correction)).toThrow("clean");
+  insert.run(
+    6,
+    JSON.stringify({
+      ...contrary,
+      counts: { console: 0, page: 0, http: 0, graphql_checked: 0, graphql_errors: 0, graphql_incomplete: 0 },
+    }),
+  );
+  expect(() => learn(db, root, updated, { summary: "Button visible" })).toThrow("clean");
   learn(db, root, updated, correction);
   expect(read({ context: receipt.memory_scope })).toHaveLength(1);
   const id = read().find((f) => f.summary === text)?.fact_id ?? "";
@@ -241,6 +268,11 @@ scope=["#scope","Staging"]
     "INSERT INTO finding_batches(batch,finding_id,route,trigger,dependency,digest,delivery,finished_ms,verified) VALUES(?,'one','/tickets/new','Save','UI',?,'one',?,0)",
   );
   link.run(batch, failed.digest, failed.finished_ms);
+  db.prepare("INSERT INTO finding_pages(route,finding_id) VALUES(?,'one')").run(live.route);
+  expect(findings(db, live.route).findings).toEqual([]);
+  expect(findings(db, live.route, scope).findings).toMatchObject([{ title: "Save" }]);
+  for (const change of [{ build: "other" }, { environment: "other" }, { context: "other" }])
+    expect(findings(db, live.route, { ...scope, ...change }).findings).toEqual([]);
   const workaround = "Values appeared after refresh";
   const recoveryNote = { summary: workaround, failure: failed };
   expect(() => learn(db, root, batch, recoveryNote)).toThrow("earlier");
@@ -263,6 +295,11 @@ scope=["#scope","Staging"]
   expect(recovery(db, root, repeated).facts[0]?.summary).toBe(workaround);
   db.exec("UPDATE findings SET status='VERIFIED FIXED'");
   expect(() => recovery(db, root, repeated)).toThrow("earlier");
+  for (const summary of ["A missing receipt", "Another missing receipt", "No supporting receipt"]) {
+    await save(summary);
+    db.prepare("UPDATE app_facts SET event_no=999 WHERE summary=?").run(summary);
+  }
+  expect(read({ limit: 1 })[0]?.summary).toContain("Setting control");
   db.prepare("UPDATE app_facts SET event_no=999").run();
   expect(read()).toHaveLength(0);
 });

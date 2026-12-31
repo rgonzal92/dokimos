@@ -11,6 +11,7 @@ import {
   type Rollout,
   type Start,
   scope,
+  uncertainFrame,
 } from "../core/report/index.ts";
 import { runImage } from "../core/visual.ts";
 import type { CaseEvidence } from "./findings.ts";
@@ -107,6 +108,7 @@ function evidence(
     unrecorded: Object.keys(start.unrecorded),
     finding: claim.finding,
     ...claimScope(c, a),
+    insufficient: uncertainFrame(a) || (!!c.persistence && !start.evidence_version),
     samples: d.intermittent?.threshold,
     deployment: deployed(a, r),
   };

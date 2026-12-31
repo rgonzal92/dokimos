@@ -42,7 +42,7 @@ function check(step: Step) {
       throw new UiError("Use short non-sensitive text.");
     return;
   }
-  if (!predicate("check", value)) throw new UiError("Use a supported UI check.");
+  if (value !== "persisted" && !predicate("check", value)) throw new UiError("Use a supported UI check.");
 }
 function validateTarget(step: Step) {
   const { op, value, scope } = step;

@@ -1,6 +1,6 @@
 import { mask } from "../core/sanitize.ts";
 import { buildInfo } from "./_protocol.ts";
-import { failure, help, isPreflight, wantsHelp } from "./_setup.ts";
+import { failure, help, isPreflight, usage, wantsHelp } from "./_setup.ts";
 import type { Discovery } from "./plan-input.ts";
 
 function valid(ok: unknown): asserts ok {
@@ -61,7 +61,7 @@ async function workspace(cmd: string, args: string[], services: Discovery) {
 async function dispatch(argv: string[], services: Discovery) {
   const [cmd, ...args] = argv;
   if (cmd === "run-tests") return (await import("./test-runner.ts")).testRunner(args);
-  if (!cmd || wantsHelp(argv)) return help;
+  if (!cmd || wantsHelp(argv)) return usage(cmd);
   if (cmd === "--build" && !args.length) return buildInfo();
   if (cmd === "mcp") {
     valid(!args.length);

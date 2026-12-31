@@ -2,9 +2,10 @@
 
 Status: Accepted. This replaces the earlier standing approval settings.
 
-A plan describes what to check. Authorize each live effect separately.
-An empty `[policy].allow_writes` grants nothing. For a trusted staging
-workspace, permit only the listed `create`, `edit`, `save` and
+A plan describes what to check. An empty `[policy].allow_writes` grants
+nothing. Reviewed standing grants apply in a trusted workspace, including
+`live` with verified account and role markers and a configured scope marker
+when scope is specified. Permit only the listed routine `create`, `edit`, `save` and
 `cleanup_owned` operations. Check the configured role, scope and all
 Start Check context markers against the live page. A `target_scope`
 names the expected selection and grants no access.

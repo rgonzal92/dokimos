@@ -142,25 +142,26 @@ function evidence(plan: Plan, ticket: Context["ticket"]) {
   return { body, missing, extras };
 }
 
-function cachedObservations(plan: Plan, { cfg, pages }: Context) {
+function cachedObservations(plan: Plan, { cfg, pages, routes }: Context) {
   try {
     const scope = factScope(cfg);
     if (!scope.context || !scope.build) return [];
     const db = readLedger(process.cwd());
     try {
-      return [...new Set([...pages, ...plan.pages.map((p) => p.route)])]
-        .slice(0, 20)
-        .flatMap((route) =>
-          queryFacts(db, {
-            route_scope: route,
-            ...scope,
-            limit: 3,
-          }).facts.map(({ summary, role, build }) => {
-            const scope = [role, build].filter(Boolean).join(", ");
-            return `${route} [cached observation] ${summary}${scope ? ` (${scope})` : ""}`;
-          }),
-        )
-        .slice(0, 3);
+      const hints: string[] = [];
+      for (const route of [...new Set([...pages, ...routes, ...plan.pages.map((p) => p.route)])].slice(
+        0,
+        20,
+      )) {
+        for (const { summary, role, build } of queryFacts(db, {
+          route_scope: route,
+          ...scope,
+          limit: 3 - hints.length,
+        }).facts)
+          hints.push(`${route} [cached observation] ${summary} (${role}, ${build})`);
+        if (hints.length === 3) break;
+      }
+      return hints;
     } finally {
       db.close();
     }

@@ -8,7 +8,7 @@ function dossier(map: Lookup, nodes: Node[]) {
   return [...nodes.flatMap(facts), ...editors(map, nodes)];
 }
 
-export function packetPages(map: Lookup, target: string, details: boolean) {
+export function packetPages(map: Lookup, target: string, details: boolean, inventory = false) {
   const { hits, forward, linked } = impact(map, target);
   const limit = details ? 1 : 10;
   const selected = hits.slice(0, limit);
@@ -25,7 +25,7 @@ export function packetPages(map: Lookup, target: string, details: boolean) {
       component: views[0] ?? "",
       views,
       nodes,
-      details: map.details(hit, hit.route + fragment, nodes),
+      details: map.details(hit, hit.route + fragment, nodes, !details && !inventory),
       facts: dossier(map, nodes),
       frame: hit.frame,
     };

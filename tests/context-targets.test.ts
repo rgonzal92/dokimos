@@ -113,7 +113,7 @@ test.each([
     { summary: "</billing> /orders [history](/history)" },
     ["/orders", "/history"],
   ],
-  ["prose", { summary: "Check OrderView today" }, ["/orders"]],
+  ["prose", { summary: "Check OrderView today" }, []],
   [
     "duplicates",
     { summary: "Open /orders /orders", description: "/billing /orders" },
@@ -140,10 +140,8 @@ test("noise cannot crowd out a route from a later comment", () => {
   const noise = Array.from({ length: 24 }, (_, i) => (i === 19 ? "AccessToken" : `OtherName${i}`)).join(" ");
   const found = ticket({ summary: `/billing ${noise}`, comments: ["/orders /billing /orders"] });
   expect(found.routes).toEqual(["/billing", "/orders"]);
-  expect(found.gaps.join()).toContain("6 additional targets unchecked");
-  expect(found.gaps.join()).toContain("summary OtherName18, summary [withheld], summary OtherName20");
-  expect(found.gaps.join()).toContain("3 more");
-  expect(found.gaps.join()).not.toMatch(/AccessToken|OtherName21/);
+  expect(found.gaps.join()).not.toMatch(/additional targets unchecked|OtherName|AccessToken/);
+  expect(inventory("OrderView").routes).toContain("/orders");
 }, 10000);
 test("rejects ambiguous paths without rescuing any basename or query hint", () => {
   const summary = [
@@ -215,3 +213,24 @@ test("a shell address points to a separate module lookup without inventing a mat
   expect(shell.gaps.join()).toMatch(/No matching Page.*module route separately/);
   expect(inventory("/module/plans/:tabId").routes).toEqual(["/module/plans/:id"]);
 });
+
+test("explicit pages and request clues take precedence over ticket noise", () => {
+  writeFileSync(
+    join(cwd, "issue.txt"),
+    JSON.stringify({
+      summary: "/history",
+      comments: [Array.from({ length: 22 }, (_, i) => `/other${i}`).join(" ")],
+    }),
+  );
+  const result = inventory(
+    "QA-1",
+    "--paste",
+    "@issue.txt",
+    "--request",
+    "Check /billing",
+    "--page",
+    "/orders",
+  );
+  expect(result.routes.slice(0, 3)).toEqual(["/orders", "/billing", "/history"]);
+  expect(result.gaps.join()).toContain("additional targets unchecked");
+}, 20000);

@@ -4,6 +4,7 @@ import type { act } from "../models.ts";
 import { request } from "./_admission.ts";
 import { checkCase } from "./_evidence.ts";
 import { hasCounts } from "./_grade.ts";
+import { reviews } from "./_outcomes.ts";
 import { activity, type State, selected } from "./_state.ts";
 import {
   AdmissionStop,
@@ -84,14 +85,22 @@ function eligible(d: Decision, b: Batch) {
     b.row
   );
 }
-function clean(s: State) {
+function clean(s: State, b: Batch) {
+  const ids = new Set(b.checks.map((i) => i.case));
+  const issues = reviews(s, () => false);
   if (
-    s.start.questions.length ||
-    s.start.gaps.length ||
-    s.events.some((e) => ["fault", "review", "deployment"].includes(e.kind))
+    issues.unresolved.some(([key]) => {
+      const id = s.start.requirements[key] ?? s.start.observations[key];
+      return !id || ids.has(id);
+    })
   )
     return false;
-  return [...s.observed.values()].every((o) => !o.error && !activity(o).length && !o.errors_observed.length);
+  for (const claim of s.claims.values()) {
+    if (!ids.has(claim.binding.case) && claim.binding.record !== b.record) continue;
+    const o = s.observed.get(claim.binding.batch);
+    if (!o || o.error || activity(o).length || o.errors_observed.length) return false;
+  }
+  return !s.events.some((e) => e.kind === "fault" && e.category === "safety");
 }
 export function group(s: State, d: Decision, b: Batch, opening = true) {
   if (!b.checks.length) return;
@@ -99,7 +108,7 @@ export function group(s: State, d: Decision, b: Batch, opening = true) {
   if (hunt && s.current?.claims.some(({ binding }) => binding.checks.length))
     throw new AdmissionStop("This group already started. Check report RUN. Never replay.");
   requireAdmission(
-    eligible(d, b) && (!opening || clean(s)),
+    eligible(d, b) && (!opening || clean(s, b)),
     "Use independent checks on one verified row with no open decisions.",
   );
   const seen = new Set<string>(),

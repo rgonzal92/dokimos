@@ -20,8 +20,9 @@ context. Recheck them after navigation, sign-in, a context change or
 
 Explore with fresh snapshot references within the trusted boundary.
 Uncertain gestures require verified isolation or server-enforced read-only
-access. Live effects require exact approval and fresh identity and state
-checks, including dialog answers. Hold unknown effects and continue safe
+access. In live workspaces a reviewed grant covers only listed routine
+effects with fresh identity, context and state checks. Obtain specific
+approval for other effects, including dialog answers. Hold unknown effects and continue safe
 work. Shared changes and cleanup require server-side version protection.
 Use the observed creation receipt, record and current version for cleanup.
 Leave conflicts outstanding. An independent readback needs confirmation.

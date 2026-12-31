@@ -1,15 +1,13 @@
-import { hash } from "node:crypto";
 import { join } from "node:path";
 import type { Database } from "better-sqlite3";
 import { InvalidApplicationRevision, loadConfig, workspaceConfig } from "../core/config.ts";
 import { MAX_ENTRY, MAX_RUN } from "../core/files.ts";
 import { emptyTicket, type JiraNotice, jiraNotice } from "../core/jira-notice.ts";
-import { runImage } from "../core/visual.ts";
 import { historicalMarkers, startFields } from "./_start-fields.ts";
 import { write } from "./db.ts";
 import { captureScope, rememberLocations } from "./learning.ts";
 import { applyObservation } from "./records.ts";
-import { bindImage, type Capture, fitsReceipt } from "./report-images.ts";
+import { bindImage, type Capture, fitsReceipt, proofReader } from "./report-images.ts";
 
 function persist(db: Database, run: string, events: unknown[], legacy = false) {
   const used = db
@@ -96,6 +94,12 @@ export function startRun(
     !start.jira?.inferred && start.cases.every((c) => c.retain_screen === undefined),
     "Historical fields cannot start a new run.",
   );
+  for (const c of start.cases)
+    ensure(
+      !c.persistence || c.blocked || (c.persistence_target?.trim() && c.persistence_value?.trim()),
+      "Identify the field and expected persistence value.",
+    );
+  start.evidence_version = 2;
   start.started_ms = now();
   start.scoped = true;
   start.configured_revision = configRevision(workspace);
@@ -231,6 +235,7 @@ function observation(began: Began, r: Result, extras: Record<string, unknown>, c
     dropped: extras.dropped,
     raw_console: extras.raw_console,
     frame_key: extras.frame_key,
+    field: extras.field,
     live_checked: extras.live_checked,
     generation: extras.generation,
     sample_id: extras.sample_id,
@@ -362,6 +367,14 @@ function reservation(
     expected_http_path,
     expected_http_method,
     initial: prior.length === 0,
+    field: c.persistence
+      ? {
+          target: c.persistence_target,
+          expected: c.persistence_value,
+          changed: prior.findLast((o) => o.field?.phase === "changed")?.field?.key,
+          route: decision.live?.route,
+        }
+      : undefined,
     batch: b,
     decision,
     api: b.verify_api ? (api ?? undefined) : undefined,
@@ -450,24 +463,8 @@ export function prepareBatch(db: Database, workspace: string, id: string) {
   return reservation(db, run, s, workspace);
 }
 
-import { readPng } from "../core/png.ts";
 import { evaluate } from "../core/report/index.ts";
 
-function proofReader(workspace: string, run: string) {
-  const answers = new Map<string, string>();
-  return (path: string, expected?: string) => {
-    if (!runImage(run, path)) return false;
-    if (!answers.has(path)) {
-      try {
-        const data = readPng(join(workspace, path), { private: true });
-        answers.set(path, hash("sha256", data));
-      } catch {
-        answers.set(path, "");
-      }
-    }
-    return !!answers.get(path) && (!expected || answers.get(path) === expected);
-  };
-}
 export function runSnapshot(db: Database, run: string, workspace = process.cwd()) {
   const s = active(saved(db, run), run);
   const grade = () => evaluate(s, proofReader(workspace, run));

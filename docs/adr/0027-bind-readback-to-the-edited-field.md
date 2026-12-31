@@ -9,3 +9,10 @@ journal. A missing match cannot establish persistence.
 Use declared query and fragment variants when they exist. Keep private
 address components out of public URLs and route samples. A frame path
 shared by multiple origins needs the origin before mapping to a shell.
+
+New runs bind native fill and select changes to the verified control,
+route, record and frame. A standalone reopen followed by the same field
+check can demonstrate either retention or loss. A no-op edit, a private
+field, or another interaction after reopening leaves persistence unproven.
+Historical journals retain their original grading. Historical persistence
+without this proof cannot close a finding.

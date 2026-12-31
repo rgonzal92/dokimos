@@ -62,9 +62,6 @@ export type Upstream = { ids: number[]; edges: Edge[] };
 const traced = "e.kind NOT IN ('tentative','import','unresolved','alias')";
 const business = "e.kind IN ('render','store','operation','request','handles','inner','call','event')";
 
-function scopeFindings(db: Database, ledger: Database | undefined, context?: string) {
-  return context || hasBrowserScope(db) ? undefined : ledger;
-}
 class SavedMap {
   readonly #db: Database;
   readonly generation: string;
@@ -77,7 +74,7 @@ class SavedMap {
   readonly #scope?: ReturnType<typeof factScope>;
   readonly #ledger: Database | undefined;
 
-  details(page: Page, route: string, nodes: Node[]) {
+  details(page: Page, route: string, nodes: Node[], includeFacts = true) {
     const [samples, controls, regressed] = pageHints(this.#db, page.id, page.route, "", "", 100);
     const counts = this.#db
       .prepare<[number, number], number>(
@@ -113,7 +110,7 @@ class SavedMap {
       this.gaps.add("Additional shared selector test candidates omitted.");
     const testCount = visiting.length + partial.length;
     const appFacts =
-      this.#ledger && this.#scope
+      includeFacts && this.#ledger && this.#scope
         ? (() => {
             try {
               return queryFacts(this.#ledger, { route_scope: route, ...this.#scope, limit: 3 }).facts.map(
@@ -138,7 +135,7 @@ class SavedMap {
       candidateTests,
       testCount,
       appFacts,
-      ...findings(scopeFindings(this.#db, this.#ledger, this.#scope?.context), route),
+      ...findings(this.#ledger, route, this.#scope),
     };
   }
 
@@ -180,12 +177,15 @@ class SavedMap {
 
   constructor(db: Database, maxNodes: number, ledger?: Database, scope?: ReturnType<typeof factScope>) {
     this.#scope = scope;
-    if (scope?.context || hasBrowserScope(db)) navigationScope(db, scope?.context ?? "", scope?.build ?? "");
+    const restricted = !!scope?.context || !!hasBrowserScope(db);
+    if (restricted) navigationScope(db, scope?.context ?? "", scope?.build ?? "");
     this.#db = db;
     this.generation = this.meta("generation");
     this.saved = Number(this.meta("saved_ms"));
     this.#maxNodes = maxNodes;
-    this.#ledger = ledger;
+    if (restricted)
+      this.gaps.add("Finding history limited to verified observations in the current context and build.");
+    this.#ledger = restricted && (!scope?.context || !scope.build) ? undefined : ledger;
     this.#links = Math.max(maxNodes * 4, 32000);
   }
 

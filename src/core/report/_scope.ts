@@ -85,8 +85,20 @@ export function compactCases(cases: Start["cases"]) {
     fix_components: c.fix_components.length ? c.fix_components : undefined,
   }));
 }
+
+import { exactParts } from "../models.ts";
+
+function validateParts(start: Start) {
+  if (start.request_parts)
+    ensure(
+      exactParts(start.request, start.request_parts) &&
+        (start.command !== "test" || start.request_parts.every((p) => start.criteria.includes(p))),
+      "Preserve all original request excerpts.",
+    );
+}
 export function validateStart(data: unknown) {
   const start = parseStart(data);
+  validateParts(start);
   const ids = unique(
       start.cases.map((c) => c.id),
       "cases",
@@ -105,6 +117,7 @@ export function validateStart(data: unknown) {
   for (const c of start.cases) {
     identifier(c.id);
     passive(c);
+
     unique(c.prerequisites, "prerequisites");
     unique(c.dependencies, "dependencies");
     unique(c.fix_components, "fix_components");

@@ -237,6 +237,7 @@ test("persistence cases reject a standalone read-only UI check and pass only aft
   const p3a = prepareBatch(db, root, b3a);
   p3a.claim(["select"]);
   p3a.observe(obs(shot(root, "persist-run", "saved3"), "/tickets/1"), {
+    field: { key: "a".repeat(64), phase: "changed" },
     journey: [{ op: "select", route: "/tickets/1", intent: "priority" }],
   });
   const b3b = append({ kind: "batch", case: "C1", attempt: 3, revision: "r-300", record: "rec1" }).batch;
@@ -247,6 +248,7 @@ test("persistence cases reject a standalone read-only UI check and pass only aft
   const p3c = prepareBatch(db, root, b3c);
   p3c.claim(["check"]);
   p3c.observe(obs(shot(root, "persist-run", "verified3"), "/tickets/1"), {
+    field: { key: "a".repeat(64), phase: "match" },
     journey: [{ op: "check", route: "/tickets/1", intent: "priority", value: "text=Critical" }],
   });
 
@@ -296,7 +298,7 @@ test("expected HTTP 403 is counted separately from unexplained errors and blocks
       attempt: 1,
       rule: "Current",
       note: "No 403 recorded",
-      expected: "HTTP 403 denied",
+      expected: c1.criteria[0],
       source: "User this run",
       authorized: true,
       verified: true,
@@ -325,7 +327,7 @@ test("expected HTTP 403 is counted separately from unexplained errors and blocks
       attempt: 2,
       rule: "Current",
       note: "Expected 403 observed separately from errors",
-      expected: "HTTP 403 denied",
+      expected: c1.criteria[0],
       source: "User this run",
       authorized: true,
       verified: true,
@@ -506,6 +508,7 @@ test("plans propagate persistence and expected_http fields and reject wrong-fiel
     const p1 = prepareBatch(db, root, b1);
     p1.claim([op]);
     p1.observe(obs(shot(root, "persist-target", `s-${attempt}`), "/tickets/:id"), {
+      field: attempt === 6 ? undefined : { key: "a".repeat(64), phase: "changed" },
       record_match: true,
       journey: [{ op, intent: "priority", route: "/tickets/:id" }],
     });
@@ -517,6 +520,10 @@ test("plans propagate persistence and expected_http fields and reject wrong-fiel
     const p3 = prepareBatch(db, root, b3);
     p3.claim(["check"]);
     p3.observe(obs(shot(root, "persist-target", `c-${attempt}`), "/tickets/:id"), {
+      field: {
+        key: (checkIntent === "priority" ? "a" : "b").repeat(64),
+        phase: checkValue === "text=Critical" ? "match" : "different",
+      },
       record_match: matches,
       journey: [{ op: "check", route: "/tickets/:id", intent: checkIntent, value: checkValue }],
     });
@@ -543,6 +550,8 @@ test("plans propagate persistence and expected_http fields and reject wrong-fiel
   runPersistenceAttempt(5, "priority", "text=Critical", "select", false);
   expect(evaluateRun(db, "persist-target", root).results[0]?.verdict).toBe("BLOCKED");
   runPersistenceAttempt(6, "priority", "text=Critical");
+  expect(evaluateRun(db, "persist-target", root).results[0]?.verdict).toBe("BLOCKED");
+  runPersistenceAttempt(7, "priority", "text=Critical");
   expect(evaluateRun(db, "persist-target", root).results[0]?.verdict).toBe("PASS");
 });
 

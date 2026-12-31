@@ -76,11 +76,7 @@ export function checkDecision(start: Start, c: Case, d: Decision, b: Batch) {
   checkCase(c, d);
   if (b.navigation)
     requireAdmission(
-      ["Ticket + Code", "Suggestion"].includes(d.rule) &&
-        !c.protected &&
-        !d.live &&
-        !b.visit &&
-        !b.checks.length,
+      d.rule === "Suggestion" && !c.protected && !d.live && !b.visit && !b.checks.length,
       "Only bind a fresh navigation to an unprotected read.",
     );
 }
@@ -124,7 +120,12 @@ export function checkAuthority(
     if (d.rule !== "Current" || d.general || d.expected !== ref.expected || d.source !== ref.source)
       return false;
     if (ref.origin === "user") return true;
-    if (ref.origin === "request") return !!s.start.request && d.expected === s.start.request;
+    if (ref.origin === "request")
+      return (
+        !!s.start.request &&
+        c.criteria.includes(d.expected) &&
+        (s.start.request_parts ?? [s.start.request]).includes(d.expected)
+      );
     return (
       ref.origin === "jira" &&
       !!s.jira &&

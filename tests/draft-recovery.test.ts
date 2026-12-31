@@ -249,18 +249,21 @@ test("preserve an explicit route fragment and query in the recovered identity", 
   expect(summary.stdout).toContain(reply.stdout);
 });
 
-test("a ticket without targets uses its refresh or one verified saved map read and keeps the Gap", () => {
+test("a ticket without targets skips refresh and preserves a verified generation and the gap", () => {
   writeFileSync(join(cwd, "issue.txt"), JSON.stringify({ summary: "Check the checkout" }));
   const seedTicket = (id: string, ...args: string[]) =>
     cli("context", "DEMO-1", "--paste", "@issue.txt", "--seed", id, ...args).stdout;
+  expect(seedTicket("empty")).toContain("generation=unavailable");
+  expect(existsSync(file("map.db"))).toBe(false);
+  cli("context", "/orders", "--seed", "mapped");
   const first = seedTicket("fresh");
   const generation = first.match(/generation=([a-f0-9]{64})$/m)?.[1];
   expect(generation).toBeTruthy();
   expect(first).toContain("no specific source target");
-  expect(existsSync(join(cwd, "calls"))).toBe(false);
+  const count = readFileSync(join(cwd, "calls"), "utf8");
   expect(seedTicket("saved", "--no-sync")).toContain(`generation=${generation}`);
   expect(cli("plans", "saved", "--inspect").stdout).toContain(generation);
-  expect(readFileSync(join(cwd, "calls"), "utf8")).toBe("worker ");
+  expect(readFileSync(join(cwd, "calls"), "utf8")).toBe(`${count}worker `);
   expect(
     JSON.parse(cli("context", "/orders", "--details", "--no-sync").stdout.split("\n")[1] ?? ""),
   ).toMatchObject({
@@ -274,7 +277,7 @@ test("a ticket without targets uses its refresh or one verified saved map read a
   }
   expect(seedTicket("stale", "--no-sync")).toContain("generation=unavailable");
   expect(cli("context", "/orders", "--seed", "bad", "--no-sync").stdout).toContain("generation=unavailable");
-  expect(readFileSync(join(cwd, "calls"), "utf8")).toBe("worker ".repeat(4));
+  expect(readFileSync(join(cwd, "calls"), "utf8")).toBe(count + "worker ".repeat(4));
 }, 10000);
 
 test.each([
@@ -312,3 +315,25 @@ test.each([
   expect(write("confirm", answers).status).toBe(0);
   expect(markdown().match(/### [AB] · P1 · PLANNED/g)).toHaveLength(2);
 });
+
+test("help examples create a split request, select it and accept the documented decision", () => {
+  const lines = cli("plans", "--help").stdout.split("\n");
+  const edit = lines.find((l) => l.startsWith("plans save"))?.split("'")[1] ?? "";
+  expect(cli("context", "--request", "Title visible. Tax appears.", "--seed", "order").status).toBe(0);
+  const saved = cli("plans", "save", "order", "--record", edit);
+  expect(saved.status, saved.stderr).toBe(0);
+  expect(saved.stdout).not.toContain("REQ1.1");
+  for (const cmd of ["bug-hunt", "test"]) {
+    const preview = cli("plans", "start", "order", "--command", cmd, "--emit-only");
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stdout).toContain(cmd);
+  }
+  const started = cli("plans", "start", "order", "--command", "test", "--run", "trial");
+  expect(started.status, started.stderr).toBe(0);
+  const report = cli("report", "--help").stdout.split("\n");
+  const accepted = cli("report", "trial", "--record", report.find((l) => l.startsWith("[")) ?? "");
+  expect(accepted.status, accepted.stderr).toBe(0);
+  expect(
+    JSON.parse(report.find((l) => l.startsWith("report trial --record"))?.split("'")[1] ?? ""),
+  ).toMatchObject({ case: "title", kind: "assessment" });
+}, 20000);

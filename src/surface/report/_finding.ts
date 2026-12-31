@@ -1,4 +1,7 @@
+import { hash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
+import { readAllowlist } from "../../core/files.ts";
 import { ensure } from "../../core/report/index.ts";
 import { capLines, fence } from "../../core/sanitize.ts";
 import { connectLedger, connectMap } from "../../store/db.ts";
@@ -70,16 +73,39 @@ function verify(store: Store, workspace: string, key: string, o: Options) {
   const { run, trigger, dependency = "" } = o;
   ensure(run && trigger, "Use one verification run and the original trigger.");
   const source = evidenceSource(store.ledger, workspace);
+  const approvals = new Set<string>();
+  let confirmed: Set<string> | undefined;
+  try {
+    confirmed = readAllowlist("requirements.allow");
+  } catch {
+    confirmed = undefined;
+  }
   const result = verifyFinding(
     store,
     key,
-    { run, trigger, dependency, environment: environment(workspace).app.base_url },
+    {
+      run,
+      trigger,
+      dependency,
+      environment: environment(workspace).app.base_url,
+      equivalent(old, check) {
+        const digest = hash(
+          "sha256",
+          JSON.stringify(["equivalent", realpathSync(workspace), key, old.digest, check.digest]),
+        );
+        if (confirmed?.has(digest)) return true;
+        approvals.add(
+          `Compare ${old.batch} with ${check.batch}. Only for equivalent wording, personally confirm in requirements.allow ${digest}`,
+        );
+        return false;
+      },
+    },
     source,
   );
   const { status, covered, missing, exercised } = result;
   const paths = (items: string[]) => items.join(", ") || "none";
   return fence(
-    `${key} ${status}\nExercised ${paths(exercised)}\nCovered ${covered.length}/${covered.length + missing.length} · ${paths(covered)}\nRemaining ${paths(missing)}`,
+    `${key} ${status}\nExercised ${paths(exercised)}\nCovered ${covered.length}/${covered.length + missing.length} · ${paths(covered)}\nRemaining ${paths(missing)}${missing.length && approvals.size ? `\n${[...approvals].slice(0, 5).join("\n")}` : ""}`,
   );
 }
 function list(store: Store, page: number, o: Options) {

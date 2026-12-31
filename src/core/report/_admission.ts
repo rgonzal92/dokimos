@@ -22,7 +22,7 @@ import {
 } from "./_types.ts";
 
 const supplied: Record<string, string> = {
-  start: "started_ms scoped versions unrecorded configured_revision jira plan_link",
+  start: "started_ms scoped evidence_version versions unrecorded configured_revision jira plan_link",
   batch: "batch build turn checks environment components grants revision_unconfigured",
   decision: "offset",
   assessment: "",
@@ -238,7 +238,6 @@ function issue(s: State, c: Case, b: Batch) {
   recovery(s, b);
   if (b.stability) stability(d, b);
   special(c, d, b);
-  if (b.visit) prerequisites(b.visit.live);
   liveBinding(c, d, b);
 }
 function assess(s: State, c: Case, a: Assessment) {
@@ -263,19 +262,17 @@ function assess(s: State, c: Case, a: Assessment) {
   a.viewed ??= false;
 }
 function fault(s: State, f: Fault) {
-  const a = s.current;
+  const a = s.attempts.get(f.case)?.find((x) => same(x.decision, f));
+  const correction = a?.fault?.category === "unknown" && f.category !== "unknown";
   ensure(
-    a &&
-      same(a.decision, f) &&
-      !a.assessment &&
-      (!a.fault || (s.recent === a.fault && a.fault.category === "unknown")),
-    "Classify only the active attempt before assessment.",
+    a && !a.assessment && (correction || (a === s.current && !a.fault)),
+    "Classify the active attempt or correct an unresolved unknown fault.",
   );
   ensure(
     printable(f.basis) && /^[a-z0-9][\w.-]{0,63}$/i.test(f.cause),
     "Use a short fault cause ID with evidence.",
   );
-  if (f.category === "automation" || f.category === "environment")
+  if ((correction && a !== s.current) || f.category === "automation" || f.category === "environment")
     ensure(
       printable(f.independent_evidence) &&
         f.independent_evidence.trim().toLowerCase() !== f.basis.trim().toLowerCase(),
@@ -292,12 +289,12 @@ export function admit(s: State, e: Entry) {
   if (e.kind === "batch") issue(s, c, e);
   if (e.kind === "assessment") assess(s, c, e);
 }
-function oneMeasurement(d: Decision, ops: string[]) {
+function oneMeasurement(ops: string[]) {
   const [op] = ops;
-  const interact = d.expected === "Interact" && interaction(op ?? "");
+  const interact = interaction(op ?? "");
   requireAdmission(
     ops.length === 1 && (op === "check" || op === "wait" || interact),
-    "Use one stability check or wait, or one Interact action.",
+    "Use one stability check or wait, or one authorized interaction.",
   );
 }
 
@@ -311,13 +308,18 @@ export function actions(s: State, b: Batch, ops: string[], accepting = false) {
   requireAdmission(ops.length > 0 && ops.length <= 20, "Supply 1 to 20 operations.");
   if (b.verify_api || d.rule === "Preparation")
     requireAdmission(ops.length === 1 && ops[0] === "click", "Use one approved click.");
-  if (b.stability) oneMeasurement(d, ops);
+  if (b.stability) oneMeasurement(ops);
   if (b.scan || d.intermittent || (s.start.command === "bug-hunt" && b.checks.length))
     requireAdmission(ops.length === 1 && ops[0] === "check", "Use one UI Check.");
   if (d.live)
     requireAdmission(
-      ops.slice(0, -1).every((op) => op === "check") && ["check", "click"].includes(ops.at(-1) ?? ""),
-      "Bound record checks allow only checks followed by one check or click.",
+      (ops.length === 1 &&
+        (["wait", "scroll"].includes(ops[0] ?? "") ||
+          (d.rule === "Current" &&
+            selected(s.start, b.case).persistence &&
+            ["select", "fill", "goto", "reload"].includes(ops[0] ?? "")))) ||
+        (ops.slice(0, -1).every((op) => op === "check") && ["check", "click"].includes(ops.at(-1) ?? "")),
+      "Use a bound read, one permitted persistence step, or checks ending with a single click.",
     );
   if (isRead(ops) && !b.navigation) return;
   if (recovery(s, b)) throw new AdmissionStop("Use a read-only attempt after an interrupted read.");

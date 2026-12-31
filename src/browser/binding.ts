@@ -48,6 +48,7 @@ export type Binding = Observed & {
   captured?: (image: Capture) => void;
   memoryFrame?: Awaited<ReturnType<View["memoryFrame"]>>;
   frameKey?: string;
+  field?: Parameters<View["withBinding"]>[3];
   claimed?: boolean;
   interrupted?: boolean;
   sessionMismatch?: boolean;
@@ -310,7 +311,13 @@ export class DispatchGuard {
     ensure(live && live.route === this.#route());
     const body = this.#page.locator("body");
     await verify(body, [live.account, live.role, ...Object.values(live.context ?? {})], { session: binding });
-    ensure(cmd.steps.every((s) => !s.save_as && (s.scope ?? "") === (b.row || b.frame)));
+    const reopen =
+      binding.field && cmd.steps.length === 1 && ["goto", "reload"].includes(cmd.steps[0]?.op ?? "");
+    if (reopen && phase === "after") {
+      binding.frameKey = binding.memoryFrame?.key;
+      return;
+    }
+    ensure(reopen || cmd.steps.every((s) => !s.save_as && (s.scope ?? "") === (b.row || b.frame)));
     const frame = b.frame ? await this.#view.frame(b.frame) : body;
     await verifyOrigin(frame, live.frame_origin);
     await verifyComponent(frame, live, d, phase === "admit");
@@ -420,6 +427,7 @@ export class DispatchGuard {
         (step, dest) => this.#verify(cmd, binding, step, false, dest),
         execute,
         dispatch,
+        binding.field,
       );
     let scan: ScanResult | undefined;
     if (binding.api) {
