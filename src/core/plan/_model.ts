@@ -1,6 +1,6 @@
 import { hash } from "node:crypto";
 import * as v from "valibot";
-import { accessibilityRules } from "../accessibility.ts";
+import { accessibilityRule } from "../accessibility.ts";
 import { knownId } from "../config.ts";
 import { mask } from "../sanitize.ts";
 
@@ -96,7 +96,7 @@ const fields = {
     v.strictObject({
       region: blank,
       frames: list,
-      required: v.nullish(v.picklist(accessibilityRules)),
+      required: v.nullish(accessibilityRule),
     }),
   ),
   persistence: v.optional(v.boolean()),

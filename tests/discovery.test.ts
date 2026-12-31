@@ -88,7 +88,7 @@ function crowded() {
   }
 }
 
-test("large first pages retain the navigation or Gap, later over-budget results are withheld whole", async ({
+test("large first pages retain the navigation or Gap, later over-budget results stay visible", async ({
   onTestFinished,
 }) => {
   const generation = sync();
@@ -154,9 +154,7 @@ test("legacy and missing Generations cannot forge an MCP footer", async ({ onTes
   }
 });
 
-test("byte and time limits advise past soft budget and stop at the runaway safety limit", async ({
-  onTestFinished,
-}) => {
+test("byte and time limits continue advising without hiding results", async ({ onTestFinished }) => {
   let now = 0;
   const server = new Server(cwd, {
     elapsed: () => now,
@@ -174,11 +172,11 @@ test("byte and time limits advise past soft budget and stop at the runaway safet
     const advised = await query(server, args, target);
     expect(advised).toContain("Notice: Discovery budget reached");
     for (let i = 0; i < (target === "time" ? 2 : 6); i++) await query(server, args, target);
-    expect(await query(server, args, target)).toContain("Discovery safety limit reached");
+    expect(await query(server, args, target)).toContain("Notice: Discovery budget reached");
   }
 });
 
-test("a reconnect after seven calls starts a local count, and the 257th plan cannot evict it", async ({
+test("a reconnect after seven calls starts a local count, and the oldest meter expires at capacity", async ({
   onTestFinished,
 }) => {
   const open = () => new Server(cwd, { lookup: () => "OK" });
@@ -189,8 +187,8 @@ test("a reconnect after seven calls starts a local count, and the 257th plan can
   onTestFinished(() => second.close());
   expect(await query(second, impact, "seed")).toContain("1/15 lookups");
   for (let i = 1; i < 256; i++) expect(await query(second, impact, `other${i}`)).toContain("1/15 lookups");
-  expect(await query(second, impact, "excess")).toContain("Too many active plans");
-  expect(await query(second, impact, "seed")).toContain("2/15 lookups");
+  expect(await query(second, impact, "excess")).toContain("1/15 lookups");
+  expect(await query(second, impact, "seed")).toContain("1/15 lookups");
   expect(await query(second, impact, undefined)).toBe("OK");
 });
 

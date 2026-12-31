@@ -16,7 +16,7 @@ export const prepare = `
    }
  }
  const roots = selector ? elements.filter(el =>
-   (selector === 'dialog' ? isDialog(el) : el.id === selector.slice(1)) &&
+   (selector === 'dialog' ? isDialog(el) : el.matches(selector)) &&
    el.checkVisibility({visibilityProperty:true,opacityProperty:true})) : [document];
  const root = document.readyState === 'complete' && roots.length === 1 ? roots[0] : null;
  const verify = () => !root ? 'unavailable' : !root.isConnected ? 'changed state' : undefined;
@@ -36,7 +36,7 @@ axe.frameMessenger({open(){}, post(){return false}});
  const initial = verify();
  if(initial) return {gap:initial};
  const report = await axe.run(root, {iframes:false, preload:false, elementRef:true,
- runOnly:{type:'rule', values:${JSON.stringify(accessibilityRules)}}});
+ runOnly:{type:'rule', values:${JSON.stringify(accessibilityRules)}.concat(EXTRA_RULES)}});
  const rows = [], {sampleSize, maxCount, maxPosition} = ${JSON.stringify(scanLimits)};
  let gap = (root === document ? window.frames.length : root.matches('iframe,frame'))
     || root.querySelector('iframe,frame') ? 'frames omitted' : '';

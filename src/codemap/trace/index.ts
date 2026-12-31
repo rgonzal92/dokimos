@@ -38,7 +38,7 @@ function search(map: Lookup, target: string) {
 }
 
 function related(map: Lookup, starts: Node[]) {
-  const reached = upstream(map, starts, { stop: false });
+  const reached = upstream(map, starts);
   const hits = linkedPages(map, reached);
   const notes = hits
     .slice(0, 10)
@@ -73,7 +73,7 @@ function writer(map: Lookup, n: Node, keys: Set<string>, skip = false): Fact[] {
   if (skip) return [];
   const matched = n.item.effects.filter((e) => e.action === "writes" && keys.has(settingKey(e)));
   if (!matched.length) return [];
-  const pages = linkedPages(map, upstream(map, [n], { stop: false })).filter((h) => h.root?.repo === n.repo);
+  const pages = linkedPages(map, upstream(map, [n])).filter((h) => h.root?.repo === n.repo);
   if (pages.length > 10) map.gaps.add("Additional setting editor Pages omitted.");
   const editor =
     pages
@@ -125,7 +125,7 @@ function explain(map: Lookup, starts: Node[], notes: string[], parents: Node[] =
 
 function focusOn(map: Lookup, root: Node, focus: string, notes: string[]) {
   const possible = map.named(focus);
-  const reverse = upstream(map, possible, { only: root.id, stop: false });
+  const reverse = upstream(map, possible, { only: root.id });
   const path = reverse.paths.get(root.id);
   if (!path?.length) return ["No matching definition on this Page. Check the name or trace without focus."];
   const hit = path[0];

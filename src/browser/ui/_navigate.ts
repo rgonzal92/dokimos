@@ -1,5 +1,5 @@
 import type { Page, Response } from "playwright-core";
-import { allowed, signInUrl } from "../../core/config.ts";
+import { allowed } from "../../core/config.ts";
 import { unfilled } from "../../core/endpoints.ts";
 import type { Step } from "../types.ts";
 import { type Config, type Options, UiError } from "./_types.ts";
@@ -7,7 +7,7 @@ import { type Config, type Options, UiError } from "./_types.ts";
 function check(response: Response | null, cfg: Config, options: Options) {
   let reason = response?.status() === 401 && !options.expectedHttp?.(response) ? "HTTP 401" : "";
   for (let request = response?.request() ?? null; request; request = request.redirectedFrom()) {
-    if (!allowed(cfg.app, request.url()) || signInUrl(cfg.app, request.url())) reason = "login redirect";
+    if (!allowed(cfg.app, request.url())) reason = "login redirect";
   }
   if (reason) {
     options.expire?.(reason);

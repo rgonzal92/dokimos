@@ -22,3 +22,5 @@ export type StepObservation = {
   check_failed?: boolean;
   error?: string;
 };
+
+export const moved = "Control changed. Take a fresh Snapshot.";

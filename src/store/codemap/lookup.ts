@@ -50,9 +50,7 @@ export type Control = {
   role: string | null;
   source: number;
 };
-const hubs = `SELECT e.dst FROM code_nodes n CROSS JOIN code_edges e ON e.dst=n.node_id
-  WHERE n.kind='function' AND e.kind IN ('call','event')`;
-export type Upstream = { ids: number[]; edges: Edge[]; stopped: { id: number; callers: number }[] };
+export type Upstream = { ids: number[]; edges: Edge[] };
 const traced = "e.kind NOT IN ('tentative','import','unresolved','alias')";
 const business = "e.kind IN ('render','store','operation','request','handles','inner','call','event')";
 
@@ -302,37 +300,23 @@ class SavedMap {
     ]);
   }
 
-  upstream(starts: number[], { cap = 50_000, narrow = false, stop = true } = {}): Upstream {
+  upstream(starts: number[], { cap = 50_000, narrow = false } = {}): Upstream {
     const from = JSON.stringify(starts);
     const kinds = narrow ? business : traced;
     const ids = this.#db
-      .prepare<
-        [string, string, number],
-        number
-      >(`WITH RECURSIVE start(id) AS (SELECT value FROM json_each(?)),
-      hub(id) AS MATERIALIZED (${hubs} AND e.dst NOT IN start GROUP BY e.dst HAVING count(DISTINCT e.src)>10),
-      up(id) AS (SELECT value FROM json_each(?) UNION
-        SELECT e.src FROM up CROSS JOIN code_edges e ON e.dst=up.id WHERE (up.id NOT IN hub OR NOT ${Number(stop)}) AND ${kinds} LIMIT ?)
+      .prepare<[string, number], number>(`WITH RECURSIVE up(id) AS (SELECT value FROM json_each(?) UNION
+        SELECT e.src FROM up CROSS JOIN code_edges e ON e.dst=up.id WHERE ${kinds} LIMIT ?)
       SELECT id FROM up`)
       .pluck()
-      .all(from, from, cap + 1);
+      .all(from, cap + 1);
     if (ids.length > cap)
       this.gaps.add(`partial: impact stopped at ${cap} definitions. Paths remaining unknown.`);
     const visited = JSON.stringify(ids.slice(0, cap));
-    const helpers = this.#db
-      .prepare<
-        [string, string],
-        { id: number; callers: number }
-      >(`SELECT e.dst id, count(DISTINCT e.src) callers FROM code_nodes n CROSS JOIN code_edges e ON e.dst=n.node_id
-      WHERE n.kind='function' AND e.kind IN ('call','event') AND e.dst IN (SELECT value FROM json_each(?))
-      AND e.dst NOT IN (SELECT value FROM json_each(?)) GROUP BY e.dst HAVING count(DISTINCT e.src)>10`)
-      .all(visited, from);
-    const stopped = stop ? helpers : [];
     const edges = this.#db
-      .prepare<[string, string], Edge>(`SELECT src,dst,kind FROM code_edges e
-      WHERE dst IN (SELECT value FROM json_each(?)) AND dst NOT IN (SELECT value FROM json_each(?)) AND ${kinds}`)
-      .all(visited, JSON.stringify(stopped.map((s) => s.id)));
-    return { ids: ids.slice(0, cap), edges, stopped };
+      .prepare<[string], Edge>(`SELECT src,dst,kind FROM code_edges e
+      WHERE dst IN (SELECT value FROM json_each(?)) AND ${kinds}`)
+      .all(visited);
+    return { ids: ids.slice(0, cap), edges };
   }
 
   controls(nodes: Node[]) {

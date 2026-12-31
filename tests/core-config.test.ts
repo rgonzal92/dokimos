@@ -158,7 +158,15 @@ test("application URLs require a complete sign-in or sign-out path segment", () 
     "sign_out",
   ])
     expect(signInUrl(target, `https://app.example.test/account/${path}`), path).toBe(true);
-  for (const path of ["log-ins", "log_in_help", "catalog-in", "log--in", "?next=/log-in", "#/log_in"])
+  for (const path of [
+    "settings/login-history",
+    "log-ins",
+    "log_in_help",
+    "catalog-in",
+    "log--in",
+    "?next=/log-in",
+    "#/log_in",
+  ])
     expect(signInUrl(target, `https://app.example.test/${path}`), path).toBe(false);
   expect(signInUrl(target, "https://cdn.example.test/log-in")).toBe(true);
   expect(signInUrl(target, "https://cdn.example.test:8443/log-in")).toBe(false);

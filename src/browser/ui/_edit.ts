@@ -13,10 +13,9 @@ import {
   watch,
 } from "./_editProbes.ts";
 import { interactive, pathOf } from "./_probes.ts";
-import { moved } from "./_records.ts";
 import { bounded, read, script } from "./_script.ts";
 import type { PinnedAddress } from "./_snapshot.ts";
-import { UiError } from "./_types.ts";
+import { moved, UiError } from "./_types.ts";
 
 const reject = "The field did not accept the edit. Check the value before continuing.";
 type Preparation = { focus: boolean; edit?: string };
