@@ -6,20 +6,19 @@ Status: Accepted
 
 ## Decision
 
-Use the existing SQLite transaction and schema version 1. A declaration stores
-local effects and their conditions in its optional Symbol fields. A reference
-connects summaries. Build the explanation from these links at read time. Never
-cache an answer that could outlive a change to its premises. Refresh local
-summaries by file digest and extraction revision. Rebind callers when a
-candidate is added, removed or changes. Keep settings indexes, approved evidence
-and the generation in namespaced meta entries, separate from navigation and
-findings.
+Keep static source evidence optional. Refresh configured repositories by
+file digest and extraction revision. Rebuild derived links when their
+inputs change. Read the saved Generation through isolated lookup workers.
+A ticket, request or route can seed a plan without a configured source.
 
-An explicit sync upgrades derived data. No user table migration, second database
-or browser release is needed. Existing readers ignore optional Symbol fields.
-Before downgrading, preserve the settings file and remove the new input sections
-from the older client's copy. After switching versions, run a full sync before
-relying on the map. Never reset the database to repair derived evidence.
+Keep verified locators and route samples across source refreshes. The
+private ledger database owns run history, saved plans and `app_facts`.
+Match learned observations to their route and operating context.
+Invalidate facts when the referenced file changes. Show them as cached
+observations and verify current behavior before relying on it.
+
+For the paired route discovery results and the decision to retain
+optional extractors, see the [benchmark](../extractor-benchmark.md).
 
 ## Consequences
 
@@ -60,13 +59,10 @@ the Page links in namespaced metadata when reconciling navigation. Sync checks
 the resolved digests of direct imports so a Page Object edit also refreshes
 unchanged specs. Test names suggest what to review and cannot prove coverage.
 
-## Helper calls in Impact (2026-12-18)
+## Helper calls in Impact
 
-Use the same saved local calls and event bindings as Trace. Exclude tentative
-calls. Stop at an intermediate helper with more than ten distinct callers
-and report a Gap. A direct helper or changed file keeps its ranked Pages
-and overflow count. Measure latency and nodes visited with the knowledge
-benchmark to catch accidental scans on focused lookups.
+Follow saved local calls and event bindings. Exclude tentative links.
+Paginate shared callers and preserve the exact counts of omitted results.
 
 ## Source controls and Frame Chains (2026-12-18)
 
@@ -104,35 +100,26 @@ or a change during scanning leaves the previous Generation intact.
 An ordinary sync can restore the missing inputs.
 
 Store bounded reader evidence on the existing symbols and links. Require
-an unambiguous binding through at most six components. Show a shared
+an unambiguous binding between a control and its source. Show a shared
 dependency as a candidate. Keep standalone initialization separate from
 the guarded parent message. A message path needs compatible frame routing,
 origins, fields, state and a consuming expression. Keep writes injected
 into a separate browser context out of the application's setting editors.
 
 Resolve unqualified operation documents within their repository. For
-server references prefer the same repository and allow a unique configured
-frontend and backend pair. Check the HTTP method and route or GraphQL
+server references prefer the same repository and check the mapped
+API Contract. Check the HTTP method and route or GraphQL
 binding. Where the application cannot be determined, record a Gap.
 These links explain indexed code. Deployment and runtime delivery still
 require independent verification.
 
 ## Finding evidence across Pages and runs
 
-Keep the original Finding row and its attribution. Index confirmed Page
-associations and links to individual batches in separate namespaces of
-the existing version 1 metadata. Store these links in the same transaction
-as the explicit recording. Preserve them during source refresh. Treat a
-matching fingerprint as a lead. Different symptoms or uncertain matches
-need separate IDs even when they share a fingerprint.
-
-The original private journal owns the reproduction steps, conditions and
-observations. Bind each link to a digest of that evidence and the original
-images. Resolve only the requested page of links. Reuse validated image
-sizes and fingerprints only within that page request. Count every image
-reference toward the digest size limit. A missing file or changed
-digest leaves a visible evidence gap. A list operation never needs to open
-the journals. Keep reports, lookups and Jira read-only.
+Keep the Finding ID, affected Page links and evidence bindings across
+refreshes. Use a fingerprint as a lead. Distinct symptoms may need
+separate IDs. The original private journal owns the observations and
+the images remain bound to their digests. A missing or changed image
+leaves an evidence gap. Rendering a report cannot change status.
 
 ## Verifying a Finding
 
@@ -142,8 +129,10 @@ can guide regression checks. It cannot supply evidence for a new case.
 
 Make verification an explicit action. Match each original failure against
 fresh case evidence in a single run on the confirmed corrected deployment.
-Compare the rule, checkpoint, conditions, record, trigger and relevant
-components. Require the full sampling plan for an intermittent symptom.
+Match the environment, scope, checkpoint, conditions and relevant
+components. Preserve any API or accessibility target and require at
+least the original sample count. A new record and changed wording are
+permitted when the affected behavior and verification context match.
 Only evidence from every distinct affected behavior permits verification.
 Show missing coverage separately. A later confirmed recurrence reopens
 the same ID.
@@ -162,8 +151,8 @@ understands the status history before relying on an active defect list.
 
 Separate the rebuildable Source Map in `.dokimos/map.db` from the durable
 QA records in `.dokimos/ledger.db`. Sync owns map generations and reconciles
-learned navigation in place. It has no authority to erase plans, Evidence
-Declarations, run history or Findings. Use stable route names across the
+learned navigation in place. Preserve plans, learned observations,
+run history and Findings. Use stable route names across the
 two files because a rebuild can change numeric Page IDs.
 
 Use a short-lived process for a read-only snapshot with a 250 ms default
@@ -174,7 +163,7 @@ query-only access.
 
 During setup preserve the original database, plans, journals and images.
 Check the earlier schema and integrity on a private copy. Commit plans,
-reports, Findings, Evidence Declarations and import receipts together.
+reports, Findings and import receipts together.
 Restore learned controls and samples from that record into the Source
 Map. Repeating setup can resume between those commits. A sealed run
 admits no replay. An earlier active run must still be finished.
@@ -199,8 +188,8 @@ first. API Contracts (0.2.12) replace the earlier need for a unique frontend
 and backend pair.
 
 Run saved lookups with a read-only connection and a process deadline. A
-Context Packet can cite approved evidence and open Findings from the separate
-Ledger database. A declaration whose file digest changed needs review.
+Context Packet can cite open Findings from the ledger database. A
+learned observation whose source digest changed needs review.
 
 Compile the lookup and snapshot readers ahead of time. The 250 ms read
 deadline includes process startup. Ship the bundles and their license
@@ -305,28 +294,13 @@ Read `[Route]` from the nearest controller class that has one and add every
 inherited `[Authorize]`. `[AllowAnonymous]` removes them. This matches the web
 framework and makes no claim about policies set in startup code.
 
-## Impact report (0.2.14)
+## Impact report
 
-Walk back from a change with one recursive query over the reverse index. Each
-entry is visited once, so a cycle ends the walk and no step limit is needed.
-Stop at 50,000 entries and report a Gap. This replaces the earlier limit of 16
-steps, which a large application can pass between a server rule and a Page.
-
-Only a general helper function with more than ten callers stops the walk.
-Many callers are normal for a component, hook, store, API Contract or C#
-service, so none of them has its own caller limit. Trace still ignores the
-helper limit, as before.
-
-Read saved details only for the entries a report prints. On a synthetic
-application with 5,000 components this brings Impact on a component used by
-all of them from a timeout to about 165 ms, inside the 250 ms deadline.
-
-Print full counts and the nearest entries first. Existing Tests are the ones
-the walk reached. A Page without one has no linked test in source, which is
-not proof that it is untested. List only the unresolved references that belong
-to entries on the path.
-
-Collect a Page's controls through 32 nested components, up from 6.
+Follow shared dependencies across the saved graph, including helpers
+with many callers. Return the nearest matches first and paginate the
+remaining results. Keep omitted paths and unresolved links visible.
+Only materialize details for the entries being shown. A Page with no
+linked test may still have coverage outside the indexed source.
 
 ## Keep an Intent Locator in its area (2026-12-28)
 

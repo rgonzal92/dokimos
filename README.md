@@ -1,8 +1,9 @@
 # Dokimos
 
-Test a staging web app from Claude Code. Dokimos maps your source code to
-pages, links tickets to affected screens, drives a signed-in browser and saves
-reports and screenshots locally.
+Test a staging web app from Claude Code. Dokimos drives a signed-in browser
+and saves reports and screenshots locally. Configure source repositories
+to link code and tests to pages. You can also start with a ticket or a
+request and a known route without building a Source Map.
 
 ## Install
 
@@ -37,15 +38,16 @@ For an existing Workspace, run setup again. Dokimos checks the earlier
 records, imports them once into `.dokimos/ledger.db` and preserves the
 original files. Keep those files if setup stops. After correcting the
 reported problem, run setup again. Finish any open earlier runs before
-starting new browser work. Refresh the Source Map in `.dokimos/map.db`
-with `/dokimos:map`. The first write upgrades the map to format 3 and
+starting new browser work. If you configured sources, refresh the Source
+Map in `.dokimos/map.db` with `/dokimos:map`. The first write upgrades the map to format 3 and
 keeps the original as `.dokimos/map-v2.db` (or `map-v1.db` for format 1).
 To go back, close all clients and restore the matching backup as `map.db`
 without the newer WAL and SHM files. Later map changes will be lost.
 
 Optional Jira and GitLab access uses the sign-in saved by `acli` and
-`glab`. These commands need Bubblewrap. User-run PDF checks also need
-Poppler utilities, libseccomp and `prlimit`.
+`glab`. These commands need Bubblewrap. Non-interactive PDF checks also need
+Poppler utilities, libseccomp and `prlimit`. Extracted text cannot verify
+visual layout.
 
 ## Commands
 
@@ -53,7 +55,7 @@ Type these in Claude Code:
 
 | Command | Purpose |
 | --- | --- |
-| `/dokimos:setup` | Configure the project, sync the Source Map and verify browser sign-in. |
+| `/dokimos:setup` | Configure the project, sync configured sources and verify browser sign-in. |
 | `/dokimos:login [fresh]` | Check the saved staging sign-in and sign in again if it expired. Add `fresh` to switch accounts. |
 | `/dokimos:map` | Refresh the local Source Map (never opens the browser). |
 | `/dokimos:explain <phrase>` | Explain a saved feature, route, symbol or setting offline. |
@@ -68,6 +70,17 @@ Type these in Claude Code:
 
 `<target>` accepts a ticket key, `--diff <base>`, route or symbol (and a
 feature phrase for planners).
+
+To test a known page without a ticket, use an explicit request.
+
+```text
+/dokimos:test --request "Check the stock count" --page /stock/north/items/ord_124
+```
+
+The [planning guide](skills/run/planning.md) explains how to save and
+edit a case list. Automatic planning defaults to CHECK BEHAVIOR. The
+`run-tests` launcher supports Node and API test files only. Review and
+run exported browser specs separately in an authorized environment.
 
 ## Check page stability
 

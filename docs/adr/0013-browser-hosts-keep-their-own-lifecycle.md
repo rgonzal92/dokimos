@@ -48,7 +48,7 @@ starts on the next action or ordinary snapshot. Until then an Info-only Check
 reports `page=none`.
 
 Setup opens an UNCHECKED Saved Profile directly in MCP and verifies sign-in
-and the active Agency there. Ordinary `goto` checks intermediate redirects
+and the active scope there. Ordinary `goto` checks intermediate redirects
 for sign-in URLs and disallowed hosts, as the live sign-in check does. On
 expiry the local host withholds page content, closes Chromium and unlocks the
 profile. A direct HTTP 401 on navigation also expires the session. Background

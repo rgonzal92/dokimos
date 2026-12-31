@@ -31,12 +31,12 @@ before committing. Export gives no credit toward an Obligation.
 **Route Sample**: A concrete visited or tested URL saved against a Page's route
 pattern, used as its example link.
 
-**Source Map**: A local index of an application's pages, declarations,
+**Source Map** is an optional local index of an application's pages, declarations,
 constraints and links across its source files. _Avoid_: codemap (except the
 module name), index, saved map
 
 **Ledger database**: The private SQLite file `.dokimos/ledger.db` for Test Plans, run history, Findings and learned application facts. Rebuilding the Source Map leaves these
-records intact. The Coverage Ledger is the part that records one plan.
+records intact.
 
 **Import receipt** records which earlier Workspace data was checked and
 saved. Repeating setup uses this record to avoid importing history twice.
@@ -76,7 +76,7 @@ main-thread tasks lasting at least 200 milliseconds. The shift score covers
 the observed frames and time window only. Missing frame coverage leaves a Gap.
 
 **Trusted Jira Criterion**: A clear, undisputed expectation from a verified
-Jira site and project confirmed in setup or by an existing personal grant.
+Jira site and project with criteria sources confirmed in setup.
 Trust the dedicated field, a section headed Acceptance Criteria, Expected
 Behavior, Expected Result, Requirements or Definition of Done, or both.
 Default to neither. Inline code, link labels, quotes, panels and table cells
@@ -120,20 +120,11 @@ reads a dossier from the saved map. Its fenced JSON adds route samples,
 controls, handlers and GraphQL operations to the Obligation Inventory,
 including linked test assertions, Findings and counts of omissions.
 
-**Context Packet**: A briefing of up to 24,000 bytes for a ticket, route,
-symbol or `--diff` base. Plain CLI output can combine several packets from
-one Generation within 30,000 bytes. It labels clues from ticket comments
-and counts omitted targets. Use `context --no-sync "<target>"` for one
-remaining target. Ticket routes, file paths and names can suggest Pages.
-Use Find for phrases. Each packet combines touched files, affected Pages, the
-code chain, Candidate Rules, Rules and Prerequisites, Intent Locators and
-active Findings. The chain
-identifies GraphQL queries, mutations and subscriptions. Candidate Rules include
-HTML input bounds, local OpenAPI or Swagger operations and Zod checks
-linked to the Page. Rules and Prerequisites lists approved Requirements first,
-then other matched declarations, role and permission gates, feature flags,
-possible setting editors and unlinked write requests. When ticket text is
-clipped, `ticket` shows it in pages of Fenced Output.
+A **Context Packet** collects evidence for a ticket, route, symbol or
+branch diff. It can include source links, affected Pages, candidate checks,
+test assertions, prerequisites, active Findings and omissions. Treat clues
+in comments as leads. Use the returned continuation when evidence is
+clipped. Follow one saved Generation across related lookups.
 
 **Obligation Inventory**: Everything the Source Map holds about the target of a
 Context Packet, as JSON in Fenced Output (`dokimos context <target>
@@ -146,29 +137,19 @@ _Avoid_: full packet, coverage list
 
 ## Planning and verdicts
 
-**Test Plan**: A private, editable list of **Test Cases** for a later run,
-with **Affected Views** for regression testing. A plan grants no approval
-and provides no evidence of execution.
+A **Test Plan** is a private, editable list of **Test Cases**. Save a
+case by ID with its Pages, steps, source and expected result. The ledger
+database links the selection to its runs and can rebuild the Markdown
+view. A plan grants no permission and supplies no execution evidence.
 
-**Coverage Ledger**: The saved record behind a **Test Plan**. It holds every
-**Obligation** with its **Disposition**, every **Test Case** and every **Gap**,
-and links each run started from it to the matching **Run Report**. Each
-start gets its own link, even when a retry uses the same run name. The seed
-brief lists whole Obligation IDs and text in order within 24,000 bytes.
-When it omits rows, use `plans <plan> --inventory` with the printed
-`--after` value, if any. The ledger reports exact counts, never percentages.
-After an interrupted save, `plans` can rebuild the Markdown view from the
-last committed record.
-_Avoid_: coverage report, tracker
+An **Obligation** is a linked claim or a candidate check from a ticket,
+request, source inventory or investigation. Map suggestions are optional.
+Use the printed IDs to link cases to specific claims when needed.
 
-**Obligation**: One rule, value, ticket claim or risk that a **Test Plan** must
-account for. The map, the ticket or the agent supplies it. An Obligation from the
-map or the agent is a lead, not a **Requirement**. _Avoid_: item, coverage point
-
-**Disposition**: What a **Test Plan** decides about one **Obligation**: covered,
-automated, partial, uncovered, deferred, blocked, needs_confirmation,
-outside_browser, excluded or unknown. Covered means a **Test Case** is planned.
-None of them is a verdict. _Avoid_: status (a Test Case has one)
+A **Disposition** records how a saved plan accounts for an Obligation.
+It can describe planned coverage, automation, exclusions or gaps.
+A simple case list needs no disposition sweep. Only recorded Case
+Evidence supports a verdict.
 
 **Execution Scope**: The **Test Cases** requested for this run, including
 any that cannot proceed. For a standalone **Test Plan** run, this covers
@@ -187,12 +168,10 @@ test (for a single row)
 Several attempts can inform one case verdict without increasing the number
 of cases tested.
 
-**Case Intent**: The goal for one Test Case. REPRODUCE checks a symptom, VERIFY
-FIX checks a deployed correction and CHECK BEHAVIOR checks a rule. UNCONFIRMED
-means the goal needs clarification independently of the rule. On
-`/dokimos:test` the user's command or `--goal` takes priority. Otherwise
-Dokimos infers the goal from Jira type, status, resolution, linked fixes
-and available version sources. The plan and report record its basis.
+**Case Intent** describes the goal. REPRODUCE checks a symptom, VERIFY
+FIX checks a deployed correction and CHECK BEHAVIOR checks an expectation.
+The user can select the goal. Automatic planning defaults to CHECK
+BEHAVIOR regardless of Jira type or resolution.
 
 **Deployment Evidence**: Confirmation of which application revisions are
 running in the target environment. A Run Report can record several component
@@ -228,9 +207,9 @@ grants no permission for a **Live Effect**.
 in the Context Packet as an Advisory lead for a ticket test.
 _Avoid_: suggested criterion, derived requirement
 
-**Unconfirmed Case**: A **Test Case** whose suggested expectation has a stated
-basis and awaits user confirmation. Confirmation establishes the expectation
-for this run only. PASS or FAIL still requires current **Case Evidence**.
+An **Unconfirmed Case** carries an unresolved expectation. Its steps
+and intent can be edited directly. Resolve the expectation before
+claiming a verdict.
 
 **Inferred Expectation** (**Ticket + Code**): A historical expectation that
 can appear in imported reports. New tests use verified Jira criteria or an
@@ -250,13 +229,14 @@ creates before any browser launch or page access (after an optional Info-only
 Check). It holds the selected Test Cases, prerequisites and each result.
 _Avoid_: log, results file
 
-**Hunt Result** (planned): A summary of an exploratory run in terms of
+A **Hunt Result** is a summary of an exploratory run in terms of
 confirmed defects and the scope actually explored. It is separate from
 individual **Test Case** verdicts and an overall ticket verdict.
 
 **Case Evidence**: A PASS or FAIL needs the expected and actual results, a
-complete PNG screenshot of the decisive browser state and passive error
-counts. The agent judges from UI Checks and the Snapshot and opens the
+recorded observation, passive error counts and an on-disk PNG of the
+decisive browser state matching the recorded SHA-256 digest. The agent
+judges from UI Checks and the Snapshot and opens the
 picture only for a case marked `visual`. A transition also needs two checkpoints on the same record.
 The **Visual Comparison** reports how many pixels changed, the rectangle
 containing them and the private diff image. Review both original states.
@@ -270,7 +250,8 @@ cause. _Avoid_: bug, issue
 **Finding Status**: The latest verified state of a local **Finding**.
 OPEN means a confirmed defect awaits verification of a fix, VERIFIED FIXED
 means every distinct affected behavior passed under the original failure
-conditions, and REOPENED means the same defect was confirmed again.
+conditions on a changed deployment, and REOPENED means the same defect
+was confirmed again. A fresh record can reproduce the original conditions.
 
 ## Browser control
 

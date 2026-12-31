@@ -17,14 +17,15 @@ browser session for `browser_act`, `browser_snapshot` and `browser_reset`.
 Closing the connection closes the session. This removes the need for a separate
 socket service. ADR-0002 adds an opt-in exception on native Linux.
 
-Direct commands read tickets, map code and store findings. They share a local
-SQLite database with the browser. A human signs in through the installed
+Direct commands read tickets, map code and store findings. They use the local map and ledger
+databases described in ADR 0003. A human signs in through the installed
 browser. Passive listeners let the browser handle redirects, cookies and network
 requests without a proxy.
 
 One agent uses the source map to plan checks and evaluates observed results
 against acceptance criteria. A static JSX prediction cannot establish what the
-user actually saw. Each pass or failure needs a screenshot and an error summary.
+user actually saw. Each pass or failure needs a recorded observation, a
+verified screenshot and passive error counts.
 
 ## Consequences
 
@@ -110,16 +111,12 @@ safe operation labels for response checks and diagnostics. A reply completed
 before collection can count after a wait expires. Later replies cannot change
 the collected evidence or earn credit in a new batch.
 
-## Amendment on original browser screenshots
+## Original browser screenshots
 
-The 0.2.18 amendment covers private fields. The rest of this section applies.
-
-Keep the original viewport PNG on successful checks and automatic failure
-captures. A tester can compare what appeared in a field with the surrounding
-page. The browser controls how password fields render. Every visible value
-can appear in the image. Keep the existing private storage, sign-in stops,
-Field State restrictions and separate protections for text output. A
-persistence check still needs the same control verified on return.
+Mask sensitive inputs and configured private regions before saving a
+private PNG. A failed mask cannot be bypassed to collect evidence.
+Bind the screenshot digest and passive counts to the observation.
+Recheck the saved bytes during grading as specified in ADR 0016.
 
 ## TypeScript browser (0.2.2)
 

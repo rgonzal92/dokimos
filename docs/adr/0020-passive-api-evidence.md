@@ -6,7 +6,11 @@ Status: Accepted
 
 Limit passive API checks to response metadata. Bind one expected first-party
 fetch or XHR to the selected action, Page, record and attempt. Require a
-unique request matching the approved origin, method and route. Track the
+unique request matching the approved origin, method and route. Bind
+path parameters in declaration order. Accept a relative path or an
+approved absolute URL. Compare the origin and path independently of
+query parameters. Verify the
+declared 2xx, 4xx or 5xx status, including an expected rejection. Track the
 request from its start through completion. Treat duplicate, redirected,
 failed, pre-existing, late and interrupted requests as gaps. Close observation
 on cancellation and reset. Never retry the action or refetch a response.
